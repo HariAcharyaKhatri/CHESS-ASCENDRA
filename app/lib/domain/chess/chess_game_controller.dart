@@ -113,10 +113,96 @@ class ChessGameController {
   bool get canClaimThreefoldRepetition => !isGameOver && currentRepetitionCount >= 3;
   bool get canClaimFiftyMoveRule => !isGameOver && _position.halfmoves >= 100;
 
+  /// Translates dartchess's internal king-onto-friendly-rook castling destination
+  /// into the standard king landing square (`g1`/`c1`/`g8`/`c8`).
+  static Square toLandingSquare(Position pos, Square from, Square to) {
+    final moving = pos.board.pieceAt(from);
+    final target = pos.board.pieceAt(to);
+    if (moving != null &&
+        moving.role == Role.king &&
+        target != null &&
+        target.color == moving.color &&
+        target.role == Role.rook) {
+      return Square.fromCoords(
+        to.file.value > from.file.value ? File.g : File.c,
+        from.rank,
+      );
+    }
+    return to;
+  }
+
+  /// Returns standard UCI notation (emitting `e1g1`/`e1c1`/`e8g8`/`e8c8`, never `e1h1`).
+  static String toStandardUci(Position pos, NormalMove mv) {
+    final landing = toLandingSquare(pos, mv.from, mv.to);
+    return '${mv.from.name}${landing.name}${mv.promotion?.letter ?? ''}';
+  }
+
+  /// Translates a landing-square castle move back into dartchess's internal rook destination.
+  NormalMove? _toDartchessMove(Square from, Square to, {Role? promotion}) {
+    final moving = _position.board.pieceAt(from);
+    final target = _position.board.pieceAt(to);
+    if (moving == null || moving.color != _position.turn) return null;
+
+    // NEVER accept king-onto-own-rook directly from UI or playSquares.
+    if (moving.role == Role.king &&
+        target != null &&
+        target.color == moving.color &&
+        target.role == Role.rook) {
+      return null;
+    }
+
+    if (moving.role == Role.king &&
+        from.rank == to.rank &&
+        (to.file.value - from.file.value).abs() == 2) {
+      final isKingside = to.file == File.g;
+      final rookSq = Square.fromCoords(isKingside ? File.h : File.a, from.rank);
+      final rookPiece = _position.board.pieceAt(rookSq);
+      if (rookPiece != null &&
+          rookPiece.color == moving.color &&
+          rookPiece.role == Role.rook &&
+          _position.legalMovesOf(from).has(rookSq)) {
+        return NormalMove(from: from, to: rookSq);
+      }
+      return null;
+    }
+
+    if (!_position.legalMovesOf(from).has(to)) return null;
+    return NormalMove(from: from, to: to, promotion: promotion);
+  }
+
+  int get initialFullmoveNumber {
+    final parts = initialFen.trim().split(RegExp(r'\s+'));
+    if (parts.length >= 6) {
+      return int.tryParse(parts[5]) ?? 1;
+    }
+    return 1;
+  }
+
+  Side get initialSideToMove {
+    final parts = initialFen.trim().split(RegExp(r'\s+'));
+    if (parts.length >= 2 && parts[1] == 'b') {
+      return Side.black;
+    }
+    return Side.white;
+  }
+
+  String moveLabelAt(int index) {
+    final mv = _moves[index];
+    if (index == 0 && initialSideToMove == Side.black) {
+      return '$initialFullmoveNumber... ${mv.san}';
+    }
+    if (mv.movedBy == Side.white) {
+      final offset = initialSideToMove == Side.black ? 1 : 0;
+      final moveNum = initialFullmoveNumber + ((index + offset) ~/ 2);
+      return '$moveNum. ${mv.san}';
+    }
+    return mv.san;
+  }
+
   Set<Square> legalDestinationsFrom(Square from) {
     if (isGameOver) return const {};
     final set = _position.legalMovesOf(from);
-    return set.squares.toSet();
+    return set.squares.map((to) => toLandingSquare(_position, from, to)).toSet();
   }
 
   bool isPromotionMove(Square from, Square to) {
@@ -127,13 +213,14 @@ class ChessGameController {
         (piece.color == Side.black && rank == Rank.first);
   }
 
-  /// Returns all legal UCI moves (expanding promotions to q/r/b/n).
+  /// Returns all legal standard UCI moves (expanding promotions to q/r/b/n, castling as e1g1/e1c1/e8g8/e8c8).
   List<String> allLegalUciMoves() {
     if (isGameOver) return const [];
     final out = <String>[];
     for (final entry in _position.legalMoves.entries) {
       final from = entry.key;
-      for (final to in entry.value.squares) {
+      for (final rawTo in entry.value.squares) {
+        final to = toLandingSquare(_position, from, rawTo);
         if (isPromotionMove(from, to)) {
           for (final p in ['q', 'r', 'b', 'n']) {
             out.add('${from.name}${to.name}$p');
@@ -148,14 +235,13 @@ class ChessGameController {
 
   bool playSquares(Square from, Square to, {Role? promotion}) {
     if (isGameOver) return false;
-    if (!_position.legalMovesOf(from).has(to)) return false;
-
     Role? effectivePromo = promotion;
     if (isPromotionMove(from, to) && effectivePromo == null) {
       effectivePromo = Role.queen;
     }
 
-    final move = NormalMove(from: from, to: to, promotion: effectivePromo);
+    final move = _toDartchessMove(from, to, promotion: effectivePromo);
+    if (move == null) return false;
     return _applyMove(move);
   }
 
@@ -163,7 +249,18 @@ class ChessGameController {
     if (isGameOver) return false;
     try {
       final parsed = NormalMove.fromUci(uci.trim().toLowerCase());
-      return _applyMove(parsed);
+      final moving = _position.board.pieceAt(parsed.from);
+      final target = _position.board.pieceAt(parsed.to);
+      if (moving != null &&
+          moving.role == Role.king &&
+          target != null &&
+          target.color == moving.color &&
+          target.role == Role.rook) {
+        return false;
+      }
+      final internal = _toDartchessMove(parsed.from, parsed.to, promotion: parsed.promotion);
+      if (internal == null) return false;
+      return _applyMove(internal);
     } catch (_) {
       return false;
     }
@@ -188,6 +285,8 @@ class ChessGameController {
     final isCastle = movingPiece?.role == Role.king &&
         ((targetPiece != null && targetPiece.color == movingSide && targetPiece.role == Role.rook) ||
             (normalized.from.file.value - normalized.to.file.value).abs() > 1);
+    final landingTo = toLandingSquare(_position, normalized.from, normalized.to);
+    final standardUci = '${normalized.from.name}${landingTo.name}${normalized.promotion?.letter ?? ''}';
     Role? captured = (targetPiece != null && targetPiece.color != movingSide) ? targetPiece.role : null;
     if (captured == null &&
         movingPiece?.role == Role.pawn &&
@@ -203,11 +302,11 @@ class ChessGameController {
 
     _moves.add(MoveRecord(
       ply: _moves.length + 1,
-      uci: normalized.uci,
+      uci: standardUci,
       san: san,
       fenAfter: _position.fen,
       from: normalized.from,
-      to: normalized.to,
+      to: landingTo,
       movedBy: movingSide,
       movedRole: isCastle ? Role.king : movedRole,
       capturedRole: captured,
@@ -239,31 +338,50 @@ class ChessGameController {
   }
 
   /// Checks whether `side` can possibly construct a checkmate via any legal sequence (FIDE Art. 6.9).
+  /// Mirrors `backend/src/modules/chess/chessRules.ts::hasPossibleMatingSequence` exactly.
   bool hasPossibleMatingSequence(Side side) {
-    if (!_position.hasInsufficientMaterial(side)) {
-      return true;
-    }
-    // Check cross-side helpmate cases where `dartchess`'s strict dead-position check may return false
     final b = _position.board;
     final opp = side.opposite;
+
+    final ownPawns = b.piecesOf(side, Role.pawn).size;
+    final ownRooks = b.piecesOf(side, Role.rook).size;
+    final ownQueens = b.piecesOf(side, Role.queen).size;
+    if (ownPawns > 0 || ownRooks > 0 || ownQueens > 0) return true;
+
     final ownKnights = b.piecesOf(side, Role.knight).size;
     final ownBishops = b.piecesOf(side, Role.bishop);
+    final ownLight = ownBishops.squares.where((s) => (s.file.value + s.rank.value) % 2 == 1).length;
+    final ownDark = ownBishops.squares.where((s) => (s.file.value + s.rank.value) % 2 == 0).length;
+    final ownMinors = ownKnights + ownLight + ownDark;
+
+    if (ownMinors == 0) return false;
+    if (ownLight > 0 && ownDark > 0) return true;
+    if (ownKnights >= 2) return true;
+    if (ownKnights >= 1 && (ownLight + ownDark) >= 1) return true;
+
     final oppPawns = b.piecesOf(opp, Role.pawn).size;
     final oppRooks = b.piecesOf(opp, Role.rook).size;
     final oppQueens = b.piecesOf(opp, Role.queen).size;
+    final oppHasBlockers = oppPawns > 0 || oppRooks > 0 || oppQueens > 0;
     final oppKnights = b.piecesOf(opp, Role.knight).size;
     final oppBishops = b.piecesOf(opp, Role.bishop);
+    final oppLight = oppBishops.squares.where((s) => (s.file.value + s.rank.value) % 2 == 1).length;
+    final oppDark = oppBishops.squares.where((s) => (s.file.value + s.rank.value) % 2 == 0).length;
+    final oppMinors = oppKnights + oppLight + oppDark;
 
-    if (ownKnights == 0 && ownBishops.isEmpty) return false;
-    if (oppPawns > 0 || oppRooks > 0 || oppQueens > 0) return true;
-    if (ownKnights == 1 && (oppKnights > 0 || oppBishops.isNotEmpty)) return true;
-    if (ownBishops.size >= 1) {
-      if (oppKnights > 0) return true;
-      final ownLight = ownBishops.squares.any((s) => (s.file.value + s.rank.value) % 2 == 1);
-      final ownDark = ownBishops.squares.any((s) => (s.file.value + s.rank.value) % 2 == 0);
-      final oppLight = oppBishops.squares.any((s) => (s.file.value + s.rank.value) % 2 == 1);
-      final oppDark = oppBishops.squares.any((s) => (s.file.value + s.rank.value) % 2 == 0);
-      if ((ownLight && oppDark) || (ownDark && oppLight)) return true;
+    if (ownMinors == 1) {
+      if (oppHasBlockers) return true;
+      if (ownKnights == 1 && oppMinors >= 1) return true;
+      if (ownLight == 1 && (oppKnights >= 1 || oppDark >= 1)) return true;
+      if (ownDark == 1 && (oppKnights >= 1 || oppLight >= 1)) return true;
+      return false;
+    }
+
+    if (ownLight > 0 && ownDark == 0) {
+      return oppHasBlockers || oppKnights > 0 || oppDark > 0;
+    }
+    if (ownDark > 0 && ownLight == 0) {
+      return oppHasBlockers || oppKnights > 0 || oppLight > 0;
     }
     return false;
   }
@@ -305,8 +423,9 @@ class ChessGameController {
     return true;
   }
 
-  bool claimDraw() {
+  bool claimDraw({Side? bySide}) {
     if (isGameOver) return false;
+    if (bySide != null && bySide != _position.turn) return false;
     if (canClaimThreefoldRepetition) {
       termination = GameTermination.threefoldRepetitionClaim;
       winner = null;
@@ -392,11 +511,7 @@ class ChessGameController {
     }
     buffer.writeln();
     for (int i = 0; i < _moves.length; i++) {
-      if (i % 2 == 0) {
-        buffer.write('${(i ~/ 2) + 1}. ${_moves[i].san} ');
-      } else {
-        buffer.write('${_moves[i].san} ');
-      }
+      buffer.write('${moveLabelAt(i)} ');
     }
     buffer.write(resultString());
     return buffer.toString().trim();

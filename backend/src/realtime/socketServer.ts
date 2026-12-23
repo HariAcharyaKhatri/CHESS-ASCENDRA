@@ -23,6 +23,19 @@ export function attachSocketServer(httpServer: HttpServer, store: AscendraStore,
 
   const queues = new Map<string, QueueTicket[]>();
 
+  // Proactively flag expired clocks without waiting for the next move.
+  const timeoutSweep = setInterval(() => {
+    for (const m of store.matches.values()) {
+      if (m.status !== 'active' || m.initialSeconds <= 0 || !m.whiteUserId || !m.blackUserId) continue;
+      const check = store.claimOnlineTimeout(m.id);
+      if (check.timedOut) {
+        io.to(`match:${m.id}`).emit('match:ended', check.match);
+      }
+    }
+  }, 1000);
+  timeoutSweep.unref?.();
+  httpServer.once('close', () => clearInterval(timeoutSweep));
+
   io.use((socket, next) => {
     const raw = socket.handshake.auth?.token;
     if (typeof raw !== 'string' || !raw.trim()) {
@@ -139,7 +152,25 @@ export function attachSocketServer(httpServer: HttpServer, store: AscendraStore,
       const m = store.matches.get(matchId);
       if (!m) return socket.emit('error', { message: 'Match not found' });
       socket.join(`match:${matchId}`);
-      socket.emit('match:state', m);
+      const check = store.claimOnlineTimeout(matchId);
+      if (check.timedOut) {
+        io.to(`match:${matchId}`).emit('match:ended', check.match);
+      } else {
+        socket.emit('match:state', check.match);
+      }
+    });
+
+    socket.on('match:claim_timeout', ({ matchId }: { matchId: string }) => {
+      try {
+        const check = store.claimOnlineTimeout(matchId);
+        if (check.timedOut) {
+          io.to(`match:${matchId}`).emit('match:ended', check.match);
+        } else {
+          socket.emit('error', { message: 'Opponent still has time on clock' });
+        }
+      } catch (err) {
+        socket.emit('error', { message: err instanceof Error ? err.message : 'Timeout claim failed' });
+      }
     });
 
     socket.on('match:move', ({ matchId, uci }: { matchId: string; uci: string }) => {

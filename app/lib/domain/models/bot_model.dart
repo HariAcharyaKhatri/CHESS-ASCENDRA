@@ -254,6 +254,7 @@ class StoredMatchSummary {
   final String result;
   final String terminationReason;
   final String pgn;
+  final String? initialFen;
   final String finalFen;
   final List<String> uciMoves;
   final String? botId;
@@ -273,6 +274,7 @@ class StoredMatchSummary {
     required this.result,
     required this.terminationReason,
     required this.pgn,
+    this.initialFen,
     required this.finalFen,
     required this.uciMoves,
     this.botId,
@@ -293,6 +295,7 @@ class StoredMatchSummary {
         'result': result,
         'terminationReason': terminationReason,
         'pgn': pgn,
+        'initialFen': initialFen,
         'finalFen': finalFen,
         'uciMoves': uciMoves,
         'botId': botId,
@@ -313,6 +316,7 @@ class StoredMatchSummary {
         result: j['result'] as String,
         terminationReason: j['terminationReason'] as String,
         pgn: j['pgn'] as String,
+        initialFen: j['initialFen'] as String?,
         finalFen: j['finalFen'] as String,
         uciMoves: (j['uciMoves'] as List<dynamic>).map((e) => e.toString()).toList(),
         botId: j['botId'] as String?,

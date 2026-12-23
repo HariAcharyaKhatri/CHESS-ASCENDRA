@@ -19,6 +19,19 @@ import '../review/review_screen.dart';
 
 const _uuid = Uuid();
 
+/// Formats the exact computed bot draw-decline reason.
+String formatBotDrawDeclineReason({
+  required int fullmoves,
+  required int whiteEvalCp,
+}) {
+  if (fullmoves <= 10) {
+    return 'Too early to draw (move $fullmoves)';
+  }
+  final sideLabel = whiteEvalCp >= 0 ? 'White' : 'Black';
+  final absCp = whiteEvalCp.abs();
+  return 'Bot evaluated the position at +$absCp for $sideLabel';
+}
+
 class GameplayConfig {
   final GameModeType mode;
   final BotEntry? bot;
@@ -61,8 +74,10 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
   bool _resultShown = false;
   String? _hintText;
   Timer? _clockTimer;
+  DateTime? _lastClockTickAt;
   int _whiteMs = 0;
   int _blackMs = 0;
+  bool _checkingDrawOffer = false;
 
   @override
   void initState() {
@@ -83,16 +98,23 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
     _flipped = widget.config.playerSide == Side.black;
     _whiteMs = widget.config.timeControl.initialSeconds * 1000;
     _blackMs = widget.config.timeControl.initialSeconds * 1000;
+    _lastClockTickAt = DateTime.now();
+    _checkingDrawOffer = false;
     _clockTimer?.cancel();
     if (widget.config.timeControl.initialSeconds > 0) {
       _clockTimer = Timer.periodic(const Duration(milliseconds: 200), (_) {
-        if (!mounted || _game.isGameOver || _game.moves.length < 2) return;
+        if (!mounted || _game.isGameOver) return;
+        final now = DateTime.now();
+        final elapsed = _lastClockTickAt != null
+            ? now.difference(_lastClockTickAt!).inMilliseconds.clamp(0, 5000)
+            : 200;
+        _lastClockTickAt = now;
         setState(() {
           if (_game.turn == Side.white) {
-            _whiteMs = (_whiteMs - 200).clamp(0, 999999999);
+            _whiteMs = (_whiteMs - elapsed).clamp(0, 999999999);
             if (_whiteMs == 0) _game.adjudicateTimeout(Side.white);
           } else {
-            _blackMs = (_blackMs - 200).clamp(0, 999999999);
+            _blackMs = (_blackMs - elapsed).clamp(0, 999999999);
             if (_blackMs == 0) _game.adjudicateTimeout(Side.black);
           }
         });
@@ -177,11 +199,12 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
       return;
     }
 
-    if (widget.config.timeControl.incrementSeconds > 0 && _game.moves.length > 2) {
+    if (widget.config.timeControl.incrementSeconds > 0) {
       final incMs = widget.config.timeControl.incrementSeconds * 1000;
       if (movingSide == Side.white) _whiteMs += incMs;
       if (movingSide == Side.black) _blackMs += incMs;
     }
+    _lastClockTickAt = DateTime.now();
 
     _playMoveFeedback();
     setState(() {
@@ -212,7 +235,13 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
     );
     if (!mounted || _game.isGameOver) return;
     if (move != null) {
-      _game.playUci(move.uci);
+      final botSide = _game.turn;
+      if (_game.playUci(move.uci) && widget.config.timeControl.incrementSeconds > 0) {
+        final incMs = widget.config.timeControl.incrementSeconds * 1000;
+        if (botSide == Side.white) _whiteMs += incMs;
+        if (botSide == Side.black) _blackMs += incMs;
+      }
+      _lastClockTickAt = DateTime.now();
       _playMoveFeedback();
     }
     setState(() => _aiThinking = false);
@@ -241,6 +270,53 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
       _hintText = null;
       _resultShown = false;
     });
+  }
+
+  Future<void> _handleOfferDraw() async {
+    if (_game.isGameOver || _checkingDrawOffer) return;
+    if (widget.config.isPassAndPlay) {
+      setState(() => _game.offerDraw(_game.turn));
+      return;
+    }
+    final bot = widget.config.bot;
+    if (bot == null) return;
+    if (_game.position.fullmoves <= 10) {
+      _game.declineDraw();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            formatBotDrawDeclineReason(fullmoves: _game.position.fullmoves, whiteEvalCp: 0),
+          ),
+        ),
+      );
+      return;
+    }
+    setState(() => _checkingDrawOffer = true);
+    final sideToMoveEval = await evaluatePositionDepth3Async(
+      _game.fen,
+      personality: bot.personality,
+    );
+    if (!mounted || _game.isGameOver) return;
+    final botSide = widget.config.playerSide.opposite;
+    final botEvalCp = _game.turn == botSide ? sideToMoveEval : -sideToMoveEval;
+    final whiteEvalCp = _game.turn == Side.white ? sideToMoveEval : -sideToMoveEval;
+    setState(() => _checkingDrawOffer = false);
+
+    if (botEvalCp.abs() <= 60) {
+      _game.offerDraw(widget.config.playerSide);
+      if (_game.acceptDraw(botSide)) {
+        _handleGameFinished();
+      }
+    } else {
+      _game.declineDraw();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            formatBotDrawDeclineReason(fullmoves: _game.position.fullmoves, whiteEvalCp: whiteEvalCp),
+          ),
+        ),
+      );
+    }
   }
 
   void _confirmResign() async {
@@ -307,6 +383,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
         requestedPractice: widget.config.isPractice,
         terminationReason: _game.terminationLabel(),
         pgn: _game.exportPgn(whiteName: whiteName, blackName: blackName),
+        initialFen: _game.initialFen,
         finalFen: _game.fen,
         uciMoves: _game.uciMoves,
         whiteArmyId: armies.whiteArmyId,
@@ -333,6 +410,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
         result: resStr,
         terminationReason: _game.terminationLabel(),
         pgn: _game.exportPgn(whiteName: whiteName, blackName: blackName),
+        initialFen: _game.initialFen,
         finalFen: _game.fen,
         uciMoves: _game.uciMoves,
         whiteArmyId: armies.whiteArmyId,
@@ -360,6 +438,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
       result: _game.resultString(),
       terminationReason: _game.terminationLabel(),
       pgn: _game.exportPgn(whiteName: whiteName, blackName: blackName),
+      initialFen: _game.initialFen,
       finalFen: _game.fen,
       uciMoves: _game.uciMoves,
       botId: widget.config.bot?.id,
@@ -610,6 +689,41 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
               capturedArmyId: bottomSide == Side.white ? blackArmyId : whiteArmyId,
               capturedColor: bottomSide.opposite,
             ),
+            if (_game.pendingDrawOfferBy != null && widget.config.isPassAndPlay && !_game.isGameOver)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                color: AscendraColors.amber.withValues(alpha: 0.16),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '${_game.pendingDrawOfferBy == Side.white ? "White" : "Black"} offered a draw',
+                        style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () => setState(() => _game.declineDraw()),
+                      child: const Text('Decline'),
+                    ),
+                    const SizedBox(width: 4),
+                    ElevatedButton(
+                      style: ElevatedButton.styleFrom(
+                        minimumSize: const Size(64, 34),
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                      ),
+                      onPressed: () {
+                        final responder = _game.pendingDrawOfferBy!.opposite;
+                        if (_game.acceptDraw(responder)) {
+                          setState(() {});
+                          _handleGameFinished();
+                        }
+                      },
+                      child: const Text('Accept'),
+                    ),
+                  ],
+                ),
+              ),
             Container(
               height: 34,
               padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -618,8 +732,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
                 scrollDirection: Axis.horizontal,
                 itemCount: _game.moves.length,
                 itemBuilder: (ctx, i) {
-                  final mv = _game.moves[i];
-                  final label = i % 2 == 0 ? '${(i ~/ 2) + 1}. ${mv.san}' : mv.san;
+                  final label = _game.moveLabelAt(i);
                   return Padding(
                     padding: const EdgeInsets.only(right: 10),
                     child: Center(
@@ -649,31 +762,24 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
                   if (widget.config.allowUndo) _ActionIconButton(icon: Icons.undo, label: 'Undo', onTap: _undo),
                   if (widget.config.allowHints)
                     _ActionIconButton(icon: Icons.lightbulb_outline, label: 'Hint', onTap: _showHint),
-                  if (_game.canClaimThreefoldRepetition || _game.canClaimFiftyMoveRule)
+                  if ((_game.canClaimThreefoldRepetition || _game.canClaimFiftyMoveRule) &&
+                      (widget.config.bot == null || _game.turn == widget.config.playerSide))
                     _ActionIconButton(
                       icon: Icons.handshake_outlined,
                       label: 'Claim Draw',
                       onTap: () {
-                        if (_game.claimDraw()) _handleGameFinished();
+                        final claimant = widget.config.bot != null ? widget.config.playerSide : _game.turn;
+                        if (_game.claimDraw(bySide: claimant)) {
+                          setState(() {});
+                          _handleGameFinished();
+                        }
                       },
                     )
                   else
                     _ActionIconButton(
                       icon: Icons.handshake_outlined,
-                      label: 'Draw',
-                      onTap: () {
-                        if (_game.isGameOver) return;
-                        _game.offerDraw(_game.turn);
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text(
-                              widget.config.isPassAndPlay
-                                  ? 'Draw offered to opponent.'
-                                  : 'Draw offer declined in unequal/opening position.',
-                            ),
-                          ),
-                        );
-                      },
+                      label: _checkingDrawOffer ? 'Evaluating...' : 'Draw',
+                      onTap: _handleOfferDraw,
                     ),
                   if (widget.config.isPractice || widget.config.isPassAndPlay)
                     _ActionIconButton(icon: Icons.refresh, label: 'Restart', onTap: () => setState(_initMatch)),

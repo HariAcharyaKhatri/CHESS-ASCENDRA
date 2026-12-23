@@ -11,7 +11,6 @@ import {
   type AuthTokenPayload,
 } from './auth/authService.js';
 import { AscendraStore, DomainError } from './store/inMemoryStore.js';
-import { adjudicateTimeout } from './modules/chess/chessRules.js';
 
 interface AuthedRequest extends Request {
   auth?: AuthTokenPayload;
@@ -386,14 +385,11 @@ export function createApp(store: AscendraStore, config: AppConfig) {
         return res.json({ status: 'draw_declined' });
       }
       if (body.action === 'claim_timeout') {
-        const activeColor = match.currentFen.split(' ')[1] as 'w' | 'b';
-        const remaining = activeColor === 'w' ? match.whiteTimeMs : match.blackTimeMs;
-        if (remaining > 0) {
+        const check = store.claimOnlineTimeout(match.id);
+        if (!check.timedOut) {
           throw new DomainError(400, 'Opponent still has time on clock');
         }
-        const adj = adjudicateTimeout(match.currentFen, activeColor);
-        store.finalizeOnlineMatch(match, adj.outcome, adj.terminationReason);
-        return res.json({ match });
+        return res.json({ match: check.match });
       }
       throw new DomainError(400, 'Invalid draw action state');
     }),

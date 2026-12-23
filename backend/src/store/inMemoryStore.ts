@@ -837,8 +837,8 @@ export class AscendraStore {
     const now = Date.now();
     const elapsedMs = match.lastMoveAtMs ? Math.max(0, now - match.lastMoveAtMs) : 0;
 
-    // Server-authoritative clock check before applying move
-    if (match.initialSeconds > 0 && match.moves.length >= 2) {
+    // Server-authoritative clock check before applying move (applies from ply 1!)
+    if (match.initialSeconds > 0) {
       if (activeColor === 'w') {
         match.whiteTimeMs -= elapsedMs;
         if (match.whiteTimeMs <= 0) {
@@ -863,7 +863,7 @@ export class AscendraStore {
       throw new DomainError(400, 'Illegal move', 'ILLEGAL_MOVE');
     }
 
-    if (match.initialSeconds > 0 && match.moves.length >= 2) {
+    if (match.initialSeconds > 0) {
       const incMs = match.incrementSeconds * 1000;
       if (activeColor === 'w') match.whiteTimeMs += incMs;
       else match.blackTimeMs += incMs;
@@ -888,6 +888,34 @@ export class AscendraStore {
     }
 
     return { timeout: false, move: result, match };
+  }
+
+  /**
+   * Computes live elapsed time for the active side without requiring a legal move
+   * and immediately adjudicates timeout if the clock has expired (FIDE Art. 6.9).
+   */
+  public claimOnlineTimeout(matchId: string): { timedOut: boolean; remainingMs: number; match: MatchRecord } {
+    const match = this.matches.get(matchId);
+    if (!match) throw new DomainError(404, 'Match not found');
+    if (match.status !== 'active') {
+      return { timedOut: match.terminationReason?.includes('timeout') ?? false, remainingMs: 0, match };
+    }
+    if (match.initialSeconds <= 0) {
+      return { timedOut: false, remainingMs: Number.MAX_SAFE_INTEGER, match };
+    }
+    const activeColor = match.currentFen.split(' ')[1] as 'w' | 'b';
+    const now = Date.now();
+    const elapsedMs = match.lastMoveAtMs ? Math.max(0, now - match.lastMoveAtMs) : 0;
+    const baseRemaining = activeColor === 'w' ? match.whiteTimeMs : match.blackTimeMs;
+    const remaining = baseRemaining - elapsedMs;
+    if (remaining <= 0) {
+      if (activeColor === 'w') match.whiteTimeMs = 0;
+      else match.blackTimeMs = 0;
+      const adj = adjudicateTimeout(match.currentFen, activeColor);
+      this.finalizeOnlineMatch(match, adj.outcome, adj.terminationReason);
+      return { timedOut: true, remainingMs: 0, match };
+    }
+    return { timedOut: false, remainingMs: remaining, match };
   }
 
   public resignOnlineMatch(matchId: string, userId: string) {

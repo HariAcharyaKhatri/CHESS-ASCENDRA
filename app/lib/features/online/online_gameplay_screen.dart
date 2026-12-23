@@ -45,6 +45,8 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> {
   int _whiteMs = 0;
   int _blackMs = 0;
   Timer? _clockTimer;
+  DateTime? _lastClockTickAt;
+  bool _timeoutClaimSent = false;
   String? _endedBanner;
 
   @override
@@ -134,6 +136,8 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> {
           _game = ChessGameController(initialFen: fen, allowUndo: false, allowHints: false);
           _whiteMs = (data['whiteTimeMs'] as num?)?.toInt() ?? _whiteMs;
           _blackMs = (data['blackTimeMs'] as num?)?.toInt() ?? _blackMs;
+          _timeoutClaimSent = false;
+          _lastClockTickAt = DateTime.now();
           _status = 'Match synced with server';
         });
         _startClock();
@@ -179,6 +183,8 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> {
         _game = nextGame;
         _whiteMs = (match['whiteTimeMs'] as num?)?.toInt() ?? _whiteMs;
         _blackMs = (match['blackTimeMs'] as num?)?.toInt() ?? _blackMs;
+        _timeoutClaimSent = false;
+        _lastClockTickAt = DateTime.now();
       });
 
       if (_matchId != null && serverPly > 0) {
@@ -235,16 +241,42 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> {
   void _startClock() {
     _clockTimer?.cancel();
     if (widget.timeControl.initialSeconds <= 0) return;
-    _clockTimer = Timer.periodic(const Duration(milliseconds: 250), (_) {
+    _lastClockTickAt = DateTime.now();
+    _clockTimer = Timer.periodic(const Duration(milliseconds: 200), (_) {
       if (!mounted || _endedBanner != null || _matchId == null) return;
+      final now = DateTime.now();
+      final elapsed = _lastClockTickAt != null
+          ? now.difference(_lastClockTickAt!).inMilliseconds.clamp(0, 5000)
+          : 200;
+      _lastClockTickAt = now;
+      bool expired = false;
       setState(() {
         if (_game.turn == Side.white) {
-          _whiteMs = (_whiteMs - 250).clamp(0, 999999999);
+          _whiteMs = (_whiteMs - elapsed).clamp(0, 999999999);
+          expired = _whiteMs == 0;
         } else {
-          _blackMs = (_blackMs - 250).clamp(0, 999999999);
+          _blackMs = (_blackMs - elapsed).clamp(0, 999999999);
+          expired = _blackMs == 0;
         }
       });
+      if (expired && !_timeoutClaimSent) {
+        _timeoutClaimSent = true;
+        _claimTimeout();
+      }
     });
+  }
+
+  Future<void> _claimTimeout() async {
+    final id = _matchId;
+    if (id == null || _endedBanner != null) return;
+    try {
+      await ref.read(appStateProvider.notifier).apiClient.postJson(
+        '/matches/$id/draw',
+        {'action': 'claim_timeout'},
+      );
+    } catch (_) {
+      _socket?.emit('match:claim_timeout', {'matchId': id});
+    }
   }
 
   void _onMove(Square from, Square to, Role? promo) {
@@ -372,6 +404,8 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> {
                       showLegalHighlights: app.showLegalHighlights,
                       flipped: _mySide == Side.black,
                       interactive: _endedBanner == null && _game.turn == _mySide,
+                      lastFrom: _game.lastMove?.from,
+                      lastTo: _game.lastMove?.to,
                       checkedKingSquare: _game.checkedKingSquare,
                       legalDestinationsFor: _game.legalDestinationsFrom,
                       isPromotionMove: _game.isPromotionMove,

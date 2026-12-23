@@ -1,6 +1,7 @@
 import 'dart:isolate';
 import 'dart:math' as math;
 import 'package:dartchess/dartchess.dart';
+import '../chess/chess_game_controller.dart';
 import '../models/bot_model.dart';
 
 class EngineMoveSuggestion {
@@ -159,6 +160,7 @@ class HybridLocalChessEngine implements ChessAiEngine {
       thinkMinMs: profile.thinkTimeMinMs,
       thinkMaxMs: profile.thinkTimeMaxMs,
       openingBookDepth: profile.openingBookDepth,
+      timeBudgetMs: effectiveDepth >= 3 ? (bot.targetElo < 1600 ? 150 : 400) : null,
       seed: fen.hashCode ^ uciHistory.length ^ bot.targetElo,
     );
 
@@ -287,6 +289,7 @@ class _SearchRequest {
   final int thinkMinMs;
   final int thinkMaxMs;
   final int openingBookDepth;
+  final int? timeBudgetMs;
   final int seed;
 
   const _SearchRequest({
@@ -301,6 +304,7 @@ class _SearchRequest {
     required this.thinkMinMs,
     required this.thinkMaxMs,
     required this.openingBookDepth,
+    this.timeBudgetMs,
     required this.seed,
   });
 }
@@ -406,6 +410,96 @@ int evaluatePositionCentipawns(Position pos, {String personality = 'Balanced'}) 
   return score;
 }
 
+/// Returns true if `uci` from `uciHistory` is part of the built-in opening book.
+bool isOpeningBookMove(List<String> uciHistory, String uci) {
+  final bookLines = _openingBook[uciHistory.join(' ')];
+  if (bookLines == null) return false;
+  return bookLines.contains(uci.trim().toLowerCase());
+}
+
+bool _isCaptureMove(Position pos, NormalMove mv) {
+  final mover = pos.board.pieceAt(mv.from);
+  if (mover == null) return false;
+  final target = pos.board.pieceAt(mv.to);
+  if (target != null && target.color != mover.color) return true;
+  if (mover.role == Role.pawn && mv.from.file != mv.to.file && target == null) return true; // en passant
+  return false; // friendly rook on castling square is NEVER a capture
+}
+
+int _capturedPieceValue(Position pos, NormalMove mv) {
+  final mover = pos.board.pieceAt(mv.from);
+  if (mover == null) return 0;
+  final target = pos.board.pieceAt(mv.to);
+  if (target != null && target.color != mover.color) {
+    return _pieceValues[target.role] ?? 0;
+  }
+  if (mover.role == Role.pawn && mv.from.file != mv.to.file && target == null) {
+    return _pieceValues[Role.pawn] ?? 100;
+  }
+  return 0;
+}
+
+List<NormalMove> _expandLegalMoves(Position pos) {
+  final moves = <NormalMove>[];
+  for (final entry in pos.legalMoves.entries) {
+    final from = entry.key;
+    final piece = pos.board.pieceAt(from);
+    for (final to in entry.value.squares) {
+      final isPromo = piece?.role == Role.pawn &&
+          ((piece?.color == Side.white && to.rank == Rank.eighth) ||
+              (piece?.color == Side.black && to.rank == Rank.first));
+      if (isPromo) {
+        for (final promo in const [Role.queen, Role.rook, Role.bishop, Role.knight]) {
+          moves.add(NormalMove(from: from, to: to, promotion: promo));
+        }
+      } else {
+        moves.add(NormalMove(from: from, to: to));
+      }
+    }
+  }
+  return moves;
+}
+
+/// Evaluates EVERY legal move at fixed depth 3 + quiescence with zero blunder temperature.
+/// Scores are from the side-to-move's perspective (checkmate = +30000).
+/// Returned UCIs use standard castling (`e1g1`/`e1c1`/`e8g8`/`e8c8`), never king-onto-rook.
+List<({String uci, String san, int scoreCp})> analyzePositionRootDepth3(
+  String fen, {
+  String personality = 'Balanced',
+}) {
+  final pos = Chess.fromSetup(Setup.parseFen(fen));
+  if (pos.isGameOver) return const [];
+  final moves = _expandLegalMoves(pos);
+  final out = <({String uci, String san, int scoreCp})>[];
+  for (final mv in moves) {
+    final stdUci = ChessGameController.toStandardUci(pos, mv);
+    final (next, san) = pos.makeSan(mv);
+    final score = next.isCheckmate
+        ? 30000
+        : -_negamax(next, 2, -999999, 999999, personality, true);
+    out.add((uci: stdUci, san: san, scoreCp: score));
+  }
+  out.sort((a, b) => b.scoreCp.compareTo(a.scoreCp));
+  return out;
+}
+
+/// Evaluates a position at fixed depth 3 + quiescence off the UI isolate.
+/// Returns centipawns from the side-to-move's perspective.
+Future<int> evaluatePositionDepth3Async(
+  String fen, {
+  String personality = 'Balanced',
+}) {
+  return Isolate.run(() {
+    final best = analyzePositionRootDepth3(fen, personality: personality);
+    if (best.isEmpty) {
+      final pos = Chess.fromSetup(Setup.parseFen(fen));
+      final whiteEval = evaluatePositionCentipawns(pos, personality: personality);
+      return pos.turn == Side.white ? whiteEval : -whiteEval;
+    }
+    return best.first.scoreCp;
+  });
+}
+
 int _quiesceCaptures(Position pos, int alpha, int beta, String personality, int plyLeft) {
   final standPat = (pos.turn == Side.white ? 1 : -1) *
       evaluatePositionCentipawns(pos, personality: personality);
@@ -413,56 +507,217 @@ int _quiesceCaptures(Position pos, int alpha, int beta, String personality, int 
   if (standPat >= beta) return beta;
   if (standPat > alpha) alpha = standPat;
 
-  for (final entry in pos.legalMoves.entries) {
-    for (final to in entry.value.squares) {
-      if (pos.board.pieceAt(to) == null) continue;
-      final p = pos.board.pieceAt(entry.key);
-      final isPromo = p?.role == Role.pawn &&
-          ((p?.color == Side.white && to.rank == Rank.eighth) ||
-              (p?.color == Side.black && to.rank == Rank.first));
-      final mv = NormalMove(from: entry.key, to: to, promotion: isPromo ? Role.queen : null);
-      final val = -_quiesceCaptures(pos.playUnchecked(mv), -beta, -alpha, personality, plyLeft - 1);
-      if (val >= beta) return beta;
-      if (val > alpha) alpha = val;
+  final tactical = <NormalMove>[];
+  for (final mv in _expandLegalMoves(pos)) {
+    if (_isCaptureMove(pos, mv) || mv.promotion != null) {
+      tactical.add(mv);
     }
+  }
+  tactical.sort((a, b) {
+    final scoreA = _capturedPieceValue(pos, a) + (a.promotion != null ? (_pieceValues[a.promotion] ?? 0) : 0);
+    final scoreB = _capturedPieceValue(pos, b) + (b.promotion != null ? (_pieceValues[b.promotion] ?? 0) : 0);
+    return scoreB - scoreA;
+  });
+
+  for (final mv in tactical) {
+    final val = -_quiesceCaptures(pos.playUnchecked(mv), -beta, -alpha, personality, plyLeft - 1);
+    if (val >= beta) return beta;
+    if (val > alpha) alpha = val;
   }
   return alpha;
 }
 
-int _negamax(Position pos, int depth, int alpha, int beta, String personality, bool useQuiescence) {
+bool _isCastleMove(Position pos, NormalMove mv) {
+  final mover = pos.board.pieceAt(mv.from);
+  if (mover == null || mover.role != Role.king) return false;
+  final target = pos.board.pieceAt(mv.to);
+  return (target != null && target.color == mover.color && target.role == Role.rook) ||
+      (mv.from.file.value - mv.to.file.value).abs() > 1;
+}
+
+class _SearchBudget {
+  final Stopwatch stopwatch = Stopwatch()..start();
+  final int limitMs;
+  bool expired = false;
+  _SearchBudget(this.limitMs);
+
+  bool checkExpired() {
+    if (!expired && stopwatch.elapsedMilliseconds >= limitMs) {
+      expired = true;
+    }
+    return expired;
+  }
+}
+
+/// Orders legal moves without dropping ANY move:
+///  0 = real captures / promotions (never castling!)
+///  1 = checking moves
+///  2 = castling moves
+///  3 = remaining quiet moves
+List<NormalMove> orderMovesForSearch(Position pos, List<NormalMove> moves) {
+  final decorated = moves.map((mv) {
+    final isCap = _isCaptureMove(pos, mv);
+    final isPromo = mv.promotion != null;
+    final isCastle = _isCastleMove(pos, mv);
+    int tier;
+    int sub = 0;
+    if (isCap || isPromo) {
+      tier = 0;
+      sub = _capturedPieceValue(pos, mv) + (isPromo ? (_pieceValues[mv.promotion] ?? 0) : 0);
+    } else if (isCastle) {
+      tier = 2;
+    } else {
+      final givesCheck = pos.playUnchecked(mv).isCheck;
+      tier = givesCheck ? 1 : 3;
+    }
+    return (mv: mv, tier: tier, sub: sub);
+  }).toList();
+
+  decorated.sort((a, b) {
+    if (a.tier != b.tier) return a.tier - b.tier;
+    return b.sub - a.sub;
+  });
+  return decorated.map((e) => e.mv).toList(growable: false);
+}
+
+class BudgetedSearchResult {
+  final String uci;
+  final String san;
+  final int scoreCp;
+  final int searchedCount;
+  final int totalMoves;
+  final bool budgetHit;
+  final List<String> searchedUcis;
+  final List<String> orderedUcis;
+  final List<({String uci, String san, int score})> candidates;
+
+  const BudgetedSearchResult({
+    required this.uci,
+    required this.san,
+    required this.scoreCp,
+    required this.searchedCount,
+    required this.totalMoves,
+    required this.budgetHit,
+    required this.searchedUcis,
+    required this.orderedUcis,
+    required this.candidates,
+  });
+}
+
+/// Runs root search preserving all legal moves at depth 1/2 and all 4 promotions.
+/// At depth 3 with `timeBudgetMs`, orders moves `(captures, checks, castling, rest)`
+/// and stops cleanly once the budget is exceeded, returning only genuinely searched moves.
+BudgetedSearchResult? runBudgetedRootSearch({
+  required String fen,
+  required int searchDepth,
+  String personality = 'Balanced',
+  bool useQuiescence = true,
+  int? timeBudgetMs,
+}) {
+  final pos = Chess.fromSetup(Setup.parseFen(fen));
+  if (pos.isGameOver) return null;
+
+  final expanded = _expandLegalMoves(pos);
+  if (expanded.isEmpty) return null;
+
+  final ordered = searchDepth >= 3 ? orderMovesForSearch(pos, expanded) : expanded;
+  final orderedUcis = ordered.map((m) => ChessGameController.toStandardUci(pos, m)).toList(growable: false);
+  final budget = (searchDepth >= 3 && timeBudgetMs != null) ? _SearchBudget(timeBudgetMs) : null;
+
+  final candidates = <({String uci, String san, int score})>[];
+  final searchedUcis = <String>[];
+  bool budgetHit = false;
+
+  for (int i = 0; i < ordered.length; i++) {
+    if (budget != null && i > 0 && budget.checkExpired()) {
+      budgetHit = true;
+      break;
+    }
+
+    final mv = ordered[i];
+    final piece = pos.board.pieceAt(mv.from);
+    final stdUci = ChessGameController.toStandardUci(pos, mv);
+    final (next, san) = pos.makeSan(mv);
+
+    int score;
+    if (next.isCheckmate) {
+      score = 100000;
+    } else {
+      score = -_negamax(next, searchDepth - 1, -999999, 999999, personality, useQuiescence, budget: budget);
+      if (budget != null && budget.expired) {
+        budgetHit = true;
+        if (i == 0) {
+          // Ensure at least the first ordered move gets a completed shallow eval.
+          final whiteEval = evaluatePositionCentipawns(next, personality: personality);
+          score = pos.turn == Side.white ? whiteEval : -whiteEval;
+        } else {
+          break;
+        }
+      }
+    }
+
+    if (personality == 'Aggressive' && _isCaptureMove(pos, mv)) score += 22;
+    if (personality == 'Gambit-oriented' && piece?.role == Role.pawn) score += 12;
+    if (personality == 'Defensive' && next.isCheck) score -= 8;
+
+    candidates.add((uci: stdUci, san: san, score: score));
+    searchedUcis.add(stdUci);
+    if (budgetHit) break;
+  }
+
+  candidates.sort((a, b) => b.score.compareTo(a.score));
+  final best = candidates.first;
+  return BudgetedSearchResult(
+    uci: best.uci,
+    san: best.san,
+    scoreCp: best.score,
+    searchedCount: candidates.length,
+    totalMoves: ordered.length,
+    budgetHit: budgetHit,
+    searchedUcis: searchedUcis,
+    orderedUcis: orderedUcis,
+    candidates: candidates,
+  );
+}
+
+int _negamax(
+  Position pos,
+  int depth,
+  int alpha,
+  int beta,
+  String personality,
+  bool useQuiescence, {
+  _SearchBudget? budget,
+}) {
+  if (budget != null && budget.checkExpired()) {
+    return (pos.turn == Side.white ? 1 : -1) *
+        evaluatePositionCentipawns(pos, personality: personality);
+  }
   if (pos.isGameOver) {
     final raw = evaluatePositionCentipawns(pos, personality: personality);
     return pos.turn == Side.white ? raw : -raw;
   }
   if (depth == 0) {
     return useQuiescence
-        ? _quiesceCaptures(pos, alpha, beta, personality, 1)
+        ? _quiesceCaptures(pos, alpha, beta, personality, 2)
         : (pos.turn == Side.white ? 1 : -1) * evaluatePositionCentipawns(pos, personality: personality);
   }
 
   int best = -999999;
-  final moves = <NormalMove>[];
-  for (final entry in pos.legalMoves.entries) {
-    for (final to in entry.value.squares) {
-      final piece = pos.board.pieceAt(entry.key);
-      final isPromo = piece?.role == Role.pawn &&
-          ((piece?.color == Side.white && to.rank == Rank.eighth) ||
-              (piece?.color == Side.black && to.rank == Rank.first));
-      moves.add(NormalMove(from: entry.key, to: to, promotion: isPromo ? Role.queen : null));
-    }
-  }
+  final rawMoves = _expandLegalMoves(pos);
+  final moves = depth >= 2
+      ? orderMovesForSearch(pos, rawMoves)
+      : (rawMoves
+        ..sort((a, b) {
+          final valA = _capturedPieceValue(pos, a) + (a.promotion != null ? (_pieceValues[a.promotion] ?? 0) : 0);
+          final valB = _capturedPieceValue(pos, b) + (b.promotion != null ? (_pieceValues[b.promotion] ?? 0) : 0);
+          return valB - valA;
+        }));
 
-  // Order captures first (MVV-lite) for pruning speed
-  moves.sort((a, b) {
-    final valA = _pieceValues[pos.board.pieceAt(a.to)?.role] ?? 0;
-    final valB = _pieceValues[pos.board.pieceAt(b.to)?.role] ?? 0;
-    return valB - valA;
-  });
-
-  final capped = moves.length > 34 ? moves.sublist(0, 34) : moves;
-  for (final mv in capped) {
+  for (final mv in moves) {
+    if (budget != null && budget.checkExpired()) break;
     final next = pos.playUnchecked(mv);
-    final val = -_negamax(next, depth - 1, -beta, -alpha, personality, useQuiescence);
+    final val = -_negamax(next, depth - 1, -beta, -alpha, personality, useQuiescence, budget: budget);
     if (val > best) best = val;
     if (val > alpha) alpha = val;
     if (alpha >= beta) break;
@@ -484,17 +739,17 @@ _SearchResponse? _runSearchSync(_SearchRequest req) {
     if (bookLines != null && bookLines.isNotEmpty) {
       final validBook = bookLines.where((u) {
         try {
-          return pos.isLegal(NormalMove.fromUci(u));
+          return pos.isLegal(pos.normalizeMove(NormalMove.fromUci(u)));
         } catch (_) {
           return false;
         }
       }).toList();
       if (validBook.isNotEmpty && rng.nextDouble() > req.blunderRate * 0.65) {
         final chosenUci = validBook[rng.nextInt(validBook.length)];
-        final mv = NormalMove.fromUci(chosenUci);
+        final mv = pos.normalizeMove(NormalMove.fromUci(chosenUci)) as NormalMove;
         final (_, san) = pos.makeSan(mv);
         return _SearchResponse(
-          uci: chosenUci,
+          uci: ChessGameController.toStandardUci(pos, mv),
           san: san,
           evalCp: evaluatePositionCentipawns(pos),
           thinkMs: thinkMs,
@@ -505,30 +760,18 @@ _SearchResponse? _runSearchSync(_SearchRequest req) {
   }
 
   final useQuiescence = req.targetElo >= 1200;
-  final candidates = <({NormalMove move, String san, int score})>[];
-  for (final entry in pos.legalMoves.entries) {
-    for (final to in entry.value.squares) {
-      final piece = pos.board.pieceAt(entry.key);
-      final isPromo = piece?.role == Role.pawn &&
-          ((piece?.color == Side.white && to.rank == Rank.eighth) ||
-              (piece?.color == Side.black && to.rank == Rank.first));
-      final mv = NormalMove(from: entry.key, to: to, promotion: isPromo ? Role.queen : null);
-      final (next, san) = pos.makeSan(mv);
-      int score = -_negamax(next, req.searchDepth - 1, -999999, 999999, req.personality, useQuiescence);
+  final searchResult = runBudgetedRootSearch(
+    fen: req.fen,
+    searchDepth: req.searchDepth,
+    personality: req.personality,
+    useQuiescence: useQuiescence,
+    timeBudgetMs: req.timeBudgetMs,
+  );
+  if (searchResult == null || searchResult.candidates.isEmpty) return null;
 
-      if (req.personality == 'Aggressive' && pos.board.pieceAt(to) != null) score += 22;
-      if (req.personality == 'Gambit-oriented' && piece?.role == Role.pawn) score += 12;
-      if (req.personality == 'Defensive' && next.isCheck) score -= 8;
-      if (next.isCheckmate) score += 100000;
+  final candidates = searchResult.candidates;
 
-      candidates.add((move: mv, san: san, score: score));
-    }
-  }
-
-  if (candidates.isEmpty) return null;
-  candidates.sort((a, b) => b.score.compareTo(a.score));
-
-  // Human-like mistake / blunder / temperature sampling
+  // Human-like mistake / blunder / temperature sampling over searched candidates only.
   final roll = rng.nextDouble();
   int chosenIdx = 0;
 
@@ -558,7 +801,7 @@ _SearchResponse? _runSearchSync(_SearchRequest req) {
 
   final picked = candidates[chosenIdx];
   return _SearchResponse(
-    uci: picked.move.uci,
+    uci: picked.uci,
     san: picked.san,
     evalCp: pos.turn == Side.white ? picked.score : -picked.score,
     thinkMs: thinkMs,

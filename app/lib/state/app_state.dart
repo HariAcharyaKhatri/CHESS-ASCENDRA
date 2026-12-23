@@ -712,6 +712,7 @@ class AppStateNotifier extends Notifier<AppState> {
     String? blackArmyId,
     required String whiteName,
     required String blackName,
+    String? initialFen,
   }) {
     if (state.claimedMatchIds.contains(matchId)) {
       return (
@@ -819,6 +820,7 @@ class AppStateNotifier extends Notifier<AppState> {
       result: result,
       terminationReason: terminationReason,
       pgn: pgn,
+      initialFen: initialFen,
       finalFen: finalFen,
       uciMoves: uciMoves,
       botId: bot.id,
@@ -864,6 +866,7 @@ class AppStateNotifier extends Notifier<AppState> {
     required String result,
     required String terminationReason,
     required String pgn,
+    String? initialFen,
     required String finalFen,
     required List<String> uciMoves,
     String? whiteArmyId,
@@ -877,6 +880,7 @@ class AppStateNotifier extends Notifier<AppState> {
       result: result,
       terminationReason: terminationReason,
       pgn: pgn,
+      initialFen: initialFen,
       finalFen: finalFen,
       uciMoves: uciMoves,
       whiteArmyId: whiteArmyId,

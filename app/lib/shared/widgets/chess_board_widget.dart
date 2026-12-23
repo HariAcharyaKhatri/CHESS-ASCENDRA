@@ -68,6 +68,15 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> {
   Square? _selectedSquare;
   Set<Square> _legalTargets = const {};
 
+  @override
+  void didUpdateWidget(covariant ChessBoardWidget oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.board != widget.board || oldWidget.sideToMove != widget.sideToMove || !widget.interactive) {
+      _selectedSquare = null;
+      _legalTargets = const {};
+    }
+  }
+
   void _selectOrMove(Square sq) {
     if (!widget.interactive || widget.onMove == null) return;
 
@@ -266,29 +275,41 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> {
                                                 ),
                                               ),
                                             ),
-                                        // Legal move dot or capture ring
+                                        // Legal move dot or capture ring (incl. en passant empty destination)
                                         if (isLegalTarget)
                                           Center(
-                                            child: piece == null
-                                                ? Container(
-                                                    width: sqSize * 0.30,
-                                                    height: sqSize * 0.30,
-                                                    decoration: BoxDecoration(
-                                                      color: Colors.black.withValues(alpha: 0.28),
-                                                      shape: BoxShape.circle,
-                                                    ),
-                                                  )
-                                                : Container(
-                                                    width: sqSize * 0.88,
-                                                    height: sqSize * 0.88,
-                                                    decoration: BoxDecoration(
-                                                      borderRadius: BorderRadius.circular(sqSize),
-                                                      border: Border.all(
-                                                        color: Colors.black.withValues(alpha: 0.35),
-                                                        width: sqSize * 0.09,
+                                            child: () {
+                                              final moving = _selectedSquare != null
+                                                  ? widget.board.pieceAt(_selectedSquare!)
+                                                  : null;
+                                              final isEnPassant = moving?.role == Role.pawn &&
+                                                  _selectedSquare != null &&
+                                                  _selectedSquare!.file != sq.file &&
+                                                  piece == null;
+                                              final isCaptureTarget =
+                                                  (piece != null && moving != null && piece.color != moving.color) ||
+                                                      isEnPassant;
+                                              return isCaptureTarget
+                                                  ? Container(
+                                                      width: sqSize * 0.88,
+                                                      height: sqSize * 0.88,
+                                                      decoration: BoxDecoration(
+                                                        borderRadius: BorderRadius.circular(sqSize),
+                                                        border: Border.all(
+                                                          color: Colors.black.withValues(alpha: 0.35),
+                                                          width: sqSize * 0.09,
+                                                        ),
                                                       ),
-                                                    ),
-                                                  ),
+                                                    )
+                                                  : Container(
+                                                      width: sqSize * 0.30,
+                                                      height: sqSize * 0.30,
+                                                      decoration: BoxDecoration(
+                                                        color: Colors.black.withValues(alpha: 0.28),
+                                                        shape: BoxShape.circle,
+                                                      ),
+                                                    );
+                                            }(),
                                           ),
                                         // Piece widget (supports both drag-and-drop & tap)
                                         if (piece != null)
