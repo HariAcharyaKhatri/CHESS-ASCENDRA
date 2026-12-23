@@ -127,7 +127,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       setState(() => _voice = ctrl);
     }
     if (startListeningAfter && _voice != null && _matchId != null) {
-      await _voice!.startListeningTurn();
+      await _voice!.startListeningTurn(userInitiated: true);
     }
   }
 
@@ -147,7 +147,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     if (_voice!.state == VoiceSessionState.listening || _voice!.state == VoiceSessionState.recognizing) {
       await _voice!.stopSession();
     } else {
-      await _voice!.startListeningTurn();
+      await _voice!.startListeningTurn(userInitiated: true);
     }
   }
 

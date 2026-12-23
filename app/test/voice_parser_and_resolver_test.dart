@@ -584,4 +584,80 @@ void main() {
 
     ctrl.dispose();
   });
+
+  test('n-best alternatives match legal move, manual tap breaks stuck TTS, and quiet retries persist', () async {
+    final game = ChessGameController(allowUndo: true, allowHints: false);
+    final bridge = _FakeVoiceBridge();
+    final playedMoves = <String>[];
+
+    final ctrl = VoiceSessionController(
+      speech: SpeechRecognitionService(bridge: bridge),
+      permissions: VoicePermissionManager(bridge),
+      parser: parser,
+      resolver: resolver,
+      initialPreferences: const VoicePreferences(
+        mode: VoiceMode.handsFree,
+        confirmPolicy: VoiceConfirmPolicy.instant,
+        autoListenOnMyTurn: true,
+      ),
+      callbacks: VoiceSessionCallbacks(
+        currentSnapshot: () => VoiceTurnSnapshot(
+          gameId: 'g2',
+          fen: game.fen,
+          ply: game.moves.length,
+          turn: game.turn,
+        ),
+        currentGame: () => game,
+        playerSide: () => Side.white,
+        isMyTurn: () => !game.isGameOver && game.turn == Side.white,
+        myTimeMs: () => 180000,
+        opponentTimeMs: () => 180000,
+        canUndo: () => true,
+        canRestart: () => true,
+        submitMove: (from, to, promo) {
+          playedMoves.add('${from.name}${to.name}${promo?.letter ?? ""}');
+          game.playSquares(from, to, promotion: promo);
+        },
+        onFlipBoard: () {},
+        onOfferDraw: () {},
+        onAcceptDraw: () {},
+        onDeclineDraw: () {},
+        onResign: () {},
+        onUndo: () {},
+        onRestart: () {},
+      ),
+    );
+
+    // 1. Overlapping startListening calls are serialized (only 1 session opened!)
+    final before = bridge.startListenCalls;
+    await Future.wait([ctrl.startListeningTurn(), ctrl.startListeningTurn()]);
+    expect(bridge.startListenCalls - before, 1);
+
+    // 2. Manual mic tap (`userInitiated: true`) clears stuck `_isSpeaking` and reopens mic!
+    bridge.emit(const VoicePlatformEvent(type: 'tts_start'));
+    await Future<void>.delayed(Duration.zero);
+    expect(ctrl.isSpeaking, isTrue);
+    await ctrl.startListeningTurn(userInitiated: true);
+    expect(ctrl.isSpeaking, isFalse);
+    expect(ctrl.state, VoiceSessionState.listening);
+
+    // 3. n-best alternatives: primary misheard "if I", alt #2 "e four" -> executes e2e4!
+    final snap = VoiceTurnSnapshot(gameId: 'g2', fen: game.fen, ply: 0, turn: Side.white);
+    await ctrl.processTranscript(
+      'if I',
+      alternatives: const ['if I', 'e four', 'a five'],
+      snapshotOverride: snap,
+    );
+    expect(playedMoves, ['e2e4']);
+
+    // 4. Quiet speech_timeout retries do NOT stop after 3 retries (up to maxQuietTurnRetries = 12).
+    game.playSan('c5'); // White's turn again
+    for (int i = 0; i < 4; i++) {
+      bridge.emit(const VoicePlatformEvent(type: 'error', errorCode: 6, errorMessage: 'speech_timeout'));
+      await Future<void>.delayed(Duration.zero);
+      expect(ctrl.state, VoiceSessionState.recovering);
+    }
+
+    ctrl.dispose();
+  });
 }

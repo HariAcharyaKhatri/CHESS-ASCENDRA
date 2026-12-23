@@ -158,7 +158,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       setState(() => _voice = ctrl);
     }
     if (startListeningAfter && _voice != null) {
-      await _voice!.startListeningTurn();
+      await _voice!.startListeningTurn(userInitiated: true);
     }
   }
 
@@ -179,7 +179,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     if (_voice!.state == VoiceSessionState.listening || _voice!.state == VoiceSessionState.recognizing) {
       await _voice!.stopSession();
     } else {
-      await _voice!.startListeningTurn();
+      await _voice!.startListeningTurn(userInitiated: true);
     }
   }
 

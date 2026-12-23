@@ -87,6 +87,7 @@ class VoiceSessionCallbacks {
 /// or guessing moves via engine evaluation.
 class VoiceSessionController extends ChangeNotifier {
   static const int maxAutoRetries = 3;
+  static const int maxQuietTurnRetries = 12;
   static const double uncertainConfidenceThreshold = 0.72;
 
   final SpeechRecognitionService speech;
@@ -105,7 +106,9 @@ class VoiceSessionController extends ChangeNotifier {
   bool _onDeviceAvailable = false;
   bool _headsetConnected = false;
   int _retryCount = 0;
+  int _quietRetryCount = 0;
   bool _isSpeaking = false;
+  bool _isStartingListen = false;
   bool _disposed = false;
 
   VoiceTurnSnapshot? _listenSnapshot;
@@ -121,6 +124,7 @@ class VoiceSessionController extends ChangeNotifier {
 
   StreamSubscription<VoicePlatformEvent>? _eventSub;
   Timer? _retryTimer;
+  Timer? _ttsWatchdog;
 
   VoiceSessionController({
     required this.speech,
@@ -178,9 +182,21 @@ class VoiceSessionController extends ChangeNotifier {
     _notify();
   }
 
-  Future<void> startListeningTurn() async {
+  Future<void> startListeningTurn({bool userInitiated = false}) async {
     if (_disposed || !_prefs.isVoiceEnabled) return;
-    if (_isSpeaking) return;
+    if (_isStartingListen) return;
+    if (userInitiated) {
+      // Explicit mic tap always recovers even if TTS callback was dropped!
+      _ttsWatchdog?.cancel();
+      _retryCount = 0;
+      _quietRetryCount = 0;
+      if (_isSpeaking) {
+        _isSpeaking = false;
+        await speech.stopSpeaking();
+      }
+    } else if (_isSpeaking) {
+      return;
+    }
     if (callbacks.currentGame().isGameOver) {
       _setState(VoiceSessionState.stopped, message: 'Game finished.');
       return;
@@ -190,42 +206,52 @@ class VoiceSessionController extends ChangeNotifier {
       return;
     }
 
-    _retryTimer?.cancel();
-    final granted = await permissions.ensureMicrophonePermission();
-    if (!granted) {
-      _lastError = 'Microphone permission denied. Touch controls remain active.';
-      _setState(VoiceSessionState.stopped, message: _lastError);
-      return;
-    }
-    final status = await permissions.checkStatus();
-    _onDeviceAvailable = status.onDeviceAvailable;
-    _headsetConnected = status.headsetConnected;
-    if (!status.speechServiceAvailable) {
-      _lastError = 'Speech recognition service unavailable on this device.';
-      _setState(VoiceSessionState.stopped, message: _lastError);
-      return;
-    }
+    _isStartingListen = true;
+    try {
+      _retryTimer?.cancel();
+      final granted = await permissions.ensureMicrophonePermission();
+      if (!granted) {
+        _lastError = 'Microphone permission denied. Touch controls remain active.';
+        _setState(VoiceSessionState.stopped, message: _lastError);
+        return;
+      }
+      final status = await permissions.checkStatus();
+      _onDeviceAvailable = status.onDeviceAvailable;
+      _headsetConnected = status.headsetConnected;
+      if (!status.speechServiceAvailable) {
+        _lastError = 'Speech recognition service unavailable on this device.';
+        _setState(VoiceSessionState.stopped, message: _lastError);
+        return;
+      }
+      if (_disposed || !callbacks.isMyTurn() || (_isSpeaking && !userInitiated)) return;
 
-    // Capture exact board snapshot so stale transcripts cannot execute after position changes!
-    _listenSnapshot = callbacks.currentSnapshot();
-    _partialText = '';
-    _lastError = null;
-    _setState(VoiceSessionState.listening, message: _prefs.preferOnDeviceRecognition && !_onDeviceAvailable
-        ? 'Listening (network recognition may be used)...'
-        : 'Listening...');
+      // Capture exact board snapshot so stale transcripts cannot execute after position changes!
+      _listenSnapshot = callbacks.currentSnapshot();
+      _partialText = '';
+      _lastError = null;
+      _setState(
+        VoiceSessionState.listening,
+        message: _prefs.preferOnDeviceRecognition && !_onDeviceAvailable
+            ? 'Listening (network recognition may be used)...'
+            : 'Listening...',
+      );
 
-    final ok = await speech.startListening(
-      locale: _prefs.language,
-      preferOffline: _prefs.preferOnDeviceRecognition,
-    );
-    if (!ok) {
-      _lastError = 'Could not start microphone listener.';
-      _setState(VoiceSessionState.stopped, message: _lastError);
+      final ok = await speech.startListening(
+        locale: _prefs.language,
+        preferOffline: _prefs.preferOnDeviceRecognition,
+      );
+      if (!ok) {
+        _lastError = 'Could not start microphone listener.';
+        _setState(VoiceSessionState.stopped, message: _lastError);
+      }
+    } finally {
+      _isStartingListen = false;
     }
   }
 
   Future<void> stopSession() async {
     _retryTimer?.cancel();
+    _ttsWatchdog?.cancel();
     _pendingConfirmMove = null;
     _pendingConfirmUtility = null;
     _pendingClarificationMoves = const [];
@@ -238,6 +264,7 @@ class VoiceSessionController extends ChangeNotifier {
 
   Future<void> pauseForBackground() async {
     _retryTimer?.cancel();
+    _ttsWatchdog?.cancel();
     await speech.cancelListening();
     await speech.stopSpeaking();
     _isSpeaking = false;
@@ -252,6 +279,7 @@ class VoiceSessionController extends ChangeNotifier {
     _pendingClarificationMoves = const [];
     _awaitingPromotion = false;
     _retryCount = 0;
+    _quietRetryCount = 0;
 
     if (callbacks.currentGame().isGameOver) {
       speech.cancelListening();
@@ -333,6 +361,8 @@ class VoiceSessionController extends ChangeNotifier {
           _setState(VoiceSessionState.listening);
         } else if (evt.status == 'recognizing') {
           _setState(VoiceSessionState.recognizing);
+        } else if (evt.status == 'processing') {
+          _setState(VoiceSessionState.resolving, message: 'Processing...');
         }
       case 'partial':
         // NEVER execute partial recognition results!
@@ -344,17 +374,23 @@ class VoiceSessionController extends ChangeNotifier {
           return;
         }
         final text = (evt.text ?? '').trim();
-        if (text.isEmpty) {
-          _scheduleRetryIfHandsFree('Did not catch that.');
+        if (text.isEmpty && evt.alternatives.isEmpty) {
+          _scheduleRetryIfHandsFree('no_match');
           return;
         }
-        _handleFinalTranscript(text, confidence: evt.confidence);
+        _handleFinalTranscript(
+          text,
+          alternatives: evt.alternatives,
+          confidence: evt.confidence,
+        );
       case 'tts_start':
         _isSpeaking = true;
+        _armTtsWatchdog();
         speech.cancelListening();
         _setState(VoiceSessionState.speaking);
       case 'tts_done':
       case 'tts_error':
+        _ttsWatchdog?.cancel();
         _isSpeaking = false;
         final needsReply = hasPendingConfirmation || _pendingClarificationMoves.isNotEmpty;
         final nextIdleState = hasPendingConfirmation
@@ -369,7 +405,7 @@ class VoiceSessionController extends ChangeNotifier {
             _state != VoiceSessionState.stopped) {
           _setState(nextIdleState);
           _retryTimer?.cancel();
-          _retryTimer = Timer(const Duration(milliseconds: 220), () {
+          _retryTimer = Timer(const Duration(milliseconds: 350), () {
             if (!_disposed && !_isSpeaking && callbacks.isMyTurn()) {
               startListeningTurn();
             }
@@ -391,6 +427,7 @@ class VoiceSessionController extends ChangeNotifier {
   /// Exposed cleanly for unit tests & UI manual transcript testing.
   Future<void> processTranscript(
     String transcript, {
+    List<String> alternatives = const [],
     double confidence = 0.9,
     VoiceTurnSnapshot? snapshotOverride,
   }) async {
@@ -400,14 +437,33 @@ class VoiceSessionController extends ChangeNotifier {
     } else {
       _listenSnapshot ??= callbacks.currentSnapshot();
     }
-    await _handleFinalTranscript(transcript, confidence: confidence);
+    await _handleFinalTranscript(
+      transcript,
+      alternatives: alternatives,
+      confidence: confidence,
+    );
   }
 
-  Future<void> _handleFinalTranscript(String text, {required double confidence}) async {
+  Future<void> _handleFinalTranscript(
+    String text, {
+    List<String> alternatives = const [],
+    required double confidence,
+  }) async {
+    final allCandidates = <String>[
+      if (text.trim().isNotEmpty) text.trim(),
+      for (final a in alternatives)
+        if (a.trim().isNotEmpty && a.trim().toLowerCase() != text.trim().toLowerCase()) a.trim(),
+    ];
+    if (allCandidates.isEmpty) {
+      _scheduleRetryIfHandsFree('no_match');
+      return;
+    }
+    final primary = allCandidates.first;
+
     // Duplicate callback suppression within 1.5s on the exact same ply.
     final now = DateTime.now();
     final curSnap = callbacks.currentSnapshot();
-    final sig = '${curSnap.gameId}:${curSnap.ply}:${text.toLowerCase()}';
+    final sig = '${curSnap.gameId}:${curSnap.ply}:${primary.toLowerCase()}';
     if (_lastFinalSignature == sig &&
         _lastFinalAt != null &&
         now.difference(_lastFinalAt!) < const Duration(milliseconds: 1500)) {
@@ -428,57 +484,65 @@ class VoiceSessionController extends ChangeNotifier {
     }
 
     _retryCount = 0;
-    _lastRecognizedText = text;
+    _quietRetryCount = 0;
+    _lastRecognizedText = primary;
     _partialText = '';
-    _setState(VoiceSessionState.resolving, message: 'Resolving "$text"...');
+    _setState(VoiceSessionState.resolving, message: 'Resolving "$primary"...');
 
-    final parsed = parser.parse(
-      text,
-      awaitingClarification: _pendingClarificationMoves.isNotEmpty,
-      awaitingPromotion: _awaitingPromotion,
-    );
+    // Check Android n-best hypotheses strictly against the parser + legal move list (zero engine eval!).
+    // Pick the highest-ranked hypothesis that matches a valid utility command, clarification, or legal move.
+    for (int i = 0; i < allCandidates.length; i++) {
+      final candidate = allCandidates[i];
+      final parsed = parser.parse(
+        candidate,
+        awaitingClarification: _pendingClarificationMoves.isNotEmpty,
+        awaitingPromotion: _awaitingPromotion,
+      );
 
-    if (parsed is ParsedUtilityCommand) {
-      await _handleUtility(parsed.command);
-      return;
-    }
-
-    if (parsed is ParsedClarificationSource) {
-      final res = _awaitingPromotion
-          ? (parsed.promotion != null
-              ? resolver.resolvePromotionChoice(
-                  pending: _pendingClarificationMoves,
-                  promotion: parsed.promotion!,
-                )
-              : VoiceMoveResolution(
-                  status: VoiceMoveResolutionStatus.needsPromotionChoice,
-                  candidates: _pendingClarificationMoves,
-                  message: 'Please say Queen, Rook, Bishop, or Knight.',
-                ))
-          : resolver.resolveClarification(
-              pending: _pendingClarificationMoves,
-              clarification: parsed,
-            );
-      await _applyResolution(res, confidence: confidence, wasClarified: true);
-      return;
-    }
-
-    if (parsed is ParsedUnrecognized) {
-      _lastError = parsed.reason;
-      _setState(VoiceSessionState.idle, message: parsed.reason);
-      await _speakInternal('Move not understood. Please repeat.');
-      return;
-    }
-
-    if (parsed is ParsedMoveCommand) {
-      if (!callbacks.isMyTurn()) {
-        _setState(VoiceSessionState.waitingForOpponent, message: 'It is not your turn.');
-        await _speakInternal('It is not your turn.');
+      if (parsed is ParsedUtilityCommand) {
+        _lastRecognizedText = candidate;
+        await _handleUtility(parsed.command);
         return;
       }
-      final res = resolver.resolve(pos: callbacks.currentGame().position, command: parsed);
-      await _applyResolution(res, confidence: confidence, wasClarified: false);
+
+      if (parsed is ParsedClarificationSource) {
+        final res = _awaitingPromotion
+            ? (parsed.promotion != null
+                ? resolver.resolvePromotionChoice(
+                    pending: _pendingClarificationMoves,
+                    promotion: parsed.promotion!,
+                  )
+                : null)
+            : resolver.resolveClarification(
+                pending: _pendingClarificationMoves,
+                clarification: parsed,
+              );
+        if (res != null && res.status != VoiceMoveResolutionStatus.notFound) {
+          _lastRecognizedText = candidate;
+          await _applyResolution(res, confidence: i == 0 ? confidence : 0.65, wasClarified: true);
+          return;
+        }
+        continue;
+      }
+
+      if (parsed is ParsedMoveCommand) {
+        if (!callbacks.isMyTurn()) {
+          _setState(VoiceSessionState.waitingForOpponent, message: 'It is not your turn.');
+          await _speakInternal('It is not your turn.');
+          return;
+        }
+        final res = resolver.resolve(pos: callbacks.currentGame().position, command: parsed);
+        if (res.status != VoiceMoveResolutionStatus.notFound) {
+          _lastRecognizedText = candidate;
+          await _applyResolution(res, confidence: i == 0 ? confidence : 0.65, wasClarified: false);
+          return;
+        }
+      }
     }
+
+    _lastError = 'Could not match a legal move from "$primary".';
+    _setState(VoiceSessionState.idle, message: _lastError);
+    await _speakInternal('Move not understood. Please repeat.');
   }
 
   Future<void> _applyResolution(
@@ -673,9 +737,23 @@ class VoiceSessionController extends ChangeNotifier {
     }
   }
 
+  void _armTtsWatchdog() {
+    _ttsWatchdog?.cancel();
+    _ttsWatchdog = Timer(const Duration(seconds: 12), () {
+      if (_disposed || !_isSpeaking) return;
+      _isSpeaking = false;
+      if (_prefs.isHandsFree && _prefs.autoListenOnMyTurn && callbacks.isMyTurn() && !callbacks.currentGame().isGameOver) {
+        startListeningTurn();
+      } else {
+        _setState(callbacks.isMyTurn() ? VoiceSessionState.idle : VoiceSessionState.waitingForOpponent);
+      }
+    });
+  }
+
   Future<void> _speakInternal(String text) async {
     _lastAnnouncement = text;
     _isSpeaking = true;
+    _armTtsWatchdog();
     await speech.cancelListening();
     _setState(VoiceSessionState.speaking, message: text);
     final ok = await speech.speak(
@@ -687,6 +765,7 @@ class VoiceSessionController extends ChangeNotifier {
       volume: _prefs.volume,
     );
     if (!ok) {
+      _ttsWatchdog?.cancel();
       // Fallback cleanly when TTS engine isn't initialized (e.g., headless tests or missing TTS voice)
       _isSpeaking = false;
       _setState(callbacks.isMyTurn() ? VoiceSessionState.idle : VoiceSessionState.waitingForOpponent);
@@ -696,7 +775,24 @@ class VoiceSessionController extends ChangeNotifier {
   void _scheduleRetryIfHandsFree(String reason) {
     if (!_prefs.isHandsFree || !_prefs.autoListenOnMyTurn || !callbacks.isMyTurn()) {
       _lastError = reason;
-      _setState(VoiceSessionState.idle, message: reason);
+      _setState(VoiceSessionState.idle, message: '$reason — tap mic to speak.');
+      return;
+    }
+    final isQuiet = reason == 'no_match' || reason == 'speech_timeout';
+    if (isQuiet) {
+      if (_quietRetryCount >= maxQuietTurnRetries) {
+        _lastError = 'Mic paused after quiet wait. Tap mic to resume.';
+        _setState(VoiceSessionState.idle, message: _lastError);
+        return;
+      }
+      _quietRetryCount++;
+      _setState(VoiceSessionState.recovering, message: 'Still listening...');
+      _retryTimer?.cancel();
+      _retryTimer = Timer(const Duration(milliseconds: 550), () {
+        if (!_disposed && callbacks.isMyTurn() && !_isSpeaking) {
+          startListeningTurn();
+        }
+      });
       return;
     }
     if (_retryCount >= maxAutoRetries) {
@@ -705,8 +801,8 @@ class VoiceSessionController extends ChangeNotifier {
       return;
     }
     _retryCount++;
-    final delayMs = 400 * _retryCount;
-    _setState(VoiceSessionState.recovering, message: 'Retrying mic ($_retryCount/$maxAutoRetries)...');
+    final delayMs = 500 * _retryCount;
+    _setState(VoiceSessionState.recovering, message: 'Reconnecting mic ($_retryCount/$maxAutoRetries)...');
     _retryTimer?.cancel();
     _retryTimer = Timer(Duration(milliseconds: delayMs), () {
       if (!_disposed && callbacks.isMyTurn() && !_isSpeaking) {
@@ -729,6 +825,7 @@ class VoiceSessionController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _retryTimer?.cancel();
+    _ttsWatchdog?.cancel();
     _eventSub?.cancel();
     speech.release();
     super.dispose();

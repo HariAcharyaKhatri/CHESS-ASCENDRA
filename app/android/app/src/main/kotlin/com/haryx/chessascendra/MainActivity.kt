@@ -40,6 +40,9 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
     private var audioFocusRequest: AudioFocusRequest? = null
     private var pendingPermResult: MethodChannel.Result? = null
     private var isListening = false
+    private var currentPreferOffline: Boolean? = null
+    private var pendingStartRunnable: Runnable? = null
+    private var needsRecreate = false
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -156,7 +159,16 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun ensureRecognizer(preferOffline: Boolean) {
-        if (recognizer != null) return
+        if (recognizer != null && !needsRecreate && currentPreferOffline == preferOffline) return
+        if (recognizer != null) {
+            try {
+                recognizer?.cancel()
+                recognizer?.destroy()
+            } catch (_: Exception) {}
+            recognizer = null
+        }
+        needsRecreate = false
+        currentPreferOffline = preferOffline
         recognizer = if (preferOffline &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             SpeechRecognizer.isOnDeviceRecognitionAvailable(this)
@@ -189,6 +201,12 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
 
             override fun onError(error: Int) {
                 isListening = false
+                if (error == SpeechRecognizer.ERROR_CLIENT ||
+                    error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
+                    error == SpeechRecognizer.ERROR_SERVER_DISCONNECTED
+                ) {
+                    needsRecreate = true
+                }
                 emit(mapOf("type" to "error", "code" to error, "message" to speechErrorName(error)))
             }
 
@@ -227,10 +245,19 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
             return
         }
         stopSpeaking()
-        mainHandler.post {
+        pendingStartRunnable?.let { mainHandler.removeCallbacks(it) }
+        val runnable = Runnable {
+            pendingStartRunnable = null
             try {
-                recognizer?.destroy()
-                recognizer = null
+                // Reuse the existing recognizer instance to prevent Android 16 AiAi
+                // "Client has opened 2 sessions" / "Pipe closed" failures!
+                val willRecreate = recognizer == null || needsRecreate || currentPreferOffline != preferOffline
+                if (!willRecreate && isListening) {
+                    try {
+                        recognizer?.cancel()
+                    } catch (_: Exception) {}
+                    isListening = false
+                }
                 ensureRecognizer(preferOffline)
                 val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -239,16 +266,25 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
                     putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, preferOffline)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
                 }
+                isListening = true
                 recognizer?.startListening(intent)
             } catch (e: Exception) {
                 isListening = false
+                needsRecreate = true
                 emit(mapOf("type" to "error", "code" to -3, "message" to (e.message ?: "start_failed")))
             }
         }
+        pendingStartRunnable = runnable
+        val delayMs = if (needsRecreate) 260L else 60L
+        mainHandler.postDelayed(runnable, delayMs)
     }
 
     private fun stopListening() {
+        pendingStartRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingStartRunnable = null
         mainHandler.post {
             isListening = false
             try {
@@ -258,6 +294,8 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun cancelListening() {
+        pendingStartRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingStartRunnable = null
         mainHandler.post {
             isListening = false
             try {
@@ -277,6 +315,16 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
             override fun onDone(utteranceId: String?) {
                 abandonAudioFocus()
                 emit(mapOf("type" to "tts_done", "id" to utteranceId))
+            }
+
+            override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                abandonAudioFocus()
+                emit(mapOf("type" to "tts_done", "id" to utteranceId))
+            }
+
+            override fun onError(utteranceId: String?, errorCode: Int) {
+                abandonAudioFocus()
+                emit(mapOf("type" to "tts_error", "id" to utteranceId))
             }
 
             @Deprecated("Deprecated in Java")
@@ -367,12 +415,17 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
         SpeechRecognizer.ERROR_NO_MATCH -> "no_match"
         SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "recognizer_busy"
         SpeechRecognizer.ERROR_SERVER -> "server_error"
+        SpeechRecognizer.ERROR_SERVER_DISCONNECTED -> "server_disconnected"
         SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "speech_timeout"
         else -> "error_$code"
     }
 
     private fun releaseVoiceResources() {
         isListening = false
+        needsRecreate = false
+        currentPreferOffline = null
+        pendingStartRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingStartRunnable = null
         mainHandler.post {
             try {
                 recognizer?.cancel()
