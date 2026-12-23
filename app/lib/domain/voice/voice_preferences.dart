@@ -57,7 +57,7 @@ class VoicePreferences {
     this.announceTime = false,
     this.announcementStyle = VoiceAnnouncementStyle.standard,
     this.autoListenOnMyTurn = true,
-    this.confirmPolicy = VoiceConfirmPolicy.uncertainOnly,
+    this.confirmPolicy = VoiceConfirmPolicy.instant,
     this.preferOnDeviceRecognition = true,
     this.blindfoldHideMode = BlindfoldHideMode.hidePieces,
     this.boardRevealedTemporarily = false,
@@ -122,10 +122,25 @@ class VoicePreferences {
         'announceTime': announceTime,
         'announcementStyle': announcementStyle.name,
         'autoListenOnMyTurn': autoListenOnMyTurn,
+        'confirmPolicyVersion': 2,
         'confirmPolicy': confirmPolicy.name,
         'preferOnDeviceRecognition': preferOnDeviceRecognition,
         'blindfoldHideMode': blindfoldHideMode.name,
       };
+
+  static VoiceConfirmPolicy _readConfirmPolicy(Map<String, dynamic> json) {
+    final saved = json['confirmPolicy'];
+    // Legacy saves wrote the old default even when the user never opened
+    // settings. Keep Always Confirm and all choices saved from v2 onward.
+    if (json['confirmPolicyVersion'] == null &&
+        saved == VoiceConfirmPolicy.uncertainOnly.name) {
+      return VoiceConfirmPolicy.instant;
+    }
+    return VoiceConfirmPolicy.values.firstWhere(
+      (policy) => policy.name == saved,
+      orElse: () => VoiceConfirmPolicy.instant,
+    );
+  }
 
   factory VoicePreferences.fromJson(Map<String, dynamic> j) => VoicePreferences(
         mode: VoiceMode.values.firstWhere(
@@ -147,10 +162,7 @@ class VoicePreferences {
           orElse: () => VoiceAnnouncementStyle.standard,
         ),
         autoListenOnMyTurn: j['autoListenOnMyTurn'] as bool? ?? true,
-        confirmPolicy: VoiceConfirmPolicy.values.firstWhere(
-          (c) => c.name == j['confirmPolicy'],
-          orElse: () => VoiceConfirmPolicy.uncertainOnly,
-        ),
+        confirmPolicy: _readConfirmPolicy(j),
         preferOnDeviceRecognition: j['preferOnDeviceRecognition'] as bool? ?? true,
         blindfoldHideMode: BlindfoldHideMode.values.firstWhere(
           (b) => b.name == j['blindfoldHideMode'],

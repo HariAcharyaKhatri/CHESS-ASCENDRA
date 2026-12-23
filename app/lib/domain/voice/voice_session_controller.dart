@@ -276,17 +276,26 @@ class VoiceSessionController extends ChangeNotifier {
     if (isMyMove && !_prefs.announceMyMoves) return;
     if (!isMyMove && !_prefs.announceOpponentMoves) return;
 
-    final phrase = VoiceAnnouncementService.formatMove(
+    await _speakInternal(_formatRecordedMove(
+      record,
+      isCheck: isCheck,
+      isCheckmate: isCheckmate,
+    ));
+  }
+
+  String _formatRecordedMove(
+    MoveRecord record, {
+    required bool isCheck,
+    required bool isCheckmate,
+  }) {
+    return VoiceAnnouncementService.formatMove(
       style: _prefs.announcementStyle,
       movedBy: record.movedBy,
       movedRole: record.movedRole,
       from: record.from,
       to: record.to,
       capturedRole: record.capturedRole,
-      isEnPassant: record.capturedRole == Role.pawn &&
-          record.movedRole == Role.pawn &&
-          record.from.file != record.to.file &&
-          record.san.contains('x'),
+      isEnPassant: record.isEnPassant,
       isCastle: record.isCastle,
       isCastleQueenside: record.isCastle && record.to.file == File.c,
       promotion: record.promotionRole,
@@ -295,7 +304,6 @@ class VoiceSessionController extends ChangeNotifier {
       announceCaptures: _prefs.announceCaptures,
       announceChecks: _prefs.announceChecks,
     );
-    await _speakInternal(phrase);
   }
 
   Future<void> announceGameOutcome(String label, {String? winnerName}) async {
@@ -604,16 +612,10 @@ class VoiceSessionController extends ChangeNotifier {
         if (lm == null) {
           await _speakInternal('No moves played yet.');
         } else {
-          await _speakInternal(VoiceAnnouncementService.formatMove(
-            style: style,
-            movedBy: lm.movedBy,
-            movedRole: lm.movedRole,
-            from: lm.from,
-            to: lm.to,
-            capturedRole: lm.capturedRole,
-            isCastle: lm.isCastle,
-            isCastleQueenside: lm.isCastle && lm.to.file == File.c,
-            promotion: lm.promotionRole,
+          await _speakInternal(_formatRecordedMove(
+            lm,
+            isCheck: game.isCheck,
+            isCheckmate: game.termination == GameTermination.checkmate,
           ));
         }
       case VoiceUtilityCommand.myTime:

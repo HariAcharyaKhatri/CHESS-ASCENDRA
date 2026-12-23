@@ -25,6 +25,7 @@ class MoveRecord {
   final Side movedBy;
   final Role movedRole;
   final Role? capturedRole;
+  final bool isEnPassant;
   final bool isCastle;
   final Role? promotionRole;
 
@@ -38,6 +39,7 @@ class MoveRecord {
     required this.movedBy,
     required this.movedRole,
     this.capturedRole,
+    this.isEnPassant = false,
     this.isCastle = false,
     this.promotionRole,
   });
@@ -273,6 +275,13 @@ class ChessGameController {
     return _applyMove(parsed);
   }
 
+  /// Only for legal moves in standard chess. Legality already rules out
+  /// expired or pinned captures. Inspect the board before moving the pawn.
+  static bool isEnPassantForLegalMove(Position position, Square from, Square to) =>
+      position.board.pieceAt(from)?.role == Role.pawn &&
+      from.file != to.file &&
+      position.board.pieceAt(to) == null;
+
   bool _applyMove(NormalMove rawMove) {
     final normalizedRaw = _position.normalizeMove(rawMove);
     if (normalizedRaw is! NormalMove) return false;
@@ -287,12 +296,10 @@ class ChessGameController {
             (normalized.from.file.value - normalized.to.file.value).abs() > 1);
     final landingTo = toLandingSquare(_position, normalized.from, normalized.to);
     final standardUci = '${normalized.from.name}${landingTo.name}${normalized.promotion?.letter ?? ''}';
-    Role? captured = (targetPiece != null && targetPiece.color != movingSide) ? targetPiece.role : null;
-    if (captured == null &&
-        movingPiece?.role == Role.pawn &&
-        normalized.from.file != normalized.to.file) {
-      captured = Role.pawn; // en passant capture
-    }
+    final isEnPassant = isEnPassantForLegalMove(_position, normalized.from, normalized.to);
+    final captured = isEnPassant
+        ? Role.pawn
+        : (targetPiece != null && targetPiece.color != movingSide ? targetPiece.role : null);
 
     final (nextPos, san) = _position.makeSan(normalized);
     _position = nextPos;
@@ -310,6 +317,7 @@ class ChessGameController {
       movedBy: movingSide,
       movedRole: isCastle ? Role.king : movedRole,
       capturedRole: captured,
+      isEnPassant: isEnPassant,
       isCastle: isCastle,
       promotionRole: normalized.promotion,
     ));

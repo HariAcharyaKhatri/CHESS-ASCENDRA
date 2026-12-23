@@ -107,6 +107,121 @@ void main() {
     resolver = VoiceMoveResolver(dict);
   });
 
+  test('Move history and speech agree on captures, castling, promotions and checks', () async {
+    // The first two pairs have identical SAN and UCI but different capture types.
+    final cases = <(String, String, String, bool, Role?)>[
+      ('rnbqkbnr/1pp1pppp/p2p4/4P3/8/8/PPPP1PPP/RNBQKBNR w KQkq - 0 3', 'e5d6', 'exd6', false, Role.pawn),
+      ('rnbqkbnr/1pp1pppp/p7/3pP3/8/8/PPPP1PPP/RNBQKBNR w KQkq d6 0 3', 'e5d6', 'exd6', true, Role.pawn),
+      ('rnbqkbnr/pppp1ppp/8/8/P3p3/3P4/1PP1PPPP/RNBQKBNR b KQkq - 0 3', 'e4d3', 'exd3', false, Role.pawn),
+      ('rnbqkbnr/pppp1ppp/8/8/P2Pp3/8/1PP1PPPP/RNBQKBNR b KQkq d3 0 3', 'e4d3', 'exd3', true, Role.pawn),
+      ('rnbqkbnr/ppp1pppp/8/3p4/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2', 'e4d5', 'exd5', false, Role.pawn),
+      ('rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1', 'e2e4', 'e4', false, null),
+      ('rnbqkb1r/1ppppppp/p4n2/4P3/8/8/PPPP1PPP/RNBQKBNR w KQkq - 0 3', 'e5f6', 'exf6', false, Role.knight),
+      ('rnbqkbnr/pppp1ppp/8/8/3P1p2/8/PPP1P1PP/RNBQKBNR w KQkq - 0 3', 'c1f4', 'Bxf4', false, Role.pawn),
+      ('r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3', 'f3e5', 'Nxe5', false, Role.pawn),
+      ('rnbqkbnr/ppp1pppp/8/3P4/8/8/PPPP1PPP/RNBQKBNR b KQkq - 0 2', 'd8d5', 'Qxd5', false, Role.pawn),
+      ('4k3/8/8/8/8/8/p7/R3K3 w - - 0 1', 'a1a2', 'Rxa2', false, Role.pawn),
+      ('4k3/8/8/8/8/8/3p4/4K3 w - - 0 1', 'e1d2', 'Kxd2', false, Role.pawn),
+      ('r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/8/PPPP1PPP/RNBQK1NR w KQkq - 2 3', 'c4f7', 'Bxf7+', false, Role.pawn),
+      ('rnbqkbnr/pppp1ppp/8/4p3/6P1/5P2/PPPPP2P/RNBQKBNR b KQkq - 0 2', 'd8h4', 'Qh4#', false, null),
+      ('r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1', 'e1g1', 'O-O', false, null),
+      ('r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1', 'e1c1', 'O-O-O', false, null),
+      ('r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 0 1', 'e8g8', 'O-O', false, null),
+      ('r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 0 1', 'e8c8', 'O-O-O', false, null),
+      ('k6r/6P1/8/8/8/8/8/K7 w - - 0 1', 'g7h8q', 'gxh8=Q+', false, Role.rook),
+      ('k7/6P1/8/8/8/8/8/K7 w - - 0 1', 'g7g8q', 'g8=Q+', false, null),
+      ('k6r/6P1/8/8/8/8/8/K7 w - - 0 1', 'g7h8r', 'gxh8=R+', false, Role.rook),
+      ('k7/6P1/8/8/8/8/8/K7 w - - 0 1', 'g7g8r', 'g8=R+', false, null),
+      ('k6r/6P1/8/8/8/8/8/K7 w - - 0 1', 'g7h8b', 'gxh8=B', false, Role.rook),
+      ('k7/6P1/8/8/8/8/8/K7 w - - 0 1', 'g7g8b', 'g8=B', false, null),
+      ('k6r/6P1/8/8/8/8/8/K7 w - - 0 1', 'g7h8n', 'gxh8=N', false, Role.rook),
+      ('k7/6P1/8/8/8/8/8/K7 w - - 0 1', 'g7g8n', 'g8=N', false, null),
+    ];
+    for (final (fen, uci, san, ep, captured) in cases) {
+      final game = ChessGameController(initialFen: fen);
+      final preview = VoiceMoveResolver.legalMovesFromPosition(game.position)
+          .singleWhere((move) => move.uci == uci);
+      expect(game.playUci(uci), isTrue, reason: fen);
+      final record = game.lastMove!;
+      expect(record.san, san, reason: fen);
+      expect(record.isEnPassant, ep, reason: fen);
+      expect(record.capturedRole, captured, reason: fen);
+      expect(record.isCastle, san.startsWith('O-O'));
+      expect(record.promotionRole, preview.promotion);
+      expect(preview.isEnPassant, ep);
+      expect(preview.capturedRole, captured);
+      expect(preview.isCastle, record.isCastle);
+      expect(preview.isCheck, game.isCheck);
+      expect(preview.isCheckmate, san.endsWith('#'));
+
+      final bridge = _FakeVoiceBridge()..simulateAutoTtsDone = true;
+      final ctrl = VoiceSessionController(
+        speech: SpeechRecognitionService(bridge: bridge),
+        permissions: VoicePermissionManager(bridge),
+        parser: parser,
+        resolver: resolver,
+        initialPreferences: const VoicePreferences(mode: VoiceMode.tapToSpeak),
+        callbacks: VoiceSessionCallbacks(
+          currentSnapshot: () => VoiceTurnSnapshot(
+            gameId: 'test', fen: game.fen, ply: game.moves.length, turn: game.turn,
+          ),
+          currentGame: () => game,
+          playerSide: () => game.turn,
+          isMyTurn: () => true,
+          myTimeMs: () => 10000,
+          opponentTimeMs: () => 10000,
+          canUndo: () => false,
+          canRestart: () => false,
+          submitMove: (from, to, promo) => fail('Unexpected move'),
+          onFlipBoard: () {},
+          onOfferDraw: () {},
+          onAcceptDraw: () {},
+          onDeclineDraw: () {},
+          onResign: () {},
+          onUndo: () {},
+          onRestart: () {},
+        ),
+      );
+      try {
+        await ctrl.announceMoveRecord(record,
+            isCheck: game.isCheck, isCheckmate: game.termination == GameTermination.checkmate);
+        await Future<void>.delayed(Duration.zero);
+        final phrase = bridge.spoken.single;
+        expect(phrase.contains('en passant'), ep, reason: fen);
+        expect(phrase.contains('takes'), captured != null, reason: fen);
+        if (record.isCastle) {
+          expect(phrase, contains(san == 'O-O' ? 'kingside' : 'queenside'));
+        }
+        if (san.endsWith('+')) expect(phrase, endsWith('check'));
+        if (san.endsWith('#')) expect(phrase, endsWith('checkmate'));
+        if (uci.length == 5) {
+          const names = {'q': 'Queen', 'r': 'Rook', 'b': 'Bishop', 'n': 'Knight'};
+          expect(phrase, contains('promotes to ${names[uci[4]]}'));
+        }
+        await ctrl.processTranscript('last move');
+        await Future<void>.delayed(Duration.zero);
+        expect(bridge.spoken, [phrase, phrase], reason: fen);
+      } finally {
+        ctrl.dispose();
+      }
+    }
+  });
+
+  test('Expired, pinned and impossible pawn captures stay illegal', () {
+    for (final (fen, uci) in [
+      ('rnbqkbnr/1pp1ppp1/p6p/3pP3/8/7P/PPPP1PP1/RNBQKBNR w KQkq - 0 4', 'e5d6'),
+      ('k3r3/8/8/3pP3/8/8/8/4K3 w - - 0 1', 'e5d6'),
+      ('rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1', 'e2d3'),
+      ('rnbqkbnr/pppp1pp1/7p/8/P2Pp3/7P/1PP1PPP1/RNBQKBNR b KQkq - 0 4', 'e4d3'),
+    ]) {
+      final game = ChessGameController(initialFen: fen);
+      final legal = VoiceMoveResolver.legalMovesFromPosition(game.position);
+      expect(legal.any((m) => m.uci == uci), isFalse, reason: fen);
+      expect(game.playUci(uci), isFalse, reason: fen);
+      expect(game.lastMove, isNull);
+    }
+  });
+
   test('All 23 supplied positions.json fixtures match expectedLegalUci exactly', () {
     final fixtures = jsonDecode(io.File('test/fixtures/positions.json').readAsStringSync()) as List<dynamic>;
     expect(fixtures.length, 23);
@@ -352,6 +467,25 @@ void main() {
     expect(castle.contains('O-O'), isFalse);
   });
 
+  test('Instant is the default and saved confirmation choices round-trip', () {
+    expect(const VoicePreferences().confirmPolicy, VoiceConfirmPolicy.instant);
+    expect(VoicePreferences.fromJson({}).confirmPolicy, VoiceConfirmPolicy.instant);
+    final legacy = VoicePreferences.fromJson({
+      'mode': 'handsFree',
+      'language': 'hi-IN',
+      'confirmPolicy': 'uncertainOnly',
+    });
+    expect(legacy.confirmPolicy, VoiceConfirmPolicy.instant);
+    expect(legacy.mode, VoiceMode.handsFree);
+    expect(legacy.language, 'hi-IN');
+    expect(VoicePreferences.fromJson({'confirmPolicy': 'always'}).confirmPolicy,
+        VoiceConfirmPolicy.always);
+    for (final policy in VoiceConfirmPolicy.values) {
+      final saved = legacy.copyWith(confirmPolicy: policy).toJson();
+      expect(VoicePreferences.fromJson(saved).confirmPolicy, policy);
+    }
+  });
+
   test('VoiceSessionController enforces stale guard, duplicate dedup, TTS echo block, confirmations & fallback', () async {
     final game = ChessGameController(allowUndo: true, allowHints: false);
     final bridge = _FakeVoiceBridge();
@@ -365,7 +499,6 @@ void main() {
       resolver: resolver,
       initialPreferences: const VoicePreferences(
         mode: VoiceMode.handsFree,
-        confirmPolicy: VoiceConfirmPolicy.instant,
         autoListenOnMyTurn: true,
         preferOnDeviceRecognition: true,
       ),
@@ -424,7 +557,10 @@ void main() {
     bridge.emit(const VoicePlatformEvent(type: 'tts_done'));
     await Future<void>.delayed(Duration.zero);
     final freshSnap = VoiceTurnSnapshot(gameId: 'g1', fen: game.fen, ply: 0, turn: Side.white);
-    await ctrl.processTranscript('e4', snapshotOverride: freshSnap);
+    // Even below the Uncertain Only threshold, a unique final move plays once.
+    await ctrl.processTranscript('e4', confidence: 0.45, snapshotOverride: freshSnap);
+    expect(ctrl.hasPendingConfirmation, isFalse);
+    expect(playedMoves, ['e2e4']);
     await ctrl.processTranscript('e4', snapshotOverride: freshSnap);
     expect(playedMoves, ['e2e4']);
 

@@ -114,9 +114,7 @@ class VoiceMoveResolver {
         final landingTo = ChessGameController.toLandingSquare(pos, from, rawTo);
         final isCastleQs = isCastle && landingTo.file == File.c;
 
-        final isEnPassant = moving.role == Role.pawn &&
-            from.file != landingTo.file &&
-            targetPiece == null;
+        final isEnPassant = ChessGameController.isEnPassantForLegalMove(pos, from, rawTo);
         final Role? capturedRole = (targetPiece != null && targetPiece.color != moving.color)
             ? targetPiece.role
             : (isEnPassant ? Role.pawn : null);
