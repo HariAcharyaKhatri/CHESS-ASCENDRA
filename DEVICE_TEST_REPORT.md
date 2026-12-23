@@ -17,7 +17,12 @@
 - **Initial APK (`df04e87`):** Installed cleanly (`Performing Streamed Install -> Success`, 170.3 MB / 178,572,327 bytes).
 - **Cold Launch Time (`am start -W`):** `TotalTime: 7256 ms` / `WaitTime: 7270 ms` (debug JIT + Impeller Vulkan init).
 - **Memory (`dumpsys meminfo`, debug build):** `TOTAL PSS: 513 MB` (`Native Heap: 43 MB`, `Graphics: 99 MB`, `Dalvik Heap: 1.9 MB`). *Debug builds include Dart VM service + JIT overhead; release AOT builds are substantially smaller.*
-- **Redesigned UI APK (post-overhaul):** Built cleanly (`207.41 MB` / `217,484,510 bytes` — includes `integration_test` & updated configs). Final `adb install -r` returned `INSTALL_FAILED_USER_RESTRICTED: Install canceled by user` (HyperOS USB-install confirmation dialog requires user unlock/approval on device).
+- **Redesigned Debug APK (Universal vs ARM64-only):**
+  - Universal (`flutter build apk --debug` — bundles `arm64-v8a`, `x86_64`, `armeabi-v7a`): **207.41 MB** (`217,484,510` bytes).
+  - Top entries inside universal debug APK: `assets/flutter_assets/kernel_blob.bin` (**108.21 MB** debug JIT bytecode), `lib/arm64-v8a/` (**52.83 MB** incl. **14.96 MB** `libVkLayer_khronos_validation.so`), `lib/x86_64/` (**38.67 MB**), `lib/armeabi-v7a/` (**32.66 MB**), `isolate_snapshot_data` (**11.05 MB**). Actual bundled SVGs + JSON configs: **< 0.2 MB**.
+  - ARM64-only (`flutter build apk --debug --target-platform android-arm64`): **170.30 MB** (`178,573,185` bytes — essentially identical to the pre-overhaul 170.30 MB APK, only +858 bytes!).
+- **Release APK / AAB Local Build Blocker:** Windows Smart App Control / WDAC blocked `C:\src\flutter\bin\cache\artifacts\engine\...\gen_snapshot.exe` and `font-subset.exe` during `flutter build apk --release` (`An Application Control policy has blocked this file`). Allow `C:\src\flutter` in Windows Security or run release builds in Linux CI (e.g., GitHub Actions) to produce true AOT release APKs and signed AABs.
+- **USB Installation Blocker:** `adb install -r` returned `Failure [INSTALL_FAILED_USER_RESTRICTED: Install canceled by user]` on POCO X6 5G HyperOS (requires **Developer options → Install via USB** enabled and tapping **Install** on the on-screen confirmation dialog while unlocked).
 
 ## Screenshots Captured
 - `testing/screenshots/01_home_initial.png` (230,962 bytes) — Verified real rendered Home screen on POCO X6 5G: crisp charcoal/royal-gold layout, zero text overflow, proper status bar & gesture navigation insets.
@@ -35,7 +40,7 @@
 ## Automated & Live Verification Results
 - **Flutter Static Analysis (`flutter analyze`):** **No issues found**
 - **Flutter Unit & Widget Tests (`flutter test`):** **18/18 PASS**
-- **Backend Vitest Suite (`npm test`):** **15/15 PASS**
+- **Backend Vitest Suite (`npm test`):** **16/16 PASS** (1.14 s) — includes **real two-client Socket.IO E2E multiplayer match** (`backend/src/tests/socket_multiplayer.test.ts`: matchmaking, real-time moves, out-of-turn rejection, disconnect/reconnect state & clock resync, Scholar's Mate checkmate, Glicko-2 rating updates, verified ranked game/win counters, XP/AP ledger credits).
 - **Live Backend REST Multiplayer Test (port 3000 + `adb reverse`):** **PASS** (`HEALTH: ok`, room `KAPWJK`, `e4`/`e5` validated, out-of-turn blocked `403`, resign adjudicated `black_win`, `isRewardEligible: false`).
 - **Real-Device `integration_test/device_e2e_test.dart` (pre-overhaul pass on POCO X6 5G):** Ran cleanly through Onboarding, Home, Campaign (27 bots), Bot Detail, live Conquest game vs Mochi (`1. e4` + Isolate AI reply), Resign dialog, Game Review, Pass & Play flip, Play, Armies (`0/27`), Sprout Slimes preview, Social (4 tabs), Profile, and Settings — caught Bug #6 during Dark↔Light toggle!
 

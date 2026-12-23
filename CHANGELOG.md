@@ -27,3 +27,8 @@
 - Real-device Dark ↔ Light `TextStyle.lerp` crash (`Failed to interpolate TextStyles with different inherit values`) by unifying `dark()`, `light()`, and `highContrast` themes under `AscendraTheme._buildTheme(...)` with regression test in `widget_test.dart`.
 - Missing `tooltip: 'Settings'` accessibility label on Profile Settings button caught by UIAutomator on POCO X6 5G.
 - `SplashIntroScreen` Navigator context bug (moved cleanly inside `GoRoute`).
+
+## [0.2.1] — 2026-12-23 (Multiplayer Socket.IO E2E & APK Size Analysis)
+### Added
+- Permanent two-client Socket.IO E2E test (`backend/src/tests/socket_multiplayer.test.ts`) covering matchmaking, real-time moves, out-of-turn rejection, disconnect/reconnect state & clock resync, checkmate adjudication, Glicko-2 ratings, verified counters, and XP/AP ledger credits (`16/16` backend tests passing).
+- Exact debug APK size breakdown and verified ARM64-only debug build (`170.30 MB` vs `207.41 MB` universal) in `DEVICE_TEST_REPORT.md`, plus documented Windows WDAC block on `--release` `gen_snapshot.exe`/`font-subset.exe`.

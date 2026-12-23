@@ -26,9 +26,10 @@
 ## Test & Build Status
 - **Flutter Static Analysis (`flutter analyze`):** **No issues found**
 - **Flutter Unit & Widget Tests (`flutter test`):** **18/18 PASS**
-- **Backend Tests (Vitest):** **15/15 PASS**
-- **Redesigned Android Debug APK:** **PASS** (`207.41 MB` / `217,484,510 bytes`)
-- **POCO X6 5G Install:** Initial APK installed & verified live; redesigned APK install paused by `INSTALL_FAILED_USER_RESTRICTED` (needs user to unlock screen & tap Install on HyperOS prompt)
+- **Backend Tests (Vitest):** **16/16 PASS** (incl. real two-client Socket.IO E2E match in `socket_multiplayer.test.ts`)
+- **Redesigned Android Debug APK (ARM64-only):** **PASS** (`170.30 MB` / `178,573,185 bytes`; universal debug APK is `207.41 MB`)
+- **Release APK / AAB Local Build:** **BLOCKED** by Windows Smart App Control / WDAC blocking `gen_snapshot.exe` & `font-subset.exe` (build in Linux CI or allow `C:\src\flutter` in Windows Security)
+- **POCO X6 5G Install:** Initial APK installed & verified live; redesigned ARM64 APK install blocked by HyperOS `INSTALL_FAILED_USER_RESTRICTED` (needs **Developer options → Install via USB** enabled + approval on phone)
 
 ## Pending External / Owner Items
 - [ ] Approve HyperOS "Install via USB" prompt on POCO X6 5G to install redesigned APK and inspect updated screenshots
