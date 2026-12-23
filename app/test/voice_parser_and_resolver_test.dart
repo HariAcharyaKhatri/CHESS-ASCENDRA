@@ -17,6 +17,7 @@ class _FakeVoiceBridge implements VoicePlatformBridge {
   final _ctrl = StreamController<VoicePlatformEvent>.broadcast();
   bool permGranted = true;
   Completer<bool>? permissionDialog;
+  int permissionCalls = 0;
   bool speechAvail = true;
   bool onDeviceAvail = true;
   bool headset = false;
@@ -36,6 +37,7 @@ class _FakeVoiceBridge implements VoicePlatformBridge {
 
   @override
   Future<bool> requestPermission() async {
+    permissionCalls++;
     final dialog = permissionDialog;
     if (dialog != null) permGranted = await dialog.future;
     return permGranted;
@@ -771,6 +773,28 @@ void main() {
       await pending;
       await tester.pump();
       expect(bridge.startListenCalls, stop ? 0 : 1);
+      expect(bridge.permissionCalls, 1);
+      ctrl.dispose();
+    }
+  });
+
+  testWidgets('Permission result before resume never records in the background or re-prompts', (tester) async {
+    for (final granted in [true, false]) {
+      final bridge = _FakeVoiceBridge()
+        ..permGranted = false
+        ..permissionDialog = Completer<bool>();
+      final ctrl = session(bridge, ChessGameController(), mode: VoiceMode.tapToSpeak);
+      final pending = ctrl.startListeningTurn(userInitiated: true);
+      await tester.pump();
+      await ctrl.pauseForBackground();
+      bridge.permissionDialog!.complete(granted);
+      await tester.pump();
+      expect(bridge.startListenCalls, 0);
+      ctrl.resumeFromBackground();
+      await pending;
+      expect(bridge.startListenCalls, granted ? 1 : 0, reason: ctrl.statusMessage);
+      expect(bridge.permissionCalls, 1);
+      if (!granted) expect(ctrl.lastError, contains('denied'));
       ctrl.dispose();
     }
   });

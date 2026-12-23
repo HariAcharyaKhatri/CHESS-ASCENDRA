@@ -114,8 +114,8 @@ class VoiceSessionController extends ChangeNotifier {
   bool _acceptSpeech = false;
   bool _paused = false;
   bool _manuallyStopped = false;
-  bool _resumePermissionRequest = false;
-  Future<bool>? _permissionRequest;
+  bool _checkingPermission = false;
+  Completer<void>? _permissionResume;
   bool _preferSystem = false;
   bool _usingOffline = false;
   bool _systemAvailable = false;
@@ -211,6 +211,9 @@ class VoiceSessionController extends ChangeNotifier {
   // Invalidates awaited permission checks, queued retries and native callbacks.
   void _endListen({bool cancelNative = false}) {
     _listenEpoch++;
+    _checkingPermission = false;
+    _permissionResume?.complete();
+    _permissionResume = null;
     _listenDeadline?.cancel();
     _retryTimer?.cancel();
     _starting = false;
@@ -259,11 +262,15 @@ class VoiceSessionController extends ChangeNotifier {
         await speech.stopSpeaking();
         if (epoch != _listenEpoch) return;
       }
-      _permissionRequest ??= permissions.ensureMicrophonePermission().whenComplete(() {
-        _permissionRequest = null;
-      });
-      final granted = await _permissionRequest!;
+      _checkingPermission = true;
+      final granted = await permissions.ensureMicrophonePermission();
+      // Android may resume the activity either before or after delivering
+      // the permission result. Keep one request and wait for both events.
+      while (epoch == _listenEpoch && _paused && _permissionResume != null) {
+        await _permissionResume!.future;
+      }
       if (epoch != _listenEpoch) return;
+      _checkingPermission = false;
       if (!granted) {
         _listenFailed('permission_denied');
         return;
@@ -350,10 +357,13 @@ class VoiceSessionController extends ChangeNotifier {
 
   Future<void> pauseForBackground() async {
     if (_paused || _disposed) return;
-    // Android's permission dialog temporarily makes the app inactive.
-    _resumePermissionRequest = _starting && _permissionRequest != null;
     _paused = true;
-    _endListen(cancelNative: true);
+    if (_checkingPermission) {
+      // There is no active recorder yet. Do not open another permission dialog.
+      _permissionResume = Completer<void>();
+    } else {
+      _endListen(cancelNative: true);
+    }
     _ttsWatchdog?.cancel();
     _isSpeaking = false;
     _setState(VoiceSessionState.idle, message: 'Voice paused.');
@@ -363,10 +373,14 @@ class VoiceSessionController extends ChangeNotifier {
   void resumeFromBackground() {
     if (!_paused || _disposed) return;
     _paused = false;
-    final resumePermission = _resumePermissionRequest;
-    _resumePermissionRequest = false;
+    if (_permissionResume != null) {
+      _permissionResume!.complete();
+      _permissionResume = null;
+      _setState(VoiceSessionState.starting, message: 'Starting microphone…');
+      return;
+    }
     if (!_prefs.isVoiceEnabled || _manuallyStopped) return;
-    if ((resumePermission || (_prefs.isHandsFree && _prefs.autoListenOnMyTurn)) && callbacks.isMyTurn()) {
+    if (_prefs.isHandsFree && _prefs.autoListenOnMyTurn && callbacks.isMyTurn()) {
       startListeningTurn();
     } else {
       _setState(VoiceSessionState.idle, message: 'Tap mic to speak.');
