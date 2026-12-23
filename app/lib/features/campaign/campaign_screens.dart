@@ -4,23 +4,72 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/theme/app_theme.dart';
 import '../../domain/models/bot_model.dart';
 import '../../domain/progression/progression_engine.dart';
+import '../../shared/widgets/ascendra_logo.dart';
+import '../../shared/widgets/piece_asset_widget.dart';
 import '../../state/app_state.dart';
 import '../gameplay/gameplay_screen.dart';
 
-class CampaignScreen extends ConsumerWidget {
+class CampaignScreen extends ConsumerStatefulWidget {
   const CampaignScreen({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<CampaignScreen> createState() => _CampaignScreenState();
+}
+
+class _CampaignScreenState extends ConsumerState<CampaignScreen> {
+  final _scrollCtrl = ScrollController();
+  bool _compactList = false;
+
+  @override
+  void dispose() {
+    _scrollCtrl.dispose();
+    super.dispose();
+  }
+
+  void _scrollToCurrentKing(int currentIndex) {
+    final estOffset = (currentIndex * (_compactList ? 82.0 : 108.0)).clamp(
+      0.0,
+      _scrollCtrl.position.maxScrollExtent,
+    );
+    _scrollCtrl.animateTo(
+      estOffset,
+      duration: ref.read(appStateProvider).animationPolicy.normal,
+      curve: Curves.easeOutCubic,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final boot = ref.watch(bootstrapProvider);
     final app = ref.watch(appStateProvider);
 
+    int currentIdx = boot.config.bots.indexWhere(
+      (b) => (app.botProgress[b.id]?.unlocked ?? false) && !(app.botProgress[b.id]?.defeatedOnce ?? false),
+    );
+    if (currentIdx < 0) currentIdx = 0;
+
     return Scaffold(
-      appBar: AppBar(title: const Text('Rise of Kings')),
-      body: ListView.separated(
-        padding: const EdgeInsets.all(14),
+      appBar: AppBar(
+        title: const Text('Rise of Kings'),
+        actions: [
+          IconButton(
+            tooltip: _compactList ? 'Map View' : 'Compact List',
+            icon: Icon(_compactList ? Icons.timeline : Icons.view_list_outlined),
+            onPressed: () => setState(() => _compactList = !_compactList),
+          ),
+        ],
+      ),
+      floatingActionButton: FloatingActionButton.small(
+        tooltip: 'Jump to Current King',
+        backgroundColor: AscendraColors.gold,
+        foregroundColor: const Color(0xFF141006),
+        onPressed: () => _scrollToCurrentKing(currentIdx),
+        child: const Icon(Icons.my_location),
+      ),
+      body: ListView.builder(
+        controller: _scrollCtrl,
+        padding: const EdgeInsets.fromLTRB(14, 8, 14, 80),
         itemCount: boot.config.bots.length,
-        separatorBuilder: (_, _) => const SizedBox(height: 10),
         itemBuilder: (ctx, i) {
           final bot = boot.config.bots[i];
           final prog = app.botProgress[bot.id] ?? BotProgressState(botId: bot.id, unlocked: i == 0);
@@ -30,100 +79,204 @@ class CampaignScreen extends ConsumerWidget {
             verifiedRankedGames: app.counters.verifiedRankedGames,
           );
           final owned = app.ownedArmies.containsKey(bot.armyId);
+          final theme = boot.config.themeFor(bot.armyId, highContrast: app.highContrast);
+          final isCurrent = i == currentIdx;
 
-          return InkWell(
-            borderRadius: BorderRadius.circular(14),
-            onTap: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => BotDetailScreen(bot: bot)),
-              );
-            },
-            child: Card(
-              child: Padding(
-                padding: const EdgeInsets.all(14),
-                child: Row(
-                  children: [
-                    Container(
-                      width: 50,
-                      height: 50,
-                      decoration: BoxDecoration(
-                        color: prog.unlocked
-                            ? (bot.isFinalBoss
-                                ? AscendraColors.gold.withValues(alpha: 0.25)
-                                : AscendraColors.info.withValues(alpha: 0.14))
-                            : Colors.grey.withValues(alpha: 0.12),
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(
-                          color: prog.unlocked
-                              ? (bot.isFinalBoss ? AscendraColors.gold : AscendraColors.borderDark)
-                              : Colors.transparent,
+          if (_compactList) {
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(AscendraRadii.md),
+                onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => BotDetailScreen(bot: bot))),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).cardTheme.color,
+                    borderRadius: BorderRadius.circular(AscendraRadii.md),
+                    border: Border.all(
+                      color: isCurrent ? AscendraColors.gold : Theme.of(context).dividerColor,
+                      width: isCurrent ? 1.5 : 1,
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      MiniBoardPreview(
+                        lightSquare: theme.lightSquare,
+                        darkSquare: theme.darkSquare,
+                        borderColor: theme.boardBorder,
+                        size: 32,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          '${bot.order}. ${bot.kingName} — ${bot.armyName}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
                         ),
                       ),
-                      child: Center(
-                        child: prog.unlocked
-                            ? Text(
-                                '${bot.targetElo}',
-                                style: TextStyle(
-                                  fontWeight: FontWeight.w800,
-                                  fontSize: 13,
-                                  color: bot.isFinalBoss ? AscendraColors.gold : null,
-                                ),
-                              )
-                            : const Icon(Icons.lock_outline, size: 20, color: Colors.grey),
+                      Text('${bot.targetElo}', style: TextStyle(fontWeight: FontWeight.w800, color: theme.accentColor, fontSize: 12.5)),
+                      const SizedBox(width: 8),
+                      Icon(
+                        !prog.unlocked
+                            ? Icons.lock_outline
+                            : prog.defeatedOnce
+                                ? Icons.check_circle
+                                : Icons.play_arrow,
+                        size: 18,
+                        color: !prog.unlocked
+                            ? Colors.grey
+                            : prog.defeatedOnce
+                                ? AscendraColors.success
+                                : AscendraColors.gold,
                       ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Text(
-                                '${bot.order}. ${bot.kingName}',
-                                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
-                              ),
-                              if (bot.isFinalBoss) ...[
-                                const SizedBox(width: 6),
-                                const Icon(Icons.workspace_premium, size: 16, color: AscendraColors.gold),
-                              ],
-                              const Spacer(),
-                              if (owned)
-                                const Icon(Icons.check_circle, size: 16, color: AscendraColors.success),
-                            ],
-                          ),
-                          Text(
-                            '${bot.armyName} • ${bot.difficultyTier} • ${bot.personality}',
-                            style: TextStyle(fontSize: 12, color: Colors.grey.shade400),
-                          ),
-                          const SizedBox(height: 6),
-                          Row(
-                            children: [
-                              _StatusChip(
-                                label: !prog.unlocked
-                                    ? 'Locked'
-                                    : gate.isPracticeOnly
-                                        ? 'Practice Only (${gate.remainingOnlineGames} ranked left)'
-                                        : prog.defeatedOnce
-                                            ? 'Defeated (${prog.conquestWins}/${bot.requiredConquestWins} Army)'
-                                            : 'Conquest Ready',
-                                color: !prog.unlocked
-                                    ? Colors.grey
-                                    : gate.isPracticeOnly
-                                        ? AscendraColors.warning
-                                        : prog.defeatedOnce
-                                            ? AscendraColors.success
-                                            : AscendraColors.gold,
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
+            );
+          }
+
+          // Campaign Map node view
+          return IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SizedBox(
+                  width: 34,
+                  child: Column(
+                    children: [
+                      Expanded(
+                        child: Container(
+                          width: 2,
+                          color: i == 0 ? Colors.transparent : (prog.unlocked ? AscendraColors.gold : AscendraColors.borderDark),
+                        ),
+                      ),
+                      Container(
+                        width: isCurrent ? 20 : 14,
+                        height: isCurrent ? 20 : 14,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: !prog.unlocked
+                              ? AscendraColors.cardElevatedDark
+                              : prog.defeatedOnce
+                                  ? AscendraColors.success
+                                  : AscendraColors.gold,
+                          border: Border.all(
+                            color: isCurrent ? Colors.white : theme.accentColor,
+                            width: isCurrent ? 2 : 1,
+                          ),
+                        ),
+                      ),
+                      Expanded(
+                        child: Container(
+                          width: 2,
+                          color: i == boot.config.bots.length - 1
+                              ? Colors.transparent
+                              : (prog.defeatedOnce ? AscendraColors.gold : AscendraColors.borderDark),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(AscendraRadii.lg),
+                      onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => BotDetailScreen(bot: bot))),
+                      child: Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          gradient: prog.unlocked
+                              ? LinearGradient(
+                                  begin: Alignment.centerLeft,
+                                  end: Alignment.centerRight,
+                                  colors: [
+                                    theme.primaryColor.withValues(alpha: isCurrent ? 0.55 : 0.28),
+                                    Theme.of(context).cardTheme.color!,
+                                  ],
+                                )
+                              : null,
+                          color: prog.unlocked ? null : Theme.of(context).cardTheme.color,
+                          borderRadius: BorderRadius.circular(AscendraRadii.lg),
+                          border: Border.all(
+                            color: isCurrent
+                                ? AscendraColors.gold
+                                : (bot.isFinalBoss ? AscendraColors.goldMuted : Theme.of(context).dividerColor),
+                            width: isCurrent ? 1.6 : 1,
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            PlayerAvatarWidget(
+                              resolver: boot.resolver,
+                              armyId: bot.armyId,
+                              pieceColor: Side.black,
+                              pieceRole: Role.king,
+                              frameColor: prog.unlocked ? theme.accentColor : Colors.grey.shade700,
+                              backdropColor: theme.secondaryColor,
+                              size: 46,
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Expanded(
+                                        child: Text(
+                                          '${bot.order}. ${bot.kingName}',
+                                          style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15),
+                                        ),
+                                      ),
+                                      Text(
+                                        '${bot.targetElo}',
+                                        style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13, color: theme.accentColor),
+                                      ),
+                                    ],
+                                  ),
+                                  Text(
+                                    '${bot.armyName} • ${bot.difficultyTier}',
+                                    style: TextStyle(fontSize: 11.5, color: Colors.grey.shade400),
+                                  ),
+                                  const SizedBox(height: 5),
+                                  Wrap(
+                                    spacing: 6,
+                                    runSpacing: 4,
+                                    children: [
+                                      _StatusChip(
+                                        label: !prog.unlocked
+                                            ? 'Locked'
+                                            : gate.isPracticeOnly
+                                                ? 'Practice Only (${gate.remainingOnlineGames} ranked left)'
+                                                : prog.defeatedOnce
+                                                    ? 'Defeated ${prog.conquestWins}/${bot.requiredConquestWins}'
+                                                    : 'Conquest Ready',
+                                        color: !prog.unlocked
+                                            ? Colors.grey
+                                            : gate.isPracticeOnly
+                                                ? AscendraColors.warning
+                                                : prog.defeatedOnce
+                                                    ? AscendraColors.success
+                                                    : AscendraColors.gold,
+                                      ),
+                                      if (owned)
+                                        const _StatusChip(label: 'Army Owned', color: AscendraColors.success),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ),
           );
         },
@@ -132,6 +285,9 @@ class CampaignScreen extends ConsumerWidget {
   }
 }
 
+/// Dedicated King Challenge Screen with full-width procedural themed backdrop,
+/// neutral King portrait placeholder, board preview, army pieces preview,
+/// and skippable battle VS intro before starting gameplay.
 class BotDetailScreen extends ConsumerStatefulWidget {
   final BotEntry bot;
   const BotDetailScreen({super.key, required this.bot});
@@ -151,6 +307,52 @@ class _BotDetailScreenState extends ConsumerState<BotDetailScreen> {
     super.dispose();
   }
 
+  Future<void> _launchWithBattleIntro(GameplayConfig config) async {
+    final app = ref.read(appStateProvider);
+    if (!app.reducedMotion) {
+      await showDialog(
+        context: context,
+        barrierDismissible: true,
+        builder: (ctx) {
+          Future.delayed(const Duration(milliseconds: 900), () {
+            if (ctx.mounted && Navigator.of(ctx).canPop()) Navigator.of(ctx).pop();
+          });
+          final theme = ref.read(bootstrapProvider).config.themeFor(widget.bot.armyId);
+          return Dialog(
+            backgroundColor: Colors.transparent,
+            child: Container(
+              padding: const EdgeInsets.all(20),
+              decoration: BoxDecoration(
+                gradient: LinearGradient(colors: [theme.primaryColor, theme.secondaryColor]),
+                borderRadius: BorderRadius.circular(AscendraRadii.xl),
+                border: Border.all(color: theme.accentColor, width: 1.5),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    '${app.username}  VS  ${widget.bot.kingName}',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 18, color: Colors.white),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    '${widget.bot.armyName} • ${widget.bot.targetElo} ELO',
+                    style: TextStyle(color: theme.accentColor, fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 10),
+                  const Text('Tap anywhere to skip', style: TextStyle(fontSize: 11, color: Colors.white60)),
+                ],
+              ),
+            ),
+          );
+        },
+      );
+    }
+    if (!mounted) return;
+    Navigator.push(context, MaterialPageRoute(builder: (_) => GameplayScreen(config: config)));
+  }
+
   @override
   Widget build(BuildContext context) {
     final bot = widget.bot;
@@ -163,137 +365,183 @@ class _BotDetailScreenState extends ConsumerState<BotDetailScreen> {
       verifiedRankedGames: app.counters.verifiedRankedGames,
     );
     final owned = app.ownedArmies.containsKey(bot.armyId);
+    final theme = boot.config.themeFor(bot.armyId, highContrast: app.highContrast);
+
+    final estReward = ProgressionEngine.computeProvisionalBotReward(
+      bot: bot,
+      result: 'win',
+      isPracticeOnly: gate.isPracticeOnly,
+      isFirstDefeat: !prog.defeatedOnce,
+      alreadyOwnsArmy: owned,
+      rewardWinsPostOwnership: prog.rewardEligibleWinsPostOwnership,
+    );
 
     return Scaffold(
       appBar: AppBar(title: Text('${bot.kingName} — ${bot.targetElo} ELO')),
       body: ListView(
-        padding: const EdgeInsets.all(16),
         children: [
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
+          // Full-width procedural themed King banner
+          Container(
+            padding: const EdgeInsets.all(20),
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [theme.primaryColor, theme.secondaryColor],
+              ),
+              border: Border(bottom: BorderSide(color: theme.accentColor.withValues(alpha: 0.6))),
+            ),
+            child: Row(
+              children: [
+                PlayerAvatarWidget(
+                  resolver: boot.resolver,
+                  armyId: bot.armyId,
+                  pieceColor: Side.black,
+                  pieceRole: Role.king,
+                  frameColor: theme.accentColor,
+                  backdropColor: theme.primaryColor,
+                  size: 76,
+                ),
+                const SizedBox(width: 16),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const CircleAvatar(
-                        radius: 26,
-                        backgroundColor: AscendraColors.cardElevatedDark,
-                        child: Icon(Icons.person_outline, color: AscendraColors.gold),
+                      Text(
+                        '${bot.difficultyTier.toUpperCase()} • ${bot.personality.toUpperCase()}',
+                        style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, color: theme.accentColor, letterSpacing: 0.8),
                       ),
-                      const SizedBox(width: 14),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(bot.kingName, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
-                            Text('${bot.armyName} • Target ELO ${bot.targetElo} • ${bot.difficultyTier}',
-                                style: TextStyle(color: Colors.grey.shade400, fontSize: 12.5)),
-                          ],
-                        ),
+                      Text(bot.kingName, style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w800, color: Colors.white)),
+                      Text('${bot.armyName} • Target ELO ${bot.targetElo}', style: const TextStyle(color: Color(0xFFDDE2EB), fontSize: 12.5)),
+                    ],
+                  ),
+                ),
+                MiniBoardPreview(
+                  lightSquare: theme.lightSquare,
+                  darkSquare: theme.darkSquare,
+                  borderColor: theme.boardBorder,
+                  size: 56,
+                ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(bot.description, style: const TextStyle(fontSize: 13.5, height: 1.4)),
+                const SizedBox(height: 6),
+                Text('Playing style: ${bot.playingStyle}', style: TextStyle(fontSize: 12.5, color: Colors.grey.shade400)),
+                const SizedBox(height: 12),
+                // Army Piece Preview strip
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).cardTheme.color,
+                    borderRadius: BorderRadius.circular(AscendraRadii.lg),
+                    border: Border.all(color: Theme.of(context).dividerColor),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Text('Army Preview (placeholder until custom art)', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600)),
+                          Text(owned ? 'OWNED' : '${prog.conquestWins}/${bot.requiredConquestWins} wins',
+                              style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: owned ? AscendraColors.success : AscendraColors.gold)),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceAround,
+                        children: Role.values
+                            .map((r) => PieceAssetWidget(
+                                  resolver: boot.resolver,
+                                  armyId: bot.armyId,
+                                  color: Side.white,
+                                  role: r,
+                                  size: 34,
+                                ))
+                            .toList(),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 12),
-                  Text(bot.description, style: const TextStyle(fontSize: 13.5)),
-                  const SizedBox(height: 8),
-                  Text('Style (${bot.personality}): ${bot.playingStyle}',
-                      style: TextStyle(fontSize: 12.5, color: Colors.grey.shade400)),
-                  const SizedBox(height: 12),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    children: [
-                      _StatusChip(label: 'Conquest Wins: ${prog.conquestWins}/${bot.requiredConquestWins}', color: AscendraColors.gold),
-                      _StatusChip(label: 'Draws: ${prog.drawCount}', color: Colors.grey),
-                      _StatusChip(label: 'Losses: ${prog.lossCount}', color: Colors.grey),
-                      _StatusChip(label: owned ? 'Army Owned' : 'Army Locked', color: owned ? AscendraColors.success : Colors.grey),
-                    ],
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    _StatusChip(label: 'Conquest: ${prog.conquestWins}/${bot.requiredConquestWins}', color: AscendraColors.gold),
+                    _StatusChip(label: 'Est. Win Reward: +${estReward.xp} XP / +${estReward.ap} AP', color: AscendraColors.info),
+                    _StatusChip(label: 'D/L: ${prog.drawCount}/${prog.lossCount}', color: Colors.grey),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                if (!prog.unlocked)
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: AscendraColors.warning.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(AscendraRadii.md),
+                      border: Border.all(color: AscendraColors.warning.withValues(alpha: 0.5)),
+                    ),
+                    child: const Text(
+                      'Locked: Defeat the previous campaign opponent sequentially to unlock this King. Purchasing an army never skips campaign order.',
+                      style: TextStyle(fontSize: 12.5),
+                    ),
+                  )
+                else if (gate.isPracticeOnly)
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: AscendraColors.warning.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(AscendraRadii.md),
+                      border: Border.all(color: AscendraColors.warning.withValues(alpha: 0.5)),
+                    ),
+                    child: Text(
+                      'Online Gate: Requires ${gate.requiredOnlineGames} verified Ranked Online games (${gate.remainingOnlineGames} more needed). Practice games are available now, with NO XP, AP, conquest wins, or retroactive credit.',
+                      style: const TextStyle(fontSize: 12.5),
+                    ),
                   ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 12),
-          if (!prog.unlocked)
-            const Card(
-              child: Padding(
-                padding: EdgeInsets.all(14),
-                child: Row(
-                  children: [
-                    Icon(Icons.lock, color: AscendraColors.warning),
-                    SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        'Defeat the previous campaign opponent sequentially to unlock this King. Purchasing an army never skips campaign order.',
-                      ),
-                    ),
+                const SizedBox(height: 14),
+                SegmentedButton<Side>(
+                  segments: const [
+                    ButtonSegment(value: Side.white, label: Text('Play White')),
+                    ButtonSegment(value: Side.black, label: Text('Play Black')),
                   ],
+                  selected: {_side},
+                  onSelectionChanged: (s) => setState(() => _side = s.first),
                 ),
-              ),
-            )
-          else if (gate.isPracticeOnly)
-            Card(
-              color: AscendraColors.warning.withValues(alpha: 0.12),
-              child: Padding(
-                padding: const EdgeInsets.all(14),
-                child: Row(
-                  children: [
-                    const Icon(Icons.info_outline, color: AscendraColors.warning),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        'Online Gate: Requires ${gate.requiredOnlineGames} verified Ranked Online games (${gate.remainingOnlineGames} more needed). Practice games are available now, but award NO XP, AP, conquest wins, or unlocks retroactively.',
-                        style: const TextStyle(fontSize: 12.5),
-                      ),
-                    ),
-                  ],
+                const SizedBox(height: 10),
+                DropdownButtonFormField<TimeControlPreset>(
+                  initialValue: _tc,
+                  decoration: const InputDecoration(labelText: 'Practice Time Control'),
+                  items: [TimeControlPreset.untimed, ...boot.config.timeControls]
+                      .map((tc) => DropdownMenuItem(value: tc, child: Text('${tc.label} (${tc.category.name})')))
+                      .toList(),
+                  onChanged: (v) {
+                    if (v != null) setState(() => _tc = v);
+                  },
                 ),
-              ),
-            ),
-          const SizedBox(height: 14),
-          const Text('Match Settings', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
-          const SizedBox(height: 8),
-          SegmentedButton<Side>(
-            segments: const [
-              ButtonSegment(value: Side.white, label: Text('Play White')),
-              ButtonSegment(value: Side.black, label: Text('Play Black')),
-            ],
-            selected: {_side},
-            onSelectionChanged: (s) => setState(() => _side = s.first),
-          ),
-          const SizedBox(height: 10),
-          DropdownButtonFormField<TimeControlPreset>(
-            initialValue: _tc,
-            decoration: const InputDecoration(labelText: 'Practice Time Control'),
-            items: [TimeControlPreset.untimed, ...boot.config.timeControls]
-                .map((tc) => DropdownMenuItem(value: tc, child: Text('${tc.label} (${tc.category.name})')))
-                .toList(),
-            onChanged: (v) {
-              if (v != null) setState(() => _tc = v);
-            },
-          ),
-          const SizedBox(height: 10),
-          TextField(
-            controller: _fenController,
-            decoration: const InputDecoration(
-              labelText: 'Optional Practice FEN (leave blank for standard start)',
-            ),
-          ),
-          const SizedBox(height: 18),
-          if (prog.unlocked && gate.isGateSatisfied) ...[
-            SizedBox(
-              width: double.infinity,
-              child: ElevatedButton.icon(
-                icon: const Icon(Icons.sports_martial_arts),
-                label: const Text('Start Reward-Eligible Conquest'),
-                onPressed: () {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => GameplayScreen(
-                        config: GameplayConfig(
+                const SizedBox(height: 10),
+                TextField(
+                  controller: _fenController,
+                  decoration: const InputDecoration(
+                    labelText: 'Optional Practice FEN',
+                  ),
+                ),
+                const SizedBox(height: 16),
+                if (prog.unlocked && gate.isGateSatisfied) ...[
+                  SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton.icon(
+                      icon: const Icon(Icons.sports_martial_arts),
+                      label: const Text('Start Reward-Eligible Conquest'),
+                      onPressed: () => _launchWithBattleIntro(
+                        GameplayConfig(
                           mode: GameModeType.botCampaign,
                           bot: bot,
                           playerSide: _side,
@@ -301,37 +549,35 @@ class _BotDetailScreenState extends ConsumerState<BotDetailScreen> {
                         ),
                       ),
                     ),
-                  );
-                },
-              ),
-            ),
-            const SizedBox(height: 10),
-          ],
-          if (prog.unlocked)
-            SizedBox(
-              width: double.infinity,
-              child: OutlinedButton.icon(
-                icon: const Icon(Icons.school_outlined),
-                label: Text(gate.isPracticeOnly ? 'Play Practice Only' : 'Open Computer Practice (Hints & Undo)'),
-                onPressed: () {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => GameplayScreen(
-                        config: GameplayConfig(
-                          mode: GameModeType.botPractice,
-                          bot: bot,
-                          playerSide: _side,
-                          timeControl: _tc,
-                          initialFen: _fenController.text.trim().isEmpty ? null : _fenController.text.trim(),
-                          forcePracticeOnly: true,
+                  ),
+                  const SizedBox(height: 8),
+                ],
+                if (prog.unlocked)
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      icon: const Icon(Icons.school_outlined),
+                      label: Text(gate.isPracticeOnly ? 'Play Practice Only' : 'Practice Battle (Hints & Undo)'),
+                      onPressed: () => Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => GameplayScreen(
+                            config: GameplayConfig(
+                              mode: GameModeType.botPractice,
+                              bot: bot,
+                              playerSide: _side,
+                              timeControl: _tc,
+                              initialFen: _fenController.text.trim().isEmpty ? null : _fenController.text.trim(),
+                              forcePracticeOnly: true,
+                            ),
+                          ),
                         ),
                       ),
                     ),
-                  );
-                },
-              ),
+                  ),
+              ],
             ),
+          ),
         ],
       ),
     );
@@ -346,13 +592,13 @@ class _StatusChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
       decoration: BoxDecoration(
         color: color.withValues(alpha: 0.14),
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: color.withValues(alpha: 0.5)),
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: color.withValues(alpha: 0.45)),
       ),
-      child: Text(label, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: color)),
+      child: Text(label, style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: color)),
     );
   }
 }

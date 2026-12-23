@@ -1,11 +1,15 @@
 import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
+import '../core/animation/ascendra_animations.dart';
+import '../core/audio/sound_haptics_service.dart';
 import '../core/config/app_config.dart';
 import '../data/local/app_database.dart';
 import '../data/network/api_client.dart';
+import '../domain/cosmetics/cosmetics_models.dart';
 import '../domain/models/bot_model.dart';
 import '../domain/progression/progression_engine.dart';
+import '../domain/relics/relic_system.dart';
 import '../domain/services/asset_resolver.dart';
 
 const _uuid = Uuid();
@@ -42,6 +46,13 @@ final bootstrapProvider = Provider<AppBootstrapData>((ref) {
 
 class AppState {
   final bool darkMode;
+  final bool highContrast;
+  final bool reducedMotion;
+  final double animationSpeed;
+  final bool showCoordinates;
+  final bool showLegalHighlights;
+  final AudioSettings audioSettings;
+  final EquippedCosmetics cosmetics;
   final bool onboarded;
   final bool sessionActive;
   final bool isGuest;
@@ -75,6 +86,13 @@ class AppState {
 
   const AppState({
     required this.darkMode,
+    this.highContrast = false,
+    this.reducedMotion = false,
+    this.animationSpeed = 1.0,
+    this.showCoordinates = true,
+    this.showLegalHighlights = true,
+    this.audioSettings = const AudioSettings(),
+    this.cosmetics = const EquippedCosmetics(),
     required this.onboarded,
     required this.sessionActive,
     required this.isGuest,
@@ -108,6 +126,22 @@ class AppState {
 
   int get playerLevel => ProgressionEngine.calculatePlayerLevel(totalXp);
 
+  int get xpForCurrentLevel => ProgressionEngine.xpForLevel(playerLevel);
+  int get xpForNextLevel => ProgressionEngine.xpForLevel(playerLevel + 1);
+  double get levelProgress {
+    final span = xpForNextLevel - xpForCurrentLevel;
+    if (span <= 0) return 0;
+    return ((totalXp - xpForCurrentLevel) / span).clamp(0.0, 1.0);
+  }
+
+  AscendraAnimationPolicy get animationPolicy => AscendraAnimationPolicy(
+        reducedMotion: reducedMotion,
+        speedMultiplier: animationSpeed,
+      );
+
+  RelicProgress relicProgress(List<RelicTier> tiers) =>
+      RelicSystem.evaluate(counters.verifiedRankedWins, tiers: tiers);
+
   int get highestDefeatedBotElo {
     int maxElo = 0;
     for (final p in botProgress.values) {
@@ -122,6 +156,13 @@ class AppState {
 
   AppState copyWith({
     bool? darkMode,
+    bool? highContrast,
+    bool? reducedMotion,
+    double? animationSpeed,
+    bool? showCoordinates,
+    bool? showLegalHighlights,
+    AudioSettings? audioSettings,
+    EquippedCosmetics? cosmetics,
     bool? onboarded,
     bool? sessionActive,
     bool? isGuest,
@@ -154,6 +195,13 @@ class AppState {
   }) {
     return AppState(
       darkMode: darkMode ?? this.darkMode,
+      highContrast: highContrast ?? this.highContrast,
+      reducedMotion: reducedMotion ?? this.reducedMotion,
+      animationSpeed: animationSpeed ?? this.animationSpeed,
+      showCoordinates: showCoordinates ?? this.showCoordinates,
+      showLegalHighlights: showLegalHighlights ?? this.showLegalHighlights,
+      audioSettings: audioSettings ?? this.audioSettings,
+      cosmetics: cosmetics ?? this.cosmetics,
       onboarded: onboarded ?? this.onboarded,
       sessionActive: sessionActive ?? this.sessionActive,
       isGuest: isGuest ?? this.isGuest,
@@ -283,6 +331,17 @@ class AppStateNotifier extends Notifier<AppState> {
           counters: saved['counters'] != null
               ? SavedPlayerCounters.fromJson(saved['counters'] as Map<String, dynamic>)
               : state.counters,
+          highContrast: saved['highContrast'] as bool? ?? false,
+          reducedMotion: saved['reducedMotion'] as bool? ?? false,
+          animationSpeed: (saved['animationSpeed'] as num?)?.toDouble() ?? 1.0,
+          showCoordinates: saved['showCoordinates'] as bool? ?? true,
+          showLegalHighlights: saved['showLegalHighlights'] as bool? ?? true,
+          audioSettings: saved['audioSettings'] != null
+              ? AudioSettings.fromJson(saved['audioSettings'] as Map<String, dynamic>)
+              : state.audioSettings,
+          cosmetics: saved['cosmetics'] != null
+              ? EquippedCosmetics.fromJson(saved['cosmetics'] as Map<String, dynamic>)
+              : state.cosmetics,
           matchHistory: matches,
         );
       } else if (matches.isNotEmpty) {
@@ -313,6 +372,13 @@ class AppStateNotifier extends Notifier<AppState> {
         'claimedMatchIds': state.claimedMatchIds.toList(),
         'solvedPuzzleIds': state.solvedPuzzleIds.toList(),
         'counters': state.counters.toJson(),
+        'highContrast': state.highContrast,
+        'reducedMotion': state.reducedMotion,
+        'animationSpeed': state.animationSpeed,
+        'showCoordinates': state.showCoordinates,
+        'showLegalHighlights': state.showLegalHighlights,
+        'audioSettings': state.audioSettings.toJson(),
+        'cosmetics': state.cosmetics.toJson(),
       });
     } catch (_) {}
   }
@@ -320,6 +386,69 @@ class AppStateNotifier extends Notifier<AppState> {
   Future<void> setDarkMode(bool value) async {
     state = state.copyWith(darkMode: value);
     await _boot.prefs.setDarkMode(value);
+  }
+
+  void setHighContrast(bool value) {
+    state = state.copyWith(highContrast: value);
+    _persistState();
+  }
+
+  void setReducedMotion(bool value) {
+    state = state.copyWith(reducedMotion: value);
+    _persistState();
+  }
+
+  void setAnimationSpeed(double value) {
+    state = state.copyWith(animationSpeed: value.clamp(0.5, 2.0));
+    _persistState();
+  }
+
+  void setShowCoordinates(bool value) {
+    state = state.copyWith(showCoordinates: value);
+    _persistState();
+  }
+
+  void setShowLegalHighlights(bool value) {
+    state = state.copyWith(showLegalHighlights: value);
+    _persistState();
+  }
+
+  void updateAudioSettings(AudioSettings next) {
+    state = state.copyWith(audioSettings: next, soundEnabled: next.gameplaySoundsEnabled);
+    _persistState();
+  }
+
+  /// Equips cosmetics ONLY if owned (never forces auto-equip on unlock).
+  String? updateCosmetics(EquippedCosmetics next) {
+    if (next.avatarArmyId != 'standard' && !state.ownedArmies.containsKey(next.avatarArmyId)) {
+      return 'Unlock ${next.avatarArmyId} first to use its piece avatar.';
+    }
+    if (next.equippedBoardThemeId != 'standard' &&
+        !state.ownedArmies.containsKey(next.equippedBoardThemeId)) {
+      return 'Unlock that army first to equip its board theme.';
+    }
+    if (next.equippedPieceSetId != 'standard' &&
+        !state.ownedArmies.containsKey(next.equippedPieceSetId)) {
+      return 'Unlock that army first to equip its piece set.';
+    }
+    if (next.profileBackgroundId != 'standard' &&
+        !state.ownedArmies.containsKey(next.profileBackgroundId)) {
+      return 'Unlock that army first to equip its profile background.';
+    }
+    final tier = RelicSystem.tierById(next.equippedRelicId, tiers: _boot.config.relicTiers);
+    if (state.counters.verifiedRankedWins < tier.requiredVerifiedWins) {
+      return '${tier.name} requires ${tier.requiredVerifiedWins} verified Ranked Online wins.';
+    }
+    state = state.copyWith(
+      cosmetics: next,
+      equippedArmyId: next.equippedPieceSetId,
+    );
+    _persistState();
+    return null;
+  }
+
+  void playSound(AscendraSoundEvent event) {
+    SoundHapticsService.trigger(event, state.audioSettings);
   }
 
   Future<void> completeOnboarding() async {

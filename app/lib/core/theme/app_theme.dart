@@ -1,187 +1,214 @@
 import 'package:material_ui/material_ui.dart';
+import 'design_tokens.dart';
 
-class AscendraColors {
-  // Deep charcoal & midnight dark palette
-  static const Color bgDark = Color(0xFF0E1014);
-  static const Color surfaceDark = Color(0xFF161920);
-  static const Color cardDark = Color(0xFF1E222B);
-  static const Color cardElevatedDark = Color(0xFF252A36);
-  static const Color borderDark = Color(0xFF2F3545);
-
-  // Restrained royal gold accents
-  static const Color gold = Color(0xFFD4AF37);
-  static const Color goldSoft = Color(0xFFE7CC6E);
-  static const Color goldMuted = Color(0xFF8E7423);
-
-  // Classic warm wood-slate chessboard palette
-  static const Color boardLightDarkTheme = Color(0xFFD8D0BE);
-  static const Color boardDarkDarkTheme = Color(0xFF6B7B6E);
-  static const Color boardLightHighlight = Color(0xFFE8D16B);
-  static const Color boardDarkHighlight = Color(0xFFBCAA44);
-  static const Color checkRed = Color(0xFFD94A4A);
-
-  // Semantic colors
-  static const Color success = Color(0xFF4CA873);
-  static const Color warning = Color(0xFFE0A43E);
-  static const Color danger = Color(0xFFD9534F);
-  static const Color info = Color(0xFF5B9BD5);
-
-  // Text
-  static const Color textPrimaryDark = Color(0xFFF3F4F6);
-  static const Color textSecondaryDark = Color(0xFFA7B0C0);
-
-  // Light theme palette
-  static const Color bgLight = Color(0xFFF4F3EF);
-  static const Color surfaceLight = Color(0xFFFFFFFF);
-  static const Color cardLight = Color(0xFFFAF9F6);
-  static const Color borderLight = Color(0xFFDDD8CC);
-  static const Color textPrimaryLight = Color(0xFF16181D);
-  static const Color textSecondaryLight = Color(0xFF586070);
-}
+export 'design_tokens.dart';
 
 class AscendraTheme {
-  static ThemeData dark() {
-    final base = ThemeData.dark(useMaterial3: true);
-    final scheme = ColorScheme.dark(
-      primary: AscendraColors.gold,
-      onPrimary: const Color(0xFF141108),
-      secondary: AscendraColors.goldSoft,
-      onSecondary: const Color(0xFF141108),
-      surface: AscendraColors.surfaceDark,
-      onSurface: AscendraColors.textPrimaryDark,
+  static ThemeData _buildTheme({
+    required Brightness brightness,
+    required Color bg,
+    required Color surface,
+    required Color card,
+    required Color elevated,
+    required Color border,
+    required Color primary,
+    required Color onPrimary,
+    required Color secondary,
+    required Color onSecondary,
+    required Color textPrimary,
+    required Color textSecondary,
+    required Color outlineButtonColor,
+    required double borderWidth,
+  }) {
+    final base = brightness == Brightness.dark
+        ? ThemeData.dark(useMaterial3: true)
+        : ThemeData.light(useMaterial3: true);
+
+    final scheme = ColorScheme(
+      brightness: brightness,
+      primary: primary,
+      onPrimary: onPrimary,
+      secondary: secondary,
+      onSecondary: onSecondary,
       error: AscendraColors.danger,
       onError: Colors.white,
-      outline: AscendraColors.borderDark,
-      surfaceContainerHighest: AscendraColors.cardElevatedDark,
+      surface: surface,
+      onSurface: textPrimary,
+      outline: border,
+      surfaceContainerHighest: elevated,
     );
 
     return base.copyWith(
       colorScheme: scheme,
-      scaffoldBackgroundColor: AscendraColors.bgDark,
-      appBarTheme: const AppBarTheme(
-        backgroundColor: AscendraColors.bgDark,
-        foregroundColor: AscendraColors.textPrimaryDark,
+      scaffoldBackgroundColor: bg,
+      appBarTheme: AppBarTheme(
+        backgroundColor: bg,
+        foregroundColor: textPrimary,
         elevation: 0,
+        scrolledUnderElevation: 0,
         centerTitle: false,
-        titleTextStyle: TextStyle(
-          fontSize: 20,
+        titleTextStyle: base.textTheme.titleLarge?.copyWith(
+          fontSize: 19,
           fontWeight: FontWeight.w700,
-          letterSpacing: 0.2,
-          color: AscendraColors.textPrimaryDark,
+          letterSpacing: 0.15,
+          color: textPrimary,
         ),
       ),
       cardTheme: CardThemeData(
-        color: AscendraColors.cardDark,
+        color: card,
         elevation: 0,
         margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(14),
-          side: const BorderSide(color: AscendraColors.borderDark, width: 1),
+          borderRadius: BorderRadius.circular(AscendraRadii.lg),
+          side: BorderSide(color: border, width: borderWidth),
         ),
       ),
       navigationBarTheme: NavigationBarThemeData(
-        backgroundColor: AscendraColors.surfaceDark,
-        indicatorColor: AscendraColors.gold.withValues(alpha: 0.18),
+        backgroundColor: surface,
+        height: 64,
+        indicatorColor: primary.withValues(alpha: 0.16),
         labelTextStyle: WidgetStateProperty.resolveWith((states) {
           final selected = states.contains(WidgetState.selected);
-          return TextStyle(
-            fontSize: 11.5,
+          return base.textTheme.labelSmall?.copyWith(
+            fontSize: 11,
             fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-            color: selected ? AscendraColors.gold : AscendraColors.textSecondaryDark,
+            color: selected ? primary : textSecondary,
           );
         }),
         iconTheme: WidgetStateProperty.resolveWith((states) {
           final selected = states.contains(WidgetState.selected);
-          return IconThemeData(
-            color: selected ? AscendraColors.gold : AscendraColors.textSecondaryDark,
-          );
+          return IconThemeData(size: 22, color: selected ? primary : textSecondary);
         }),
       ),
       elevatedButtonTheme: ElevatedButtonThemeData(
         style: ElevatedButton.styleFrom(
-          backgroundColor: AscendraColors.gold,
-          foregroundColor: const Color(0xFF141108),
+          backgroundColor: primary,
+          foregroundColor: onPrimary,
           elevation: 0,
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-          textStyle: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          minimumSize: const Size(48, 46),
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+          textStyle: base.textTheme.labelLarge?.copyWith(
+            fontWeight: FontWeight.w700,
+            fontSize: 14.5,
+          ),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AscendraRadii.md),
+          ),
         ),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
-          foregroundColor: AscendraColors.goldSoft,
-          side: const BorderSide(color: AscendraColors.goldMuted),
-          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 13),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          foregroundColor: outlineButtonColor,
+          minimumSize: const Size(48, 46),
+          side: BorderSide(color: primary.withValues(alpha: 0.55), width: borderWidth),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+          textStyle: base.textTheme.labelLarge?.copyWith(
+            fontWeight: FontWeight.w600,
+            fontSize: 13.5,
+          ),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AscendraRadii.md),
+          ),
         ),
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: AscendraColors.cardElevatedDark,
+        fillColor: elevated,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
         border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: const BorderSide(color: AscendraColors.borderDark),
+          borderRadius: BorderRadius.circular(AscendraRadii.md),
+          borderSide: BorderSide(color: border, width: borderWidth),
         ),
         enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: const BorderSide(color: AscendraColors.borderDark),
+          borderRadius: BorderRadius.circular(AscendraRadii.md),
+          borderSide: BorderSide(color: border, width: borderWidth),
         ),
         focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: const BorderSide(color: AscendraColors.gold, width: 1.5),
+          borderRadius: BorderRadius.circular(AscendraRadii.md),
+          borderSide: BorderSide(color: primary, width: 1.5),
         ),
       ),
-      dividerTheme: const DividerThemeData(color: AscendraColors.borderDark, thickness: 1),
+      tabBarTheme: TabBarThemeData(
+        labelColor: primary,
+        unselectedLabelColor: textSecondary,
+        indicatorColor: primary,
+        dividerColor: border,
+      ),
+      dividerTheme: DividerThemeData(color: border, thickness: borderWidth),
     );
   }
 
-  static ThemeData light() {
-    final base = ThemeData.light(useMaterial3: true);
-    final scheme = ColorScheme.light(
-      primary: const Color(0xFF8C6B14),
+  static ThemeData dark({bool highContrast = false}) {
+    if (highContrast) {
+      return _buildTheme(
+        brightness: Brightness.dark,
+        bg: AscendraColors.hcBg,
+        surface: AscendraColors.hcSurface,
+        card: AscendraColors.hcSurface,
+        elevated: const Color(0xFF1A1A1A),
+        border: AscendraColors.hcBorder,
+        primary: AscendraColors.hcGold,
+        onPrimary: Colors.black,
+        secondary: Colors.white,
+        onSecondary: Colors.black,
+        textPrimary: Colors.white,
+        textSecondary: const Color(0xFFE0E0E0),
+        outlineButtonColor: Colors.white,
+        borderWidth: 1.5,
+      );
+    }
+    return _buildTheme(
+      brightness: Brightness.dark,
+      bg: AscendraColors.bgDark,
+      surface: AscendraColors.surfaceDark,
+      card: AscendraColors.cardDark,
+      elevated: AscendraColors.cardElevatedDark,
+      border: AscendraColors.borderDark,
+      primary: AscendraColors.gold,
+      onPrimary: const Color(0xFF141006),
+      secondary: AscendraColors.goldSoft,
+      onSecondary: const Color(0xFF141006),
+      textPrimary: AscendraColors.textPrimaryDark,
+      textSecondary: AscendraColors.textSecondaryDark,
+      outlineButtonColor: AscendraColors.goldSoft,
+      borderWidth: 1.0,
+    );
+  }
+
+  static ThemeData light({bool highContrast = false}) {
+    if (highContrast) {
+      return _buildTheme(
+        brightness: Brightness.light,
+        bg: Colors.white,
+        surface: Colors.white,
+        card: const Color(0xFFF6F6F6),
+        elevated: const Color(0xFFE8E8E8),
+        border: Colors.black,
+        primary: const Color(0xFF5A3E00),
+        onPrimary: Colors.white,
+        secondary: Colors.black,
+        onSecondary: Colors.white,
+        textPrimary: Colors.black,
+        textSecondary: const Color(0xFF222222),
+        outlineButtonColor: Colors.black,
+        borderWidth: 1.5,
+      );
+    }
+    return _buildTheme(
+      brightness: Brightness.light,
+      bg: AscendraColors.bgLight,
+      surface: AscendraColors.surfaceLight,
+      card: AscendraColors.cardLight,
+      elevated: const Color(0xFFECE7DC),
+      border: AscendraColors.borderLight,
+      primary: AscendraColors.bronzeLight,
       onPrimary: Colors.white,
       secondary: AscendraColors.gold,
-      onSecondary: const Color(0xFF141108),
-      surface: AscendraColors.surfaceLight,
-      onSurface: AscendraColors.textPrimaryLight,
-      error: AscendraColors.danger,
-      onError: Colors.white,
-      outline: AscendraColors.borderLight,
-      surfaceContainerHighest: const Color(0xFFECEAE3),
-    );
-
-    return base.copyWith(
-      colorScheme: scheme,
-      scaffoldBackgroundColor: AscendraColors.bgLight,
-      appBarTheme: const AppBarTheme(
-        backgroundColor: AscendraColors.bgLight,
-        foregroundColor: AscendraColors.textPrimaryLight,
-        elevation: 0,
-        titleTextStyle: TextStyle(
-          fontSize: 20,
-          fontWeight: FontWeight.w700,
-          color: AscendraColors.textPrimaryLight,
-        ),
-      ),
-      cardTheme: CardThemeData(
-        color: AscendraColors.surfaceLight,
-        elevation: 0,
-        margin: EdgeInsets.zero,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(14),
-          side: const BorderSide(color: AscendraColors.borderLight, width: 1),
-        ),
-      ),
-      elevatedButtonTheme: ElevatedButtonThemeData(
-        style: ElevatedButton.styleFrom(
-          backgroundColor: const Color(0xFF8C6B14),
-          foregroundColor: Colors.white,
-          elevation: 0,
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-        ),
-      ),
-      dividerTheme: const DividerThemeData(color: AscendraColors.borderLight, thickness: 1),
+      onSecondary: const Color(0xFF141006),
+      textPrimary: AscendraColors.textPrimaryLight,
+      textSecondary: AscendraColors.textSecondaryLight,
+      outlineButtonColor: const Color(0xFF5F460A),
+      borderWidth: 1.0,
     );
   }
 }

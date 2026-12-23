@@ -141,8 +141,9 @@ class LocalPreferences {
 
   Future<String> getBackendUrl() async {
     final prefs = await SharedPreferences.getInstance();
-    // Default Android emulator loopback to host machine backend
-    return prefs.getString(_backendUrlKey) ?? 'http://10.0.2.2:3000';
+    // Default loopback works on physical Android phones via `adb reverse tcp:3000 tcp:3000`
+    // (Settings provides one-tap switch to 10.0.2.2:3000 for emulators).
+    return prefs.getString(_backendUrlKey) ?? 'http://127.0.0.1:3000';
   }
 
   Future<void> setBackendUrl(String url) async {

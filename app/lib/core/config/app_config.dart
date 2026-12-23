@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'package:flutter/services.dart';
+import '../../domain/cosmetics/cosmetics_models.dart';
 import '../../domain/models/bot_model.dart';
+import '../../domain/relics/relic_system.dart';
 
 class AppRegistryConfig {
   final String registryVersion;
@@ -9,6 +11,8 @@ class AppRegistryConfig {
   final List<TimeControlPreset> timeControls;
   final int baseStepXp;
   final bool developmentPlaceholderMode;
+  final Map<String, ArmyThemeManifest> armyThemes;
+  final List<RelicTier> relicTiers;
 
   const AppRegistryConfig({
     required this.registryVersion,
@@ -17,7 +21,14 @@ class AppRegistryConfig {
     required this.timeControls,
     required this.baseStepXp,
     required this.developmentPlaceholderMode,
+    this.armyThemes = const {'standard': ArmyThemeManifest.standard},
+    this.relicTiers = RelicSystem.defaultTiers,
   });
+
+  ArmyThemeManifest themeFor(String armyId, {bool highContrast = false}) {
+    if (highContrast) return ArmyThemeManifest.highContrast;
+    return armyThemes[armyId] ?? ArmyThemeManifest.standard;
+  }
 
   BotEntry? botById(String id) {
     for (final b in bots) {
@@ -40,11 +51,15 @@ class AppRegistryConfig {
     final econRaw = await rootBundle.loadString('assets/config/reward_economy.v1.json');
     final gatesRaw = await rootBundle.loadString('assets/config/progression_gates.v1.json');
     final manifestRaw = await rootBundle.loadString('assets/manifests/armies_manifest.json');
+    final themes = await ArmyThemeManifest.loadAllFromAssets();
+    final relics = await RelicSystem.loadFromAssets();
     return parseFromJsonStrings(
       registryJson: regRaw,
       economyJson: econRaw,
       gatesJson: gatesRaw,
       manifestJson: manifestRaw,
+      armyThemes: themes,
+      relicTiers: relics,
     );
   }
 
@@ -53,6 +68,8 @@ class AppRegistryConfig {
     required String economyJson,
     required String gatesJson,
     required String manifestJson,
+    Map<String, ArmyThemeManifest>? armyThemes,
+    List<RelicTier>? relicTiers,
   }) {
     final reg = jsonDecode(registryJson) as Map<String, dynamic>;
     final econ = jsonDecode(economyJson) as Map<String, dynamic>;
@@ -95,6 +112,8 @@ class AppRegistryConfig {
       timeControls: presets,
       baseStepXp: levelCurve['baseStepXp'] as int? ?? 100,
       developmentPlaceholderMode: manifest['developmentPlaceholderMode'] as bool? ?? true,
+      armyThemes: armyThemes ?? const {'standard': ArmyThemeManifest.standard},
+      relicTiers: relicTiers ?? RelicSystem.defaultTiers,
     );
   }
 }

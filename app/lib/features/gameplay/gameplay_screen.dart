@@ -3,11 +3,14 @@ import 'package:dartchess/dartchess.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
+import '../../core/audio/sound_haptics_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../domain/ai/chess_ai_engine.dart';
 import '../../domain/chess/chess_game_controller.dart';
 import '../../domain/models/bot_model.dart';
 import '../../domain/progression/progression_engine.dart';
+import '../../domain/relics/relic_system.dart';
+import '../../shared/widgets/ascendra_logo.dart';
 import '../../shared/widgets/chess_board_widget.dart';
 import '../../shared/widgets/piece_asset_widget.dart';
 import '../../state/app_state.dart';
@@ -96,7 +99,6 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
       });
     }
 
-    // If playing black against bot, trigger bot's first move
     if (widget.config.bot != null && _game.turn != widget.config.playerSide && !_game.isGameOver) {
       Future.microtask(_triggerBotMove);
     }
@@ -108,13 +110,43 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
     super.dispose();
   }
 
+  int _materialScore(Side side) {
+    int sum = 0;
+    for (final sq in Square.values) {
+      final p = _game.board.pieceAt(sq);
+      if (p == null || p.color != side) continue;
+      sum += switch (p.role) {
+        Role.pawn => 1,
+        Role.knight || Role.bishop => 3,
+        Role.rook => 5,
+        Role.queen => 9,
+        Role.king => 0,
+      };
+    }
+    return sum;
+  }
+
+  void _playMoveFeedback() {
+    final notifier = ref.read(appStateProvider.notifier);
+    if (_game.isCheck) {
+      notifier.playSound(AscendraSoundEvent.check);
+    } else if (_game.lastMove?.capturedRole != null) {
+      notifier.playSound(AscendraSoundEvent.pieceCapture);
+    } else {
+      notifier.playSound(AscendraSoundEvent.pieceMove);
+    }
+  }
+
   void _onPlayerMove(Square from, Square to, Role? promotion) {
     if (_aiThinking || _game.isGameOver) return;
     if (widget.config.bot != null && _game.turn != widget.config.playerSide) return;
 
     final movingSide = _game.turn;
     final ok = _game.playSquares(from, to, promotion: promotion);
-    if (!ok) return;
+    if (!ok) {
+      ref.read(appStateProvider.notifier).playSound(AscendraSoundEvent.illegalMove);
+      return;
+    }
 
     if (widget.config.timeControl.incrementSeconds > 0 && _game.moves.length > 2) {
       final incMs = widget.config.timeControl.incrementSeconds * 1000;
@@ -122,6 +154,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
       if (movingSide == Side.black) _blackMs += incMs;
     }
 
+    _playMoveFeedback();
     setState(() {
       _hintText = null;
       if (widget.config.isPassAndPlay && ref.read(appStateProvider).autoRotatePassAndPlay) {
@@ -151,6 +184,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
     if (!mounted || _game.isGameOver) return;
     if (move != null) {
       _game.playUci(move.uci);
+      _playMoveFeedback();
     }
     setState(() => _aiThinking = false);
     if (_game.isGameOver) _handleGameFinished();
@@ -225,6 +259,13 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
           : _game.winner == widget.config.playerSide
               ? 'win'
               : 'loss';
+      notifier.playSound(
+        resStr == 'win'
+            ? AscendraSoundEvent.victory
+            : resStr == 'draw'
+                ? AscendraSoundEvent.draw
+                : AscendraSoundEvent.defeat,
+      );
       final outcome = notifier.recordBotMatchResult(
         matchId: _matchId,
         bot: widget.config.bot!,
@@ -258,7 +299,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
         finalFen: _game.fen,
         uciMoves: _game.uciMoves,
       );
-      rewardSummary = 'Pass & Play — Offline local game (no rating, XP, AP, or veteran credit).';
+      rewardSummary = 'Pass & Play — Offline local game (no rating, XP, AP, or Relic credit).';
     }
 
     final title = _game.winner == null
@@ -303,9 +344,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
               Navigator.pop(ctx);
               Navigator.push(
                 context,
-                MaterialPageRoute(
-                  builder: (_) => GameReviewScreen(match: matchForReview),
-                ),
+                MaterialPageRoute(builder: (_) => GameReviewScreen(match: matchForReview)),
               );
             },
             child: const Text('Review Game'),
@@ -350,15 +389,24 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
           )
         : null;
 
+    // Campaign defaults to the challenged King's themed board (unless high-contrast override!)
+    final boardThemeId = widget.config.bot != null && widget.config.mode == GameModeType.botCampaign
+        ? widget.config.bot!.armyId
+        : app.cosmetics.equippedBoardThemeId;
+    final boardTheme = boot.config.themeFor(boardThemeId, highContrast: app.highContrast);
+
     final whiteArmyId = widget.config.bot != null
-        ? (widget.config.playerSide == Side.white ? app.equippedArmyId : widget.config.bot!.armyId)
-        : app.equippedArmyId;
+        ? (widget.config.playerSide == Side.white ? app.cosmetics.equippedPieceSetId : widget.config.bot!.armyId)
+        : app.cosmetics.equippedPieceSetId;
     final blackArmyId = widget.config.bot != null
-        ? (widget.config.playerSide == Side.black ? app.equippedArmyId : widget.config.bot!.armyId)
+        ? (widget.config.playerSide == Side.black ? app.cosmetics.equippedPieceSetId : widget.config.bot!.armyId)
         : 'standard';
 
     final topSide = _flipped ? Side.white : Side.black;
     final bottomSide = _flipped ? Side.black : Side.white;
+    final topDiff = _materialScore(topSide) - _materialScore(topSide.opposite);
+    final bottomDiff = -topDiff;
+    final playerRelic = RelicSystem.tierById(app.cosmetics.equippedRelicId, tiers: boot.config.relicTiers);
 
     return Scaffold(
       appBar: AppBar(
@@ -371,33 +419,9 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
         ),
         actions: [
           if (widget.config.isPractice || (gate != null && gate.isPracticeOnly))
-            Container(
-              margin: const EdgeInsets.only(right: 12),
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-              decoration: BoxDecoration(
-                color: AscendraColors.warning.withValues(alpha: 0.18),
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(color: AscendraColors.warning),
-              ),
-              child: const Text(
-                'PRACTICE ONLY',
-                style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800, color: AscendraColors.warning),
-              ),
-            )
+            _ModeBadge('PRACTICE ONLY', AscendraColors.warning)
           else if (widget.config.isRewardEligibleConquest)
-            Container(
-              margin: const EdgeInsets.only(right: 12),
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-              decoration: BoxDecoration(
-                color: AscendraColors.gold.withValues(alpha: 0.15),
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(color: AscendraColors.gold),
-              ),
-              child: const Text(
-                'CONQUEST',
-                style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800, color: AscendraColors.gold),
-              ),
-            ),
+            _ModeBadge('CONQUEST', AscendraColors.gold),
         ],
       ),
       body: SafeArea(
@@ -406,18 +430,32 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
             _PlayerBar(
               name: topSide == Side.white
                   ? (widget.config.bot != null && widget.config.playerSide == Side.black
-                      ? '${widget.config.bot!.kingName} (${widget.config.bot!.armyName})'
+                      ? widget.config.bot!.kingName
                       : app.username)
                   : (widget.config.bot != null && widget.config.playerSide == Side.white
-                      ? '${widget.config.bot!.kingName} (${widget.config.bot!.armyName})'
-                      : 'Black'),
+                      ? widget.config.bot!.kingName
+                      : 'Black Player'),
               subtitle: _aiThinking && widget.config.bot != null && _game.turn == topSide
                   ? 'Thinking...'
-                  : (topSide == Side.white ? 'White' : 'Black'),
+                  : (widget.config.bot != null && topSide != widget.config.playerSide
+                      ? widget.config.bot!.armyName
+                      : (topSide == Side.white ? 'White' : 'Black')),
+              avatarArmyId: widget.config.bot != null && topSide != widget.config.playerSide
+                  ? widget.config.bot!.armyId
+                  : app.cosmetics.avatarArmyId,
+              avatarColor: widget.config.bot != null && topSide != widget.config.playerSide
+                  ? topSide
+                  : app.cosmetics.avatarPieceColor,
+              avatarRole: widget.config.bot != null && topSide != widget.config.playerSide
+                  ? Role.king
+                  : app.cosmetics.avatarPieceRole,
+              relic: widget.config.bot == null && topSide == Side.white ? playerRelic : null,
+              frameColor: boardTheme.accentColor,
               clockText: widget.config.timeControl.initialSeconds > 0
                   ? _formatClock(topSide == Side.white ? _whiteMs : _blackMs)
                   : null,
               isTurn: _game.turn == topSide && !_game.isGameOver,
+              materialAdv: topDiff,
               captured: _game.capturedPiecesBy(topSide),
               resolver: resolver,
               capturedArmyId: topSide == Side.white ? blackArmyId : whiteArmyId,
@@ -427,22 +465,25 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
               Container(
                 width: double.infinity,
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-                color: AscendraColors.info.withValues(alpha: 0.15),
+                color: AscendraColors.info.withValues(alpha: 0.14),
                 child: Text(
                   _hintText!,
-                  style: const TextStyle(fontSize: 12.5, color: AscendraColors.info, fontWeight: FontWeight.w600),
+                  style: const TextStyle(fontSize: 12, color: AscendraColors.info, fontWeight: FontWeight.w600),
                 ),
               ),
             Expanded(
               child: Center(
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
                   child: ChessBoardWidget(
                     board: _game.board,
                     sideToMove: _game.turn,
                     resolver: resolver,
                     whiteArmyId: whiteArmyId,
                     blackArmyId: blackArmyId,
+                    boardTheme: boardTheme,
+                    showCoordinates: app.showCoordinates,
+                    showLegalHighlights: app.showLegalHighlights,
                     flipped: _flipped,
                     interactive: !_game.isGameOver &&
                         !_aiThinking &&
@@ -466,18 +507,25 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
                       ? widget.config.bot!.kingName
                       : (widget.config.isPassAndPlay ? 'Black Player' : app.username)),
               subtitle: bottomSide == Side.white ? 'White' : 'Black',
+              avatarArmyId: app.cosmetics.avatarArmyId,
+              avatarColor: app.cosmetics.avatarPieceColor,
+              avatarRole: app.cosmetics.avatarPieceRole,
+              relic: widget.config.bot != null && bottomSide == widget.config.playerSide
+                  ? playerRelic
+                  : null,
+              frameColor: boardTheme.accentColor,
               clockText: widget.config.timeControl.initialSeconds > 0
                   ? _formatClock(bottomSide == Side.white ? _whiteMs : _blackMs)
                   : null,
               isTurn: _game.turn == bottomSide && !_game.isGameOver,
+              materialAdv: bottomDiff,
               captured: _game.capturedPiecesBy(bottomSide),
               resolver: resolver,
               capturedArmyId: bottomSide == Side.white ? blackArmyId : whiteArmyId,
               capturedColor: bottomSide.opposite,
             ),
-            // Compact move tape
             Container(
-              height: 36,
+              height: 34,
               padding: const EdgeInsets.symmetric(horizontal: 12),
               color: Theme.of(context).colorScheme.surface,
               child: ListView.builder(
@@ -492,7 +540,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
                       child: Text(
                         label,
                         style: TextStyle(
-                          fontSize: 12.5,
+                          fontSize: 12,
                           fontWeight: i == _game.moves.length - 1 ? FontWeight.w700 : FontWeight.w400,
                           color: i == _game.moves.length - 1 ? AscendraColors.gold : null,
                         ),
@@ -502,9 +550,8 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
                 },
               ),
             ),
-            // Active gameplay action bar (zero nav clutter)
             Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
               decoration: BoxDecoration(
                 color: Theme.of(context).colorScheme.surface,
                 border: Border(top: BorderSide(color: Theme.of(context).dividerColor)),
@@ -512,13 +559,8 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceAround,
                 children: [
-                  _ActionIconButton(
-                    icon: Icons.flip,
-                    label: 'Flip',
-                    onTap: () => setState(() => _flipped = !_flipped),
-                  ),
-                  if (widget.config.allowUndo)
-                    _ActionIconButton(icon: Icons.undo, label: 'Undo', onTap: _undo),
+                  _ActionIconButton(icon: Icons.flip, label: 'Flip', onTap: () => setState(() => _flipped = !_flipped)),
+                  if (widget.config.allowUndo) _ActionIconButton(icon: Icons.undo, label: 'Undo', onTap: _undo),
                   if (widget.config.allowHints)
                     _ActionIconButton(icon: Icons.lightbulb_outline, label: 'Hint', onTap: _showHint),
                   if (_game.canClaimThreefoldRepetition || _game.canClaimFiftyMoveRule)
@@ -540,25 +582,16 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
                           SnackBar(
                             content: Text(
                               widget.config.isPassAndPlay
-                                  ? 'Draw offered! Tap again or accept via dialog.'
-                                  : 'Bots evaluate draws based on position — draw declined in opening/unequal positions.',
+                                  ? 'Draw offered to opponent.'
+                                  : 'Draw offer declined in unequal/opening position.',
                             ),
                           ),
                         );
                       },
                     ),
                   if (widget.config.isPractice || widget.config.isPassAndPlay)
-                    _ActionIconButton(
-                      icon: Icons.refresh,
-                      label: 'Restart',
-                      onTap: () => setState(_initMatch),
-                    ),
-                  _ActionIconButton(
-                    icon: Icons.flag_outlined,
-                    label: 'Resign',
-                    color: AscendraColors.danger,
-                    onTap: _confirmResign,
-                  ),
+                    _ActionIconButton(icon: Icons.refresh, label: 'Restart', onTap: () => setState(_initMatch)),
+                  _ActionIconButton(icon: Icons.flag_outlined, label: 'Resign', color: AscendraColors.danger, onTap: _confirmResign),
                 ],
               ),
             ),
@@ -569,11 +602,37 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
   }
 }
 
+class _ModeBadge extends StatelessWidget {
+  final String text;
+  final Color color;
+  const _ModeBadge(this.text, this.color);
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      margin: const EdgeInsets.only(right: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.16),
+        borderRadius: BorderRadius.circular(AscendraRadii.pill),
+        border: Border.all(color: color),
+      ),
+      child: Text(text, style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w800, color: color)),
+    );
+  }
+}
+
 class _PlayerBar extends StatelessWidget {
   final String name;
   final String subtitle;
+  final String avatarArmyId;
+  final Side avatarColor;
+  final Role avatarRole;
+  final RelicTier? relic;
+  final Color frameColor;
   final String? clockText;
   final bool isTurn;
+  final int materialAdv;
   final List<Role> captured;
   final dynamic resolver;
   final String capturedArmyId;
@@ -582,8 +641,14 @@ class _PlayerBar extends StatelessWidget {
   const _PlayerBar({
     required this.name,
     required this.subtitle,
+    required this.avatarArmyId,
+    required this.avatarColor,
+    required this.avatarRole,
+    required this.relic,
+    required this.frameColor,
     this.clockText,
     required this.isTurn,
+    required this.materialAdv,
     required this.captured,
     required this.resolver,
     required this.capturedArmyId,
@@ -593,38 +658,55 @@ class _PlayerBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
       child: Row(
         children: [
-          Container(
-            width: 34,
-            height: 34,
-            decoration: BoxDecoration(
-              color: isTurn ? AscendraColors.gold.withValues(alpha: 0.2) : Colors.grey.withValues(alpha: 0.14),
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: isTurn ? AscendraColors.gold : Colors.transparent),
-            ),
-            child: Icon(Icons.shield_outlined, size: 18, color: isTurn ? AscendraColors.gold : Colors.grey),
+          PlayerAvatarWidget(
+            resolver: resolver,
+            armyId: avatarArmyId,
+            pieceColor: avatarColor,
+            pieceRole: avatarRole,
+            frameColor: isTurn ? AscendraColors.gold : frameColor.withValues(alpha: 0.45),
+            size: 38,
           ),
           const SizedBox(width: 10),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
                 Row(
                   children: [
-                    Text(subtitle, style: const TextStyle(fontSize: 11, color: Colors.grey)),
+                    Flexible(
+                      child: Text(
+                        name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
+                      ),
+                    ),
+                    if (relic != null) ...[
+                      const SizedBox(width: 5),
+                      RelicBadgeWidget(tier: relic!, size: 16),
+                    ],
+                  ],
+                ),
+                Row(
+                  children: [
+                    Text(subtitle, style: const TextStyle(fontSize: 10.5, color: Colors.grey)),
                     const SizedBox(width: 6),
-                    ...captured.take(8).map(
+                    ...captured.take(7).map(
                           (r) => PieceAssetWidget(
                             resolver: resolver,
                             armyId: capturedArmyId,
                             color: capturedColor,
                             role: r,
-                            size: 14,
+                            size: 13,
                           ),
                         ),
+                    if (materialAdv > 0) ...[
+                      const SizedBox(width: 4),
+                      Text('+$materialAdv', style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, color: AscendraColors.gold)),
+                    ],
                   ],
                 ),
               ],
@@ -632,17 +714,18 @@ class _PlayerBar extends StatelessWidget {
           ),
           if (clockText != null)
             Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
               decoration: BoxDecoration(
                 color: isTurn ? AscendraColors.gold : Theme.of(context).colorScheme.surfaceContainerHighest,
-                borderRadius: BorderRadius.circular(8),
+                borderRadius: BorderRadius.circular(AscendraRadii.sm),
               ),
               child: Text(
                 clockText!,
                 style: TextStyle(
+                  fontSize: 16,
                   fontFamily: 'monospace',
                   fontWeight: FontWeight.w800,
-                  color: isTurn ? const Color(0xFF141108) : null,
+                  color: isTurn ? const Color(0xFF141006) : null,
                 ),
               ),
             ),
@@ -658,17 +741,12 @@ class _ActionIconButton extends StatelessWidget {
   final VoidCallback onTap;
   final Color? color;
 
-  const _ActionIconButton({
-    required this.icon,
-    required this.label,
-    required this.onTap,
-    this.color,
-  });
+  const _ActionIconButton({required this.icon, required this.label, required this.onTap, this.color});
 
   @override
   Widget build(BuildContext context) {
     return InkWell(
-      borderRadius: BorderRadius.circular(10),
+      borderRadius: BorderRadius.circular(AscendraRadii.md),
       onTap: onTap,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),

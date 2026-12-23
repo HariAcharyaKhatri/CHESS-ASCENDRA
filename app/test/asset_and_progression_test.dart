@@ -3,9 +3,11 @@ import 'package:chess_ascendra/core/config/app_config.dart';
 import 'package:chess_ascendra/domain/ai/chess_ai_engine.dart';
 import 'package:chess_ascendra/domain/analysis/game_review_service.dart';
 import 'package:chess_ascendra/domain/chess/chess_game_controller.dart';
+import 'package:chess_ascendra/domain/cosmetics/cosmetics_models.dart';
 import 'package:chess_ascendra/domain/models/bot_model.dart';
 import 'package:chess_ascendra/domain/progression/progression_engine.dart';
 import 'package:chess_ascendra/domain/puzzles/puzzle_repository.dart';
+import 'package:chess_ascendra/domain/relics/relic_system.dart';
 import 'package:chess_ascendra/domain/services/asset_resolver.dart';
 import 'package:dartchess/dartchess.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -140,6 +142,23 @@ void main() {
       ]);
       expect(result.positionsTested, 2);
       expect(result.legalMovesReturned, 2);
+    });
+
+    test('all 27 army theme manifests and 10 Relic tiers load accurately', () {
+      final themes = ArmyThemeManifest.parseAll(
+        io.File('assets/config/army_themes.v1.json').readAsStringSync(),
+      );
+      expect(themes.length, 28); // standard + 27 official armies
+      expect(themes.containsKey('sprout_slimes'), true);
+      expect(themes.containsKey('celestial_court'), true);
+
+      expect(RelicSystem.evaluate(0).currentHighest.name, 'Unranked');
+      expect(RelicSystem.evaluate(9).currentHighest.name, 'Unranked');
+      expect(RelicSystem.evaluate(10).currentHighest.name, 'Bronze Relic');
+      expect(RelicSystem.evaluate(100).currentHighest.name, 'Golden Relic');
+      expect(RelicSystem.evaluate(1000).currentHighest.name, 'Royal Relic');
+      expect(RelicSystem.evaluate(4000).currentHighest.name, 'Celestial Relic');
+      expect(RelicSystem.evaluate(10000).currentHighest.name, 'Ascendant Relic');
     });
   });
 }

@@ -1,0 +1,17 @@
+{
+  "schemaVersion": "1.0.0",
+  "configVersion": "1.0.0",
+  "description": "Permanent achievement-based cosmetic Relic tiers representing cumulative verified Ranked Online Wins. Zero gameplay advantage. No win-rate percentage rule.",
+  "tiers": [
+    { "id": "relic_unranked", "name": "Unranked", "requiredVerifiedWins": 0, "colorHex": "#6B7280", "accentHex": "#9CA3AF", "assetPath": null },
+    { "id": "relic_bronze", "name": "Bronze Relic", "requiredVerifiedWins": 10, "colorHex": "#B07A4B", "accentHex": "#D7A474", "assetPath": null },
+    { "id": "relic_silver", "name": "Silver Relic", "requiredVerifiedWins": 50, "colorHex": "#9EA7B3", "accentHex": "#D5DCE6", "assetPath": null },
+    { "id": "relic_golden", "name": "Golden Relic", "requiredVerifiedWins": 100, "colorHex": "#C9A646", "accentHex": "#F0D67D", "assetPath": null },
+    { "id": "relic_platinum", "name": "Platinum Relic", "requiredVerifiedWins": 250, "colorHex": "#7FA8B8", "accentHex": "#C4E2EE", "assetPath": null },
+    { "id": "relic_diamond", "name": "Diamond Relic", "requiredVerifiedWins": 500, "colorHex": "#4EB2DE", "accentHex": "#9FE2FF", "assetPath": null },
+    { "id": "relic_royal", "name": "Royal Relic", "requiredVerifiedWins": 1000, "colorHex": "#9363C9", "accentHex": "#C8A4F2", "assetPath": null },
+    { "id": "relic_mythic", "name": "Mythic Relic", "requiredVerifiedWins": 2000, "colorHex": "#D95F6A", "accentHex": "#F59EA6", "assetPath": null },
+    { "id": "relic_celestial", "name": "Celestial Relic", "requiredVerifiedWins": 4000, "colorHex": "#E2B94D", "accentHex": "#FFF0A8", "assetPath": null },
+    { "id": "relic_ascendant", "name": "Ascendant Relic", "requiredVerifiedWins": 10000, "colorHex": "#E8D5FF", "accentHex": "#FFD972", "assetPath": null }
+  ]
+}

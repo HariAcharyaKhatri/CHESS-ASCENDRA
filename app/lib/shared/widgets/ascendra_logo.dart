@@ -1,0 +1,259 @@
+import 'package:dartchess/dartchess.dart';
+import 'package:material_ui/material_ui.dart';
+import '../../core/theme/design_tokens.dart';
+import '../../domain/relics/relic_system.dart';
+import '../../domain/services/asset_resolver.dart';
+import 'piece_asset_widget.dart';
+
+/// Temporary vector brand logo mark for Chess Ascendra.
+/// Combines a stylized chess King, royal crown, and ascending geometric chevron
+/// using restrained gold, charcoal, and ivory. Replaceable by owner later.
+class AscendraLogoMark extends StatelessWidget {
+  final double size;
+  const AscendraLogoMark({super.key, this.size = 44});
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: size,
+      height: size,
+      child: CustomPaint(painter: _AscendraLogoPainter()),
+    );
+  }
+}
+
+class _AscendraLogoPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+
+    // Charcoal octagonal crest backdrop
+    final crest = Path()
+      ..moveTo(w * 0.5, h * 0.04)
+      ..lineTo(w * 0.92, h * 0.28)
+      ..lineTo(w * 0.86, h * 0.78)
+      ..lineTo(w * 0.5, h * 0.96)
+      ..lineTo(w * 0.14, h * 0.78)
+      ..lineTo(w * 0.08, h * 0.28)
+      ..close();
+    canvas.drawPath(crest, Paint()..color = const Color(0xFF151922));
+    canvas.drawPath(
+      crest,
+      Paint()
+        ..color = AscendraColors.gold.withValues(alpha: 0.75)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = w * 0.045,
+    );
+
+    // Ascending geometric chevron
+    final chevron = Path()
+      ..moveTo(w * 0.24, h * 0.58)
+      ..lineTo(w * 0.5, h * 0.28)
+      ..lineTo(w * 0.76, h * 0.58);
+    canvas.drawPath(
+      chevron,
+      Paint()
+        ..color = AscendraColors.gold
+        ..style = PaintingStyle.stroke
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round
+        ..strokeWidth = w * 0.055,
+    );
+
+    // Crown cross
+    final crossPaint = Paint()..color = AscendraColors.gold;
+    canvas.drawRect(Rect.fromCenter(center: Offset(w * 0.5, h * 0.21), width: w * 0.06, height: h * 0.14), crossPaint);
+    canvas.drawRect(Rect.fromCenter(center: Offset(w * 0.5, h * 0.20), width: w * 0.16, height: h * 0.055), crossPaint);
+
+    // Stylized King crown silhouette (ivory)
+    final crown = Path()
+      ..moveTo(w * 0.34, h * 0.44)
+      ..lineTo(w * 0.42, h * 0.55)
+      ..lineTo(w * 0.5, h * 0.38)
+      ..lineTo(w * 0.58, h * 0.55)
+      ..lineTo(w * 0.66, h * 0.44)
+      ..lineTo(w * 0.62, h * 0.68)
+      ..lineTo(w * 0.38, h * 0.68)
+      ..close();
+    canvas.drawPath(crown, Paint()..color = AscendraColors.ivory);
+
+    // Base plinth (gold)
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromLTRB(w * 0.31, h * 0.72, w * 0.69, h * 0.80),
+        Radius.circular(w * 0.03),
+      ),
+      Paint()..color = AscendraColors.goldSoft,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+/// Compact Relic emblem recognizable at 16–24 dp with optional tooltip/details trigger.
+class RelicBadgeWidget extends StatelessWidget {
+  final RelicTier tier;
+  final double size;
+  final bool showTooltip;
+
+  const RelicBadgeWidget({
+    super.key,
+    required this.tier,
+    this.size = 20,
+    this.showTooltip = true,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final base = parseHexColor(tier.colorHex);
+    final accent = parseHexColor(tier.accentHex);
+
+    final badge = SizedBox(
+      width: size,
+      height: size,
+      child: CustomPaint(painter: _RelicPainter(base: base, accent: accent)),
+    );
+
+    if (!showTooltip) return badge;
+    return Tooltip(
+      message: '${tier.name} (${tier.requiredVerifiedWins}+ verified ranked wins)',
+      child: badge,
+    );
+  }
+}
+
+class _RelicPainter extends CustomPainter {
+  final Color base;
+  final Color accent;
+  const _RelicPainter({required this.base, required this.accent});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final diamond = Path()
+      ..moveTo(w * 0.5, h * 0.06)
+      ..lineTo(w * 0.90, h * 0.5)
+      ..lineTo(w * 0.5, h * 0.94)
+      ..lineTo(w * 0.10, h * 0.5)
+      ..close();
+    canvas.drawPath(diamond, Paint()..color = base);
+    canvas.drawPath(
+      diamond,
+      Paint()
+        ..color = accent
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = (w * 0.10).clamp(1.0, 2.5),
+    );
+    final inner = Path()
+      ..moveTo(w * 0.5, h * 0.28)
+      ..lineTo(w * 0.68, h * 0.5)
+      ..lineTo(w * 0.5, h * 0.72)
+      ..lineTo(w * 0.32, h * 0.5)
+      ..close();
+    canvas.drawPath(inner, Paint()..color = accent.withValues(alpha: 0.75));
+  }
+
+  @override
+  bool shouldRepaint(covariant _RelicPainter oldDelegate) =>
+      oldDelegate.base != base || oldDelegate.accent != accent;
+}
+
+/// Unified player/King avatar supporting all 12 chess piece variants from any unlocked Army
+/// inside a themed procedural border frame (zero generated portrait artwork).
+class PlayerAvatarWidget extends StatelessWidget {
+  final PieceAssetResolver resolver;
+  final String armyId;
+  final Side pieceColor;
+  final Role pieceRole;
+  final Color frameColor;
+  final Color backdropColor;
+  final double size;
+
+  const PlayerAvatarWidget({
+    super.key,
+    required this.resolver,
+    this.armyId = 'standard',
+    this.pieceColor = Side.white,
+    this.pieceRole = Role.king,
+    this.frameColor = AscendraColors.gold,
+    this.backdropColor = AscendraColors.cardElevatedDark,
+    this.size = 44,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: size,
+      height: size,
+      padding: EdgeInsets.all(size * 0.10),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            backdropColor.withValues(alpha: 0.95),
+            Color.lerp(backdropColor, Colors.black, 0.45)!,
+          ],
+        ),
+        borderRadius: BorderRadius.circular(size * 0.24),
+        border: Border.all(color: frameColor, width: (size * 0.045).clamp(1.2, 2.5)),
+      ),
+      child: PieceAssetWidget(
+        resolver: resolver,
+        armyId: armyId,
+        color: pieceColor,
+        role: pieceRole,
+        size: size * 0.72,
+      ),
+    );
+  }
+}
+
+/// Procedural mini-preview of a themed chessboard (zero bitmap texture needed!).
+class MiniBoardPreview extends StatelessWidget {
+  final Color lightSquare;
+  final Color darkSquare;
+  final Color borderColor;
+  final double size;
+
+  const MiniBoardPreview({
+    super.key,
+    required this.lightSquare,
+    required this.darkSquare,
+    required this.borderColor,
+    this.size = 56,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: borderColor, width: 2),
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(4),
+        child: Column(
+          children: List.generate(4, (r) {
+            return Expanded(
+              child: Row(
+                children: List.generate(4, (c) {
+                  return Expanded(
+                    child: Container(
+                      color: (r + c) % 2 == 0 ? lightSquare : darkSquare,
+                    ),
+                  );
+                }),
+              ),
+            );
+          }),
+        ),
+      ),
+    );
+  }
+}

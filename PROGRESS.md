@@ -1,43 +1,39 @@
 # Chess Ascendra — Progress Tracker
 
 **Last Updated:** 2026-12-23  
-**Current Phase:** Phases 0–4 foundation complete, verified, and Android debug APK built
+**Current Phase:** Major UI/UX Overhaul Complete + Real-Device Testing on POCO X6 5G (awaiting final HyperOS USB install approval)
 
-## Environment Audit
-- **OS:** Windows (PowerShell 5.1)
-- **Java:** OpenJDK 17.0.21.1 (Temurin)
-- **Android SDK:** `C:\Users\harik\AppData\Local\Android\Sdk` (API 34, 35, 36; Build-Tools 34.0.0, 35.0.0, 36.0.0; CMake 3.22.1; emulator `Pixel_7_API_35`)
-- **Node.js / npm:** v24.19.0 / 11.17.0
-- **Python:** 3.12.3
-- **Git:** 2.56.0.windows.2 (initialized on `main`; awaiting `user.name`/`user.email` & `gh auth login` to commit and push)
-- **Flutter SDK:** Flutter 3.50.4 (stable), Dart 3.14.4 installed at `C:\src\flutter`
-- **Docker / PostgreSQL / Redis:** Not installed locally (`docker-compose.yml` & SQL migration `001_initial_schema.sql` included; backend runs cleanly in in-memory dev/test mode without Docker)
+## Environment & Connected Device
+- **Host OS:** Windows (PowerShell 5.1)
+- **Flutter / Dart:** Flutter 3.50.4 (stable), Dart 3.14.4 (`C:\src\flutter`)
+- **Connected Physical Device:** **POCO X6 5G** (`23122PCD1I`, Android 16 / API 36, `arm64-v8a`, `1220×2712` @ 480 dpi, ~118 GB free, Impeller Vulkan)
+- **GitHub:** `HariAcharyaKhatri/CHESS-ASCENDRA` (`main`, SHA-256 object format, noreply privacy email)
 
 ## Completed
-- [x] **Phase 0:** Environment audit, Flutter stable SDK installed, Git initialized, `.gitignore`, versioned configs (`config/bot_army_registry.v1.json`, `config/reward_economy.v1.json`, `config/progression_gates.v1.json`), 12 official `cburnett` standard SVGs downloaded, 27 empty fantasy army folders (zero generated fantasy artwork), `armies_manifest.json`, `asset_fallback_config.json`, `docker-compose.yml`, 14 root markdown docs
-- [x] **Phase 1 (Android Core):** Flutter Android app (`com.haryx.chessascendra`, label `Chess Ascendra`, `minSdk 24`), Material 3 charcoal & royal-gold dark/light theme, complete `dartchess` chess rules controller (castling, en passant, promotion/underpromotion, 3-fold/5-fold repetition, 50-move/75-move, dead positions, timeout + FIDE Art. 6.9 insufficient mating material, resignation, draw offers/claims, FEN/PGN/SAN/UCI), interactive chessboard (tap + drag-and-drop, legal/last/check highlights, board flip, coordinates, promotion picker, review arrows), Pass & Play (offline, auto/manual rotate, clocks), Game History
-- [x] **Phase 2 (AI & Campaign):** Modular `ChessAiEngine` interface (`MaiaHumanPolicyAdapter`, `StockfishUciAdapter`, working `HybridLocalChessEngine` executing in background Dart `Isolate` with opening book, personalities, controlled blunders/temperature, human think time, `EngineBenchmarkHarness`), Rise of Kings sequential campaign for all 27 bots, Bot Detail screen, Computer Practice (hints, undo, restart, custom FEN, adjustable clocks)
-- [x] **Phase 3 (Progression & Collection):** Drift/SQLite local persistence + `flutter_secure_storage` token storage, unbounded XP/Level curve, integer AP arithmetic, 27-army Collection (search, sort, filter, favorites, completion %), Army Details (all 12 white & black previews, 3-path progress bars, AP/Veteran unlock, equip), online progression gate after 1500 ELO (practice-only non-retroactive), `PieceAssetResolver` per-piece fallback
-- [x] **Phase 4 (Backend Foundation):** Modular TypeScript + Express + Socket.IO backend (`backend/`), complete PostgreSQL migration (`001_initial_schema.sql`), Redis-ready matchmaking architecture, JWT + `crypto.scrypt` auth (register/login/guest), server-side `chess.js` move & timeout validation, Glicko-2 ratings per time category, idempotent reward claims, XP/AP ledgers, 3-path army unlock & Aetherion final boss titles (`Godslayer`, `Ascendant`, `Eternal Veteran`, `Absolute Sovereign`), zero percentage win-rate rule
-- [x] **Phase 5 (Social Foundation):** Player IDs, username search, friend requests/accept/reject/remove/block, online presence, private rooms (casual by default), leaderboards (excluding banned accounts), notifications, UI tabs
-- [x] **Phase 6 (Fair Play Foundation):** Multi-signal screening (`screenMatchForFairPlay`), anti-farming rules (no weighted game credits, no daily cap, genuine short checkmates allowed), reward holds, investigation workflow, confirmed-cheat ban + XP/AP/army revocation + rating rollback + opponent compensation, reports & appeals endpoints & UI
-- [x] **Phase 7 (Review & Puzzles Foundation):** Post-game review (`GameReviewService` eval graph, classifications, accuracy, best move arrow, opening ID, PGN/FEN copy — blocked in active ranked games), validated tactical puzzles & beginner tutorials
-- [x] **Phase 8 (Competitive Foundation):** Challenges, Achievements, Tournament schema/API foundation (Arena/Swiss/Knockout)
-- [x] **Build Verification:** Debug APK built cleanly (`app/build/app/outputs/flutter-apk/app-debug.apk`), `kotlin.incremental=false` added to `app/android/gradle.properties` for Windows NTFS cache stability
-
-## Pending / Remaining External Work
-- [ ] GitHub push (`gh auth login`, repo URL or name/visibility, Git `user.name` & `user.email`)
-- [ ] Test live app run on `Pixel_7_API_35` Android emulator
-- [ ] Wire live Android online chessboard screen directly to Socket.IO room events end-to-end against running backend
-- [ ] Owner-supplied custom fantasy piece artwork (27 armies × 12 pieces)
-- [ ] Full PostgreSQL + Redis repository adapters wired into `server.ts` alongside `inMemoryStore` (schema & `migrate.ts` are ready)
-- [ ] Firebase Auth & FCM production credentials
-- [ ] Release keystore & Play Store signing config for release AAB (do not commit keystores)
-- [ ] Stockfish native binary (review GPL-3.0 obligations in `LICENSES.md`) & licensed Maia ONNX weights + empirical ELO calibration runs
+- [x] **Phases 0–8 Core Foundation:** Full Flutter Android app (`com.haryx.chessascendra`), TypeScript/Express/Socket.IO backend, PostgreSQL schema migration, 27 exact bots & armies, 12 licensed standard `cburnett` SVGs (0 generated fantasy art), Glicko-2 ratings, economy/unlock/Aetherion/online-gate/Fair Play systems, validated puzzles & game review
+- [x] **Major UI/UX Overhaul (Phases A–D):**
+  - [x] Design tokens (`design_tokens.dart`), Dark/Light/High-Contrast themes with `TextStyle.lerp` parity fix (`app_theme.dart`)
+  - [x] Brand mark vector logo (`AscendraLogoMark`), Android adaptive launcher/monochrome/notification icons, `config/branding_manifest.v1.json`
+  - [x] 27 complete Army visual & audio theme manifests (`config/army_themes.v1.json`) + 27 themed chessboards
+  - [x] 10-tier permanent achievement **Relic System** (`config/relics.v1.json`, `relic_system.dart`, `RelicBadgeWidget`, `RelicShowcaseScreen`)
+  - [x] **Profile Customization Studio** (all 12 piece variants per unlocked Army as profile avatar, board/background/Relic selection, live preview, never force-equipped)
+  - [x] Redesigned **Home Lobby**, **Campaign Map** (27 Kings, scroll-to-current, compact list toggle), **Dedicated King Challenge Screen** (themed backdrop, mini board, piece preview, skippable VS intro), **Gameplay Screen** (themed board, material advantage, Relics, large clocks, audio/haptics), **Tabbed 8-Section Army Detail**
+  - [x] Centralized **Sound & Haptics** (`sound_haptics_service.dart`) and **Animation Policy** (`ascendra_animations.dart` with reduced motion & speed multiplier)
+  - [x] Accessibility & Settings (High-Contrast, Reduced Motion, Animation Speed, Coordinates, Legal Highlights, Audio sliders, USB/Emulator backend chips)
+  - [x] Live Socket.IO `OnlineGameplayScreen`, live Friend Search, `network_security_config.xml` (cleartext allowed strictly for loopback/emulator dev hosts)
+  - [x] Docs added/updated: `UI_DESIGN_SYSTEM.md`, `COSMETICS_SYSTEM.md`, `RELIC_SYSTEM.md`, `DEVICE_TEST_REPORT.md`, `ASSET_INTEGRATION.md`, `PROGRESS.md`, `CHANGELOG.md`
 
 ## Test & Build Status
-- **Backend Type-Check & Build:** PASS (`tsc --noEmit`, `tsc -p tsconfig.json`)
-- **Backend Tests (Vitest):** **15/15 PASS**
 - **Flutter Static Analysis (`flutter analyze`):** **No issues found**
-- **Flutter Tests (`flutter test`):** **17/17 PASS**
-- **Android Debug APK (`flutter build apk --debug`):** **PASS** (`app/build/app/outputs/flutter-apk/app-debug.apk`)
+- **Flutter Unit & Widget Tests (`flutter test`):** **18/18 PASS**
+- **Backend Tests (Vitest):** **15/15 PASS**
+- **Redesigned Android Debug APK:** **PASS** (`207.41 MB` / `217,484,510 bytes`)
+- **POCO X6 5G Install:** Initial APK installed & verified live; redesigned APK install paused by `INSTALL_FAILED_USER_RESTRICTED` (needs user to unlock screen & tap Install on HyperOS prompt)
+
+## Pending External / Owner Items
+- [ ] Approve HyperOS "Install via USB" prompt on POCO X6 5G to install redesigned APK and inspect updated screenshots
+- [ ] Re-run `integration_test/device_e2e_test.dart` against the redesigned theme-fixed build on POCO X6 5G
+- [ ] Owner-supplied custom artwork (27 armies × 12 pieces, King portraits, backgrounds, Relic icons, sound packs, final logo)
+- [ ] Full PostgreSQL + Redis runtime store adapters (migrations & Docker Compose are ready)
+- [ ] Firebase Auth/FCM credentials & release signing keystore for AAB builds
+- [ ] Optional Stockfish GPLv3 native binary / licensed Maia ONNX weights + empirical ELO calibration

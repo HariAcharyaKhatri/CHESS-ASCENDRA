@@ -70,12 +70,16 @@ app/assets/chess/armies/<army_id>/black/
 - **Visual distinction:** Ensure White and Black pieces stay clearly readable on both light and dark chessboard squares (subtle stroke/rim lighting recommended).
 - **Consistency:** Baseline alignment along the bottom safe margin ensures pieces appear grounded on squares.
 
-## Optional Non-Piece Assets
+## Optional Non-Piece Assets (27-Army Theme Manifests Ready)
 
-- **Bot portraits:** `app/assets/bots/<bot_id>.webp` (or `.png` / `.svg`)
-- **Army cover artwork:** `app/assets/bots/<army_id>_cover.webp`
-- **Board textures:** `app/assets/boards/<board_id>.webp`
-- **Sound effects:** `app/assets/audio/` (`move.wav`, `capture.wav`, `check.wav`, `castle.wav`, `promote.wav`, `game_end.wav`, plus optional army-specific packs)
+All 27 armies now have full theme manifests in [`config/army_themes.v1.json`](config/army_themes.v1.json) (mirrored in `app/assets/config/army_themes.v1.json`), mapping:
+
+- **King portraits & thumbnails:** `app/assets/bots/<bot_id>.webp` and `<bot_id>_thumb.webp`
+- **Challenge / Profile / Board backgrounds:** `app/assets/boards/<army_id>_challenge_bg.webp`, `<army_id>_profile_bg.webp`, `<army_id>_board_bg.webp`
+- **Profile avatar assets:** Uses any of the 12 piece images from `app/assets/chess/armies/<army_id>/{white,black}/`
+- **Sound effects:** `app/assets/audio/<army_id>/` (`move.wav`, `capture.wav`, `check.wav`, `promote.wav`, `victory.wav`, `defeat.wav`)
+- **Branding icons & logo:** [`config/branding_manifest.v1.json`](config/branding_manifest.v1.json) (Android adaptive XML layers already configured under `app/android/app/src/main/res/`)
+- **Relic badges:** [`config/relics.v1.json`](config/relics.v1.json) (`assetPath` field reserved per Relic tier; crisp vector diamond crests displayed until final art is provided)
 
 ## Activating Uploaded Assets
 

@@ -1,7 +1,9 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/theme/app_theme.dart';
+import '../../domain/models/bot_model.dart';
 import '../../state/app_state.dart';
+import '../online/online_gameplay_screen.dart';
 
 class SocialScreen extends ConsumerStatefulWidget {
   const SocialScreen({super.key});
@@ -15,6 +17,7 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
   final _searchCtrl = TextEditingController();
   String? _statusNote;
   List<Map<String, dynamic>> _leaderboard = [];
+  List<Map<String, dynamic>> _searchResults = [];
   String _selectedCat = 'blitz';
 
   @override
@@ -33,6 +36,23 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
       });
     } catch (_) {
       setState(() => _statusNote = 'Backend unreachable — start the Node.js server to load live leaderboards.');
+    }
+  }
+
+  Future<void> _searchUsers() async {
+    final q = _searchCtrl.text.trim();
+    if (q.length < 2) return;
+    try {
+      final res = await ref
+          .read(appStateProvider.notifier)
+          .apiClient
+          .getJson('/users/search?q=${Uri.encodeComponent(q)}');
+      setState(() {
+        _searchResults = (res['users'] as List<dynamic>).cast<Map<String, dynamic>>();
+        _statusNote = _searchResults.isEmpty ? 'No matching players found.' : null;
+      });
+    } catch (e) {
+      setState(() => _statusNote = 'Search requires online sign-in: $e');
     }
   }
 
@@ -156,7 +176,26 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
                                       .read(appStateProvider.notifier)
                                       .apiClient
                                       .postJson('/rooms/$code/join', {});
-                                  setState(() => _statusNote = 'Joined room! Match ID: ${res['match']['id']}');
+                                  final match = res['match'] as Map<String, dynamic>;
+                                  if (context.mounted) {
+                                    Navigator.push(
+                                      context,
+                                      MaterialPageRoute(
+                                        builder: (_) => OnlineGameplayScreen(
+                                          mode: 'casual',
+                                          timeControl: const TimeControlPreset(
+                                            label: '5+0',
+                                            category: TimeCategory.blitz,
+                                            initialSeconds: 300,
+                                            incrementSeconds: 0,
+                                          ),
+                                          existingMatchId: match['id']?.toString(),
+                                          assignedColor: 'black',
+                                          initialFen: match['currentFen']?.toString(),
+                                        ),
+                                      ),
+                                    );
+                                  }
                                 } catch (e) {
                                   setState(() => _statusNote = 'Unable to join room: $e');
                                 }
@@ -182,14 +221,50 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
                       children: [
                         const Text('Find Friends', style: TextStyle(fontWeight: FontWeight.w700)),
                         const SizedBox(height: 8),
-                        TextField(
-                          controller: _searchCtrl,
-                          decoration: const InputDecoration(
-                            prefixIcon: Icon(Icons.search),
-                            hintText: 'Username or ASC-XXXXXX player ID',
-                            isDense: true,
-                          ),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: _searchCtrl,
+                                decoration: const InputDecoration(
+                                  prefixIcon: Icon(Icons.search),
+                                  hintText: 'Username or ASC-XXXXXX ID',
+                                  isDense: true,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            OutlinedButton(
+                              onPressed: _searchUsers,
+                              child: const Text('Search'),
+                            ),
+                          ],
                         ),
+                        if (_searchResults.isNotEmpty) ...[
+                          const SizedBox(height: 8),
+                          ..._searchResults.map(
+                            (u) => ListTile(
+                              dense: true,
+                              contentPadding: EdgeInsets.zero,
+                              title: Text(u['username'].toString()),
+                              subtitle: Text(u['playerCode'].toString()),
+                              trailing: TextButton(
+                                onPressed: () async {
+                                  try {
+                                    await ref
+                                        .read(appStateProvider.notifier)
+                                        .apiClient
+                                        .postJson('/friends/requests', {'receiverId': u['id']});
+                                    setState(() => _statusNote = 'Friend request sent to ${u['username']}!');
+                                  } catch (e) {
+                                    setState(() => _statusNote = 'Friend request failed: $e');
+                                  }
+                                },
+                                child: const Text('Add'),
+                              ),
+                            ),
+                          ),
+                        ],
                         const SizedBox(height: 8),
                         Text(
                           'Requires backend connection & authenticated account to search online users.',

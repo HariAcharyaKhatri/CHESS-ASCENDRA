@@ -1,6 +1,9 @@
+import 'package:dartchess/dartchess.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/theme/app_theme.dart';
+import '../../domain/relics/relic_system.dart';
+import '../../shared/widgets/ascendra_logo.dart';
 import '../../state/app_state.dart';
 import '../review/review_screen.dart';
 import '../social/social_screens.dart';
@@ -11,64 +14,157 @@ class ProfileScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final app = ref.watch(appStateProvider);
+    final boot = ref.watch(bootstrapProvider);
+    final relicProg = app.relicProgress(boot.config.relicTiers);
+    final equippedRelic = RelicSystem.tierById(app.cosmetics.equippedRelicId, tiers: boot.config.relicTiers);
+    final bgTheme = boot.config.themeFor(app.cosmetics.profileBackgroundId, highContrast: app.highContrast);
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('Profile'),
         actions: [
           IconButton(
+            tooltip: 'Settings',
             icon: const Icon(Icons.settings_outlined),
-            onPressed: () => Navigator.push(
-              context,
-              MaterialPageRoute(builder: (_) => const SettingsScreen()),
-            ),
+            onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const SettingsScreen())),
           ),
         ],
       ),
       body: ListView(
         padding: const EdgeInsets.all(14),
         children: [
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Row(
-                children: [
-                  const CircleAvatar(
-                    radius: 28,
-                    backgroundColor: AscendraColors.cardElevatedDark,
-                    child: Icon(Icons.person_outline, color: AscendraColors.gold, size: 30),
-                  ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(app.username, style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w800)),
-                        Text('${app.playerCode} • ${app.isGuest ? "Guest" : "Account"}',
-                            style: TextStyle(fontSize: 12, color: Colors.grey.shade400)),
-                        const SizedBox(height: 4),
-                        Text(
-                          'Level ${app.playerLevel} (${app.totalXp} XP) • ${app.apBalance} AP',
-                          style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: AscendraColors.gold),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
+          // Themed Profile Banner Card
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [bgTheme.primaryColor, bgTheme.secondaryColor],
               ),
+              borderRadius: BorderRadius.circular(AscendraRadii.lg),
+              border: Border.all(color: bgTheme.accentColor.withValues(alpha: 0.7)),
+            ),
+            child: Row(
+              children: [
+                PlayerAvatarWidget(
+                  resolver: boot.resolver,
+                  armyId: app.cosmetics.avatarArmyId,
+                  pieceColor: app.cosmetics.avatarPieceColor,
+                  pieceRole: app.cosmetics.avatarPieceRole,
+                  frameColor: bgTheme.accentColor,
+                  backdropColor: bgTheme.primaryColor,
+                  size: 62,
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              app.username,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w800, color: Colors.white),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          RelicBadgeWidget(tier: equippedRelic, size: 22),
+                        ],
+                      ),
+                      Text(
+                        '${app.playerCode} • ${app.isGuest ? "Guest" : "Online Account"} • ${equippedRelic.name}',
+                        style: const TextStyle(fontSize: 11.5, color: Color(0xFFDDE2EB)),
+                      ),
+                      const SizedBox(height: 5),
+                      Text(
+                        'Level ${app.playerLevel} (${app.totalXp} XP) • ${app.apBalance} AP',
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: bgTheme.accentColor),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
+          // Customize + Relics row
+          Row(
+            children: [
+              Expanded(
+                child: ElevatedButton.icon(
+                  icon: const Icon(Icons.palette_outlined, size: 18),
+                  label: const Text('Customize'),
+                  onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const ProfileCustomizationScreen()),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: OutlinedButton.icon(
+                  icon: const Icon(Icons.diamond_outlined, size: 18),
+                  label: const Text('Relics'),
+                  onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const RelicShowcaseScreen()),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          // Compact Relic progress
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: Theme.of(context).cardTheme.color,
+              borderRadius: BorderRadius.circular(AscendraRadii.lg),
+              border: Border.all(color: Theme.of(context).dividerColor),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    RelicBadgeWidget(tier: relicProg.currentHighest, size: 18),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        relicProg.nextTier != null
+                            ? '${relicProg.currentHighest.name} → ${relicProg.nextTier!.name} (${relicProg.winsRemaining} verified wins left)'
+                            : 'Ascendant Relic Achieved!',
+                        style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(4),
+                  child: LinearProgressIndicator(
+                    value: relicProg.progressToNext,
+                    minHeight: 5,
+                    color: AscendraColors.gold,
+                    backgroundColor: AscendraColors.borderDark,
+                  ),
+                ),
+              ],
             ),
           ),
           const SizedBox(height: 12),
           if (app.titles.isNotEmpty) ...[
             Wrap(
               spacing: 8,
-              children: app.titles
-                  .map((t) => Chip(label: Text(t), backgroundColor: AscendraColors.gold.withValues(alpha: 0.16)))
-                  .toList(),
+              children: app.titles.map((t) => Chip(label: Text(t))).toList(),
             ),
             const SizedBox(height: 10),
           ],
-          const Text('Competitive Ratings (Glicko-2)', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+          const Text('Competitive Ratings (Glicko-2)', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5)),
           const SizedBox(height: 8),
           GridView.count(
             shrinkWrap: true,
@@ -76,7 +172,7 @@ class ProfileScreen extends ConsumerWidget {
             crossAxisCount: 2,
             mainAxisSpacing: 8,
             crossAxisSpacing: 8,
-            childAspectRatio: 2.3,
+            childAspectRatio: 2.35,
             children: [
               _StatBox('Bullet', '${app.ratings['bullet']?.round() ?? 1200}'),
               _StatBox('Blitz', '${app.ratings['blitz']?.round() ?? 1200}'),
@@ -87,25 +183,28 @@ class ProfileScreen extends ConsumerWidget {
             ],
           ),
           const SizedBox(height: 12),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text('Progression Counters', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
-                  const SizedBox(height: 6),
-                  Text('Total Recorded Games: ${app.matchHistory.length}'),
-                  Text('Verified Ranked Games: ${app.counters.verifiedRankedGames}'),
-                  Text('Verified Ranked Wins: ${app.counters.verifiedRankedWins}'),
-                  Text('Draws / Losses: ${app.counters.draws} / ${app.counters.losses}'),
-                  Text(
-                    'Informational Win Rate: ${app.counters.informationalWinRatePercent.toStringAsFixed(1)}% (never used to lock armies)',
-                    style: TextStyle(fontSize: 12, color: Colors.grey.shade400),
-                  ),
-                  Text('Armies Owned: ${app.ownedArmies.length} / 27'),
-                ],
-              ),
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: Theme.of(context).cardTheme.color,
+              borderRadius: BorderRadius.circular(AscendraRadii.lg),
+              border: Border.all(color: Theme.of(context).dividerColor),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Progression Counters', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
+                const SizedBox(height: 6),
+                Text('Total Recorded Games: ${app.matchHistory.length}'),
+                Text('Verified Ranked Games: ${app.counters.verifiedRankedGames}'),
+                Text('Verified Ranked Wins: ${app.counters.verifiedRankedWins}'),
+                Text('Draws / Losses: ${app.counters.draws} / ${app.counters.losses}'),
+                Text(
+                  'Informational Win Rate: ${app.counters.informationalWinRatePercent.toStringAsFixed(1)}% (never used to lock armies or Relics)',
+                  style: TextStyle(fontSize: 11.5, color: Colors.grey.shade400),
+                ),
+                Text('Armies Owned: ${app.ownedArmies.length} / 27'),
+              ],
             ),
           ),
           const SizedBox(height: 10),
@@ -115,10 +214,7 @@ class ProfileScreen extends ConsumerWidget {
               title: Text(app.isGuest ? 'Sign In / Register Online Account' : 'Manage Account'),
               subtitle: const Text('Connect to authoritative backend for ranked play & sync'),
               trailing: const Icon(Icons.chevron_right),
-              onTap: () => Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const AuthScreen()),
-              ),
+              onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const AuthScreen())),
             ),
           ),
           const SizedBox(height: 8),
@@ -128,10 +224,7 @@ class ProfileScreen extends ConsumerWidget {
               title: const Text('Match History & Review'),
               subtitle: Text('${app.matchHistory.length} recorded matches'),
               trailing: const Icon(Icons.chevron_right),
-              onTap: () => Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const GameHistoryScreen()),
-              ),
+              onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const GameHistoryScreen())),
             ),
           ),
           const SizedBox(height: 8),
@@ -140,12 +233,264 @@ class ProfileScreen extends ConsumerWidget {
               leading: const Icon(Icons.gavel_outlined, color: AscendraColors.warning),
               title: const Text('Fair Play Report & Appeal'),
               trailing: const Icon(Icons.chevron_right),
-              onTap: () => Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => const FairPlayScreen()),
-              ),
+              onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const FairPlayScreen())),
             ),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Complete Cosmetic Customization Studio — preview before equipping, all 12 piece variants per unlocked Army.
+class ProfileCustomizationScreen extends ConsumerStatefulWidget {
+  const ProfileCustomizationScreen({super.key});
+
+  @override
+  ConsumerState<ProfileCustomizationScreen> createState() => _ProfileCustomizationScreenState();
+}
+
+class _ProfileCustomizationScreenState extends ConsumerState<ProfileCustomizationScreen> {
+  String _selectedArmyId = 'standard';
+  Side _selectedColor = Side.white;
+  Role _selectedRole = Role.king;
+  String _selectedBoardId = 'standard';
+
+  @override
+  void initState() {
+    super.initState();
+    final c = ref.read(appStateProvider).cosmetics;
+    _selectedArmyId = c.avatarArmyId;
+    _selectedColor = c.avatarPieceColor;
+    _selectedRole = c.avatarPieceRole;
+    _selectedBoardId = c.equippedBoardThemeId;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final app = ref.watch(appStateProvider);
+    final boot = ref.watch(bootstrapProvider);
+    final boardTheme = boot.config.themeFor(_selectedBoardId, highContrast: app.highContrast);
+    final armyChoices = ['standard', ...app.ownedArmies.keys];
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Profile Customization')),
+      body: ListView(
+        padding: const EdgeInsets.all(14),
+        children: [
+          // Live Preview Card
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              gradient: LinearGradient(colors: [boardTheme.primaryColor, boardTheme.secondaryColor]),
+              borderRadius: BorderRadius.circular(AscendraRadii.lg),
+              border: Border.all(color: boardTheme.accentColor),
+            ),
+            child: Row(
+              children: [
+                PlayerAvatarWidget(
+                  resolver: boot.resolver,
+                  armyId: _selectedArmyId,
+                  pieceColor: _selectedColor,
+                  pieceRole: _selectedRole,
+                  frameColor: boardTheme.accentColor,
+                  size: 62,
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('LIVE PREVIEW', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800, color: AscendraColors.gold)),
+                      Text(app.username, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: Colors.white)),
+                      Text('Avatar: $_selectedArmyId • ${_selectedColor.name} ${_selectedRole.name}',
+                          style: const TextStyle(fontSize: 11.5, color: Color(0xFFDDE2EB))),
+                    ],
+                  ),
+                ),
+                MiniBoardPreview(lightSquare: boardTheme.lightSquare, darkSquare: boardTheme.darkSquare, borderColor: boardTheme.boardBorder, size: 46),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+          const Text('Avatar Piece Source (Unlocked Armies)', style: TextStyle(fontWeight: FontWeight.w700)),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: armyChoices.map((id) {
+              return ChoiceChip(
+                label: Text(id == 'standard' ? 'Standard' : id),
+                selected: _selectedArmyId == id,
+                onSelected: (_) => setState(() => _selectedArmyId = id),
+              );
+            }).toList(),
+          ),
+          const SizedBox(height: 12),
+          const Text('Piece Variant (All 12 Supported)', style: TextStyle(fontWeight: FontWeight.w700)),
+          const SizedBox(height: 8),
+          GridView.count(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            crossAxisCount: 4,
+            mainAxisSpacing: 8,
+            crossAxisSpacing: 8,
+            children: [
+              for (final c in Side.values)
+                for (final r in Role.values)
+                  InkWell(
+                    borderRadius: BorderRadius.circular(10),
+                    onTap: () => setState(() {
+                      _selectedColor = c;
+                      _selectedRole = r;
+                    }),
+                    child: Container(
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: _selectedColor == c && _selectedRole == r
+                              ? AscendraColors.gold
+                              : Theme.of(context).dividerColor,
+                        ),
+                      ),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          PlayerAvatarWidget(
+                            resolver: boot.resolver,
+                            armyId: _selectedArmyId,
+                            pieceColor: c,
+                            pieceRole: r,
+                            frameColor: boardTheme.accentColor,
+                            size: 40,
+                          ),
+                          Text('${c == Side.white ? "W" : "B"} ${r.name}', style: const TextStyle(fontSize: 9.5)),
+                        ],
+                      ),
+                    ),
+                  ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          const Text('Board Theme (Preview All, Equip Owned)', style: TextStyle(fontWeight: FontWeight.w700)),
+          const SizedBox(height: 8),
+          SizedBox(
+            height: 78,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              children: boot.config.armyThemes.values.map((t) {
+                final owned = t.armyId == 'standard' || app.ownedArmies.containsKey(t.armyId);
+                return Padding(
+                  padding: const EdgeInsets.only(right: 10),
+                  child: InkWell(
+                    onTap: () => setState(() => _selectedBoardId = t.armyId),
+                    child: Opacity(
+                      opacity: owned ? 1.0 : 0.65,
+                      child: Column(
+                        children: [
+                          MiniBoardPreview(
+                            lightSquare: t.lightSquare,
+                            darkSquare: t.darkSquare,
+                            borderColor: _selectedBoardId == t.armyId ? AscendraColors.gold : t.boardBorder,
+                            size: 48,
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            t.armyId == 'standard' ? 'Classic' : t.kingName,
+                            style: const TextStyle(fontSize: 10.5),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              }).toList(),
+            ),
+          ),
+          const SizedBox(height: 18),
+          ElevatedButton(
+            onPressed: () {
+              final err = ref.read(appStateProvider.notifier).updateCosmetics(
+                    app.cosmetics.copyWith(
+                      avatarArmyId: _selectedArmyId,
+                      avatarPieceColor: _selectedColor,
+                      avatarPieceRole: _selectedRole,
+                      equippedBoardThemeId: _selectedBoardId,
+                      profileBackgroundId: app.ownedArmies.containsKey(_selectedBoardId) ? _selectedBoardId : 'standard',
+                    ),
+                  );
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(content: Text(err ?? 'Cosmetics saved!')),
+              );
+              if (err == null) Navigator.pop(context);
+            },
+            child: const Text('Save Equipped Cosmetics'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class RelicShowcaseScreen extends ConsumerWidget {
+  const RelicShowcaseScreen({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final app = ref.watch(appStateProvider);
+    final boot = ref.watch(bootstrapProvider);
+    final tiers = boot.config.relicTiers;
+    final prog = app.relicProgress(tiers);
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Player Relics')),
+      body: ListView(
+        padding: const EdgeInsets.all(14),
+        children: [
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: Theme.of(context).cardTheme.color,
+              borderRadius: BorderRadius.circular(AscendraRadii.lg),
+              border: Border.all(color: AscendraColors.goldMuted),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Verified Ranked Wins: ${prog.verifiedWins}', style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
+                const SizedBox(height: 4),
+                Text(
+                  'Relics are permanent cosmetic badges earned strictly from cumulative verified Ranked Online Wins (zero win-rate % rule, zero gameplay advantage, fraudulent wins excluded).',
+                  style: TextStyle(fontSize: 11.5, color: Colors.grey.shade400),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          ...tiers.map((tier) {
+            final unlocked = app.counters.verifiedRankedWins >= tier.requiredVerifiedWins;
+            final equipped = app.cosmetics.equippedRelicId == tier.id;
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Card(
+                child: ListTile(
+                  leading: RelicBadgeWidget(tier: tier, size: 28),
+                  title: Text(tier.name, style: const TextStyle(fontWeight: FontWeight.w700)),
+                  subtitle: Text('${tier.requiredVerifiedWins}+ verified ranked wins'),
+                  trailing: unlocked
+                      ? (equipped
+                          ? const Text('Equipped', style: TextStyle(color: AscendraColors.success, fontWeight: FontWeight.w700, fontSize: 12))
+                          : TextButton(
+                              onPressed: () => ref
+                                  .read(appStateProvider.notifier)
+                                  .updateCosmetics(app.cosmetics.copyWith(equippedRelicId: tier.id)),
+                              child: const Text('Equip'),
+                            ))
+                      : const Icon(Icons.lock_outline, size: 18, color: Colors.grey),
+                ),
+              ),
+            );
+          }),
         ],
       ),
     );
@@ -180,7 +525,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final notifier = ref.read(appStateProvider.notifier);
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Settings')),
+      appBar: AppBar(title: const Text('Settings & Accessibility')),
       body: ListView(
         padding: const EdgeInsets.all(14),
         children: [
@@ -190,14 +535,29 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             onChanged: (v) => notifier.setDarkMode(v),
           ),
           SwitchListTile(
+            title: const Text('High-Contrast Accessibility Mode'),
+            value: app.highContrast,
+            onChanged: (v) => notifier.setHighContrast(v),
+          ),
+          SwitchListTile(
+            title: const Text('Reduced Motion'),
+            value: app.reducedMotion,
+            onChanged: (v) => notifier.setReducedMotion(v),
+          ),
+          SwitchListTile(
+            title: const Text('Show Board Coordinates'),
+            value: app.showCoordinates,
+            onChanged: (v) => notifier.setShowCoordinates(v),
+          ),
+          SwitchListTile(
+            title: const Text('Legal Move Highlights'),
+            value: app.showLegalHighlights,
+            onChanged: (v) => notifier.setShowLegalHighlights(v),
+          ),
+          SwitchListTile(
             title: const Text('Auto-Rotate Board in Pass & Play'),
             value: app.autoRotatePassAndPlay,
             onChanged: (v) => notifier.setAutoRotatePassAndPlay(v),
-          ),
-          SwitchListTile(
-            title: const Text('Sound Effects'),
-            value: app.soundEnabled,
-            onChanged: (v) => notifier.setSoundEnabled(v),
           ),
           const Divider(),
           Padding(
@@ -205,8 +565,60 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('Local AI Search Depth Cap: ${app.aiDepthCap}',
-                    style: const TextStyle(fontWeight: FontWeight.w600)),
+                Text('Animation Speed: ${app.animationSpeed.toStringAsFixed(1)}x', style: const TextStyle(fontWeight: FontWeight.w600)),
+                Slider(
+                  min: 0.5,
+                  max: 2.0,
+                  divisions: 3,
+                  value: app.animationSpeed,
+                  onChanged: (v) => notifier.setAnimationSpeed(v),
+                ),
+                Text('Master Volume: ${(app.audioSettings.masterVolume * 100).round()}%', style: const TextStyle(fontWeight: FontWeight.w600)),
+                Slider(
+                  min: 0,
+                  max: 1,
+                  value: app.audioSettings.masterVolume,
+                  onChanged: (v) => notifier.updateAudioSettings(app.audioSettings.copyWith(masterVolume: v)),
+                ),
+                Text('Music Volume: ${(app.audioSettings.musicVolume * 100).round()}%', style: const TextStyle(fontWeight: FontWeight.w600)),
+                Slider(
+                  min: 0,
+                  max: 1,
+                  value: app.audioSettings.musicVolume,
+                  onChanged: (v) => notifier.updateAudioSettings(app.audioSettings.copyWith(musicVolume: v)),
+                ),
+                Text('SFX Volume: ${(app.audioSettings.sfxVolume * 100).round()}%', style: const TextStyle(fontWeight: FontWeight.w600)),
+                Slider(
+                  min: 0,
+                  max: 1,
+                  value: app.audioSettings.sfxVolume,
+                  onChanged: (v) => notifier.updateAudioSettings(app.audioSettings.copyWith(sfxVolume: v)),
+                ),
+              ],
+            ),
+          ),
+          SwitchListTile(
+            title: const Text('Gameplay Sounds'),
+            value: app.audioSettings.gameplaySoundsEnabled,
+            onChanged: (v) => notifier.updateAudioSettings(app.audioSettings.copyWith(gameplaySoundsEnabled: v)),
+          ),
+          SwitchListTile(
+            title: const Text('Notification Sounds'),
+            value: app.audioSettings.notificationSoundsEnabled,
+            onChanged: (v) => notifier.updateAudioSettings(app.audioSettings.copyWith(notificationSoundsEnabled: v)),
+          ),
+          SwitchListTile(
+            title: const Text('Haptic Feedback (Vibration)'),
+            value: app.audioSettings.hapticsEnabled,
+            onChanged: (v) => notifier.updateAudioSettings(app.audioSettings.copyWith(hapticsEnabled: v)),
+          ),
+          const Divider(),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Local AI Search Depth Cap: ${app.aiDepthCap}', style: const TextStyle(fontWeight: FontWeight.w600)),
                 Slider(
                   min: 1,
                   max: 3,
@@ -220,8 +632,22 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   controller: _urlCtrl,
                   decoration: const InputDecoration(
                     labelText: 'Backend Server URL',
-                    hintText: 'http://10.0.2.2:3000',
+                    hintText: 'http://127.0.0.1:3000',
                   ),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    ActionChip(
+                      label: const Text('USB Phone (127.0.0.1:3000)'),
+                      onPressed: () => setState(() => _urlCtrl.text = 'http://127.0.0.1:3000'),
+                    ),
+                    ActionChip(
+                      label: const Text('Emulator (10.0.2.2:3000)'),
+                      onPressed: () => setState(() => _urlCtrl.text = 'http://10.0.2.2:3000'),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 8),
                 ElevatedButton(
@@ -286,26 +712,18 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
       body: ListView(
         padding: const EdgeInsets.all(20),
         children: [
-          const Text('Chess Ascendra', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
-          const Text('Defeat. Unlock. Ascend.', style: TextStyle(color: AscendraColors.gold)),
+          const Center(child: AscendraLogoMark(size: 64)),
+          const SizedBox(height: 10),
+          const Center(child: Text('Chess Ascendra', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800))),
+          const Center(child: Text('Defeat. Unlock. Ascend.', style: TextStyle(color: AscendraColors.gold, fontSize: 12.5))),
           const SizedBox(height: 20),
           if (_isRegister) ...[
-            TextField(
-              controller: _userCtrl,
-              decoration: const InputDecoration(labelText: 'Username (3-24 chars)'),
-            ),
+            TextField(controller: _userCtrl, decoration: const InputDecoration(labelText: 'Username (3-24 chars)')),
             const SizedBox(height: 10),
           ],
-          TextField(
-            controller: _emailCtrl,
-            decoration: const InputDecoration(labelText: 'Email'),
-          ),
+          TextField(controller: _emailCtrl, decoration: const InputDecoration(labelText: 'Email')),
           const SizedBox(height: 10),
-          TextField(
-            controller: _passCtrl,
-            obscureText: true,
-            decoration: const InputDecoration(labelText: 'Password (min 8 chars)'),
-          ),
+          TextField(controller: _passCtrl, obscureText: true, decoration: const InputDecoration(labelText: 'Password (min 8 chars)')),
           if (_error != null) ...[
             const SizedBox(height: 10),
             Text(_error!, style: const TextStyle(color: AscendraColors.danger, fontSize: 12.5)),
@@ -320,8 +738,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                       _error = null;
                     });
                     final err = _isRegister
-                        ? await notifier.registerWithBackend(
-                            _userCtrl.text, _emailCtrl.text, _passCtrl.text)
+                        ? await notifier.registerWithBackend(_userCtrl.text, _emailCtrl.text, _passCtrl.text)
                         : await notifier.loginWithBackend(_emailCtrl.text, _passCtrl.text);
                     if (!mounted) return;
                     setState(() {
@@ -359,18 +776,21 @@ class _StatBox extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(label, style: TextStyle(fontSize: 11, color: Colors.grey.shade400)),
-            const SizedBox(height: 2),
-            Text(value, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: AscendraColors.gold)),
-          ],
-        ),
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: Theme.of(context).cardTheme.color,
+        borderRadius: BorderRadius.circular(AscendraRadii.md),
+        border: Border.all(color: Theme.of(context).dividerColor),
+      ),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label, style: TextStyle(fontSize: 11, color: Colors.grey.shade400)),
+          const SizedBox(height: 2),
+          Text(value, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: AscendraColors.gold)),
+        ],
       ),
     );
   }

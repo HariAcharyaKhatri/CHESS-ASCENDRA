@@ -7,6 +7,7 @@ import 'data/local/app_database.dart';
 import 'domain/services/asset_resolver.dart';
 import 'features/armies/army_screens.dart';
 import 'features/home/home_and_play_screens.dart';
+import 'features/onboarding/onboarding_screens.dart';
 import 'features/profile/profile_and_settings_screens.dart';
 import 'features/social/social_screens.dart';
 import 'state/app_state.dart';
@@ -46,10 +47,25 @@ final _router = GoRouter(
   routes: [
     GoRoute(
       path: '/',
-      builder: (_, _) => const MainShell(),
+      builder: (_, _) => const _AppEntryGate(),
     ),
   ],
 );
+
+class _AppEntryGate extends ConsumerWidget {
+  const _AppEntryGate();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final onboarded = ref.watch(appStateProvider.select((s) => s.onboarded));
+    if (!onboarded) {
+      return SplashIntroScreen(
+        onContinue: () => ref.read(appStateProvider.notifier).completeOnboarding(),
+      );
+    }
+    return const MainShell();
+  }
+}
 
 class ChessAscendraApp extends ConsumerWidget {
   const ChessAscendraApp({super.key});
@@ -57,12 +73,15 @@ class ChessAscendraApp extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final darkMode = ref.watch(appStateProvider.select((s) => s.darkMode));
+    final highContrast = ref.watch(appStateProvider.select((s) => s.highContrast));
+    final animPolicy = ref.watch(appStateProvider.select((s) => s.animationPolicy));
     return MaterialApp.router(
       title: 'Chess Ascendra',
       debugShowCheckedModeBanner: false,
-      theme: AscendraTheme.light(),
-      darkTheme: AscendraTheme.dark(),
+      theme: AscendraTheme.light(highContrast: highContrast),
+      darkTheme: AscendraTheme.dark(highContrast: highContrast),
       themeMode: darkMode ? ThemeMode.dark : ThemeMode.light,
+      themeAnimationDuration: animPolicy.normal,
       routerConfig: _router,
     );
   }
@@ -84,6 +103,8 @@ class _MainShellState extends State<MainShell> {
       HomeScreen(
         onOpenPlay: () => setState(() => _index = 1),
         onOpenArmies: () => setState(() => _index = 2),
+        onOpenSocial: () => setState(() => _index = 3),
+        onOpenProfile: () => setState(() => _index = 4),
       ),
       const PlayModeScreen(),
       const ArmiesScreen(),

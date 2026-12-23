@@ -1,6 +1,6 @@
 import 'package:dartchess/dartchess.dart';
 import 'package:material_ui/material_ui.dart';
-import '../../core/theme/app_theme.dart';
+import '../../domain/cosmetics/cosmetics_models.dart';
 import '../../domain/services/asset_resolver.dart';
 import 'piece_asset_widget.dart';
 
@@ -35,6 +35,9 @@ class ChessBoardWidget extends StatefulWidget {
   final bool Function(Square from, Square to) isPromotionMove;
   final void Function(Square from, Square to, Role? promotion)? onMove;
   final List<BoardArrow> arrows;
+  final ArmyThemeManifest boardTheme;
+  final bool showCoordinates;
+  final bool showLegalHighlights;
 
   const ChessBoardWidget({
     super.key,
@@ -52,6 +55,9 @@ class ChessBoardWidget extends StatefulWidget {
     required this.isPromotionMove,
     this.onMove,
     this.arrows = const [],
+    this.boardTheme = ArmyThemeManifest.standard,
+    this.showCoordinates = true,
+    this.showLegalHighlights = true,
   });
 
   @override
@@ -164,97 +170,102 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> {
           final size = constraints.maxWidth;
           final sqSize = size / 8.0;
 
-          return ClipRRect(
-            borderRadius: BorderRadius.circular(8),
-            child: Stack(
-              children: [
-                Column(
-                  children: List.generate(8, (row) {
-                    return Expanded(
-                      child: Row(
-                        children: List.generate(8, (col) {
-                          final sq = _squareAt(row, col);
-                          final isLight = (sq.file.value + sq.rank.value) % 2 == 1;
-                          final isSelected = _selectedSquare == sq;
-                          final isLast = widget.lastFrom == sq || widget.lastTo == sq;
-                          final isCheck = widget.checkedKingSquare == sq;
-                          final isLegalTarget = _legalTargets.contains(sq);
-                          final piece = widget.board.pieceAt(sq);
+          return Container(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: widget.boardTheme.boardBorder, width: 2.5),
+            ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(5.5),
+              child: Stack(
+                children: [
+                  Column(
+                    children: List.generate(8, (row) {
+                      return Expanded(
+                        child: Row(
+                          children: List.generate(8, (col) {
+                            final sq = _squareAt(row, col);
+                            final isLight = (sq.file.value + sq.rank.value) % 2 == 1;
+                            final isSelected = _selectedSquare == sq;
+                            final isLast = widget.lastFrom == sq || widget.lastTo == sq;
+                            final isCheck = widget.checkedKingSquare == sq;
+                            final isLegalTarget = widget.showLegalHighlights && _legalTargets.contains(sq);
+                            final piece = widget.board.pieceAt(sq);
 
-                          Color bg = isLight
-                              ? AscendraColors.boardLightDarkTheme
-                              : AscendraColors.boardDarkDarkTheme;
-                          if (isLast || isSelected) {
-                            bg = isLight
-                                ? AscendraColors.boardLightHighlight
-                                : AscendraColors.boardDarkHighlight;
-                          }
+                            Color bg = isLight
+                                ? widget.boardTheme.lightSquare
+                                : widget.boardTheme.darkSquare;
+                            if (isSelected) {
+                              bg = Color.lerp(bg, widget.boardTheme.selectedSquare, 0.72)!;
+                            } else if (isLast) {
+                              bg = Color.lerp(bg, widget.boardTheme.lastMoveHighlight, 0.50)!;
+                            }
 
-                          return Expanded(
-                            child: DragTarget<Square>(
-                              onWillAcceptWithDetails: (details) {
-                                return widget.interactive &&
-                                    widget.legalDestinationsFor(details.data).contains(sq);
-                              },
-                              onAcceptWithDetails: (details) {
-                                _executeMove(details.data, sq);
-                              },
-                              builder: (context, candidateData, _) {
-                                final isDragHover = candidateData.isNotEmpty;
-                                return GestureDetector(
-                                  behavior: HitTestBehavior.opaque,
-                                  onTap: () => _selectOrMove(sq),
-                                  child: Container(
-                                    decoration: BoxDecoration(
-                                      color: bg,
-                                      gradient: isCheck
-                                          ? RadialGradient(
-                                              colors: [
-                                                AscendraColors.checkRed,
-                                                AscendraColors.checkRed.withValues(alpha: 0.7),
-                                                bg,
-                                              ],
-                                              stops: const [0.0, 0.55, 1.0],
-                                            )
-                                          : null,
-                                      border: isDragHover
-                                          ? Border.all(color: AscendraColors.gold, width: 2.5)
-                                          : null,
-                                    ),
-                                    child: Stack(
-                                      children: [
-                                        // Rank coordinate on left column
-                                        if (col == 0)
-                                          Positioned(
-                                            left: 2,
-                                            top: 1,
-                                            child: Text(
-                                              '${sq.rank.value + 1}',
-                                              style: TextStyle(
-                                                fontSize: sqSize * 0.21,
-                                                fontWeight: FontWeight.w700,
-                                                color: isLight
-                                                    ? AscendraColors.boardDarkDarkTheme
-                                                    : AscendraColors.boardLightDarkTheme,
+                            return Expanded(
+                              child: DragTarget<Square>(
+                                onWillAcceptWithDetails: (details) {
+                                  return widget.interactive &&
+                                      widget.legalDestinationsFor(details.data).contains(sq);
+                                },
+                                onAcceptWithDetails: (details) {
+                                  _executeMove(details.data, sq);
+                                },
+                                builder: (context, candidateData, _) {
+                                  final isDragHover = candidateData.isNotEmpty;
+                                  return GestureDetector(
+                                    behavior: HitTestBehavior.opaque,
+                                    onTap: () => _selectOrMove(sq),
+                                    child: Container(
+                                      decoration: BoxDecoration(
+                                        color: bg,
+                                        gradient: isCheck
+                                            ? RadialGradient(
+                                                colors: [
+                                                  widget.boardTheme.checkHighlight,
+                                                  widget.boardTheme.checkHighlight.withValues(alpha: 0.7),
+                                                  bg,
+                                                ],
+                                                stops: const [0.0, 0.55, 1.0],
+                                              )
+                                            : null,
+                                        border: isDragHover
+                                            ? Border.all(color: widget.boardTheme.accentColor, width: 2.5)
+                                            : null,
+                                      ),
+                                      child: Stack(
+                                        children: [
+                                          // Rank coordinate on left column
+                                          if (widget.showCoordinates && col == 0)
+                                            Positioned(
+                                              left: 2,
+                                              top: 1,
+                                              child: Text(
+                                                '${sq.rank.value + 1}',
+                                                style: TextStyle(
+                                                  fontSize: sqSize * 0.21,
+                                                  fontWeight: FontWeight.w700,
+                                                  color: isLight
+                                                      ? widget.boardTheme.darkSquare
+                                                      : widget.boardTheme.lightSquare,
+                                                ),
                                               ),
                                             ),
-                                          ),
-                                        // File coordinate on bottom row
-                                        if (row == 7)
-                                          Positioned(
-                                            right: 2,
-                                            bottom: 1,
-                                            child: Text(
-                                              String.fromCharCode(97 + sq.file.value),
-                                              style: TextStyle(
-                                                fontSize: sqSize * 0.21,
-                                                fontWeight: FontWeight.w700,
-                                                color: isLight
-                                                    ? AscendraColors.boardDarkDarkTheme
-                                                    : AscendraColors.boardLightDarkTheme,
+                                          // File coordinate on bottom row
+                                          if (widget.showCoordinates && row == 7)
+                                            Positioned(
+                                              right: 2,
+                                              bottom: 1,
+                                              child: Text(
+                                                String.fromCharCode(97 + sq.file.value),
+                                                style: TextStyle(
+                                                  fontSize: sqSize * 0.21,
+                                                  fontWeight: FontWeight.w700,
+                                                  color: isLight
+                                                      ? widget.boardTheme.darkSquare
+                                                      : widget.boardTheme.lightSquare,
+                                                ),
                                               ),
                                             ),
-                                          ),
                                         // Legal move dot or capture ring
                                         if (isLegalTarget)
                                           Center(
@@ -359,6 +370,7 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> {
                     ),
                   ),
               ],
+              ),
             ),
           );
         },

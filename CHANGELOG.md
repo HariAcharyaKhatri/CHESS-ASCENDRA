@@ -11,3 +11,19 @@
 - Implemented modular TypeScript + Express + Socket.IO backend with PostgreSQL schema migration (`001_initial_schema.sql`), `chess.js` rules validation, Glicko-2 ratings, economy/progression/unlock/Aetherion rules, Fair Play screening/sanctions/appeals, social/private-room APIs, and 15 passing Vitest tests.
 - Implemented Flutter Android app (`com.haryx.chessascendra`) with Material 3 dark/light theme, `dartchess` rules controller, interactive chessboard, Hybrid local Isolate AI + Stockfish/Maia adapters, 27-bot campaign, practice mode, 27-army collection & fallback resolver, Drift persistence, post-game review, validated puzzles, social/profile/settings/Fair Play screens, 17 passing Flutter tests, clean `flutter analyze`, and built debug APK (`app/build/app/outputs/flutter-apk/app-debug.apk`).
 - Added `kotlin.incremental=false` to `app/android/gradle.properties` to resolve Windows Kotlin incremental cache lock error.
+
+## [0.2.0] — 2026-12-23 (UI/UX Overhaul & POCO X6 5G Testing)
+### Added
+- Design tokens (`design_tokens.dart`), High-Contrast accessibility mode, Reduced Motion & Animation Speed controls.
+- Temporary stylized vector brand logo (`AscendraLogoMark`), Android adaptive launcher/foreground/background/monochrome/notification icons, and `config/branding_manifest.v1.json`.
+- 27 complete Army visual & audio theme manifests (`config/army_themes.v1.json`) and themed chessboards.
+- 10-tier permanent achievement **Relic System** (`config/relics.v1.json`, `RelicBadgeWidget`, `RelicShowcaseScreen`).
+- **Profile Customization Studio** supporting all 12 piece variants per unlocked Army as profile avatars, separate from equipped chessboard/piece sets.
+- Redesigned Home Lobby, Campaign Map (with scroll-to-current & compact list toggle), Dedicated King Challenge Screen (with skippable VS intro), Gameplay Screen (themed board, material advantage, Relics, large clocks), and 8-tab Army Detail screen.
+- Live Socket.IO `OnlineGameplayScreen`, live Friend Search & Private Room launch, `network_security_config.xml` (cleartext allowed strictly for `127.0.0.1` / `localhost` / `10.0.2.2`), and centralized `SoundHapticsService` / `AscendraAnimationPolicy`.
+- Real-device `integration_test/device_e2e_test.dart`, `UI_DESIGN_SYSTEM.md`, `COSMETICS_SYSTEM.md`, `RELIC_SYSTEM.md`, `DEVICE_TEST_REPORT.md`, and screenshot artifact `testing/screenshots/01_home_initial.png`.
+
+### Fixed
+- Real-device Dark ↔ Light `TextStyle.lerp` crash (`Failed to interpolate TextStyles with different inherit values`) by unifying `dark()`, `light()`, and `highContrast` themes under `AscendraTheme._buildTheme(...)` with regression test in `widget_test.dart`.
+- Missing `tooltip: 'Settings'` accessibility label on Profile Settings button caught by UIAutomator on POCO X6 5G.
+- `SplashIntroScreen` Navigator context bug (moved cleanly inside `GoRoute`).
