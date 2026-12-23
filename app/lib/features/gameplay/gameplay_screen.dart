@@ -126,15 +126,43 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
     return sum;
   }
 
-  void _playMoveFeedback() {
-    final notifier = ref.read(appStateProvider.notifier);
-    if (_game.isCheck) {
-      notifier.playSound(AscendraSoundEvent.check);
-    } else if (_game.lastMove?.capturedRole != null) {
-      notifier.playSound(AscendraSoundEvent.pieceCapture);
-    } else {
-      notifier.playSound(AscendraSoundEvent.pieceMove);
+  String _resolvePlayerArmyId(AppState app) {
+    final chosen = app.cosmetics.equippedPieceSetId;
+    if (chosen == 'standard' || chosen == 'starlight' || app.ownedArmies.containsKey(chosen)) {
+      return chosen;
     }
+    return 'starlight';
+  }
+
+  ({String whiteArmyId, String blackArmyId}) _resolveArmies(AppState app) {
+    final playerArmy = _resolvePlayerArmyId(app);
+    if (widget.config.bot != null) {
+      return (
+        whiteArmyId: widget.config.playerSide == Side.white ? playerArmy : widget.config.bot!.armyId,
+        blackArmyId: widget.config.playerSide == Side.black ? playerArmy : widget.config.bot!.armyId,
+      );
+    }
+    return (whiteArmyId: playerArmy, blackArmyId: playerArmy);
+  }
+
+  void _playMoveFeedback() {
+    final last = _game.lastMove;
+    if (last == null) return;
+    final app = ref.read(appStateProvider);
+    final notifier = ref.read(appStateProvider.notifier);
+    final armies = _resolveArmies(app);
+    final movingArmyId = last.movedBy == Side.white ? armies.whiteArmyId : armies.blackArmyId;
+    notifier.playMoveCue(
+      matchId: _matchId,
+      ply: last.ply,
+      armyId: movingArmyId,
+      movingRoleBeforeMove: last.movedRole,
+      isCapture: last.capturedRole != null,
+      isCastle: last.isCastle,
+      isPromotion: last.promotionRole != null,
+      isCheck: _game.isCheck,
+      isCheckmate: _game.termination == GameTermination.checkmate,
+    );
   }
 
   void _onPlayerMove(Square from, Square to, Role? promotion) {
@@ -265,7 +293,9 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
             : resStr == 'draw'
                 ? AscendraSoundEvent.draw
                 : AscendraSoundEvent.defeat,
+        dedupeKey: '$_matchId:end',
       );
+      final armies = _resolveArmies(app);
       final outcome = notifier.recordBotMatchResult(
         matchId: _matchId,
         bot: widget.config.bot!,
@@ -275,6 +305,8 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
         pgn: _game.exportPgn(whiteName: whiteName, blackName: blackName),
         finalFen: _game.fen,
         uciMoves: _game.uciMoves,
+        whiteArmyId: armies.whiteArmyId,
+        blackArmyId: armies.blackArmyId,
         whiteName: whiteName,
         blackName: blackName,
       );
@@ -292,12 +324,15 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
           : _game.winner == Side.white
               ? 'white_win'
               : 'black_win';
+      final armies = _resolveArmies(app);
       notifier.recordPassAndPlayMatch(
         result: resStr,
         terminationReason: _game.terminationLabel(),
         pgn: _game.exportPgn(whiteName: whiteName, blackName: blackName),
         finalFen: _game.fen,
         uciMoves: _game.uciMoves,
+        whiteArmyId: armies.whiteArmyId,
+        blackArmyId: armies.blackArmyId,
       );
       rewardSummary = 'Pass & Play — Offline local game (no rating, XP, AP, or Relic credit).';
     }
@@ -308,6 +343,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
             ? (_game.winner == widget.config.playerSide ? 'Victory!' : 'Defeat')
             : (_game.winner == Side.white ? 'White Wins!' : 'Black Wins!');
 
+    final reviewArmies = _resolveArmies(app);
     final matchForReview = StoredMatchSummary(
       id: _matchId,
       mode: widget.config.isPassAndPlay
@@ -322,6 +358,9 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
       pgn: _game.exportPgn(whiteName: whiteName, blackName: blackName),
       finalFen: _game.fen,
       uciMoves: _game.uciMoves,
+      botId: widget.config.bot?.id,
+      whiteArmyId: reviewArmies.whiteArmyId,
+      blackArmyId: reviewArmies.blackArmyId,
       playedAt: DateTime.now(),
     );
 
@@ -395,15 +434,14 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
         : app.cosmetics.equippedBoardThemeId;
     final boardTheme = boot.config.themeFor(boardThemeId, highContrast: app.highContrast);
 
-    final whiteArmyId = widget.config.bot != null
-        ? (widget.config.playerSide == Side.white ? app.cosmetics.equippedPieceSetId : widget.config.bot!.armyId)
-        : app.cosmetics.equippedPieceSetId;
-    final blackArmyId = widget.config.bot != null
-        ? (widget.config.playerSide == Side.black ? app.cosmetics.equippedPieceSetId : widget.config.bot!.armyId)
-        : 'standard';
+    final armies = _resolveArmies(app);
+    final whiteArmyId = armies.whiteArmyId;
+    final blackArmyId = armies.blackArmyId;
 
     final topSide = _flipped ? Side.white : Side.black;
     final bottomSide = _flipped ? Side.black : Side.white;
+    final topIsBot = widget.config.bot != null && topSide != widget.config.playerSide;
+    final bottomIsBot = widget.config.bot != null && bottomSide != widget.config.playerSide;
     final topDiff = _materialScore(topSide) - _materialScore(topSide.opposite);
     final bottomDiff = -topDiff;
     final playerRelic = RelicSystem.tierById(app.cosmetics.equippedRelicId, tiers: boot.config.relicTiers);
@@ -435,21 +473,18 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
                   : (widget.config.bot != null && widget.config.playerSide == Side.white
                       ? widget.config.bot!.kingName
                       : 'Black Player'),
-              subtitle: _aiThinking && widget.config.bot != null && _game.turn == topSide
+              subtitle: _aiThinking && topIsBot && _game.turn == topSide
                   ? 'Thinking...'
-                  : (widget.config.bot != null && topSide != widget.config.playerSide
+                  : (topIsBot
                       ? widget.config.bot!.armyName
                       : (topSide == Side.white ? 'White' : 'Black')),
-              avatarArmyId: widget.config.bot != null && topSide != widget.config.playerSide
+              useKingAvatar: topIsBot,
+              avatarArmyId: topIsBot
                   ? widget.config.bot!.armyId
                   : app.cosmetics.avatarArmyId,
-              avatarColor: widget.config.bot != null && topSide != widget.config.playerSide
-                  ? topSide
-                  : app.cosmetics.avatarPieceColor,
-              avatarRole: widget.config.bot != null && topSide != widget.config.playerSide
-                  ? Role.king
-                  : app.cosmetics.avatarPieceRole,
-              relic: widget.config.bot == null && topSide == Side.white ? playerRelic : null,
+              avatarColor: topIsBot ? topSide : app.cosmetics.avatarPieceColor,
+              avatarRole: topIsBot ? Role.king : app.cosmetics.avatarPieceRole,
+              relic: !topIsBot && (widget.config.bot != null || topSide == Side.white) ? playerRelic : null,
               frameColor: boardTheme.accentColor,
               clockText: widget.config.timeControl.initialSeconds > 0
                   ? _formatClock(topSide == Side.white ? _whiteMs : _blackMs)
@@ -506,13 +541,16 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
                   : (widget.config.bot != null && widget.config.playerSide == Side.white
                       ? widget.config.bot!.kingName
                       : (widget.config.isPassAndPlay ? 'Black Player' : app.username)),
-              subtitle: bottomSide == Side.white ? 'White' : 'Black',
-              avatarArmyId: app.cosmetics.avatarArmyId,
-              avatarColor: app.cosmetics.avatarPieceColor,
-              avatarRole: app.cosmetics.avatarPieceRole,
-              relic: widget.config.bot != null && bottomSide == widget.config.playerSide
-                  ? playerRelic
-                  : null,
+              subtitle: _aiThinking && bottomIsBot && _game.turn == bottomSide
+                  ? 'Thinking...'
+                  : (bottomIsBot
+                      ? widget.config.bot!.armyName
+                      : (bottomSide == Side.white ? 'White' : 'Black')),
+              useKingAvatar: bottomIsBot,
+              avatarArmyId: bottomIsBot ? widget.config.bot!.armyId : app.cosmetics.avatarArmyId,
+              avatarColor: bottomIsBot ? bottomSide : app.cosmetics.avatarPieceColor,
+              avatarRole: bottomIsBot ? Role.king : app.cosmetics.avatarPieceRole,
+              relic: widget.config.bot != null && !bottomIsBot ? playerRelic : null,
               frameColor: boardTheme.accentColor,
               clockText: widget.config.timeControl.initialSeconds > 0
                   ? _formatClock(bottomSide == Side.white ? _whiteMs : _blackMs)
@@ -625,6 +663,7 @@ class _ModeBadge extends StatelessWidget {
 class _PlayerBar extends StatelessWidget {
   final String name;
   final String subtitle;
+  final bool useKingAvatar;
   final String avatarArmyId;
   final Side avatarColor;
   final Role avatarRole;
@@ -641,6 +680,7 @@ class _PlayerBar extends StatelessWidget {
   const _PlayerBar({
     required this.name,
     required this.subtitle,
+    this.useKingAvatar = false,
     required this.avatarArmyId,
     required this.avatarColor,
     required this.avatarRole,
@@ -661,14 +701,24 @@ class _PlayerBar extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
       child: Row(
         children: [
-          PlayerAvatarWidget(
-            resolver: resolver,
-            armyId: avatarArmyId,
-            pieceColor: avatarColor,
-            pieceRole: avatarRole,
-            frameColor: isTurn ? AscendraColors.gold : frameColor.withValues(alpha: 0.45),
-            size: 38,
-          ),
+          if (useKingAvatar)
+            KingAvatarWidget(
+              resolver: resolver,
+              armyId: avatarArmyId,
+              fallbackColor: avatarColor,
+              fallbackRole: avatarRole,
+              frameColor: isTurn ? AscendraColors.gold : frameColor.withValues(alpha: 0.45),
+              size: 40,
+            )
+          else
+            PlayerAvatarWidget(
+              resolver: resolver,
+              armyId: avatarArmyId,
+              pieceColor: avatarColor,
+              pieceRole: avatarRole,
+              frameColor: isTurn ? AscendraColors.gold : frameColor.withValues(alpha: 0.45),
+              size: 40,
+            ),
           const SizedBox(width: 10),
           Expanded(
             child: Column(

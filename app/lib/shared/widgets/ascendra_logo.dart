@@ -161,8 +161,86 @@ class _RelicPainter extends CustomPainter {
       oldDelegate.base != base || oldDelegate.accent != accent;
 }
 
-/// Unified player/King avatar supporting all 12 chess piece variants from any unlocked Army
-/// inside a themed procedural border frame (zero generated portrait artwork).
+/// Unified King / Starter portrait avatar widget that prefers the supplied 320x320 PNG
+/// from `kingdoms_v1/avatars/` in scrolling lists, headers, King detail, and VS intros.
+/// Falls back cleanly to `PlayerAvatarWidget` if an avatar is absent or unreadable.
+class KingAvatarWidget extends StatelessWidget {
+  final PieceAssetResolver resolver;
+  final String armyId;
+  final Side fallbackColor;
+  final Role fallbackRole;
+  final Color frameColor;
+  final Color backdropColor;
+  final double size;
+
+  const KingAvatarWidget({
+    super.key,
+    required this.resolver,
+    required this.armyId,
+    this.fallbackColor = Side.black,
+    this.fallbackRole = Role.king,
+    this.frameColor = AscendraColors.gold,
+    this.backdropColor = AscendraColors.cardElevatedDark,
+    this.size = 48,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final avatarPath = resolver.resolveAvatar(armyId);
+    if (avatarPath == null) {
+      return PlayerAvatarWidget(
+        resolver: resolver,
+        armyId: armyId,
+        pieceColor: fallbackColor,
+        pieceRole: fallbackRole,
+        frameColor: frameColor,
+        backdropColor: backdropColor,
+        size: size,
+      );
+    }
+
+    final radius = size * 0.24;
+    final borderW = (size * 0.045).clamp(1.2, 2.5);
+
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            backdropColor.withValues(alpha: 0.95),
+            Color.lerp(backdropColor, Colors.black, 0.45)!,
+          ],
+        ),
+        borderRadius: BorderRadius.circular(radius),
+        border: Border.all(color: frameColor, width: borderW),
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular((radius - borderW).clamp(2.0, radius)),
+        child: Image.asset(
+          avatarPath,
+          width: size,
+          height: size,
+          fit: BoxFit.cover,
+          gaplessPlayback: true,
+          filterQuality: FilterQuality.medium,
+          errorBuilder: (_, _, _) => PieceAssetWidget(
+            resolver: resolver,
+            armyId: armyId,
+            color: fallbackColor,
+            role: fallbackRole,
+            size: size * 0.72,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Unified player/King avatar supporting all 12 chess piece variants from any eligible Army
+/// inside a themed procedural border frame.
 class PlayerAvatarWidget extends StatelessWidget {
   final PieceAssetResolver resolver;
   final String armyId;

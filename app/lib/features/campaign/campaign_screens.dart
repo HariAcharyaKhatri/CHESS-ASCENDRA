@@ -100,10 +100,11 @@ class _CampaignScreenState extends ConsumerState<CampaignScreen> {
                   ),
                   child: Row(
                     children: [
-                      MiniBoardPreview(
-                        lightSquare: theme.lightSquare,
-                        darkSquare: theme.darkSquare,
-                        borderColor: theme.boardBorder,
+                      KingAvatarWidget(
+                        resolver: boot.resolver,
+                        armyId: bot.armyId,
+                        frameColor: prog.unlocked ? theme.accentColor : Colors.grey.shade700,
+                        backdropColor: theme.secondaryColor,
                         size: 32,
                       ),
                       const SizedBox(width: 10),
@@ -195,7 +196,7 @@ class _CampaignScreenState extends ConsumerState<CampaignScreen> {
                                   end: Alignment.centerRight,
                                   colors: [
                                     theme.primaryColor.withValues(alpha: isCurrent ? 0.55 : 0.28),
-                                    Theme.of(context).cardTheme.color!,
+                                    Theme.of(context).cardTheme.color ?? Theme.of(context).colorScheme.surfaceContainerLow,
                                   ],
                                 )
                               : null,
@@ -210,14 +211,14 @@ class _CampaignScreenState extends ConsumerState<CampaignScreen> {
                         ),
                         child: Row(
                           children: [
-                            PlayerAvatarWidget(
+                            KingAvatarWidget(
                               resolver: boot.resolver,
                               armyId: bot.armyId,
-                              pieceColor: Side.black,
-                              pieceRole: Role.king,
+                              fallbackColor: Side.black,
+                              fallbackRole: Role.king,
                               frameColor: prog.unlocked ? theme.accentColor : Colors.grey.shade700,
                               backdropColor: theme.secondaryColor,
-                              size: 46,
+                              size: 48,
                             ),
                             const SizedBox(width: 12),
                             Expanded(
@@ -286,7 +287,7 @@ class _CampaignScreenState extends ConsumerState<CampaignScreen> {
 }
 
 /// Dedicated King Challenge Screen with full-width procedural themed backdrop,
-/// neutral King portrait placeholder, board preview, army pieces preview,
+/// official King avatar, kingdom lore, piece names, board preview, sound preview,
 /// and skippable battle VS intro before starting gameplay.
 class BotDetailScreen extends ConsumerStatefulWidget {
   final BotEntry bot;
@@ -309,6 +310,7 @@ class _BotDetailScreenState extends ConsumerState<BotDetailScreen> {
 
   Future<void> _launchWithBattleIntro(GameplayConfig config) async {
     final app = ref.read(appStateProvider);
+    ref.read(appStateProvider.notifier).playArmyClip(widget.bot.armyId, 'select');
     if (!app.reducedMotion) {
       await showDialog(
         context: context,
@@ -317,7 +319,9 @@ class _BotDetailScreenState extends ConsumerState<BotDetailScreen> {
           Future.delayed(const Duration(milliseconds: 900), () {
             if (ctx.mounted && Navigator.of(ctx).canPop()) Navigator.of(ctx).pop();
           });
-          final theme = ref.read(bootstrapProvider).config.themeFor(widget.bot.armyId);
+          final boot = ref.read(bootstrapProvider);
+          final theme = boot.config.themeFor(widget.bot.armyId);
+          final packEntry = boot.config.kingdomsPack?.entryForArmy(widget.bot.armyId);
           return GestureDetector(
             onTap: () {
               if (ctx.mounted && Navigator.of(ctx).canPop()) Navigator.of(ctx).pop();
@@ -325,30 +329,60 @@ class _BotDetailScreenState extends ConsumerState<BotDetailScreen> {
             child: Dialog(
               backgroundColor: Colors.transparent,
               child: Container(
-              padding: const EdgeInsets.all(20),
-              decoration: BoxDecoration(
-                gradient: LinearGradient(colors: [theme.primaryColor, theme.secondaryColor]),
-                borderRadius: BorderRadius.circular(AscendraRadii.xl),
-                border: Border.all(color: theme.accentColor, width: 1.5),
+                padding: const EdgeInsets.all(20),
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(colors: [theme.primaryColor, theme.secondaryColor]),
+                  borderRadius: BorderRadius.circular(AscendraRadii.xl),
+                  border: Border.all(color: theme.accentColor, width: 1.5),
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        PlayerAvatarWidget(
+                          resolver: boot.resolver,
+                          armyId: app.cosmetics.avatarArmyId,
+                          pieceColor: app.cosmetics.avatarPieceColor,
+                          pieceRole: app.cosmetics.avatarPieceRole,
+                          frameColor: AscendraColors.gold,
+                          size: 56,
+                        ),
+                        const Padding(
+                          padding: EdgeInsets.symmetric(horizontal: 14),
+                          child: Text(
+                            'VS',
+                            style: TextStyle(fontWeight: FontWeight.w900, fontSize: 18, color: AscendraColors.gold),
+                          ),
+                        ),
+                        KingAvatarWidget(
+                          resolver: boot.resolver,
+                          armyId: widget.bot.armyId,
+                          frameColor: theme.accentColor,
+                          backdropColor: theme.primaryColor,
+                          size: 56,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      '${app.username}  VS  ${widget.bot.kingName}',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 18, color: Colors.white),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '${widget.bot.armyName} • ${widget.bot.targetElo} ELO'
+                      '${packEntry?.kingdom != null ? "\n${packEntry!.kingdom}" : ""}',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: theme.accentColor, fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 10),
+                    const Text('Tap anywhere to skip', style: TextStyle(fontSize: 11, color: Colors.white60)),
+                  ],
+                ),
               ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    '${app.username}  VS  ${widget.bot.kingName}',
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 18, color: Colors.white),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    '${widget.bot.armyName} • ${widget.bot.targetElo} ELO',
-                    style: TextStyle(color: theme.accentColor, fontWeight: FontWeight.w700),
-                  ),
-                  const SizedBox(height: 10),
-                  const Text('Tap anywhere to skip', style: TextStyle(fontSize: 11, color: Colors.white60)),
-                ],
-              ),
-            ),
             ),
           );
         },
@@ -371,6 +405,8 @@ class _BotDetailScreenState extends ConsumerState<BotDetailScreen> {
     );
     final owned = app.ownedArmies.containsKey(bot.armyId);
     final theme = boot.config.themeFor(bot.armyId, highContrast: app.highContrast);
+    final packEntry = boot.config.kingdomsPack?.entryForArmy(bot.armyId);
+    final isHindiLocale = Localizations.localeOf(context).languageCode.toLowerCase() == 'hi';
 
     final estReward = ProgressionEngine.computeProvisionalBotReward(
       bot: bot,
@@ -398,14 +434,14 @@ class _BotDetailScreenState extends ConsumerState<BotDetailScreen> {
             ),
             child: Row(
               children: [
-                PlayerAvatarWidget(
+                KingAvatarWidget(
                   resolver: boot.resolver,
                   armyId: bot.armyId,
-                  pieceColor: Side.black,
-                  pieceRole: Role.king,
+                  fallbackColor: Side.black,
+                  fallbackRole: Role.king,
                   frameColor: theme.accentColor,
                   backdropColor: theme.primaryColor,
-                  size: 76,
+                  size: 78,
                 ),
                 const SizedBox(width: 16),
                 Expanded(
@@ -417,7 +453,15 @@ class _BotDetailScreenState extends ConsumerState<BotDetailScreen> {
                         style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, color: theme.accentColor, letterSpacing: 0.8),
                       ),
                       Text(bot.kingName, style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w800, color: Colors.white)),
-                      Text('${bot.armyName} • Target ELO ${bot.targetElo}', style: const TextStyle(color: Color(0xFFDDE2EB), fontSize: 12.5)),
+                      Text(
+                        '${bot.armyName} • Target ELO ${bot.targetElo}',
+                        style: const TextStyle(color: Color(0xFFDDE2EB), fontSize: 12.5),
+                      ),
+                      if (packEntry?.kingdom != null)
+                        Text(
+                          packEntry!.kingdom!,
+                          style: TextStyle(color: theme.accentColor, fontSize: 11.5, fontWeight: FontWeight.w600),
+                        ),
                     ],
                   ),
                 ),
@@ -435,11 +479,47 @@ class _BotDetailScreenState extends ConsumerState<BotDetailScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(bot.description, style: const TextStyle(fontSize: 13.5, height: 1.4)),
+                Text(
+                  isHindiLocale && (packEntry?.loreHi?.story.isNotEmpty ?? false)
+                      ? packEntry!.loreHi!.story
+                      : bot.description,
+                  style: const TextStyle(fontSize: 13.5, height: 1.4),
+                ),
                 const SizedBox(height: 6),
-                Text('Playing style: ${bot.playingStyle}', style: TextStyle(fontSize: 12.5, color: Colors.grey.shade400)),
+                Text(
+                  'Playing style: ${isHindiLocale && (packEntry?.loreHi?.style.isNotEmpty ?? false) ? packEntry!.loreHi!.style : bot.playingStyle}',
+                  style: TextStyle(fontSize: 12.5, color: Colors.grey.shade400),
+                ),
+                if (packEntry?.loreHi != null && packEntry!.loreHi!.taunt.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: theme.primaryColor.withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(AscendraRadii.md),
+                      border: Border.all(color: theme.accentColor.withValues(alpha: 0.35)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '“${packEntry.loreHi!.taunt}”',
+                          style: const TextStyle(fontSize: 12.5, fontStyle: FontStyle.italic, height: 1.35),
+                        ),
+                        if (!isHindiLocale && packEntry.loreHi!.story.isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            packEntry.loreHi!.story,
+                            style: TextStyle(fontSize: 11.5, color: Colors.grey.shade400, height: 1.35),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 12),
-                // Army Piece Preview strip
+                // Army Piece Preview strip with official names and explicit sound preview button
                 Container(
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
@@ -451,25 +531,74 @@ class _BotDetailScreenState extends ConsumerState<BotDetailScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          const Text('Army Preview (placeholder until custom art)', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600)),
-                          Text(owned ? 'OWNED' : '${prog.conquestWins}/${bot.requiredConquestWins} wins',
-                              style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: owned ? AscendraColors.success : AscendraColors.gold)),
+                          Expanded(
+                            child: Text(
+                              '${bot.armyName} Preview',
+                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                          if (packEntry != null && packEntry.soundName.isNotEmpty)
+                            TextButton.icon(
+                              style: TextButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                              ),
+                              icon: const Icon(Icons.volume_up, size: 16),
+                              label: Text(packEntry.soundName, style: const TextStyle(fontSize: 11)),
+                              onPressed: () => ref.read(appStateProvider.notifier).playArmyClip(bot.armyId, 'select'),
+                            ),
+                          const SizedBox(width: 6),
+                          Text(
+                            owned ? 'OWNED' : '${prog.conquestWins}/${bot.requiredConquestWins} wins',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w800,
+                              color: owned ? AscendraColors.success : AscendraColors.gold,
+                            ),
+                          ),
                         ],
                       ),
                       const SizedBox(height: 8),
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceAround,
-                        children: Role.values
-                            .map((r) => PieceAssetWidget(
-                                  resolver: boot.resolver,
-                                  armyId: bot.armyId,
-                                  color: Side.white,
-                                  role: r,
-                                  size: 34,
-                                ))
-                            .toList(),
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: const [Role.king, Role.queen, Role.rook, Role.bishop, Role.knight, Role.pawn].map((r) {
+                          final roleCode = switch (r) {
+                            Role.king => 'K',
+                            Role.queen => 'Q',
+                            Role.rook => 'R',
+                            Role.bishop => 'B',
+                            Role.knight => 'N',
+                            Role.pawn => 'P',
+                          };
+                          final label = packEntry?.pieceNameForRoleCode(roleCode) ?? r.name;
+                          return Expanded(
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(8),
+                              onTap: () => ref.read(appStateProvider.notifier).playArmyClip(bot.armyId, roleCode),
+                              child: Column(
+                                children: [
+                                  PieceAssetWidget(
+                                    resolver: boot.resolver,
+                                    armyId: bot.armyId,
+                                    color: Side.white,
+                                    role: r,
+                                    size: 36,
+                                  ),
+                                  const SizedBox(height: 3),
+                                  Text(
+                                    label,
+                                    textAlign: TextAlign.center,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(fontSize: 9.5, color: Colors.grey.shade400),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                        }).toList(),
                       ),
                     ],
                   ),

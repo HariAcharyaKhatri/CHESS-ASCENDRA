@@ -102,9 +102,16 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
   @override
   Widget build(BuildContext context) {
     final boot = ref.watch(bootstrapProvider);
+    final app = ref.watch(appStateProvider);
     final currentMove = _cursor >= 0 && _cursor < _report.moves.length ? _report.moves[_cursor] : null;
     final fen = currentMove?.fenAfter ?? Chess.initial.fen;
     final pos = Chess.fromSetup(Setup.parseFen(fen));
+    final bot = widget.match.botId != null ? boot.config.botById(widget.match.botId!) : null;
+    final fallbackPlayerArmy = app.cosmetics.equippedPieceSetId;
+    final whiteArmyId = widget.match.whiteArmyId ??
+        (bot != null && widget.match.whiteName == bot.kingName ? bot.armyId : fallbackPlayerArmy);
+    final blackArmyId = widget.match.blackArmyId ??
+        (bot != null && widget.match.blackName == bot.kingName ? bot.armyId : fallbackPlayerArmy);
 
     final arrows = <BoardArrow>[];
     if (currentMove != null && currentMove.bestAlternativeUci != null && currentMove.bestAlternativeUci != currentMove.uci) {
@@ -182,8 +189,8 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
             board: pos.board,
             sideToMove: pos.turn,
             resolver: boot.resolver,
-            whiteArmyId: 'standard',
-            blackArmyId: 'standard',
+            whiteArmyId: whiteArmyId,
+            blackArmyId: blackArmyId,
             interactive: false,
             legalDestinationsFor: (_) => const {},
             isPromotionMove: (_, _) => false,

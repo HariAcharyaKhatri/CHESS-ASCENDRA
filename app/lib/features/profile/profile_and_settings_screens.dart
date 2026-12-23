@@ -251,19 +251,29 @@ class ProfileCustomizationScreen extends ConsumerStatefulWidget {
 }
 
 class _ProfileCustomizationScreenState extends ConsumerState<ProfileCustomizationScreen> {
-  String _selectedArmyId = 'standard';
+  String _selectedAvatarArmyId = 'starlight';
   Side _selectedColor = Side.white;
   Role _selectedRole = Role.king;
   String _selectedBoardId = 'standard';
+  String _selectedPieceSetId = 'starlight';
+  String _selectedSoundPackId = 'starlight';
 
   @override
   void initState() {
     super.initState();
     final c = ref.read(appStateProvider).cosmetics;
-    _selectedArmyId = c.avatarArmyId;
+    _selectedAvatarArmyId = c.avatarArmyId;
     _selectedColor = c.avatarPieceColor;
     _selectedRole = c.avatarPieceRole;
     _selectedBoardId = c.equippedBoardThemeId;
+    _selectedPieceSetId = c.equippedPieceSetId;
+    _selectedSoundPackId = c.soundPackId;
+  }
+
+  String _armyLabel(String id, dynamic config) {
+    if (id == 'starlight') return 'Starlight (Starter)';
+    if (id == 'standard') return 'Classic';
+    return config.botByArmyId(id)?.armyName ?? id;
   }
 
   @override
@@ -271,7 +281,24 @@ class _ProfileCustomizationScreenState extends ConsumerState<ProfileCustomizatio
     final app = ref.watch(appStateProvider);
     final boot = ref.watch(bootstrapProvider);
     final boardTheme = boot.config.themeFor(_selectedBoardId, highContrast: app.highContrast);
-    final armyChoices = ['standard', ...app.ownedArmies.keys];
+    final baseChoices = ['starlight', 'standard', ...app.ownedArmies.keys];
+    final previewableChoices = [
+      ...baseChoices,
+      ...boot.config.bots.map((b) => b.armyId).where((id) => !baseChoices.contains(id)),
+    ];
+    final avatarIsEligible = baseChoices.contains(_selectedAvatarArmyId);
+    final boardIsEligible = _selectedBoardId == 'standard' || app.ownedArmies.containsKey(_selectedBoardId);
+    final pieceSetIsEligible = baseChoices.contains(_selectedPieceSetId);
+    final canSave = avatarIsEligible && boardIsEligible && pieceSetIsEligible;
+    final avatarPack = boot.config.kingdomsPack?.entryForArmy(_selectedAvatarArmyId);
+    String roleCode(Role r) => switch (r) {
+          Role.king => 'K',
+          Role.queen => 'Q',
+          Role.rook => 'R',
+          Role.bishop => 'B',
+          Role.knight => 'N',
+          Role.pawn => 'P',
+        };
 
     return Scaffold(
       appBar: AppBar(title: const Text('Profile Customization')),
@@ -290,7 +317,7 @@ class _ProfileCustomizationScreenState extends ConsumerState<ProfileCustomizatio
               children: [
                 PlayerAvatarWidget(
                   resolver: boot.resolver,
-                  armyId: _selectedArmyId,
+                  armyId: _selectedAvatarArmyId,
                   pieceColor: _selectedColor,
                   pieceRole: _selectedRole,
                   frameColor: boardTheme.accentColor,
@@ -301,10 +328,21 @@ class _ProfileCustomizationScreenState extends ConsumerState<ProfileCustomizatio
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text('LIVE PREVIEW', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w800, color: AscendraColors.gold)),
+                      Text(
+                        canSave ? 'LIVE PREVIEW' : 'PREVIEW ONLY (LOCKED)',
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w800,
+                          color: canSave ? AscendraColors.gold : AscendraColors.warning,
+                        ),
+                      ),
                       Text(app.username, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: Colors.white)),
-                      Text('Avatar: $_selectedArmyId • ${_selectedColor.name} ${_selectedRole.name}',
-                          style: const TextStyle(fontSize: 11.5, color: Color(0xFFDDE2EB))),
+                      Text(
+                        '${_armyLabel(_selectedAvatarArmyId, boot.config)} • ${_selectedColor == Side.white ? "White" : "Black"} ${avatarPack?.pieceNameForRoleCode(roleCode(_selectedRole)) ?? _selectedRole.name}',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 11.5, color: Color(0xFFDDE2EB)),
+                      ),
                     ],
                   ),
                 ),
@@ -313,21 +351,28 @@ class _ProfileCustomizationScreenState extends ConsumerState<ProfileCustomizatio
             ),
           ),
           const SizedBox(height: 16),
-          const Text('Avatar Piece Source (Unlocked Armies)', style: TextStyle(fontWeight: FontWeight.w700)),
+          const Text('Avatar Piece Source (Preview Any, Equip Eligible)', style: TextStyle(fontWeight: FontWeight.w700)),
           const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            children: armyChoices.map((id) {
-              return ChoiceChip(
-                label: Text(id == 'standard' ? 'Standard' : id),
-                selected: _selectedArmyId == id,
-                onSelected: (_) => setState(() => _selectedArmyId = id),
-              );
-            }).toList(),
+          SizedBox(
+            height: 40,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: previewableChoices.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 8),
+              itemBuilder: (_, idx) {
+                final id = previewableChoices[idx];
+                final eligible = baseChoices.contains(id);
+                return ChoiceChip(
+                  avatar: eligible ? null : const Icon(Icons.lock_outline, size: 14),
+                  label: Text(_armyLabel(id, boot.config)),
+                  selected: _selectedAvatarArmyId == id,
+                  onSelected: (_) => setState(() => _selectedAvatarArmyId = id),
+                );
+              },
+            ),
           ),
           const SizedBox(height: 12),
-          const Text('Piece Variant (All 12 Supported)', style: TextStyle(fontWeight: FontWeight.w700)),
+          const Text('Piece Variant (All 12 Supported, incl. both Pawns)', style: TextStyle(fontWeight: FontWeight.w700)),
           const SizedBox(height: 8),
           GridView.count(
             shrinkWrap: true,
@@ -335,6 +380,7 @@ class _ProfileCustomizationScreenState extends ConsumerState<ProfileCustomizatio
             crossAxisCount: 4,
             mainAxisSpacing: 8,
             crossAxisSpacing: 8,
+            childAspectRatio: 0.92,
             children: [
               for (final c in Side.values)
                 for (final r in Role.values)
@@ -345,6 +391,7 @@ class _ProfileCustomizationScreenState extends ConsumerState<ProfileCustomizatio
                       _selectedRole = r;
                     }),
                     child: Container(
+                      padding: const EdgeInsets.all(4),
                       decoration: BoxDecoration(
                         borderRadius: BorderRadius.circular(10),
                         border: Border.all(
@@ -358,18 +405,41 @@ class _ProfileCustomizationScreenState extends ConsumerState<ProfileCustomizatio
                         children: [
                           PlayerAvatarWidget(
                             resolver: boot.resolver,
-                            armyId: _selectedArmyId,
+                            armyId: _selectedAvatarArmyId,
                             pieceColor: c,
                             pieceRole: r,
                             frameColor: boardTheme.accentColor,
                             size: 40,
                           ),
-                          Text('${c == Side.white ? "W" : "B"} ${r.name}', style: const TextStyle(fontSize: 9.5)),
+                          const SizedBox(height: 2),
+                          Text(
+                            '${c == Side.white ? "W" : "B"} ${r.name}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 9.5, fontWeight: FontWeight.w600),
+                          ),
                         ],
                       ),
                     ),
                   ),
             ],
+          ),
+          const SizedBox(height: 16),
+          const Text('Active Piece Set (Gameplay)', style: TextStyle(fontWeight: FontWeight.w700)),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: baseChoices.map((id) {
+              return ChoiceChip(
+                label: Text(_armyLabel(id, boot.config)),
+                selected: _selectedPieceSetId == id,
+                onSelected: (_) => setState(() {
+                  _selectedPieceSetId = id;
+                  _selectedSoundPackId = id;
+                }),
+              );
+            }).toList(),
           ),
           const SizedBox(height: 16),
           const Text('Board Theme (Preview All, Equip Owned)', style: TextStyle(fontWeight: FontWeight.w700)),
@@ -409,22 +479,26 @@ class _ProfileCustomizationScreenState extends ConsumerState<ProfileCustomizatio
           ),
           const SizedBox(height: 18),
           ElevatedButton(
-            onPressed: () {
-              final err = ref.read(appStateProvider.notifier).updateCosmetics(
-                    app.cosmetics.copyWith(
-                      avatarArmyId: _selectedArmyId,
-                      avatarPieceColor: _selectedColor,
-                      avatarPieceRole: _selectedRole,
-                      equippedBoardThemeId: _selectedBoardId,
-                      profileBackgroundId: app.ownedArmies.containsKey(_selectedBoardId) ? _selectedBoardId : 'standard',
-                    ),
-                  );
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text(err ?? 'Cosmetics saved!')),
-              );
-              if (err == null) Navigator.pop(context);
-            },
-            child: const Text('Save Equipped Cosmetics'),
+            onPressed: canSave
+                ? () {
+                    final err = ref.read(appStateProvider.notifier).updateCosmetics(
+                          app.cosmetics.copyWith(
+                            avatarArmyId: _selectedAvatarArmyId,
+                            avatarPieceColor: _selectedColor,
+                            avatarPieceRole: _selectedRole,
+                            equippedPieceSetId: _selectedPieceSetId,
+                            soundPackId: _selectedSoundPackId,
+                            equippedBoardThemeId: _selectedBoardId,
+                            profileBackgroundId: app.ownedArmies.containsKey(_selectedBoardId) ? _selectedBoardId : 'standard',
+                          ),
+                        );
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text(err ?? 'Cosmetics saved!')),
+                    );
+                    if (err == null) Navigator.pop(context);
+                  }
+                : null,
+            child: Text(canSave ? 'Save Equipped Cosmetics' : 'Unlock Selected Army to Equip'),
           ),
         ],
       ),

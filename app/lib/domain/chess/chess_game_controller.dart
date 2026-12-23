@@ -23,7 +23,10 @@ class MoveRecord {
   final Square from;
   final Square to;
   final Side movedBy;
+  final Role movedRole;
   final Role? capturedRole;
+  final bool isCastle;
+  final Role? promotionRole;
 
   const MoveRecord({
     required this.ply,
@@ -33,7 +36,10 @@ class MoveRecord {
     required this.from,
     required this.to,
     required this.movedBy,
+    required this.movedRole,
     this.capturedRole,
+    this.isCastle = false,
+    this.promotionRole,
   });
 }
 
@@ -178,7 +184,11 @@ class ChessGameController {
     final movingSide = _position.turn;
     final targetPiece = _position.board.pieceAt(normalized.to);
     final movingPiece = _position.board.pieceAt(normalized.from);
-    Role? captured = targetPiece?.role;
+    final movedRole = movingPiece?.role ?? Role.pawn;
+    final isCastle = movingPiece?.role == Role.king &&
+        ((targetPiece != null && targetPiece.color == movingSide && targetPiece.role == Role.rook) ||
+            (normalized.from.file.value - normalized.to.file.value).abs() > 1);
+    Role? captured = (targetPiece != null && targetPiece.color != movingSide) ? targetPiece.role : null;
     if (captured == null &&
         movingPiece?.role == Role.pawn &&
         normalized.from.file != normalized.to.file) {
@@ -199,7 +209,10 @@ class ChessGameController {
       from: normalized.from,
       to: normalized.to,
       movedBy: movingSide,
+      movedRole: isCastle ? Role.king : movedRole,
       capturedRole: captured,
+      isCastle: isCastle,
+      promotionRole: normalized.promotion,
     ));
 
     _syncAutomaticEnding();

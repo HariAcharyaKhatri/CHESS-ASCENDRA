@@ -1,9 +1,18 @@
 # Chess Ascendra — Progress Tracker
 
 **Last Updated:** 2026-12-23  
-**Current Milestone:** Priorities 1–8 implementation + Linux GitHub Actions CI + PostgreSQL/Redis persistence + Upgraded AI + Synthesized WAV Audio + Non-destructive test workflow
+**Current Milestone:** Local Official `kingdoms_v1` Fantasy Asset & Audio Integration complete (NOT pushed to public GitHub per `ANTIGRAVITY.md` §6.5)
 
 ## Completed
+- [x] **Official Fantasy Pack Integration (`kingdoms_v1`, LOCAL ONLY):**
+  - Verified with `python tools/verify_kingdoms.py --registry config/bot_army_registry.v1.json`: **264 files PASS** (27 WebP sprite sheets / 324 frames, 12 Starlight PNGs, 28 avatars, 196 MP3s, `manifest.json`).
+  - Replaced obsolete zero-artwork CI gate in `.github/workflows/ci-android.yml` with `tools/verify_kingdoms.py`.
+  - Added `KingdomsPackManifest` + bounded ref-counted `KingdomAtlasCache` (`maxCachedSheets = 6`), extended `PieceAssetResolver` (Starlight PNG → WebP atlas → loose override → `cburnett` SVG fallback), upgraded `PieceAssetWidget` (`canvas.drawImageRect` clipped cell rendering), added `KingAvatarWidget`.
+  - Upgraded `SoundHapticsService` + `ChessGameController` (`movedRole`, `isCastle`, `promotionRole`, fixed castling self-rook capture bug) for per-army MP3 playback (`select`, `K`, `Q`, `R`, `B`, `N`, `P`), single-`assets/`-strip for `AssetSource`, priority rules, `(matchId, ply, eventType)` dedup, and immediate mute stop.
+  - Defaulted **new players** to free starter `Starlight — Jelly Slimes` while preserving explicit existing saves (`'standard'` stays `'standard'`) and keeping collection strictly `0/27`. Installing artwork never unlocks locked campaign armies.
+  - Updated Home, Campaign Map, King Challenge (with avatar, kingdom, `loreHi`, piece names, Listen button, VS intro), Gameplay (mixed armies, board flip invariance, fixed flipped player bar), Online Gameplay (Classic/Fantasy toggle + server-move dedup), Armies (`Starlight` starter card + 27 avatars + 8 tabs + royal `K,Q,R,B,N,P` order + Listen buttons), Profile Customization (12 variants, preview locked, save eligible), Game Review, and Puzzles.
+  - Fixed `cardTheme.color!` null-check crash in `ArmiesScreen`/`CampaignScreen` and Riverpod `ref.mounted` async guard in `AppStateNotifier`.
+  - Removed obsolete placeholder messages across app UI and notifications.
 - [x] **Priority 1 (Non-Destructive Device Testing Workflow):** Added optional `-PtestAppIdSuffix=.test` support in `app/android/app/build.gradle.kts` so instrumented tests can run side-by-side without overwriting or uninstalling `com.haryx.chessascendra`. Live POCO X6 5G screenshots (`01_home_initial.png`, `02_redesigned_splash_onboarding.png`), cold start (`6165 ms`), and memory (`441.3 MB Total PSS`, `24.4 MB Native Heap`, `83.6 MB Graphics`) verified.
 - [x] **Priority 2 (Linux GitHub Actions CI Pipeline):** Added `.github/workflows/ci-android.yml` (Node 22 backend lint/build/test, Flutter 3.50.4 analyze/test, zero-fantasy-art check, ARM64 release APK, Universal release APK, Release AAB, Gradle/pub/npm caching, artifact uploads + exact sizes in Step Summary, clear dev-signing notice). Bypasses local Windows WDAC/Smart App Control cleanly without disabling OS security.
 - [x] **Priority 3 (Chess AI Integration & Calibration):** Upgraded `HybridLocalChessEngine` (Isolate execution, tiered depth 1/2/3, quiescence capture extension, bishop pair, rook 7th rank, king safety, personality weights, blunder/temperature humanization). Completed `StockfishUciAdapter` UCI command builder & `bestmove` parser + `MaiaHumanPolicyAdapter` hook. Added head-to-head benchmark test (`app/test/ai_benchmark_test.dart`) and `AI_BENCHMARK_REPORT.md`.
@@ -14,12 +23,21 @@
 - [x] **Priority 8 (Performance):** Measured debug baseline improvements (`7256 → 6165 ms` cold start, `513 → 441.3 MB` Total PSS, `43.4 → 24.4 MB` Native Heap); release AOT metrics tracked via Linux GitHub Actions CI.
 
 ## Test & Build Status
-- **Backend (`tsc --noEmit`, `tsc`, Vitest):** **18/18 PASS**
-- **Flutter (`flutter analyze`, `flutter test`):** **No issues found | 20/20 PASS**
-- **Local Release APK/AAB:** Blocked locally by Windows Smart App Control / WDAC → **automated on Linux via `.github/workflows/ci-android.yml`!**
+- **Pack Validator (`tools/verify_kingdoms.py`):** **PASS** (27 sheets, 324 bot frames, 12 Starlight PNGs, 28 avatars, 196 MP3s, 264 files)
+- **Backend (`tsc --noEmit`, `tsc`, Vitest):** **18/18 PASS** (earlier milestone; untouched in asset pack task; `/api/v1/health` verified live)
+- **Flutter (`flutter analyze`, `flutter test`):** **No issues found | 27/27 PASS** (includes new `app/test/kingdoms_pack_test.dart`)
+- **Real-Device E2E (`com.haryx.chessascendra.test` on POCO X6 5G):** **PASS** (all 264 bundled assets verified on device, live Impeller Vulkan renders & 12 screenshots captured in `testing/screenshots/kv1_*.png`, real Android `audioplayers` playback initiated with zero `MediaPlayer`/`AudioTrack` errors)
+- **ARM64 Debug APK (`com.haryx.chessascendra`):** Final compacted APK = **`132,046,960` bytes (`125.93 MB`)**; earlier `178,607,054` byte APK included `~46.85 MB` of incremental AGP ZIP slack (verified identical `11` `.so` libs `58,639,596 B`, `264` `kingdoms_v1` files `23,106,318` raw / `23,052,184` comp, `13` `.dex` files, all plugin classes, zero duplicates, zero backend leakage). Final cold start `5841 ms`.
+- **Extended Stress Test (`com.haryx.chessascendra.test`, PID `18308`):** Opened all 27 Army previews (LRU evicted 21/27 sheets, peak `6 / 6`, `totalRefCount: 0`, `brokenAssets: 0`), 4 board switches, 3 bot games, 30 MP3 sound cues + mute check (`30/30` ok, `false` when muted), lifecycle pause/restore. Dart RSS: `527.7 → 558.6 MB` (`+30.91 MB`, peak `606.0 MB`), `ImageCache` flushed to `0 B`, `avgRasterMs: 2.42 ms` (`0` frames >33 ms); `avgBuildMs: 34.77 ms` in debug JIT. See `DEVICE_TEST_REPORT.md` for full breakdown.
+- **Audio Listening Note:** Android audio API calls and zero runtime errors were verified programmatically; physical speaker loudness/timbre should be confirmed by ear on the phone.
+- **Local Release APK/AAB Pipeline:** `.github/workflows/ci-android.yml` includes `python3 tools/verify_kingdoms.py --registry config/bot_army_registry.v1.json`, loose-folder guard, ARM64 release APK, universal release APK, and AAB build steps (local Windows WDAC/Smart App Control blocks `gen_snapshot.exe`/`font-subset.exe`). Note: public GitHub repo omits `kingdoms_v1`, so full release CI builds require running with the owner pack in a private repo or secure CI asset injection.
+- **Local Backup & Publishing Status:** Complete clean backup stored outside the repo at `D:\HARI KHATRI\CHESS-ASCENDRA-BACKUP-2026-12-23` (excludes build caches, credentials, `node_modules`, staging archives; retains all 27 armies / 336 pieces / 28 avatars / 196 MP3s). Verified asset integration is committed **locally only** — **NOT pushed** to the public GitHub repository.
 
 ## Remaining External / Owner Items
-- [ ] Approve HyperOS "Install via USB" prompt on POCO X6 5G to install latest APK with `audioplayers` & synthesized WAVs (plus capture live screenshots of remaining tabs)
-- [ ] Owner-supplied custom artwork (27 armies × 12 pieces, King portraits, backgrounds, Relic icons, final logo, optional WAV/OGG army packs)
+- [ ] Optional: add `evictUnused()` call on `AppLifecycleState.paused` / memory pressure to drop background atlas cache from `6` sheets to `0` while idle
+- [ ] Minor test fix: pass through `AppLifecycleState.hidden` in `kingdoms_perf_stress_test.dart` lifecycle simulation
+- [ ] Physical ear-check of Sahir's Gold Bangles (`select`), Arabian Horse (`N`), Vajrak's Thunder Pegasus (`N`), and Starlight piece MP3s on device
+- [ ] Release AOT profiling (`avgBuildMs` / 60 FPS validation) via Linux CI with private pack access or local WDAC exception
+- [ ] Optional standalone full-scene backgrounds, final logo, and Relic artwork (not included in `kingdoms_v1`)
 - [ ] Production PostgreSQL & Redis instance (`DATABASE_URL` / `REDIS_URL`), Firebase Auth/FCM credentials, and Play Store release signing keystore (never commit secrets)
 - [ ] Optional GPL-3.0 Stockfish native binary & licensed Maia ONNX weights + empirical round-robin ELO calibration

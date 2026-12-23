@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/theme/app_theme.dart';
 import '../../domain/models/bot_model.dart';
 import '../../domain/progression/progression_engine.dart';
+import '../../domain/services/kingdoms_pack_manifest.dart';
 import '../../shared/widgets/ascendra_logo.dart';
 import '../../shared/widgets/piece_asset_widget.dart';
 import '../../state/app_state.dart';
@@ -89,7 +90,7 @@ class _ArmiesScreenState extends ConsumerState<ArmiesScreen> {
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    'All 27 themed boards & manifests ready. Standard piece placeholders shown until custom artwork arrives.',
+                    '27 collectible kingdoms + free starter Starlight — Jelly Slimes. Installing art never bypasses unlocks.',
                     style: TextStyle(fontSize: 11, color: Colors.grey.shade400),
                   ),
                 ],
@@ -129,14 +130,91 @@ class _ArmiesScreenState extends ConsumerState<ArmiesScreen> {
           Expanded(
             child: ListView.separated(
               padding: const EdgeInsets.fromLTRB(14, 4, 14, 18),
-              itemCount: filtered.length,
+              itemCount: filtered.length + (boot.config.kingdomsPack != null && _filter != 'locked' && _filter != 'favorites' ? 1 : 0),
               separatorBuilder: (_, _) => const SizedBox(height: 8),
               itemBuilder: (ctx, i) {
-                final bot = filtered[i];
+                final showStarter = boot.config.kingdomsPack != null && _filter != 'locked' && _filter != 'favorites';
+                if (showStarter && i == 0) {
+                  final starter = boot.config.kingdomsPack!.playerStarter;
+                  final starterEquipped = app.cosmetics.equippedPieceSetId == starter.armyId;
+                  final starterColor = parseHexColor(starter.accentHex);
+                  return InkWell(
+                    borderRadius: BorderRadius.circular(AscendraRadii.lg),
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => StarlightDetailScreen(entry: starter)),
+                    ),
+                    child: Container(
+                      padding: const EdgeInsets.all(11),
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.centerLeft,
+                          end: Alignment.centerRight,
+                          colors: [
+                            starterColor.withValues(alpha: 0.28),
+                            Theme.of(context).cardTheme.color ?? Theme.of(context).colorScheme.surfaceContainerLow,
+                          ],
+                        ),
+                        borderRadius: BorderRadius.circular(AscendraRadii.lg),
+                        border: Border.all(
+                          color: starterEquipped ? starterColor : Theme.of(context).dividerColor,
+                          width: starterEquipped ? 1.5 : 1,
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          KingAvatarWidget(
+                            resolver: boot.resolver,
+                            armyId: starter.armyId,
+                            frameColor: starterColor,
+                            backdropColor: const Color(0xFF282040),
+                            size: 48,
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        '${starter.name} — ${starter.armyName}',
+                                        style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5),
+                                      ),
+                                    ),
+                                    Text(
+                                      'STARTER',
+                                      style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, color: starterColor),
+                                    ),
+                                  ],
+                                ),
+                                Text(
+                                  'Free player appearance • Does NOT count toward 0/27',
+                                  style: TextStyle(fontSize: 11, color: Colors.grey.shade400),
+                                ),
+                                const SizedBox(height: 3),
+                                Text(
+                                  starterEquipped
+                                      ? 'Equipped • Tap to view pieces, avatars & sounds'
+                                      : 'Available • Tap to equip or preview',
+                                  style: const TextStyle(fontSize: 10.5, color: AscendraColors.success),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                }
+
+                final bot = filtered[showStarter ? i - 1 : i];
                 final owned = app.ownedArmies.containsKey(bot.armyId);
                 final equipped = app.cosmetics.equippedPieceSetId == bot.armyId;
                 final fav = app.favoriteArmyIds.contains(bot.armyId);
                 final theme = boot.config.themeFor(bot.armyId, highContrast: app.highContrast);
+                final packEntry = boot.config.kingdomsPack?.entryForArmy(bot.armyId);
                 final bp = app.botProgress[bot.id] ?? BotProgressState(botId: bot.id, unlocked: bot.order == 1);
 
                 return InkWell(
@@ -150,7 +228,7 @@ class _ArmiesScreenState extends ConsumerState<ArmiesScreen> {
                         end: Alignment.centerRight,
                         colors: [
                           theme.primaryColor.withValues(alpha: 0.25),
-                          Theme.of(context).cardTheme.color!,
+                          Theme.of(context).cardTheme.color ?? Theme.of(context).colorScheme.surfaceContainerLow,
                         ],
                       ),
                       borderRadius: BorderRadius.circular(AscendraRadii.lg),
@@ -160,11 +238,12 @@ class _ArmiesScreenState extends ConsumerState<ArmiesScreen> {
                     ),
                     child: Row(
                       children: [
-                        MiniBoardPreview(
-                          lightSquare: theme.lightSquare,
-                          darkSquare: theme.darkSquare,
-                          borderColor: theme.boardBorder,
-                          size: 46,
+                        KingAvatarWidget(
+                          resolver: boot.resolver,
+                          armyId: bot.armyId,
+                          frameColor: owned ? theme.accentColor : theme.boardBorder,
+                          backdropColor: theme.secondaryColor,
+                          size: 48,
                         ),
                         const SizedBox(width: 12),
                         Expanded(
@@ -181,7 +260,13 @@ class _ArmiesScreenState extends ConsumerState<ArmiesScreen> {
                                   Text('${bot.targetElo}', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: theme.accentColor)),
                                 ],
                               ),
-                              Text('King ${bot.kingName} • ${bot.difficultyTier}', style: TextStyle(fontSize: 11.5, color: Colors.grey.shade400)),
+                              Text(
+                                'King ${bot.kingName} • ${bot.difficultyTier}'
+                                '${packEntry?.kingdom != null ? " • ${packEntry!.kingdom}" : ""}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 11.5, color: Colors.grey.shade400),
+                              ),
                               const SizedBox(height: 3),
                               Text(
                                 owned
@@ -224,6 +309,7 @@ class ArmyDetailScreen extends ConsumerWidget {
     final owned = ownership != null;
     final fav = app.favoriteArmyIds.contains(bot.armyId);
     final theme = boot.config.themeFor(bot.armyId, highContrast: app.highContrast);
+    final packEntry = boot.config.kingdomsPack?.entryForArmy(bot.armyId);
     final bp = app.botProgress[bot.id] ?? BotProgressState(botId: bot.id, unlocked: bot.order == 1);
     final eval = ProgressionEngine.evaluateArmyUnlock(
       bot: bot,
@@ -234,6 +320,14 @@ class ArmyDetailScreen extends ConsumerWidget {
       owned: owned,
     );
     final installed = boot.resolver.countInstalledPieces(bot.armyId);
+    String roleCode(Role r) => switch (r) {
+          Role.king => 'K',
+          Role.queen => 'Q',
+          Role.rook => 'R',
+          Role.bishop => 'B',
+          Role.knight => 'N',
+          Role.pawn => 'P',
+        };
 
     return DefaultTabController(
       length: 8,
@@ -276,15 +370,24 @@ class ArmyDetailScreen extends ConsumerWidget {
                   ),
                   child: Row(
                     children: [
-                      MiniBoardPreview(lightSquare: theme.lightSquare, darkSquare: theme.darkSquare, borderColor: theme.boardBorder, size: 64),
+                      KingAvatarWidget(
+                        resolver: boot.resolver,
+                        armyId: bot.armyId,
+                        frameColor: theme.accentColor,
+                        backdropColor: theme.primaryColor,
+                        size: 64,
+                      ),
                       const SizedBox(width: 14),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(bot.armyName, style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w800, color: Colors.white)),
-                            Text('King ${bot.kingName} • ${bot.targetElo} ELO • ${bot.difficultyTier}',
-                                style: const TextStyle(color: Color(0xFFDDE2EB), fontSize: 12)),
+                            Text(
+                              'King ${bot.kingName} • ${bot.targetElo} ELO • ${bot.difficultyTier}'
+                              '${packEntry?.kingdom != null ? "\n${packEntry!.kingdom}" : ""}',
+                              style: const TextStyle(color: Color(0xFFDDE2EB), fontSize: 12),
+                            ),
                             const SizedBox(height: 6),
                             Text(
                               owned ? 'Owned via ${ownership.unlockPath.toUpperCase()}' : 'Preview Only — Locked',
@@ -299,8 +402,12 @@ class ArmyDetailScreen extends ConsumerWidget {
                 const SizedBox(height: 12),
                 Text(bot.description, style: const TextStyle(fontSize: 13.5, height: 1.4)),
                 const SizedBox(height: 10),
-                Text('Custom pieces uploaded: $installed / 12 (standard SVG fallback active).',
-                    style: TextStyle(fontSize: 12, color: Colors.grey.shade400)),
+                Text(
+                  installed == 12
+                      ? 'Artwork status: $installed / 12 official fantasy pieces installed offline.'
+                      : 'Artwork status: $installed / 12 installed (standard SVG fallback active for missing entries).',
+                  style: TextStyle(fontSize: 12, color: installed == 12 ? AscendraColors.success : Colors.grey.shade400),
+                ),
                 if (owned) ...[
                   const SizedBox(height: 14),
                   ElevatedButton(
@@ -325,13 +432,23 @@ class ArmyDetailScreen extends ConsumerWidget {
                 const SizedBox(height: 8),
                 Wrap(
                   spacing: 12,
-                  runSpacing: 12,
-                  children: Role.values
-                      .map((r) => Column(
-                            children: [
-                              PieceAssetWidget(resolver: boot.resolver, armyId: bot.armyId, color: Side.white, role: r, size: 48),
-                              Text(r.name, style: const TextStyle(fontSize: 11)),
-                            ],
+                  runSpacing: 14,
+                  children: const [Role.king, Role.queen, Role.rook, Role.bishop, Role.knight, Role.pawn]
+                      .map((r) => SizedBox(
+                            width: 96,
+                            child: Column(
+                              children: [
+                                PieceAssetWidget(resolver: boot.resolver, armyId: bot.armyId, color: Side.white, role: r, size: 54),
+                                const SizedBox(height: 4),
+                                Text(
+                                  packEntry?.pieceNameForRoleCode(roleCode(r)) ?? r.name,
+                                  textAlign: TextAlign.center,
+                                  maxLines: 2,
+                                  style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
+                                ),
+                                Text(r.name, style: TextStyle(fontSize: 10, color: Colors.grey.shade400)),
+                              ],
+                            ),
                           ))
                       .toList(),
                 ),
@@ -340,13 +457,23 @@ class ArmyDetailScreen extends ConsumerWidget {
                 const SizedBox(height: 8),
                 Wrap(
                   spacing: 12,
-                  runSpacing: 12,
-                  children: Role.values
-                      .map((r) => Column(
-                            children: [
-                              PieceAssetWidget(resolver: boot.resolver, armyId: bot.armyId, color: Side.black, role: r, size: 48),
-                              Text(r.name, style: const TextStyle(fontSize: 11)),
-                            ],
+                  runSpacing: 14,
+                  children: const [Role.king, Role.queen, Role.rook, Role.bishop, Role.knight, Role.pawn]
+                      .map((r) => SizedBox(
+                            width: 96,
+                            child: Column(
+                              children: [
+                                PieceAssetWidget(resolver: boot.resolver, armyId: bot.armyId, color: Side.black, role: r, size: 54),
+                                const SizedBox(height: 4),
+                                Text(
+                                  packEntry?.pieceNameForRoleCode(roleCode(r)) ?? r.name,
+                                  textAlign: TextAlign.center,
+                                  maxLines: 2,
+                                  style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
+                                ),
+                                Text(r.name, style: TextStyle(fontSize: 10, color: Colors.grey.shade400)),
+                              ],
+                            ),
                           ))
                       .toList(),
                 ),
@@ -357,24 +484,58 @@ class ArmyDetailScreen extends ConsumerWidget {
               padding: const EdgeInsets.all(16),
               children: [
                 Center(
-                  child: PlayerAvatarWidget(
+                  child: KingAvatarWidget(
                     resolver: boot.resolver,
                     armyId: bot.armyId,
-                    pieceColor: Side.black,
-                    pieceRole: Role.king,
                     frameColor: theme.accentColor,
                     backdropColor: theme.primaryColor,
-                    size: 96,
+                    size: 112,
                   ),
                 ),
                 const SizedBox(height: 12),
                 Center(child: Text(bot.kingName, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800))),
+                if (packEntry?.kingdom != null)
+                  Center(child: Text(packEntry!.kingdom!, style: TextStyle(color: theme.accentColor, fontWeight: FontWeight.w700))),
+                const SizedBox(height: 4),
                 Center(child: Text('${bot.personality} • ${bot.difficultyTier} • ${bot.targetElo} ELO', style: TextStyle(color: Colors.grey.shade400))),
                 const SizedBox(height: 12),
                 Text(bot.playingStyle, textAlign: TextAlign.center),
-                const SizedBox(height: 10),
-                Text('Portrait hook: ${theme.kingPortrait} (neutral placeholder until uploaded)',
-                    textAlign: TextAlign.center, style: TextStyle(fontSize: 11, color: Colors.grey.shade500)),
+                if (packEntry?.loreHi != null) ...[
+                  const SizedBox(height: 14),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: Theme.of(context).cardTheme.color,
+                      borderRadius: BorderRadius.circular(AscendraRadii.md),
+                      border: Border.all(color: theme.accentColor.withValues(alpha: 0.4)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('Kingdom Lore (हिंदी)', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12, color: theme.accentColor)),
+                        const SizedBox(height: 6),
+                        if (packEntry!.loreHi!.personality.isNotEmpty)
+                          Text('व्यक्तित्व: ${packEntry.loreHi!.personality}', style: const TextStyle(fontSize: 12.5, height: 1.35)),
+                        if (packEntry.loreHi!.style.isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 4),
+                            child: Text('शैली: ${packEntry.loreHi!.style}', style: const TextStyle(fontSize: 12.5, height: 1.35)),
+                          ),
+                        if (packEntry.loreHi!.story.isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 6),
+                            child: Text(packEntry.loreHi!.story, style: const TextStyle(fontSize: 12.5, height: 1.4)),
+                          ),
+                        if (packEntry.loreHi!.taunt.isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 6),
+                            child: Text('“${packEntry.loreHi!.taunt}”',
+                                style: TextStyle(fontSize: 12.5, fontStyle: FontStyle.italic, color: theme.accentColor)),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
               ],
             ),
             // 4. Board theme preview
@@ -460,18 +621,33 @@ class ArmyDetailScreen extends ConsumerWidget {
                 ),
               ],
             ),
-            // 6. Sounds manifest
+            // 6. Sounds (real supplied MP3 cues with explicit Listen buttons)
             ListView(
               padding: const EdgeInsets.all(16),
               children: [
-                Text('Sound Pack Manifest (${bot.armyId})', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
-                const SizedBox(height: 8),
-                _ManifestRow('Move', theme.moveSound),
-                _ManifestRow('Capture', theme.captureSound),
-                _ManifestRow('Check', theme.checkSound),
-                _ManifestRow('Promotion', theme.promotionSound),
-                _ManifestRow('Victory', theme.victorySound),
-                _ManifestRow('Defeat', theme.defeatSound),
+                Text(
+                  packEntry != null && packEntry.soundName.isNotEmpty
+                      ? '${packEntry.soundName} Sound Pack'
+                      : '${bot.armyName} Sound Pack',
+                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15.5),
+                ),
+                if (packEntry != null && packEntry.soundLabelHi.isNotEmpty)
+                  Text(packEntry.soundLabelHi, style: TextStyle(fontSize: 12.5, color: theme.accentColor)),
+                const SizedBox(height: 10),
+                for (final cue in const ['select', 'K', 'Q', 'R', 'B', 'N', 'P'])
+                  _SoundPreviewRow(
+                    title: cue == 'select'
+                        ? 'Army Selection (${packEntry?.soundName ?? "Select"})'
+                        : '${packEntry?.pieceNameForRoleCode(cue) ?? cue} ($cue)',
+                    durationMs: packEntry?.soundClips[cue]?.durationMs,
+                    available: boot.resolver.resolveSoundClip(bot.armyId, cue) != null,
+                    onPlay: () => notifier.playArmyClip(bot.armyId, cue),
+                  ),
+                const SizedBox(height: 6),
+                Text(
+                  'Both White and Black share each role clip. Special events (check, checkmate, victory, defeat) use standard WAV cues without masking checkmate.',
+                  style: TextStyle(fontSize: 11.5, color: Colors.grey.shade400),
+                ),
               ],
             ),
             // 7. Animations manifest
@@ -542,6 +718,179 @@ class ArmyDetailScreen extends ConsumerWidget {
                   ),
                 ],
               ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class StarlightDetailScreen extends ConsumerWidget {
+  final KingdomEntry entry;
+  const StarlightDetailScreen({super.key, required this.entry});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final boot = ref.watch(bootstrapProvider);
+    final app = ref.watch(appStateProvider);
+    final notifier = ref.read(appStateProvider.notifier);
+    final accent = parseHexColor(entry.accentHex);
+    final equipped = app.cosmetics.equippedPieceSetId == entry.armyId;
+    final installed = boot.resolver.countInstalledPieces(entry.armyId);
+
+    String roleCode(Role r) => switch (r) {
+          Role.king => 'K',
+          Role.queen => 'Q',
+          Role.rook => 'R',
+          Role.bishop => 'B',
+          Role.knight => 'N',
+          Role.pawn => 'P',
+        };
+
+    return Scaffold(
+      appBar: AppBar(title: Text('${entry.name} — ${entry.armyName}')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              gradient: LinearGradient(colors: [accent.withValues(alpha: 0.55), const Color(0xFF1A1629)]),
+              borderRadius: BorderRadius.circular(AscendraRadii.lg),
+              border: Border.all(color: accent),
+            ),
+            child: Row(
+              children: [
+                KingAvatarWidget(resolver: boot.resolver, armyId: entry.armyId, frameColor: accent, size: 68),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('${entry.name} — ${entry.armyName}',
+                          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: Colors.white)),
+                      const Text('Free Player Starter • Separate from Mochi (does NOT count toward 0/27)',
+                          style: TextStyle(fontSize: 11.5, color: Color(0xFFDDE2EB))),
+                      const SizedBox(height: 4),
+                      Text('$installed / 12 starter PNG pieces installed offline',
+                          style: TextStyle(fontSize: 11, color: accent, fontWeight: FontWeight.w700)),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          ElevatedButton(
+            onPressed: equipped
+                ? null
+                : () {
+                    notifier.updateCosmetics(
+                      app.cosmetics.copyWith(equippedPieceSetId: entry.armyId, soundPackId: entry.armyId),
+                    );
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Equipped Starlight — Jelly Slimes starter set!')),
+                    );
+                  },
+            child: Text(equipped ? 'Currently Equipped' : 'Equip Starlight Starter Set'),
+          ),
+          const SizedBox(height: 16),
+          const Text('White Pieces', style: TextStyle(fontWeight: FontWeight.w700)),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 12,
+            runSpacing: 12,
+            children: const [Role.king, Role.queen, Role.rook, Role.bishop, Role.knight, Role.pawn]
+                .map((r) => SizedBox(
+                      width: 96,
+                      child: Column(
+                        children: [
+                          PieceAssetWidget(resolver: boot.resolver, armyId: entry.armyId, color: Side.white, role: r, size: 54),
+                          Text(entry.pieceNameForRoleCode(roleCode(r)), textAlign: TextAlign.center, style: const TextStyle(fontSize: 11)),
+                        ],
+                      ),
+                    ))
+                .toList(),
+          ),
+          const SizedBox(height: 16),
+          const Text('Black Pieces', style: TextStyle(fontWeight: FontWeight.w700)),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 12,
+            runSpacing: 12,
+            children: const [Role.king, Role.queen, Role.rook, Role.bishop, Role.knight, Role.pawn]
+                .map((r) => SizedBox(
+                      width: 96,
+                      child: Column(
+                        children: [
+                          PieceAssetWidget(resolver: boot.resolver, armyId: entry.armyId, color: Side.black, role: r, size: 54),
+                          Text(entry.pieceNameForRoleCode(roleCode(r)), textAlign: TextAlign.center, style: const TextStyle(fontSize: 11)),
+                        ],
+                      ),
+                    ))
+                .toList(),
+          ),
+          const SizedBox(height: 16),
+          Text('${entry.soundName} (${entry.soundLabelHi})', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+          const SizedBox(height: 8),
+          for (final cue in const ['select', 'K', 'Q', 'R', 'B', 'N', 'P'])
+            _SoundPreviewRow(
+              title: cue == 'select' ? 'Army Selection (${entry.soundName})' : '${entry.pieceNameForRoleCode(cue)} ($cue)',
+              durationMs: entry.soundClips[cue]?.durationMs,
+              available: boot.resolver.resolveSoundClip(entry.armyId, cue) != null,
+              onPlay: () => notifier.playArmyClip(entry.armyId, cue),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SoundPreviewRow extends StatelessWidget {
+  final String title;
+  final int? durationMs;
+  final bool available;
+  final VoidCallback onPlay;
+
+  const _SoundPreviewRow({
+    required this.title,
+    this.durationMs,
+    required this.available,
+    required this.onPlay,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+          color: Theme.of(context).cardTheme.color,
+          borderRadius: BorderRadius.circular(AscendraRadii.md),
+          border: Border.all(color: Theme.of(context).dividerColor),
+        ),
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5)),
+                  Text(
+                    available
+                        ? 'MP3 bundled offline${durationMs != null ? " • ${durationMs}ms" : ""}'
+                        : 'Fallback standard cue',
+                    style: TextStyle(fontSize: 11, color: available ? AscendraColors.success : Colors.grey.shade400),
+                  ),
+                ],
+              ),
+            ),
+            IconButton(
+              tooltip: 'Listen',
+              icon: const Icon(Icons.volume_up, color: AscendraColors.gold),
+              onPressed: onPlay,
             ),
           ],
         ),

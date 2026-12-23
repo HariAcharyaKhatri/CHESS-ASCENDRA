@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import '../../domain/cosmetics/cosmetics_models.dart';
 import '../../domain/models/bot_model.dart';
 import '../../domain/relics/relic_system.dart';
+import '../../domain/services/kingdoms_pack_manifest.dart';
 
 class AppRegistryConfig {
   final String registryVersion;
@@ -13,6 +14,7 @@ class AppRegistryConfig {
   final bool developmentPlaceholderMode;
   final Map<String, ArmyThemeManifest> armyThemes;
   final List<RelicTier> relicTiers;
+  final KingdomsPackManifest? kingdomsPack;
 
   const AppRegistryConfig({
     required this.registryVersion,
@@ -23,6 +25,7 @@ class AppRegistryConfig {
     required this.developmentPlaceholderMode,
     this.armyThemes = const {'standard': ArmyThemeManifest.standard},
     this.relicTiers = RelicSystem.defaultTiers,
+    this.kingdomsPack,
   });
 
   ArmyThemeManifest themeFor(String armyId, {bool highContrast = false}) {
@@ -53,6 +56,7 @@ class AppRegistryConfig {
     final manifestRaw = await rootBundle.loadString('assets/manifests/armies_manifest.json');
     final themes = await ArmyThemeManifest.loadAllFromAssets();
     final relics = await RelicSystem.loadFromAssets();
+    final pack = await KingdomsPackManifest.loadFromAssets();
     return parseFromJsonStrings(
       registryJson: regRaw,
       economyJson: econRaw,
@@ -60,6 +64,7 @@ class AppRegistryConfig {
       manifestJson: manifestRaw,
       armyThemes: themes,
       relicTiers: relics,
+      kingdomsPack: pack,
     );
   }
 
@@ -70,6 +75,7 @@ class AppRegistryConfig {
     required String manifestJson,
     Map<String, ArmyThemeManifest>? armyThemes,
     List<RelicTier>? relicTiers,
+    KingdomsPackManifest? kingdomsPack,
   }) {
     final reg = jsonDecode(registryJson) as Map<String, dynamic>;
     final econ = jsonDecode(economyJson) as Map<String, dynamic>;
@@ -114,6 +120,7 @@ class AppRegistryConfig {
       developmentPlaceholderMode: manifest['developmentPlaceholderMode'] as bool? ?? true,
       armyThemes: armyThemes ?? const {'standard': ArmyThemeManifest.standard},
       relicTiers: relicTiers ?? RelicSystem.defaultTiers,
+      kingdomsPack: kingdomsPack,
     );
   }
 }

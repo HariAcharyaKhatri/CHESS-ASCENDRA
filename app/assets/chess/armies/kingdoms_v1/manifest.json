@@ -1,0 +1,1797 @@
+{
+  "version": 1,
+  "root": "Flutter asset keys relative to app/",
+  "atlas": {
+    "width": 1086,
+    "height": 1448,
+    "cellSize": 362,
+    "columns": 3,
+    "rows": 4,
+    "order": [
+      "wK",
+      "wQ",
+      "wR",
+      "wB",
+      "wN",
+      "wP",
+      "bK",
+      "bQ",
+      "bR",
+      "bB",
+      "bN",
+      "bP"
+    ],
+    "frames": {
+      "wK": {
+        "x": 0,
+        "y": 0,
+        "w": 362,
+        "h": 362
+      },
+      "wQ": {
+        "x": 362,
+        "y": 0,
+        "w": 362,
+        "h": 362
+      },
+      "wR": {
+        "x": 724,
+        "y": 0,
+        "w": 362,
+        "h": 362
+      },
+      "wB": {
+        "x": 0,
+        "y": 362,
+        "w": 362,
+        "h": 362
+      },
+      "wN": {
+        "x": 362,
+        "y": 362,
+        "w": 362,
+        "h": 362
+      },
+      "wP": {
+        "x": 724,
+        "y": 362,
+        "w": 362,
+        "h": 362
+      },
+      "bK": {
+        "x": 0,
+        "y": 724,
+        "w": 362,
+        "h": 362
+      },
+      "bQ": {
+        "x": 362,
+        "y": 724,
+        "w": 362,
+        "h": 362
+      },
+      "bR": {
+        "x": 724,
+        "y": 724,
+        "w": 362,
+        "h": 362
+      },
+      "bB": {
+        "x": 0,
+        "y": 1086,
+        "w": 362,
+        "h": 362
+      },
+      "bN": {
+        "x": 362,
+        "y": 1086,
+        "w": 362,
+        "h": 362
+      },
+      "bP": {
+        "x": 724,
+        "y": 1086,
+        "w": 362,
+        "h": 362
+      }
+    }
+  },
+  "colors": {
+    "w": "White",
+    "b": "Black"
+  },
+  "roles": {
+    "K": "King",
+    "Q": "Queen",
+    "R": "Rook",
+    "B": "Bishop",
+    "N": "Knight",
+    "P": "Pawn"
+  },
+  "bots": [
+    {
+      "armyId": "sprout_slimes",
+      "sourceId": "mochi",
+      "name": "Mochi",
+      "armyName": "Sprout Slimes",
+      "accent": "#92BB33",
+      "pieces": {
+        "K": "Mochi",
+        "Q": "Daisy Queen",
+        "R": "Oak Fort",
+        "B": "Leaf Sage",
+        "N": "Jelly Seahorse",
+        "P": "Sprout"
+      },
+      "avatar": "assets/chess/armies/kingdoms_v1/avatars/sprout_slimes.png",
+      "sound": {
+        "name": "Jelly Pop",
+        "labelHi": "स्लाइम का पॉप",
+        "clips": {
+          "select": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/sprout_slimes_select.mp3",
+            "durationMs": 294
+          },
+          "K": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/sprout_slimes_K.mp3",
+            "durationMs": 340
+          },
+          "Q": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/sprout_slimes_Q.mp3",
+            "durationMs": 293
+          },
+          "R": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/sprout_slimes_R.mp3",
+            "durationMs": 320
+          },
+          "B": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/sprout_slimes_B.mp3",
+            "durationMs": 310
+          },
+          "N": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/sprout_slimes_N.mp3",
+            "durationMs": 366
+          },
+          "P": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/sprout_slimes_P.mp3",
+            "durationMs": 183
+          }
+        }
+      },
+      "botId": "bot_mochi_100",
+      "targetElo": 100,
+      "kingdom": "Budspring",
+      "loreHi": {
+        "personality": "चंचल",
+        "style": "एक प्यादे को दूर तक ले जाने की जल्दी रहती है।",
+        "story": "माली ने पहली बारिश में एक बीज बोया था। सुबह वहाँ पत्तों का ताज पहने Mochi बैठा मिला।",
+        "taunt": "मेरे नन्हे अंकुर को आख़िरी खाने तक पहुँचना है!"
+      },
+      "sheet": "assets/chess/armies/kingdoms_v1/sheets/sprout_slimes.webp"
+    },
+    {
+      "armyId": "goblin_band",
+      "sourceId": "gobbo",
+      "name": "Gobbo",
+      "armyName": "Goblin Band",
+      "accent": "#9FAB40",
+      "pieces": {
+        "K": "Gobbo",
+        "Q": "Bramble Queen",
+        "R": "Timber Guard",
+        "B": "Trick Shaman",
+        "N": "Tusk Boar",
+        "P": "Pocket Goblin"
+      },
+      "avatar": "assets/chess/armies/kingdoms_v1/avatars/goblin_band.png",
+      "sound": {
+        "name": "Coin Toss",
+        "labelHi": "सिक्कों की खनक",
+        "clips": {
+          "select": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/goblin_band_select.mp3",
+            "durationMs": 899
+          },
+          "K": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/goblin_band_K.mp3",
+            "durationMs": 340
+          },
+          "Q": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/goblin_band_Q.mp3",
+            "durationMs": 293
+          },
+          "R": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/goblin_band_R.mp3",
+            "durationMs": 320
+          },
+          "B": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/goblin_band_B.mp3",
+            "durationMs": 310
+          },
+          "N": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/goblin_band_N.mp3",
+            "durationMs": 366
+          },
+          "P": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/goblin_band_P.mp3",
+            "durationMs": 183
+          }
+        }
+      },
+      "botId": "bot_gobbo_400",
+      "targetElo": 400,
+      "kingdom": "Scrap Hollow",
+      "loreHi": {
+        "personality": "शरारती",
+        "style": "मुफ़्त में मिले पीस के पीछे दौड़ता है और कभी अपना पीस छोड़ देता है।",
+        "story": "कबाड़ से किला बनाने वाले Gobbo ने दुश्मन की ढाल पिघलाकर अपना पहला मुकुट ढाला।",
+        "taunt": "अरे, वो घोड़ा सच में मेरे लिए छोड़ा है क्या?"
+      },
+      "sheet": "assets/chess/armies/kingdoms_v1/sheets/goblin_band.webp"
+    },
+    {
+      "armyId": "mushroom_folk",
+      "sourceId": "piko",
+      "name": "Piko",
+      "armyName": "Mushroom Folk",
+      "accent": "#F0674C",
+      "pieces": {
+        "K": "Piko",
+        "Q": "Petal Crown",
+        "R": "Spore Fort",
+        "B": "Morel Sage",
+        "N": "Spiral Snail",
+        "P": "Button Cap"
+      },
+      "avatar": "assets/chess/armies/kingdoms_v1/avatars/mushroom_folk.png",
+      "sound": {
+        "name": "Spore Puff",
+        "labelHi": "मशरूम का पॉप",
+        "clips": {
+          "select": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/mushroom_folk_select.mp3",
+            "durationMs": 244
+          },
+          "K": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/mushroom_folk_K.mp3",
+            "durationMs": 340
+          },
+          "Q": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/mushroom_folk_Q.mp3",
+            "durationMs": 293
+          },
+          "R": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/mushroom_folk_R.mp3",
+            "durationMs": 320
+          },
+          "B": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/mushroom_folk_B.mp3",
+            "durationMs": 310
+          },
+          "N": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/mushroom_folk_N.mp3",
+            "durationMs": 366
+          },
+          "P": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/mushroom_folk_P.mp3",
+            "durationMs": 183
+          }
+        }
+      },
+      "botId": "bot_piko_500",
+      "targetElo": 500,
+      "kingdom": "Capwood",
+      "loreHi": {
+        "personality": "भोला",
+        "style": "प्यादों की छोटी दीवार बनाता है और उसके पीछे अपने मोहरे रखता है।",
+        "story": "Piko ने अपने सबसे तेज़ घोंघे पर सवार होकर एक रात में पूरे जंगल को बाढ़ की ख़बर दी थी।",
+        "taunt": "ज़रा धीरे चलना, यहाँ मशरूम उग रहे हैं।"
+      },
+      "sheet": "assets/chess/armies/kingdoms_v1/sheets/mushroom_folk.webp"
+    },
+    {
+      "armyId": "wolf_pack",
+      "sourceId": "fang",
+      "name": "Fang",
+      "armyName": "Wolf Pack",
+      "accent": "#4CA2BC",
+      "pieces": {
+        "K": "Fang",
+        "Q": "Silver Howl",
+        "R": "Den Guard",
+        "B": "Moon Caller",
+        "N": "Direwolf",
+        "P": "Wolf Pup"
+      },
+      "avatar": "assets/chess/armies/kingdoms_v1/avatars/wolf_pack.png",
+      "sound": {
+        "name": "Mountain Howl",
+        "labelHi": "भेड़िये की हूक",
+        "clips": {
+          "select": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/wolf_pack_select.mp3",
+            "durationMs": 1644
+          },
+          "K": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/wolf_pack_K.mp3",
+            "durationMs": 340
+          },
+          "Q": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/wolf_pack_Q.mp3",
+            "durationMs": 293
+          },
+          "R": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/wolf_pack_R.mp3",
+            "durationMs": 320
+          },
+          "B": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/wolf_pack_B.mp3",
+            "durationMs": 310
+          },
+          "N": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/wolf_pack_N.mp3",
+            "durationMs": 366
+          },
+          "P": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/wolf_pack_P.mp3",
+            "durationMs": 183
+          }
+        }
+      },
+      "botId": "bot_fang_800",
+      "targetElo": 800,
+      "kingdom": "Howl Ridge",
+      "loreHi": {
+        "personality": "निडर",
+        "style": "दो घोड़ों को साथ लाकर फोर्क की ताक में रहता है।",
+        "story": "बर्फ़ीली घाटी में Fang की एक पुकार पर बिछड़े हुए भेड़िये भी रास्ता ढूँढ़ लेते हैं।",
+        "taunt": "एक भेड़िया दिख रहा है? दूसरा भी पास ही है।"
+      },
+      "sheet": "assets/chess/armies/kingdoms_v1/sheets/wolf_pack.webp"
+    },
+    {
+      "armyId": "viking_bears",
+      "sourceId": "ragnar",
+      "name": "Ragnar",
+      "armyName": "Viking Bears",
+      "accent": "#BD7848",
+      "pieces": {
+        "K": "Ragnar",
+        "Q": "Fjord Queen",
+        "R": "Rampart Bear",
+        "B": "Rune Elder",
+        "N": "War Ram",
+        "P": "Bear Cub"
+      },
+      "avatar": "assets/chess/armies/kingdoms_v1/avatars/viking_bears.png",
+      "sound": {
+        "name": "Bear Roar",
+        "labelHi": "भालू की दहाड़",
+        "clips": {
+          "select": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/viking_bears_select.mp3",
+            "durationMs": 1079
+          },
+          "K": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/viking_bears_K.mp3",
+            "durationMs": 340
+          },
+          "Q": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/viking_bears_Q.mp3",
+            "durationMs": 293
+          },
+          "R": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/viking_bears_R.mp3",
+            "durationMs": 320
+          },
+          "B": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/viking_bears_B.mp3",
+            "durationMs": 310
+          },
+          "N": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/viking_bears_N.mp3",
+            "durationMs": 366
+          },
+          "P": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/viking_bears_P.mp3",
+            "durationMs": 183
+          }
+        }
+      },
+      "botId": "bot_ragnar_1000",
+      "targetElo": 1000,
+      "kingdom": "Ironfjord",
+      "loreHi": {
+        "personality": "साहसी",
+        "style": "जल्दी कैसल करके खुली फ़ाइल पर रूक लाता है।",
+        "story": "Ragnar ने समुद्र में खोए सात जहाज़ों को अपने किले की मशाल से घर का रास्ता दिखाया।",
+        "taunt": "किले के फाटक खोलो। जहाज़ आ गए हैं!"
+      },
+      "sheet": "assets/chess/armies/kingdoms_v1/sheets/viking_bears.webp"
+    },
+    {
+      "armyId": "otter_pirates",
+      "sourceId": "nori",
+      "name": "Nori",
+      "armyName": "Otter Pirates",
+      "accent": "#21BCAF",
+      "pieces": {
+        "K": "Nori",
+        "Q": "Pearl Captain",
+        "R": "Harbour Wall",
+        "B": "Tide Reader",
+        "N": "Reef Shark",
+        "P": "Otter Kit"
+      },
+      "avatar": "assets/chess/armies/kingdoms_v1/avatars/otter_pirates.png",
+      "sound": {
+        "name": "Pearl Splash",
+        "labelHi": "पानी की छपाक",
+        "clips": {
+          "select": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/otter_pirates_select.mp3",
+            "durationMs": 754
+          },
+          "K": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/otter_pirates_K.mp3",
+            "durationMs": 340
+          },
+          "Q": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/otter_pirates_Q.mp3",
+            "durationMs": 293
+          },
+          "R": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/otter_pirates_R.mp3",
+            "durationMs": 320
+          },
+          "B": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/otter_pirates_B.mp3",
+            "durationMs": 310
+          },
+          "N": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/otter_pirates_N.mp3",
+            "durationMs": 366
+          },
+          "P": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/otter_pirates_P.mp3",
+            "durationMs": 183
+          }
+        }
+      },
+      "botId": "bot_nori_1100",
+      "targetElo": 1100,
+      "kingdom": "Pearlwake",
+      "loreHi": {
+        "personality": "जुगाड़ू",
+        "style": "बीच में दबाव डालकर किनारे का असुरक्षित प्यादा लेता है।",
+        "story": "सीप के भीतर छिपे नक़्शे ने Nori को उस बंदरगाह तक पहुँचाया जहाँ समुद्री डाकू भी मोती गिनना भूल गए।",
+        "taunt": "तुम बीच का समुद्र संभालो, मैं ख़ज़ाना देखता हूँ।"
+      },
+      "sheet": "assets/chess/armies/kingdoms_v1/sheets/otter_pirates.webp"
+    },
+    {
+      "armyId": "wood_elves",
+      "sourceId": "sylvan",
+      "name": "Sylvan",
+      "armyName": "Wood Elves",
+      "accent": "#47AA77",
+      "pieces": {
+        "K": "Sylvan",
+        "Q": "Briar Queen",
+        "R": "Tree Bastion",
+        "B": "Grove Oracle",
+        "N": "Leaf Stag",
+        "P": "Elf Scout"
+      },
+      "avatar": "assets/chess/armies/kingdoms_v1/avatars/wood_elves.png",
+      "sound": {
+        "name": "Leaf Sweep",
+        "labelHi": "पत्तों की सरसराहट",
+        "clips": {
+          "select": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/wood_elves_select.mp3",
+            "durationMs": 629
+          },
+          "K": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/wood_elves_K.mp3",
+            "durationMs": 340
+          },
+          "Q": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/wood_elves_Q.mp3",
+            "durationMs": 293
+          },
+          "R": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/wood_elves_R.mp3",
+            "durationMs": 320
+          },
+          "B": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/wood_elves_B.mp3",
+            "durationMs": 310
+          },
+          "N": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/wood_elves_N.mp3",
+            "durationMs": 366
+          },
+          "P": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/wood_elves_P.mp3",
+            "durationMs": 183
+          }
+        }
+      },
+      "botId": "bot_sylvan_1200",
+      "targetElo": 1200,
+      "kingdom": "Evergrove",
+      "loreHi": {
+        "personality": "धैर्यवान",
+        "style": "दोनों बिशप के लिए लंबे विकर्ण खोलता है।",
+        "story": "सबसे पुराने पेड़ ने Sylvan को राजा चुना और ख़ुद उसके किले का पहरेदार बन गया।",
+        "taunt": "जंगल की सबसे लंबी पगडंडी तिरछी जाती है।"
+      },
+      "sheet": "assets/chess/armies/kingdoms_v1/sheets/wood_elves.webp"
+    },
+    {
+      "armyId": "desert_jackals",
+      "sourceId": "sahir",
+      "name": "Sahir",
+      "armyName": "Desert Jackals",
+      "accent": "#E5A744",
+      "pieces": {
+        "K": "Sahir",
+        "Q": "Sun Queen",
+        "R": "Sandstone Guard",
+        "B": "Dune Priest",
+        "N": "Arabian Horse",
+        "P": "Jackal Pup"
+      },
+      "avatar": "assets/chess/armies/kingdoms_v1/avatars/desert_jackals.png",
+      "sound": {
+        "name": "Gold Bangles",
+        "labelHi": "सोने के कंगन की खनक",
+        "clips": {
+          "select": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/desert_jackals_select.mp3",
+            "durationMs": 544
+          },
+          "K": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/desert_jackals_K.mp3",
+            "durationMs": 340
+          },
+          "Q": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/desert_jackals_Q.mp3",
+            "durationMs": 293
+          },
+          "R": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/desert_jackals_R.mp3",
+            "durationMs": 320
+          },
+          "B": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/desert_jackals_B.mp3",
+            "durationMs": 310
+          },
+          "N": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/desert_jackals_N.mp3",
+            "durationMs": 366
+          },
+          "P": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/desert_jackals_P.mp3",
+            "durationMs": 183
+          }
+        }
+      },
+      "botId": "bot_sahir_1300",
+      "targetElo": 1300,
+      "kingdom": "Amber Dunes",
+      "loreHi": {
+        "personality": "चतुर",
+        "style": "एक तरफ़ के प्यादों से ध्यान खींचकर दूसरी ओर घुसता है।",
+        "story": "रेत की आँधी के बीच Sahir का घोड़ा सूखी नदी के निशानों से गुज़रा और खोई हुई राजधानी तक पहुँच गया।",
+        "taunt": "हर पदचिह्न वहीं नहीं जाता जहाँ तुम सोचते हो।"
+      },
+      "sheet": "assets/chess/armies/kingdoms_v1/sheets/desert_jackals.webp"
+    },
+    {
+      "armyId": "forge_dwarves",
+      "sourceId": "brannik",
+      "name": "Brannik",
+      "armyName": "Forge Dwarves",
+      "accent": "#C37334",
+      "pieces": {
+        "K": "Brannik",
+        "Q": "Forge Matron",
+        "R": "Anvil Keep",
+        "B": "Ember Smith",
+        "N": "Mine Badger",
+        "P": "Apprentice"
+      },
+      "avatar": "assets/chess/armies/kingdoms_v1/avatars/forge_dwarves.png",
+      "sound": {
+        "name": "Forge Strike",
+        "labelHi": "निहाई पर हथौड़ा",
+        "clips": {
+          "select": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/forge_dwarves_select.mp3",
+            "durationMs": 339
+          },
+          "K": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/forge_dwarves_K.mp3",
+            "durationMs": 340
+          },
+          "Q": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/forge_dwarves_Q.mp3",
+            "durationMs": 293
+          },
+          "R": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/forge_dwarves_R.mp3",
+            "durationMs": 320
+          },
+          "B": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/forge_dwarves_B.mp3",
+            "durationMs": 310
+          },
+          "N": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/forge_dwarves_N.mp3",
+            "durationMs": 366
+          },
+          "P": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/forge_dwarves_P.mp3",
+            "durationMs": 183
+          }
+        }
+      },
+      "botId": "bot_brannik_1400",
+      "targetElo": 1400,
+      "kingdom": "Copperdeep",
+      "loreHi": {
+        "personality": "अडिग",
+        "style": "बीच में प्यादों की मज़बूत कड़ी बनाकर सही समय पर उसे खोलता है।",
+        "story": "Brannik की भट्ठी में बना पहला हथौड़ा आज भी उसका सबसे भरोसेमंद साथी अपनी पीठ पर ढोता है।",
+        "taunt": "पहले नींव देख लो, फिर हथौड़ा उठाना।"
+      },
+      "sheet": "assets/chess/armies/kingdoms_v1/sheets/forge_dwarves.webp"
+    },
+    {
+      "armyId": "fire_salamanders",
+      "sourceId": "ignis",
+      "name": "Ignis",
+      "armyName": "Fire Salamanders",
+      "accent": "#FF632E",
+      "pieces": {
+        "K": "Ignis",
+        "Q": "Flame Queen",
+        "R": "Basalt Guard",
+        "B": "Cinder Sage",
+        "N": "Lava Drake",
+        "P": "Emberling"
+      },
+      "avatar": "assets/chess/armies/kingdoms_v1/avatars/fire_salamanders.png",
+      "sound": {
+        "name": "Flame Burst",
+        "labelHi": "आग की लपट",
+        "clips": {
+          "select": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/fire_salamanders_select.mp3",
+            "durationMs": 804
+          },
+          "K": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/fire_salamanders_K.mp3",
+            "durationMs": 340
+          },
+          "Q": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/fire_salamanders_Q.mp3",
+            "durationMs": 293
+          },
+          "R": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/fire_salamanders_R.mp3",
+            "durationMs": 320
+          },
+          "B": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/fire_salamanders_B.mp3",
+            "durationMs": 310
+          },
+          "N": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/fire_salamanders_N.mp3",
+            "durationMs": 366
+          },
+          "P": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/fire_salamanders_P.mp3",
+            "durationMs": 183
+          }
+        }
+      },
+      "botId": "bot_ignis_1500",
+      "targetElo": 1500,
+      "kingdom": "Cinderheart",
+      "loreHi": {
+        "personality": "आक्रामक",
+        "style": "विकास की बढ़त मिले तो प्यादा देकर राजा के पास की फ़ाइल खोलता है।",
+        "story": "सूखती झील को गर्म रखने के लिए Ignis के कबीले ने ज्वालामुखी की आग अपनी पूँछ में सँभाल ली।",
+        "taunt": "एक चिंगारी छोड़ रहा हूँ। उठाओगे?"
+      },
+      "sheet": "assets/chess/armies/kingdoms_v1/sheets/fire_salamanders.webp"
+    },
+    {
+      "armyId": "sky_eagles",
+      "sourceId": "zephyros",
+      "name": "Zephyros",
+      "armyName": "Sky Eagles",
+      "accent": "#47ADDD",
+      "pieces": {
+        "K": "Zephyros",
+        "Q": "Gale Queen",
+        "R": "Cloud Bastion",
+        "B": "Wind Seer",
+        "N": "Griffin",
+        "P": "Eaglet"
+      },
+      "avatar": "assets/chess/armies/kingdoms_v1/avatars/sky_eagles.png",
+      "sound": {
+        "name": "Eagle Cry",
+        "labelHi": "चील की पुकार",
+        "clips": {
+          "select": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/sky_eagles_select.mp3",
+            "durationMs": 1509
+          },
+          "K": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/sky_eagles_K.mp3",
+            "durationMs": 340
+          },
+          "Q": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/sky_eagles_Q.mp3",
+            "durationMs": 293
+          },
+          "R": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/sky_eagles_R.mp3",
+            "durationMs": 320
+          },
+          "B": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/sky_eagles_B.mp3",
+            "durationMs": 310
+          },
+          "N": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/sky_eagles_N.mp3",
+            "durationMs": 366
+          },
+          "P": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/sky_eagles_P.mp3",
+            "durationMs": 183
+          }
+        }
+      },
+      "botId": "bot_zephyros_1600",
+      "targetElo": 1600,
+      "kingdom": "Highwind",
+      "loreHi": {
+        "personality": "फुर्तीला",
+        "style": "बार-बार धमकी देकर प्रतिद्वंद्वी को बचाव में उलझाता है।",
+        "story": "Zephyros को ताज उसी दिन मिला जिस दिन उसने तूफ़ान की उलटी दिशा में उड़ना सीख लिया।",
+        "taunt": "देखें, पहले किसके पर खुलते हैं।"
+      },
+      "sheet": "assets/chess/armies/kingdoms_v1/sheets/sky_eagles.webp"
+    },
+    {
+      "armyId": "samurai_foxes",
+      "sourceId": "kaien",
+      "name": "Kaien",
+      "armyName": "Samurai Foxes",
+      "accent": "#DB5143",
+      "pieces": {
+        "K": "Kaien",
+        "Q": "Maple Queen",
+        "R": "Gate Keeper",
+        "B": "Shrine Monk",
+        "N": "War Horse",
+        "P": "Fox Kit"
+      },
+      "avatar": "assets/chess/armies/kingdoms_v1/avatars/samurai_foxes.png",
+      "sound": {
+        "name": "Katana Draw",
+        "labelHi": "तलवार की झंकार",
+        "clips": {
+          "select": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/samurai_foxes_select.mp3",
+            "durationMs": 544
+          },
+          "K": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/samurai_foxes_K.mp3",
+            "durationMs": 340
+          },
+          "Q": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/samurai_foxes_Q.mp3",
+            "durationMs": 293
+          },
+          "R": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/samurai_foxes_R.mp3",
+            "durationMs": 320
+          },
+          "B": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/samurai_foxes_B.mp3",
+            "durationMs": 310
+          },
+          "N": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/samurai_foxes_N.mp3",
+            "durationMs": 366
+          },
+          "P": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/samurai_foxes_P.mp3",
+            "durationMs": 183
+          }
+        }
+      },
+      "botId": "bot_kaien_1700",
+      "targetElo": 1700,
+      "kingdom": "Red Maple",
+      "loreHi": {
+        "personality": "अनुशासित",
+        "style": "एक पीस को पिन करके उस पर दूसरा हमला जोड़ता है।",
+        "story": "हर पतझड़ में Kaien राजधानी के फाटक पर खड़ा होकर अपने सैनिकों की पहली पहरेदारी ख़ुद देखता है।",
+        "taunt": "तुम्हारे राजा के आगे कौन खड़ा है, देख लिया?"
+      },
+      "sheet": "assets/chess/armies/kingdoms_v1/sheets/samurai_foxes.webp"
+    },
+    {
+      "armyId": "frost_lynxes",
+      "sourceId": "frostveil",
+      "name": "Frostveil",
+      "armyName": "Frost Lynxes",
+      "accent": "#68CAEC",
+      "pieces": {
+        "K": "Frostveil",
+        "Q": "Frost Queen",
+        "R": "Ice Wall",
+        "B": "Snow Oracle",
+        "N": "Tundra Elk",
+        "P": "Lynx Cub"
+      },
+      "avatar": "assets/chess/armies/kingdoms_v1/avatars/frost_lynxes.png",
+      "sound": {
+        "name": "Ice Fracture",
+        "labelHi": "बर्फ़ की दरार",
+        "clips": {
+          "select": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/frost_lynxes_select.mp3",
+            "durationMs": 974
+          },
+          "K": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/frost_lynxes_K.mp3",
+            "durationMs": 340
+          },
+          "Q": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/frost_lynxes_Q.mp3",
+            "durationMs": 293
+          },
+          "R": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/frost_lynxes_R.mp3",
+            "durationMs": 320
+          },
+          "B": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/frost_lynxes_B.mp3",
+            "durationMs": 310
+          },
+          "N": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/frost_lynxes_N.mp3",
+            "durationMs": 366
+          },
+          "P": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/frost_lynxes_P.mp3",
+            "durationMs": 183
+          }
+        }
+      },
+      "botId": "bot_frostveil_1800",
+      "targetElo": 1800,
+      "kingdom": "Rimecourt",
+      "loreHi": {
+        "personality": "शांत",
+        "style": "प्रतिद्वंद्वी के घोड़े से अच्छे खाने छीनकर उसे किनारे पर रखता है।",
+        "story": "जमी झील पर पंजों की एक लकीर देखकर Frostveil ने पूरी सेना को टूटती बर्फ़ से बचाया।",
+        "taunt": "बर्फ़ की पहली परत का पता भी नहीं चलता।"
+      },
+      "sheet": "assets/chess/armies/kingdoms_v1/sheets/frost_lynxes.webp"
+    },
+    {
+      "armyId": "kraken_fleet",
+      "sourceId": "thalor",
+      "name": "Thalor",
+      "armyName": "Kraken Fleet",
+      "accent": "#21B7BA",
+      "pieces": {
+        "K": "Thalor",
+        "Q": "Coral Queen",
+        "R": "Reef Bastion",
+        "B": "Deep Sage",
+        "N": "Sea Serpent",
+        "P": "Inkling"
+      },
+      "avatar": "assets/chess/armies/kingdoms_v1/avatars/kraken_fleet.png",
+      "sound": {
+        "name": "Deep Bubbles",
+        "labelHi": "समुद्र के बुलबुले",
+        "clips": {
+          "select": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/kraken_fleet_select.mp3",
+            "durationMs": 1019
+          },
+          "K": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/kraken_fleet_K.mp3",
+            "durationMs": 340
+          },
+          "Q": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/kraken_fleet_Q.mp3",
+            "durationMs": 293
+          },
+          "R": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/kraken_fleet_R.mp3",
+            "durationMs": 320
+          },
+          "B": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/kraken_fleet_B.mp3",
+            "durationMs": 310
+          },
+          "N": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/kraken_fleet_N.mp3",
+            "durationMs": 366
+          },
+          "P": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/kraken_fleet_P.mp3",
+            "durationMs": 183
+          }
+        }
+      },
+      "botId": "bot_thalor_1900",
+      "targetElo": 1900,
+      "kingdom": "Deepcoil",
+      "loreHi": {
+        "personality": "लचीला",
+        "style": "पहले जगह देता है और फिर आगे बढ़े प्यादों पर पलटवार करता है।",
+        "story": "समंदर के तल में Thalor का महल मूँगे से उगता है। हर ज्वार के साथ उसके रास्ते बदल जाते हैं।",
+        "taunt": "ज्वार लौटता है, नाविक।"
+      },
+      "sheet": "assets/chess/armies/kingdoms_v1/sheets/kraken_fleet.webp"
+    },
+    {
+      "armyId": "vampire_bats",
+      "sourceId": "vesper",
+      "name": "Vesper",
+      "armyName": "Vampire Bats",
+      "accent": "#BD5EA8",
+      "pieces": {
+        "K": "Vesper",
+        "Q": "Ruby Duchess",
+        "R": "Bell Tower",
+        "B": "Night Priest",
+        "N": "Fell Hound",
+        "P": "Batling"
+      },
+      "avatar": "assets/chess/armies/kingdoms_v1/avatars/vampire_bats.png",
+      "sound": {
+        "name": "Bat Wings",
+        "labelHi": "पंखों की फड़फड़ाहट",
+        "clips": {
+          "select": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/vampire_bats_select.mp3",
+            "durationMs": 689
+          },
+          "K": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/vampire_bats_K.mp3",
+            "durationMs": 340
+          },
+          "Q": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/vampire_bats_Q.mp3",
+            "durationMs": 293
+          },
+          "R": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/vampire_bats_R.mp3",
+            "durationMs": 320
+          },
+          "B": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/vampire_bats_B.mp3",
+            "durationMs": 310
+          },
+          "N": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/vampire_bats_N.mp3",
+            "durationMs": 366
+          },
+          "P": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/vampire_bats_P.mp3",
+            "durationMs": 183
+          }
+        }
+      },
+      "botId": "bot_vesper_2000",
+      "targetElo": 2000,
+      "kingdom": "Duskspire",
+      "loreHi": {
+        "personality": "मौक़ापरस्त",
+        "style": "कमज़ोर पिछली पंक्ति देखकर भारी मोहरे वहाँ पहुँचाता है।",
+        "story": "Vesper को मीनारों से लौटती गूँज में वह दरवाज़ा भी सुनाई देता है जिसे चुपके से खोला गया हो।",
+        "taunt": "पीछे का दरवाज़ा खुला रह गया।"
+      },
+      "sheet": "assets/chess/armies/kingdoms_v1/sheets/vampire_bats.webp"
+    },
+    {
+      "armyId": "undead_legion",
+      "sourceId": "necros",
+      "name": "Necros",
+      "armyName": "Undead Legion",
+      "accent": "#94CB4A",
+      "pieces": {
+        "K": "Necros",
+        "Q": "Bone Queen",
+        "R": "Crypt Guard",
+        "B": "Soul Binder",
+        "N": "Skeletal Steed",
+        "P": "Little Skull"
+      },
+      "avatar": "assets/chess/armies/kingdoms_v1/avatars/undead_legion.png",
+      "sound": {
+        "name": "Bone Rattle",
+        "labelHi": "हड्डियों की खड़खड़ाहट",
+        "clips": {
+          "select": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/undead_legion_select.mp3",
+            "durationMs": 864
+          },
+          "K": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/undead_legion_K.mp3",
+            "durationMs": 340
+          },
+          "Q": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/undead_legion_Q.mp3",
+            "durationMs": 293
+          },
+          "R": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/undead_legion_R.mp3",
+            "durationMs": 320
+          },
+          "B": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/undead_legion_B.mp3",
+            "durationMs": 310
+          },
+          "N": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/undead_legion_N.mp3",
+            "durationMs": 366
+          },
+          "P": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/undead_legion_P.mp3",
+            "durationMs": 183
+          }
+        }
+      },
+      "botId": "bot_necros_2100",
+      "targetElo": 2100,
+      "kingdom": "Hollowcrypt",
+      "loreHi": {
+        "personality": "निर्मम",
+        "style": "सक्रिय पीस के लिए अपने रूक का बलिदान देने को तैयार रहता है।",
+        "story": "Necros सिर्फ़ उन्हीं योद्धाओं को जगाता है जिन्होंने अपने किले की आख़िरी पहरेदारी अधूरी छोड़ी थी।",
+        "taunt": "मेरे गिरे हुए सिपाही भी तुम्हारा रास्ता रोकते हैं।"
+      },
+      "sheet": "assets/chess/armies/kingdoms_v1/sheets/undead_legion.webp"
+    },
+    {
+      "armyId": "crystal_golems",
+      "sourceId": "orrix",
+      "name": "Orrix",
+      "armyName": "Crystal Golems",
+      "accent": "#986BEE",
+      "pieces": {
+        "K": "Orrix",
+        "Q": "Amethyst Queen",
+        "R": "Geode Fort",
+        "B": "Prism Oracle",
+        "N": "Quartz Rhino",
+        "P": "Crystal Shard"
+      },
+      "avatar": "assets/chess/armies/kingdoms_v1/avatars/crystal_golems.png",
+      "sound": {
+        "name": "Crystal Break",
+        "labelHi": "क्रिस्टल की खनक",
+        "clips": {
+          "select": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/crystal_golems_select.mp3",
+            "durationMs": 714
+          },
+          "K": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/crystal_golems_K.mp3",
+            "durationMs": 340
+          },
+          "Q": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/crystal_golems_Q.mp3",
+            "durationMs": 293
+          },
+          "R": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/crystal_golems_R.mp3",
+            "durationMs": 320
+          },
+          "B": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/crystal_golems_B.mp3",
+            "durationMs": 310
+          },
+          "N": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/crystal_golems_N.mp3",
+            "durationMs": 366
+          },
+          "P": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/crystal_golems_P.mp3",
+            "durationMs": 183
+          }
+        }
+      },
+      "botId": "bot_orrix_2200",
+      "targetElo": 2200,
+      "kingdom": "Prism Hold",
+      "loreHi": {
+        "personality": "स्थिर",
+        "style": "कमज़ोर खाने पर घोड़ा टिकाकर लंबे समय तक दबाव बनाए रखता है।",
+        "story": "धरती की एक ही चट्टान से Orrix और उसके सारे रक्षक तराशे गए थे। चोट एक को लगे तो सब सुनते हैं।",
+        "taunt": "पत्थर पर निशान छोड़ने में कितनी चालें लगेंगी?"
+      },
+      "sheet": "assets/chess/armies/kingdoms_v1/sheets/crystal_golems.webp"
+    },
+    {
+      "armyId": "solar_phoenixes",
+      "sourceId": "surya",
+      "name": "Surya",
+      "armyName": "Solar Phoenixes",
+      "accent": "#F79425",
+      "pieces": {
+        "K": "Surya",
+        "Q": "Dawn Queen",
+        "R": "Sun Gate",
+        "B": "Flame Oracle",
+        "N": "Sun Roc",
+        "P": "Spark Chick"
+      },
+      "avatar": "assets/chess/armies/kingdoms_v1/avatars/solar_phoenixes.png",
+      "sound": {
+        "name": "Ember Wings",
+        "labelHi": "चिंगारियों की फुहार",
+        "clips": {
+          "select": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/solar_phoenixes_select.mp3",
+            "durationMs": 819
+          },
+          "K": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/solar_phoenixes_K.mp3",
+            "durationMs": 340
+          },
+          "Q": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/solar_phoenixes_Q.mp3",
+            "durationMs": 293
+          },
+          "R": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/solar_phoenixes_R.mp3",
+            "durationMs": 320
+          },
+          "B": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/solar_phoenixes_B.mp3",
+            "durationMs": 310
+          },
+          "N": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/solar_phoenixes_N.mp3",
+            "durationMs": 366
+          },
+          "P": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/solar_phoenixes_P.mp3",
+            "durationMs": 183
+          }
+        }
+      },
+      "botId": "bot_surya_2300",
+      "targetElo": 2300,
+      "kingdom": "Dawnfire",
+      "loreHi": {
+        "personality": "जुझारू",
+        "style": "बिशप की जोड़ी और आगे बढ़ते प्यादों से खुली स्थिति बनाता है।",
+        "story": "हर भोर Surya अपने पंख की पहली चिंगारी नए जन्मे फ़ीनिक्स को सौंपता है।",
+        "taunt": "मेरी आख़िरी चिंगारी गिनना मत भूलना।"
+      },
+      "sheet": "assets/chess/armies/kingdoms_v1/sheets/solar_phoenixes.webp"
+    },
+    {
+      "armyId": "ancient_dragons",
+      "sourceId": "dravion",
+      "name": "Dravion",
+      "armyName": "Ancient Dragons",
+      "accent": "#D04F37",
+      "pieces": {
+        "K": "Dravion",
+        "Q": "Dragon Empress",
+        "R": "Armoured Earth Dragon",
+        "B": "Magic Dragon",
+        "N": "Flying Wyvern",
+        "P": "Baby Dragon"
+      },
+      "avatar": "assets/chess/armies/kingdoms_v1/avatars/ancient_dragons.png",
+      "sound": {
+        "name": "Dragon Growl",
+        "labelHi": "ड्रैगन की गुर्राहट",
+        "clips": {
+          "select": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/ancient_dragons_select.mp3",
+            "durationMs": 1379
+          },
+          "K": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/ancient_dragons_K.mp3",
+            "durationMs": 340
+          },
+          "Q": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/ancient_dragons_Q.mp3",
+            "durationMs": 293
+          },
+          "R": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/ancient_dragons_R.mp3",
+            "durationMs": 320
+          },
+          "B": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/ancient_dragons_B.mp3",
+            "durationMs": 310
+          },
+          "N": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/ancient_dragons_N.mp3",
+            "durationMs": 366
+          },
+          "P": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/ancient_dragons_P.mp3",
+            "durationMs": 183
+          }
+        }
+      },
+      "botId": "bot_dravion_2400",
+      "targetElo": 2400,
+      "kingdom": "Scalefall",
+      "loreHi": {
+        "personality": "महत्त्वाकांक्षी",
+        "style": "विपरीत तरफ़ कैसल होने पर सीधे राजा की ओर प्यादे दौड़ाता है।",
+        "story": "Dravion के किले में राजसी अंडों की रक्षा का पहला पहरा राजा ख़ुद देता है।",
+        "taunt": "किसकी दीवार पहले टूटेगी?"
+      },
+      "sheet": "assets/chess/armies/kingdoms_v1/sheets/ancient_dragons.webp"
+    },
+    {
+      "armyId": "thunder_lions",
+      "sourceId": "vajrak",
+      "name": "Vajrak",
+      "armyName": "Thunder Lions",
+      "accent": "#3975F1",
+      "pieces": {
+        "K": "Vajrak",
+        "Q": "Sapphire Lioness",
+        "R": "Citadel Elephant",
+        "B": "Storm Falcon",
+        "N": "Thunder Pegasus",
+        "P": "Lightning Cub"
+      },
+      "avatar": "assets/chess/armies/kingdoms_v1/avatars/thunder_lions.png",
+      "sound": {
+        "name": "Thunderclap",
+        "labelHi": "बिजली की कड़क",
+        "clips": {
+          "select": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/thunder_lions_select.mp3",
+            "durationMs": 1309
+          },
+          "K": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/thunder_lions_K.mp3",
+            "durationMs": 340
+          },
+          "Q": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/thunder_lions_Q.mp3",
+            "durationMs": 293
+          },
+          "R": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/thunder_lions_R.mp3",
+            "durationMs": 320
+          },
+          "B": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/thunder_lions_B.mp3",
+            "durationMs": 310
+          },
+          "N": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/thunder_lions_N.mp3",
+            "durationMs": 366
+          },
+          "P": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/thunder_lions_P.mp3",
+            "durationMs": 183
+          }
+        }
+      },
+      "botId": "bot_vajrak_2500",
+      "targetElo": 2500,
+      "kingdom": "Stormcrest",
+      "loreHi": {
+        "personality": "निर्णायक",
+        "style": "घोड़े से फोर्क की धमकी देकर बाज़ के लिए विकर्ण खोलता है।",
+        "story": "बिजली ने जब पहाड़ी किले का पुल तोड़ा, Vajrak ने अपने पंखों वाले घोड़ों पर पूरे गाँव को पार कराया।",
+        "taunt": "मेरे घोड़े से बच गए। अब बाज़ की नज़र देखो।"
+      },
+      "sheet": "assets/chess/armies/kingdoms_v1/sheets/thunder_lions.webp"
+    },
+    {
+      "armyId": "lunar_hares",
+      "sourceId": "nyxar",
+      "name": "Nyxar",
+      "armyName": "Lunar Hares",
+      "accent": "#B69DEE",
+      "pieces": {
+        "K": "Nyxar",
+        "Q": "Moon Queen",
+        "R": "Jade Fort",
+        "B": "Lunar Mystic",
+        "N": "Moon Antelope",
+        "P": "Leveret"
+      },
+      "avatar": "assets/chess/armies/kingdoms_v1/avatars/lunar_hares.png",
+      "sound": {
+        "name": "Moon Bells",
+        "labelHi": "चाँदी की घंटियाँ",
+        "clips": {
+          "select": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/lunar_hares_select.mp3",
+            "durationMs": 449
+          },
+          "K": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/lunar_hares_K.mp3",
+            "durationMs": 340
+          },
+          "Q": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/lunar_hares_Q.mp3",
+            "durationMs": 293
+          },
+          "R": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/lunar_hares_R.mp3",
+            "durationMs": 320
+          },
+          "B": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/lunar_hares_B.mp3",
+            "durationMs": 310
+          },
+          "N": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/lunar_hares_N.mp3",
+            "durationMs": 366
+          },
+          "P": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/lunar_hares_P.mp3",
+            "durationMs": 183
+          }
+        }
+      },
+      "botId": "bot_nyxar_2600",
+      "targetElo": 2600,
+      "kingdom": "Moonwell",
+      "loreHi": {
+        "personality": "सूक्ष्मदर्शी",
+        "style": "एंडगेम में इंतज़ार की चाल से विरोधी को अपनी स्थिति बिगाड़ने देता है।",
+        "story": "चाँद की परछाईं जिस रात कुएँ से गायब हुई, Nyxar उसे ढूँढ़ने निकला और सुबह राजा बनकर लौटा।",
+        "taunt": "अब तुम्हारी बारी ही मेरी सबसे अच्छी चाल है।"
+      },
+      "sheet": "assets/chess/armies/kingdoms_v1/sheets/lunar_hares.webp"
+    },
+    {
+      "armyId": "fallen_angels",
+      "sourceId": "azrael",
+      "name": "Azrael",
+      "armyName": "Fallen Angels",
+      "accent": "#B85A60",
+      "pieces": {
+        "K": "Azrael",
+        "Q": "Dusk Seraph",
+        "R": "Ash Sentinel",
+        "B": "Winged Oracle",
+        "N": "Nightmare",
+        "P": "Fallen Cherub"
+      },
+      "avatar": "assets/chess/armies/kingdoms_v1/avatars/fallen_angels.png",
+      "sound": {
+        "name": "Wingfall",
+        "labelHi": "विशाल पंखों का झोंका",
+        "clips": {
+          "select": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/fallen_angels_select.mp3",
+            "durationMs": 534
+          },
+          "K": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/fallen_angels_K.mp3",
+            "durationMs": 340
+          },
+          "Q": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/fallen_angels_Q.mp3",
+            "durationMs": 293
+          },
+          "R": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/fallen_angels_R.mp3",
+            "durationMs": 320
+          },
+          "B": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/fallen_angels_B.mp3",
+            "durationMs": 310
+          },
+          "N": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/fallen_angels_N.mp3",
+            "durationMs": 366
+          },
+          "P": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/fallen_angels_P.mp3",
+            "durationMs": 183
+          }
+        }
+      },
+      "botId": "bot_azrael_2700",
+      "targetElo": 2700,
+      "kingdom": "Ashen Choir",
+      "loreHi": {
+        "personality": "विद्रोही",
+        "style": "राजा के सामने की ढाल तोड़ने के लिए कई चाल पहले बलिदान तैयार करता है।",
+        "story": "Azrael ने स्वर्ग के फाटक निर्वासितों के लिए खोल दिए। उस दिन से उसके ताज में एक टूटा हुआ घेरा है।",
+        "taunt": "एक पंख की क़ीमत पर पूरा आसमान।"
+      },
+      "sheet": "assets/chess/armies/kingdoms_v1/sheets/fallen_angels.webp"
+    },
+    {
+      "armyId": "serpent_court",
+      "sourceId": "naagar",
+      "name": "Naagar",
+      "armyName": "Serpent Court",
+      "accent": "#16B78E",
+      "pieces": {
+        "K": "Naagar",
+        "Q": "Emerald Empress",
+        "R": "Scale Keep",
+        "B": "Venom Sage",
+        "N": "River Basilisk",
+        "P": "Hatchling"
+      },
+      "avatar": "assets/chess/armies/kingdoms_v1/avatars/serpent_court.png",
+      "sound": {
+        "name": "Cobra Hiss",
+        "labelHi": "नाग की फुफकार",
+        "clips": {
+          "select": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/serpent_court_select.mp3",
+            "durationMs": 1189
+          },
+          "K": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/serpent_court_K.mp3",
+            "durationMs": 340
+          },
+          "Q": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/serpent_court_Q.mp3",
+            "durationMs": 293
+          },
+          "R": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/serpent_court_R.mp3",
+            "durationMs": 320
+          },
+          "B": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/serpent_court_B.mp3",
+            "durationMs": 310
+          },
+          "N": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/serpent_court_N.mp3",
+            "durationMs": 366
+          },
+          "P": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/serpent_court_P.mp3",
+            "durationMs": 183
+          }
+        }
+      },
+      "botId": "bot_naagar_2800",
+      "targetElo": 2800,
+      "kingdom": "Jade Coil",
+      "loreHi": {
+        "personality": "रणनीतिक",
+        "style": "दोनों किनारों पर कमज़ोरी बनाकर रक्षकों को बाँटता है।",
+        "story": "Naagar की राजधानी नदी के सात घुमावों में बसी है। वह हर घुमाव की पहरेदारी अलग ढंग से करता है।",
+        "taunt": "पहली कुंडली खुली, तो दूसरी कस जाएगी।"
+      },
+      "sheet": "assets/chess/armies/kingdoms_v1/sheets/serpent_court.webp"
+    },
+    {
+      "armyId": "automatons",
+      "sourceId": "axion",
+      "name": "Axion",
+      "armyName": "Automatons",
+      "accent": "#22C8DA",
+      "pieces": {
+        "K": "Axion",
+        "Q": "Core Regent",
+        "R": "Wall Unit",
+        "B": "Lens Oracle",
+        "N": "Mecha Steed",
+        "P": "Microbot"
+      },
+      "avatar": "assets/chess/armies/kingdoms_v1/avatars/automatons.png",
+      "sound": {
+        "name": "Servo Lock",
+        "labelHi": "रोबोट का लॉक",
+        "clips": {
+          "select": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/automatons_select.mp3",
+            "durationMs": 684
+          },
+          "K": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/automatons_K.mp3",
+            "durationMs": 340
+          },
+          "Q": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/automatons_Q.mp3",
+            "durationMs": 293
+          },
+          "R": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/automatons_R.mp3",
+            "durationMs": 320
+          },
+          "B": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/automatons_B.mp3",
+            "durationMs": 310
+          },
+          "N": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/automatons_N.mp3",
+            "durationMs": 366
+          },
+          "P": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/automatons_P.mp3",
+            "durationMs": 183
+          }
+        }
+      },
+      "botId": "bot_axion_2900",
+      "targetElo": 2900,
+      "kingdom": "Voltworks",
+      "loreHi": {
+        "personality": "गणनाशील",
+        "style": "मजबूर करने वाली चालें खोजकर सही क्रम में चेक और हमले जोड़ता है।",
+        "story": "Axion का पहला काम शहर की घड़ियाँ ठीक करना था। अब वह पूरी यांत्रिक सेना की चालें मिलाता है।",
+        "taunt": "तुम्हारी उस चाल से मेरी गणना बदल गई।"
+      },
+      "sheet": "assets/chess/armies/kingdoms_v1/sheets/automatons.webp"
+    },
+    {
+      "armyId": "time_owls",
+      "sourceId": "chronos",
+      "name": "Chronos",
+      "armyName": "Time Owls",
+      "accent": "#DFAC54",
+      "pieces": {
+        "K": "Chronos",
+        "Q": "Hour Queen",
+        "R": "Clock Tower",
+        "B": "Pendulum Sage",
+        "N": "Clockwork Stag",
+        "P": "Owlet"
+      },
+      "avatar": "assets/chess/armies/kingdoms_v1/avatars/time_owls.png",
+      "sound": {
+        "name": "Clockwork",
+        "labelHi": "घड़ी की टिक-टिक",
+        "clips": {
+          "select": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/time_owls_select.mp3",
+            "durationMs": 854
+          },
+          "K": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/time_owls_K.mp3",
+            "durationMs": 340
+          },
+          "Q": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/time_owls_Q.mp3",
+            "durationMs": 293
+          },
+          "R": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/time_owls_R.mp3",
+            "durationMs": 320
+          },
+          "B": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/time_owls_B.mp3",
+            "durationMs": 310
+          },
+          "N": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/time_owls_N.mp3",
+            "durationMs": 366
+          },
+          "P": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/time_owls_P.mp3",
+            "durationMs": 183
+          }
+        }
+      },
+      "botId": "bot_chronos_3000",
+      "targetElo": 3000,
+      "kingdom": "Hourglass",
+      "loreHi": {
+        "personality": "दूरदर्शी",
+        "style": "एक चाल बचाकर प्यादे की दौड़ जीतने वाले एंडगेम चुनता है।",
+        "story": "Chronos के दरबार में हर घड़ी किसी एक नागरिक के जीवन का सबसे प्रिय पल सँभालती है।",
+        "taunt": "हम दोनों रानी बनाएँगे। पहले कौन?"
+      },
+      "sheet": "assets/chess/armies/kingdoms_v1/sheets/time_owls.webp"
+    },
+    {
+      "armyId": "eclipse_panthers",
+      "sourceId": "umbros",
+      "name": "Umbros",
+      "armyName": "Eclipse Panthers",
+      "accent": "#965FD1",
+      "pieces": {
+        "K": "Umbros",
+        "Q": "Eclipse Queen",
+        "R": "Obsidian Wall",
+        "B": "Void Oracle",
+        "N": "Shadow Charger",
+        "P": "Panther Cub"
+      },
+      "avatar": "assets/chess/armies/kingdoms_v1/avatars/eclipse_panthers.png",
+      "sound": {
+        "name": "Panther Snarl",
+        "labelHi": "तेंदुए की गुर्राहट",
+        "clips": {
+          "select": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/eclipse_panthers_select.mp3",
+            "durationMs": 1139
+          },
+          "K": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/eclipse_panthers_K.mp3",
+            "durationMs": 340
+          },
+          "Q": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/eclipse_panthers_Q.mp3",
+            "durationMs": 293
+          },
+          "R": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/eclipse_panthers_R.mp3",
+            "durationMs": 320
+          },
+          "B": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/eclipse_panthers_B.mp3",
+            "durationMs": 310
+          },
+          "N": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/eclipse_panthers_N.mp3",
+            "durationMs": 366
+          },
+          "P": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/eclipse_panthers_P.mp3",
+            "durationMs": 183
+          }
+        }
+      },
+      "botId": "bot_umbros_3100",
+      "targetElo": 3100,
+      "kingdom": "Black Meridian",
+      "loreHi": {
+        "personality": "रहस्यमय",
+        "style": "तुरंत फ़ायदा छोड़कर ऐसी शांत चाल चुनता है जो कई खतरे पैदा करे।",
+        "story": "जिस ग्रहण में पूरी राजधानी अँधेरी थी, Umbros ने अपनी परछाईं का पीछा करके गुप्त द्वार खोज लिया।",
+        "taunt": "मेरी सबसे ख़तरनाक चाल ने किसी को छुआ भी नहीं।"
+      },
+      "sheet": "assets/chess/armies/kingdoms_v1/sheets/eclipse_panthers.webp"
+    },
+    {
+      "armyId": "celestial_court",
+      "sourceId": "aetherion",
+      "name": "Aetherion",
+      "armyName": "Celestial Court",
+      "accent": "#429DCB",
+      "pieces": {
+        "K": "Aetherion",
+        "Q": "Astral Queen",
+        "R": "Star Golem",
+        "B": "Angel Oracle",
+        "N": "Celestial Stag",
+        "P": "Star Wisp"
+      },
+      "avatar": "assets/chess/armies/kingdoms_v1/avatars/celestial_court.png",
+      "sound": {
+        "name": "Star Gate",
+        "labelHi": "तारों का द्वार",
+        "clips": {
+          "select": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/celestial_court_select.mp3",
+            "durationMs": 1719
+          },
+          "K": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/celestial_court_K.mp3",
+            "durationMs": 340
+          },
+          "Q": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/celestial_court_Q.mp3",
+            "durationMs": 293
+          },
+          "R": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/celestial_court_R.mp3",
+            "durationMs": 320
+          },
+          "B": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/celestial_court_B.mp3",
+            "durationMs": 310
+          },
+          "N": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/celestial_court_N.mp3",
+            "durationMs": 366
+          },
+          "P": {
+            "asset": "assets/chess/armies/kingdoms_v1/sfx/celestial_court_P.mp3",
+            "durationMs": 183
+          }
+        }
+      },
+      "botId": "bot_aetherion_3200",
+      "targetElo": 3200,
+      "kingdom": "Starvault",
+      "loreHi": {
+        "personality": "सम्राट",
+        "style": "स्थिति के अनुसार खेल बदलता है और छोटी बढ़त को जीत तक ले जाने की कोशिश करता है।",
+        "story": "Aetherion ने आकाश में छब्बीस दीये जलाए थे। हर राज्य पार करने पर एक दीया तुम्हारे रंग में जगमगा उठा।",
+        "taunt": "तुम सत्ताईसवें सिंहासन तक आ गए। पहली चाल तुम्हारी।"
+      },
+      "sheet": "assets/chess/armies/kingdoms_v1/sheets/celestial_court.webp"
+    }
+  ],
+  "player": {
+    "armyId": "starlight",
+    "sourceId": "starlight",
+    "name": "Starlight",
+    "armyName": "Jelly Slimes",
+    "accent": "#9674da",
+    "pieces": {
+      "K": "Starlight",
+      "Q": "Emerald Queen",
+      "R": "Dragon",
+      "B": "Phoenix",
+      "N": "Unicorn",
+      "P": "Slime"
+    },
+    "avatar": "assets/chess/armies/kingdoms_v1/avatars/starlight.png",
+    "sound": {
+      "name": "Star Bubble",
+      "labelHi": "चमकता बुलबुला",
+      "clips": {
+        "select": {
+          "asset": "assets/chess/armies/kingdoms_v1/sfx/starlight_select.mp3",
+          "durationMs": 464
+        },
+        "K": {
+          "asset": "assets/chess/armies/kingdoms_v1/sfx/starlight_K.mp3",
+          "durationMs": 340
+        },
+        "Q": {
+          "asset": "assets/chess/armies/kingdoms_v1/sfx/starlight_Q.mp3",
+          "durationMs": 293
+        },
+        "R": {
+          "asset": "assets/chess/armies/kingdoms_v1/sfx/starlight_R.mp3",
+          "durationMs": 320
+        },
+        "B": {
+          "asset": "assets/chess/armies/kingdoms_v1/sfx/starlight_B.mp3",
+          "durationMs": 310
+        },
+        "N": {
+          "asset": "assets/chess/armies/kingdoms_v1/sfx/starlight_N.mp3",
+          "durationMs": 366
+        },
+        "P": {
+          "asset": "assets/chess/armies/kingdoms_v1/sfx/starlight_P.mp3",
+          "durationMs": 183
+        }
+      }
+    },
+    "images": {
+      "wK": "assets/chess/armies/kingdoms_v1/starlight/wK.png",
+      "wQ": "assets/chess/armies/kingdoms_v1/starlight/wQ.png",
+      "wR": "assets/chess/armies/kingdoms_v1/starlight/wR.png",
+      "wB": "assets/chess/armies/kingdoms_v1/starlight/wB.png",
+      "wN": "assets/chess/armies/kingdoms_v1/starlight/wN.png",
+      "wP": "assets/chess/armies/kingdoms_v1/starlight/wP.png",
+      "bK": "assets/chess/armies/kingdoms_v1/starlight/bK.png",
+      "bQ": "assets/chess/armies/kingdoms_v1/starlight/bQ.png",
+      "bR": "assets/chess/armies/kingdoms_v1/starlight/bR.png",
+      "bB": "assets/chess/armies/kingdoms_v1/starlight/bB.png",
+      "bN": "assets/chess/armies/kingdoms_v1/starlight/bN.png",
+      "bP": "assets/chess/armies/kingdoms_v1/starlight/bP.png"
+    }
+  }
+}

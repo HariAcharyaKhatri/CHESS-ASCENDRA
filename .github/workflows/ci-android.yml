@@ -71,10 +71,13 @@ jobs:
           key: gradle-${{ runner.os }}-${{ hashFiles('app/android/**/*.gradle*', 'app/android/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: |
             gradle-${{ runner.os }}-
-      - name: Verify zero generated fantasy artwork
+      - name: Verify official owner asset pack and registry mapping
+        working-directory: .
+        run: python3 tools/verify_kingdoms.py --registry config/bot_army_registry.v1.json
+      - name: Verify no unintended artwork in loose army placeholder folders
         run: |
-          COUNT=$(find assets/chess/armies -type f ! -name '.gitkeep' | wc -l)
-          echo "Non-.gitkeep files in assets/chess/armies: $COUNT"
+          COUNT=$(find assets/chess/armies -path 'assets/chess/armies/kingdoms_v1' -prune -o -type f ! -name '.gitkeep' -print | wc -l)
+          echo "Unexpected files outside kingdoms_v1: $COUNT"
           test "$COUNT" -eq 0
       - run: flutter pub get
       - run: flutter analyze

@@ -3,6 +3,7 @@ import 'package:dartchess/dartchess.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:socket_io_client/socket_io_client.dart' as io;
+import '../../core/audio/sound_haptics_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../domain/chess/chess_game_controller.dart';
 import '../../domain/models/bot_model.dart';
@@ -144,12 +145,57 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> {
       final match = data['match'] as Map?;
       if (match == null) return;
       final fen = match['currentFen']?.toString();
-      if (fen != null) {
-        setState(() {
-          _game = ChessGameController(initialFen: fen, allowUndo: false, allowHints: false);
-          _whiteMs = (match['whiteTimeMs'] as num?)?.toInt() ?? _whiteMs;
-          _blackMs = (match['blackTimeMs'] as num?)?.toInt() ?? _blackMs;
-        });
+      if (fen == null) return;
+
+      final prevBoard = _game.board;
+      final prevSide = _game.turn;
+      final uciStr = (data['move'] is Map ? (data['move'] as Map)['uci'] : data['uci'])?.toString();
+      final serverPly = (match['ply'] as num?)?.toInt() ??
+          ((match['moves'] is List) ? (match['moves'] as List).length : 0);
+
+      Role movingRole = Role.pawn;
+      bool isCapture = false;
+      bool isCastle = false;
+      bool isPromotion = false;
+      if (uciStr != null && uciStr.length >= 4) {
+        try {
+          final parsed = NormalMove.fromUci(uciStr.toLowerCase());
+          final p = prevBoard.pieceAt(parsed.from);
+          if (p != null) {
+            movingRole = p.role;
+            final target = prevBoard.pieceAt(parsed.to);
+            isCastle = p.role == Role.king &&
+                ((target != null && target.color == p.color && target.role == Role.rook) ||
+                    (parsed.from.file.value - parsed.to.file.value).abs() > 1);
+            isCapture = (target != null && target.color != p.color) ||
+                (p.role == Role.pawn && parsed.from.file != parsed.to.file);
+          }
+          isPromotion = parsed.promotion != null;
+        } catch (_) {}
+      }
+
+      final nextGame = ChessGameController(initialFen: fen, allowUndo: false, allowHints: false);
+      setState(() {
+        _game = nextGame;
+        _whiteMs = (match['whiteTimeMs'] as num?)?.toInt() ?? _whiteMs;
+        _blackMs = (match['blackTimeMs'] as num?)?.toInt() ?? _blackMs;
+      });
+
+      if (_matchId != null && serverPly > 0) {
+        final app = ref.read(appStateProvider);
+        final myArmy = app.onlineVisualMode == 'fantasy' ? app.cosmetics.equippedPieceSetId : 'standard';
+        final moverArmy = prevSide == _mySide ? myArmy : 'standard';
+        ref.read(appStateProvider.notifier).playMoveCue(
+              matchId: _matchId!,
+              ply: serverPly,
+              armyId: moverArmy,
+              movingRoleBeforeMove: movingRole,
+              isCapture: isCapture,
+              isCastle: isCastle,
+              isPromotion: isPromotion,
+              isCheck: nextGame.isCheck,
+              isCheckmate: nextGame.termination == GameTermination.checkmate,
+            );
       }
     });
 
@@ -158,6 +204,19 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> {
       _clockTimer?.cancel();
       final outcome = data['outcome']?.toString() ?? 'completed';
       final reason = data['terminationReason']?.toString() ?? '';
+      if (_matchId != null) {
+        final isDraw = outcome.contains('draw') || outcome == '1/2-1/2';
+        final myWin = (_mySide == Side.white && outcome == '1-0') ||
+            (_mySide == Side.black && outcome == '0-1');
+        ref.read(appStateProvider.notifier).playSound(
+              isDraw
+                  ? AscendraSoundEvent.draw
+                  : myWin
+                      ? AscendraSoundEvent.victory
+                      : AscendraSoundEvent.defeat,
+              dedupeKey: '$_matchId:end',
+            );
+      }
       setState(() {
         _endedBanner = 'Game Over: $outcome ($reason)';
         _status = _endedBanner!;
@@ -224,6 +283,18 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> {
       appBar: AppBar(
         title: Text('${widget.mode.toUpperCase()} • ${widget.timeControl.label}'),
         actions: [
+          PopupMenuButton<String>(
+            tooltip: 'Piece Visual Mode',
+            icon: Icon(
+              app.onlineVisualMode == 'fantasy' ? Icons.shield_outlined : Icons.grid_view,
+              size: 20,
+            ),
+            onSelected: (v) => ref.read(appStateProvider.notifier).setOnlineVisualMode(v),
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: 'classic', child: Text('Classic Pieces (Online)')),
+              PopupMenuItem(value: 'fantasy', child: Text('Fantasy Pieces (Equipped)')),
+            ],
+          ),
           Padding(
             padding: const EdgeInsets.only(right: 12),
             child: Icon(
@@ -316,6 +387,15 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> {
                   children: [
                     Row(
                       children: [
+                        PlayerAvatarWidget(
+                          resolver: boot.resolver,
+                          armyId: app.cosmetics.avatarArmyId,
+                          pieceColor: app.cosmetics.avatarPieceColor,
+                          pieceRole: app.cosmetics.avatarPieceRole,
+                          frameColor: boardTheme.accentColor,
+                          size: 32,
+                        ),
+                        const SizedBox(width: 8),
                         Text('${app.username} (${_mySide == Side.white ? "White" : "Black"})',
                             style: const TextStyle(fontWeight: FontWeight.w700)),
                         const SizedBox(width: 6),

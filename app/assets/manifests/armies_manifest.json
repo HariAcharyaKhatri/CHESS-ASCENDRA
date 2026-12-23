@@ -6,7 +6,7 @@
                                 "png",
                                 "svg"
                             ],
-    "developmentPlaceholderMode":  true,
+    "developmentPlaceholderMode":  false,
     "armies":  [
                    {
                        "armyId":  "sprout_slimes",
@@ -14,7 +14,7 @@
                        "kingName":  "Mochi",
                        "targetElo":  100,
                        "basePath":  "assets/chess/armies/sprout_slimes",
-                       "installed":  false,
+                       "installed":  true,
                        "formatPriority":  [
                                               "webp",
                                               "png",
@@ -38,7 +38,9 @@
                                                            "knight",
                                                            "pawn"
                                                        ]
-                                         }
+                                         },
+                       "packSheet":  "assets/chess/armies/kingdoms_v1/sheets/sprout_slimes.webp",
+                       "packAvatar":  "assets/chess/armies/kingdoms_v1/avatars/sprout_slimes.png"
                    },
                    {
                        "armyId":  "goblin_band",
@@ -46,7 +48,7 @@
                        "kingName":  "Gobbo",
                        "targetElo":  400,
                        "basePath":  "assets/chess/armies/goblin_band",
-                       "installed":  false,
+                       "installed":  true,
                        "formatPriority":  [
                                               "webp",
                                               "png",
@@ -70,7 +72,9 @@
                                                            "knight",
                                                            "pawn"
                                                        ]
-                                         }
+                                         },
+                       "packSheet":  "assets/chess/armies/kingdoms_v1/sheets/goblin_band.webp",
+                       "packAvatar":  "assets/chess/armies/kingdoms_v1/avatars/goblin_band.png"
                    },
                    {
                        "armyId":  "mushroom_folk",
@@ -78,7 +82,7 @@
                        "kingName":  "Piko",
                        "targetElo":  500,
                        "basePath":  "assets/chess/armies/mushroom_folk",
-                       "installed":  false,
+                       "installed":  true,
                        "formatPriority":  [
                                               "webp",
                                               "png",
@@ -102,7 +106,9 @@
                                                            "knight",
                                                            "pawn"
                                                        ]
-                                         }
+                                         },
+                       "packSheet":  "assets/chess/armies/kingdoms_v1/sheets/mushroom_folk.webp",
+                       "packAvatar":  "assets/chess/armies/kingdoms_v1/avatars/mushroom_folk.png"
                    },
                    {
                        "armyId":  "wolf_pack",
@@ -110,7 +116,7 @@
                        "kingName":  "Fang",
                        "targetElo":  800,
                        "basePath":  "assets/chess/armies/wolf_pack",
-                       "installed":  false,
+                       "installed":  true,
                        "formatPriority":  [
                                               "webp",
                                               "png",
@@ -134,7 +140,9 @@
                                                            "knight",
                                                            "pawn"
                                                        ]
-                                         }
+                                         },
+                       "packSheet":  "assets/chess/armies/kingdoms_v1/sheets/wolf_pack.webp",
+                       "packAvatar":  "assets/chess/armies/kingdoms_v1/avatars/wolf_pack.png"
                    },
                    {
                        "armyId":  "viking_bears",
@@ -142,7 +150,7 @@
                        "kingName":  "Ragnar",
                        "targetElo":  1000,
                        "basePath":  "assets/chess/armies/viking_bears",
-                       "installed":  false,
+                       "installed":  true,
                        "formatPriority":  [
                                               "webp",
                                               "png",
@@ -166,7 +174,9 @@
                                                            "knight",
                                                            "pawn"
                                                        ]
-                                         }
+                                         },
+                       "packSheet":  "assets/chess/armies/kingdoms_v1/sheets/viking_bears.webp",
+                       "packAvatar":  "assets/chess/armies/kingdoms_v1/avatars/viking_bears.png"
                    },
                    {
                        "armyId":  "otter_pirates",
@@ -174,7 +184,7 @@
                        "kingName":  "Nori",
                        "targetElo":  1100,
                        "basePath":  "assets/chess/armies/otter_pirates",
-                       "installed":  false,
+                       "installed":  true,
                        "formatPriority":  [
                                               "webp",
                                               "png",
@@ -198,7 +208,9 @@
                                                            "knight",
                                                            "pawn"
                                                        ]
-                                         }
+                                         },
+                       "packSheet":  "assets/chess/armies/kingdoms_v1/sheets/otter_pirates.webp",
+                       "packAvatar":  "assets/chess/armies/kingdoms_v1/avatars/otter_pirates.png"
                    },
                    {
                        "armyId":  "wood_elves",
@@ -206,7 +218,7 @@
                        "kingName":  "Sylvan",
                        "targetElo":  1200,
                        "basePath":  "assets/chess/armies/wood_elves",
-                       "installed":  false,
+                       "installed":  true,
                        "formatPriority":  [
                                               "webp",
                                               "png",
@@ -230,7 +242,9 @@
                                                            "knight",
                                                            "pawn"
                                                        ]
-                                         }
+                                         },
+                       "packSheet":  "assets/chess/armies/kingdoms_v1/sheets/wood_elves.webp",
+                       "packAvatar":  "assets/chess/armies/kingdoms_v1/avatars/wood_elves.png"
                    },
                    {
                        "armyId":  "desert_jackals",
@@ -238,7 +252,7 @@
                        "kingName":  "Sahir",
                        "targetElo":  1300,
                        "basePath":  "assets/chess/armies/desert_jackals",
-                       "installed":  false,
+                       "installed":  true,
                        "formatPriority":  [
                                               "webp",
                                               "png",
@@ -262,7 +276,9 @@
                                                            "knight",
                                                            "pawn"
                                                        ]
-                                         }
+                                         },
+                       "packSheet":  "assets/chess/armies/kingdoms_v1/sheets/desert_jackals.webp",
+                       "packAvatar":  "assets/chess/armies/kingdoms_v1/avatars/desert_jackals.png"
                    },
                    {
                        "armyId":  "forge_dwarves",
@@ -270,7 +286,7 @@
                        "kingName":  "Brannik",
                        "targetElo":  1400,
                        "basePath":  "assets/chess/armies/forge_dwarves",
-                       "installed":  false,
+                       "installed":  true,
                        "formatPriority":  [
                                               "webp",
                                               "png",
@@ -294,7 +310,9 @@
                                                            "knight",
                                                            "pawn"
                                                        ]
-                                         }
+                                         },
+                       "packSheet":  "assets/chess/armies/kingdoms_v1/sheets/forge_dwarves.webp",
+                       "packAvatar":  "assets/chess/armies/kingdoms_v1/avatars/forge_dwarves.png"
                    },
                    {
                        "armyId":  "fire_salamanders",
@@ -302,7 +320,7 @@
                        "kingName":  "Ignis",
                        "targetElo":  1500,
                        "basePath":  "assets/chess/armies/fire_salamanders",
-                       "installed":  false,
+                       "installed":  true,
                        "formatPriority":  [
                                               "webp",
                                               "png",
@@ -326,7 +344,9 @@
                                                            "knight",
                                                            "pawn"
                                                        ]
-                                         }
+                                         },
+                       "packSheet":  "assets/chess/armies/kingdoms_v1/sheets/fire_salamanders.webp",
+                       "packAvatar":  "assets/chess/armies/kingdoms_v1/avatars/fire_salamanders.png"
                    },
                    {
                        "armyId":  "sky_eagles",
@@ -334,7 +354,7 @@
                        "kingName":  "Zephyros",
                        "targetElo":  1600,
                        "basePath":  "assets/chess/armies/sky_eagles",
-                       "installed":  false,
+                       "installed":  true,
                        "formatPriority":  [
                                               "webp",
                                               "png",
@@ -358,7 +378,9 @@
                                                            "knight",
                                                            "pawn"
                                                        ]
-                                         }
+                                         },
+                       "packSheet":  "assets/chess/armies/kingdoms_v1/sheets/sky_eagles.webp",
+                       "packAvatar":  "assets/chess/armies/kingdoms_v1/avatars/sky_eagles.png"
                    },
                    {
                        "armyId":  "samurai_foxes",
@@ -366,7 +388,7 @@
                        "kingName":  "Kaien",
                        "targetElo":  1700,
                        "basePath":  "assets/chess/armies/samurai_foxes",
-                       "installed":  false,
+                       "installed":  true,
                        "formatPriority":  [
                                               "webp",
                                               "png",
@@ -390,7 +412,9 @@
                                                            "knight",
                                                            "pawn"
                                                        ]
-                                         }
+                                         },
+                       "packSheet":  "assets/chess/armies/kingdoms_v1/sheets/samurai_foxes.webp",
+                       "packAvatar":  "assets/chess/armies/kingdoms_v1/avatars/samurai_foxes.png"
                    },
                    {
                        "armyId":  "frost_lynxes",
@@ -398,7 +422,7 @@
                        "kingName":  "Frostveil",
                        "targetElo":  1800,
                        "basePath":  "assets/chess/armies/frost_lynxes",
-                       "installed":  false,
+                       "installed":  true,
                        "formatPriority":  [
                                               "webp",
                                               "png",
@@ -422,7 +446,9 @@
                                                            "knight",
                                                            "pawn"
                                                        ]
-                                         }
+                                         },
+                       "packSheet":  "assets/chess/armies/kingdoms_v1/sheets/frost_lynxes.webp",
+                       "packAvatar":  "assets/chess/armies/kingdoms_v1/avatars/frost_lynxes.png"
                    },
                    {
                        "armyId":  "kraken_fleet",
@@ -430,7 +456,7 @@
                        "kingName":  "Thalor",
                        "targetElo":  1900,
                        "basePath":  "assets/chess/armies/kraken_fleet",
-                       "installed":  false,
+                       "installed":  true,
                        "formatPriority":  [
                                               "webp",
                                               "png",
@@ -454,7 +480,9 @@
                                                            "knight",
                                                            "pawn"
                                                        ]
-                                         }
+                                         },
+                       "packSheet":  "assets/chess/armies/kingdoms_v1/sheets/kraken_fleet.webp",
+                       "packAvatar":  "assets/chess/armies/kingdoms_v1/avatars/kraken_fleet.png"
                    },
                    {
                        "armyId":  "vampire_bats",
@@ -462,7 +490,7 @@
                        "kingName":  "Vesper",
                        "targetElo":  2000,
                        "basePath":  "assets/chess/armies/vampire_bats",
-                       "installed":  false,
+                       "installed":  true,
                        "formatPriority":  [
                                               "webp",
                                               "png",
@@ -486,7 +514,9 @@
                                                            "knight",
                                                            "pawn"
                                                        ]
-                                         }
+                                         },
+                       "packSheet":  "assets/chess/armies/kingdoms_v1/sheets/vampire_bats.webp",
+                       "packAvatar":  "assets/chess/armies/kingdoms_v1/avatars/vampire_bats.png"
                    },
                    {
                        "armyId":  "undead_legion",
@@ -494,7 +524,7 @@
                        "kingName":  "Necros",
                        "targetElo":  2100,
                        "basePath":  "assets/chess/armies/undead_legion",
-                       "installed":  false,
+                       "installed":  true,
                        "formatPriority":  [
                                               "webp",
                                               "png",
@@ -518,7 +548,9 @@
                                                            "knight",
                                                            "pawn"
                                                        ]
-                                         }
+                                         },
+                       "packSheet":  "assets/chess/armies/kingdoms_v1/sheets/undead_legion.webp",
+                       "packAvatar":  "assets/chess/armies/kingdoms_v1/avatars/undead_legion.png"
                    },
                    {
                        "armyId":  "crystal_golems",
@@ -526,7 +558,7 @@
                        "kingName":  "Orrix",
                        "targetElo":  2200,
                        "basePath":  "assets/chess/armies/crystal_golems",
-                       "installed":  false,
+                       "installed":  true,
                        "formatPriority":  [
                                               "webp",
                                               "png",
@@ -550,7 +582,9 @@
                                                            "knight",
                                                            "pawn"
                                                        ]
-                                         }
+                                         },
+                       "packSheet":  "assets/chess/armies/kingdoms_v1/sheets/crystal_golems.webp",
+                       "packAvatar":  "assets/chess/armies/kingdoms_v1/avatars/crystal_golems.png"
                    },
                    {
                        "armyId":  "solar_phoenixes",
@@ -558,7 +592,7 @@
                        "kingName":  "Surya",
                        "targetElo":  2300,
                        "basePath":  "assets/chess/armies/solar_phoenixes",
-                       "installed":  false,
+                       "installed":  true,
                        "formatPriority":  [
                                               "webp",
                                               "png",
@@ -582,7 +616,9 @@
                                                            "knight",
                                                            "pawn"
                                                        ]
-                                         }
+                                         },
+                       "packSheet":  "assets/chess/armies/kingdoms_v1/sheets/solar_phoenixes.webp",
+                       "packAvatar":  "assets/chess/armies/kingdoms_v1/avatars/solar_phoenixes.png"
                    },
                    {
                        "armyId":  "ancient_dragons",
@@ -590,7 +626,7 @@
                        "kingName":  "Dravion",
                        "targetElo":  2400,
                        "basePath":  "assets/chess/armies/ancient_dragons",
-                       "installed":  false,
+                       "installed":  true,
                        "formatPriority":  [
                                               "webp",
                                               "png",
@@ -614,7 +650,9 @@
                                                            "knight",
                                                            "pawn"
                                                        ]
-                                         }
+                                         },
+                       "packSheet":  "assets/chess/armies/kingdoms_v1/sheets/ancient_dragons.webp",
+                       "packAvatar":  "assets/chess/armies/kingdoms_v1/avatars/ancient_dragons.png"
                    },
                    {
                        "armyId":  "thunder_lions",
@@ -622,7 +660,7 @@
                        "kingName":  "Vajrak",
                        "targetElo":  2500,
                        "basePath":  "assets/chess/armies/thunder_lions",
-                       "installed":  false,
+                       "installed":  true,
                        "formatPriority":  [
                                               "webp",
                                               "png",
@@ -646,7 +684,9 @@
                                                            "knight",
                                                            "pawn"
                                                        ]
-                                         }
+                                         },
+                       "packSheet":  "assets/chess/armies/kingdoms_v1/sheets/thunder_lions.webp",
+                       "packAvatar":  "assets/chess/armies/kingdoms_v1/avatars/thunder_lions.png"
                    },
                    {
                        "armyId":  "lunar_hares",
@@ -654,7 +694,7 @@
                        "kingName":  "Nyxar",
                        "targetElo":  2600,
                        "basePath":  "assets/chess/armies/lunar_hares",
-                       "installed":  false,
+                       "installed":  true,
                        "formatPriority":  [
                                               "webp",
                                               "png",
@@ -678,7 +718,9 @@
                                                            "knight",
                                                            "pawn"
                                                        ]
-                                         }
+                                         },
+                       "packSheet":  "assets/chess/armies/kingdoms_v1/sheets/lunar_hares.webp",
+                       "packAvatar":  "assets/chess/armies/kingdoms_v1/avatars/lunar_hares.png"
                    },
                    {
                        "armyId":  "fallen_angels",
@@ -686,7 +728,7 @@
                        "kingName":  "Azrael",
                        "targetElo":  2700,
                        "basePath":  "assets/chess/armies/fallen_angels",
-                       "installed":  false,
+                       "installed":  true,
                        "formatPriority":  [
                                               "webp",
                                               "png",
@@ -710,7 +752,9 @@
                                                            "knight",
                                                            "pawn"
                                                        ]
-                                         }
+                                         },
+                       "packSheet":  "assets/chess/armies/kingdoms_v1/sheets/fallen_angels.webp",
+                       "packAvatar":  "assets/chess/armies/kingdoms_v1/avatars/fallen_angels.png"
                    },
                    {
                        "armyId":  "serpent_court",
@@ -718,7 +762,7 @@
                        "kingName":  "Naagar",
                        "targetElo":  2800,
                        "basePath":  "assets/chess/armies/serpent_court",
-                       "installed":  false,
+                       "installed":  true,
                        "formatPriority":  [
                                               "webp",
                                               "png",
@@ -742,7 +786,9 @@
                                                            "knight",
                                                            "pawn"
                                                        ]
-                                         }
+                                         },
+                       "packSheet":  "assets/chess/armies/kingdoms_v1/sheets/serpent_court.webp",
+                       "packAvatar":  "assets/chess/armies/kingdoms_v1/avatars/serpent_court.png"
                    },
                    {
                        "armyId":  "automatons",
@@ -750,7 +796,7 @@
                        "kingName":  "Axion",
                        "targetElo":  2900,
                        "basePath":  "assets/chess/armies/automatons",
-                       "installed":  false,
+                       "installed":  true,
                        "formatPriority":  [
                                               "webp",
                                               "png",
@@ -774,7 +820,9 @@
                                                            "knight",
                                                            "pawn"
                                                        ]
-                                         }
+                                         },
+                       "packSheet":  "assets/chess/armies/kingdoms_v1/sheets/automatons.webp",
+                       "packAvatar":  "assets/chess/armies/kingdoms_v1/avatars/automatons.png"
                    },
                    {
                        "armyId":  "time_owls",
@@ -782,7 +830,7 @@
                        "kingName":  "Chronos",
                        "targetElo":  3000,
                        "basePath":  "assets/chess/armies/time_owls",
-                       "installed":  false,
+                       "installed":  true,
                        "formatPriority":  [
                                               "webp",
                                               "png",
@@ -806,7 +854,9 @@
                                                            "knight",
                                                            "pawn"
                                                        ]
-                                         }
+                                         },
+                       "packSheet":  "assets/chess/armies/kingdoms_v1/sheets/time_owls.webp",
+                       "packAvatar":  "assets/chess/armies/kingdoms_v1/avatars/time_owls.png"
                    },
                    {
                        "armyId":  "eclipse_panthers",
@@ -814,7 +864,7 @@
                        "kingName":  "Umbros",
                        "targetElo":  3100,
                        "basePath":  "assets/chess/armies/eclipse_panthers",
-                       "installed":  false,
+                       "installed":  true,
                        "formatPriority":  [
                                               "webp",
                                               "png",
@@ -838,7 +888,9 @@
                                                            "knight",
                                                            "pawn"
                                                        ]
-                                         }
+                                         },
+                       "packSheet":  "assets/chess/armies/kingdoms_v1/sheets/eclipse_panthers.webp",
+                       "packAvatar":  "assets/chess/armies/kingdoms_v1/avatars/eclipse_panthers.png"
                    },
                    {
                        "armyId":  "celestial_court",
@@ -846,7 +898,7 @@
                        "kingName":  "Aetherion",
                        "targetElo":  3200,
                        "basePath":  "assets/chess/armies/celestial_court",
-                       "installed":  false,
+                       "installed":  true,
                        "formatPriority":  [
                                               "webp",
                                               "png",
@@ -870,7 +922,17 @@
                                                            "knight",
                                                            "pawn"
                                                        ]
-                                         }
+                                         },
+                       "packSheet":  "assets/chess/armies/kingdoms_v1/sheets/celestial_court.webp",
+                       "packAvatar":  "assets/chess/armies/kingdoms_v1/avatars/celestial_court.png"
                    }
-               ]
+               ],
+    "playerStarter":  {
+                          "armyId":  "starlight",
+                          "armyName":  "Jelly Slimes",
+                          "kingName":  "Starlight",
+                          "isCollectible":  false,
+                          "countsTowardCollection":  false,
+                          "manifestKey":  "player"
+                      }
 }

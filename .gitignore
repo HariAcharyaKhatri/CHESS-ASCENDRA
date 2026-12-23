@@ -37,3 +37,8 @@ firebase-adminsdk*.json
 .DS_Store
 Thumbs.db
 *.log
+
+# Local owner asset archive & staging (never commit/publish raw pack)
+Chess-Ascendra-Assets.zip
+_assets_staging/
+testing/screenshots/03_latest_live_device.png

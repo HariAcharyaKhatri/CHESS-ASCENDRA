@@ -46,6 +46,11 @@ flutter:
     - assets/bots/
     - assets/chess/standard/white/
     - assets/chess/standard/black/
+    - assets/chess/armies/kingdoms_v1/manifest.json
+    - assets/chess/armies/kingdoms_v1/sheets/
+    - assets/chess/armies/kingdoms_v1/avatars/
+    - assets/chess/armies/kingdoms_v1/starlight/
+    - assets/chess/armies/kingdoms_v1/sfx/
     - assets/chess/armies/sprout_slimes/white/
     - assets/chess/armies/sprout_slimes/black/
     - assets/chess/armies/goblin_band/white/

@@ -16,7 +16,8 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final config = await AppRegistryConfig.loadFromAssets();
   final resolver = await PieceAssetResolver.fromFlutterAssetManifest(
-    developmentPlaceholderMode: config.developmentPlaceholderMode,
+    kingdomsPack: config.kingdomsPack,
+    developmentPlaceholderMode: false,
   );
   final prefs = LocalPreferences();
   final database = LocalDriftDatabase();

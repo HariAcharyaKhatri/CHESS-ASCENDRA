@@ -36,6 +36,7 @@ class HomeScreen extends ConsumerWidget {
       orElse: () => boot.config.bots.last,
     );
     final nextTheme = boot.config.themeFor(nextBot.armyId, highContrast: app.highContrast);
+    final nextPack = boot.config.kingdomsPack?.entryForArmy(nextBot.armyId);
     final relic = RelicSystem.tierById(app.cosmetics.equippedRelicId, tiers: boot.config.relicTiers);
     final ownedCount = app.ownedArmies.length;
 
@@ -163,14 +164,14 @@ class HomeScreen extends ConsumerWidget {
               children: [
                 Row(
                   children: [
-                    PlayerAvatarWidget(
+                    KingAvatarWidget(
                       resolver: boot.resolver,
                       armyId: nextBot.armyId,
-                      pieceColor: Side.black,
-                      pieceRole: Role.king,
+                      fallbackColor: Side.black,
+                      fallbackRole: Role.king,
                       frameColor: nextTheme.accentColor,
                       backdropColor: nextTheme.primaryColor,
-                      size: 54,
+                      size: 56,
                     ),
                     const SizedBox(width: 12),
                     Expanded(
@@ -192,7 +193,10 @@ class HomeScreen extends ConsumerWidget {
                             style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800, color: Colors.white),
                           ),
                           Text(
-                            '${nextBot.armyName} • ${nextBot.targetElo} ELO',
+                            '${nextBot.armyName} • ${nextBot.targetElo} ELO'
+                            '${nextPack?.kingdom != null ? " • ${nextPack!.kingdom}" : ""}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                             style: const TextStyle(fontSize: 12, color: Color(0xFFDDE2EB)),
                           ),
                         ],

@@ -196,9 +196,11 @@ class ArmyThemeManifest {
 }
 
 /// Player's equipped cosmetic loadout — strictly separated from Army ownership.
+/// New players default to the free starter appearance `starlight` (Jelly Slimes),
+/// which is separate from Mochi and does NOT count toward the 27 collectible armies.
 /// Never auto-equipped on unlock; previewable before equipping.
 class EquippedCosmetics {
-  final String avatarArmyId; // 'standard' or any unlocked armyId
+  final String avatarArmyId; // 'starlight', 'standard', or any unlocked armyId
   final Side avatarPieceColor; // white or black
   final Role avatarPieceRole; // king/queen/rook/bishop/knight/pawn (all 12 variants!)
   final String profileBackgroundId; // 'standard' or any unlocked armyId
@@ -206,13 +208,13 @@ class EquippedCosmetics {
   final String equippedRelicId; // any unlocked Relic tier ID
   final String? equippedTitle;
   final String equippedBoardThemeId; // 'standard' or any unlocked armyId
-  final String equippedPieceSetId; // 'standard' or any unlocked armyId
+  final String equippedPieceSetId; // 'starlight', 'standard', or any unlocked armyId
   final String soundPackId;
   final String victoryAnimationId;
   final String promotionAnimationId;
 
   const EquippedCosmetics({
-    this.avatarArmyId = 'standard',
+    this.avatarArmyId = 'starlight',
     this.avatarPieceColor = Side.white,
     this.avatarPieceRole = Role.king,
     this.profileBackgroundId = 'standard',
@@ -220,8 +222,8 @@ class EquippedCosmetics {
     this.equippedRelicId = 'relic_unranked',
     this.equippedTitle,
     this.equippedBoardThemeId = 'standard',
-    this.equippedPieceSetId = 'standard',
-    this.soundPackId = 'standard',
+    this.equippedPieceSetId = 'starlight',
+    this.soundPackId = 'starlight',
     this.victoryAnimationId = 'anim_victory_standard',
     this.promotionAnimationId = 'anim_promote_standard',
   });

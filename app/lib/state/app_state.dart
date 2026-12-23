@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:dartchess/dartchess.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 import '../core/animation/ascendra_animations.dart';
@@ -272,7 +273,7 @@ class AppStateNotifier extends Notifier<AppState> {
       puzzleRating: 1200,
       puzzleStreak: 0,
       puzzleBestStreak: 0,
-      equippedArmyId: 'standard',
+      equippedArmyId: 'starlight',
       onlineVisualMode: 'classic',
       favoriteArmyIds: const {},
       ownedArmies: const {},
@@ -284,7 +285,7 @@ class AppStateNotifier extends Notifier<AppState> {
       titles: const [],
       notifications: const [
         'Welcome to Chess Ascendra! Begin the Rise of Kings against Mochi (100 ELO).',
-        'Standard chess pieces are displayed as temporary placeholders until custom army artwork is uploaded.',
+        'Starlight — Jelly Slimes is equipped as your free starter army. Collect all 27 Kings in the campaign!',
       ],
       solvedPuzzleIds: const {},
       accountCreatedAt: DateTime.now(),
@@ -295,6 +296,7 @@ class AppStateNotifier extends Notifier<AppState> {
     try {
       final matches = await _boot.database.loadMatches();
       final saved = await _boot.database.getJson('player_state_v1');
+      if (!ref.mounted) return;
       if (saved != null) {
         final bpRaw = saved['botProgress'] as Map<String, dynamic>? ?? {};
         final bp = Map<String, BotProgressState>.from(state.botProgress);
@@ -305,6 +307,17 @@ class AppStateNotifier extends Notifier<AppState> {
         final owned = ownedRaw.map(
           (k, v) => MapEntry(k, ArmyOwnershipRecord.fromJson(v as Map<String, dynamic>)),
         );
+        final savedEquipped = saved['equippedArmyId'] as String?;
+        final savedCosmeticsRaw = saved['cosmetics'] as Map<String, dynamic>?;
+        final hydratedCosmetics = savedCosmeticsRaw != null
+            ? EquippedCosmetics.fromJson(savedCosmeticsRaw)
+            : (savedEquipped != null
+                ? EquippedCosmetics(
+                    avatarArmyId: savedEquipped,
+                    equippedPieceSetId: savedEquipped,
+                    soundPackId: savedEquipped,
+                  )
+                : state.cosmetics);
         state = state.copyWith(
           sessionActive: saved['sessionActive'] as bool? ?? false,
           isGuest: saved['isGuest'] as bool? ?? true,
@@ -315,7 +328,7 @@ class AppStateNotifier extends Notifier<AppState> {
           puzzleRating: saved['puzzleRating'] as int? ?? 1200,
           puzzleStreak: saved['puzzleStreak'] as int? ?? 0,
           puzzleBestStreak: saved['puzzleBestStreak'] as int? ?? 0,
-          equippedArmyId: saved['equippedArmyId'] as String? ?? 'standard',
+          equippedArmyId: savedEquipped ?? hydratedCosmetics.equippedPieceSetId,
           onlineVisualMode: saved['onlineVisualMode'] as String? ?? 'classic',
           favoriteArmyIds: ((saved['favoriteArmyIds'] as List<dynamic>?) ?? [])
               .map((e) => e.toString())
@@ -339,9 +352,7 @@ class AppStateNotifier extends Notifier<AppState> {
           audioSettings: saved['audioSettings'] != null
               ? AudioSettings.fromJson(saved['audioSettings'] as Map<String, dynamic>)
               : state.audioSettings,
-          cosmetics: saved['cosmetics'] != null
-              ? EquippedCosmetics.fromJson(saved['cosmetics'] as Map<String, dynamic>)
-              : state.cosmetics,
+          cosmetics: hydratedCosmetics,
           matchHistory: matches,
         );
       } else if (matches.isNotEmpty) {
@@ -414,22 +425,33 @@ class AppStateNotifier extends Notifier<AppState> {
   }
 
   void updateAudioSettings(AudioSettings next) {
+    final eff = (next.masterVolume * next.sfxVolume).clamp(0.0, 1.0);
+    if (!next.gameplaySoundsEnabled || eff <= 0.01) {
+      SoundHapticsService.stopAll();
+    }
     state = state.copyWith(audioSettings: next, soundEnabled: next.gameplaySoundsEnabled);
     _persistState();
   }
 
-  /// Equips cosmetics ONLY if owned (never forces auto-equip on unlock).
+  /// True for base appearances (`standard` and free starter `starlight`) or unlocked campaign armies.
+  /// Never adds `starlight` to `ownedArmies` so collection remains strictly `0/27` for new players.
+  bool isBaseOrOwnedPieceSet(String armyId) =>
+      armyId == 'standard' || armyId == 'starlight' || state.ownedArmies.containsKey(armyId);
+
+  /// Equips cosmetics ONLY if eligible (base starter or owned; never forces auto-equip on unlock).
   String? updateCosmetics(EquippedCosmetics next) {
-    if (next.avatarArmyId != 'standard' && !state.ownedArmies.containsKey(next.avatarArmyId)) {
+    if (!isBaseOrOwnedPieceSet(next.avatarArmyId)) {
       return 'Unlock ${next.avatarArmyId} first to use its piece avatar.';
     }
     if (next.equippedBoardThemeId != 'standard' &&
         !state.ownedArmies.containsKey(next.equippedBoardThemeId)) {
       return 'Unlock that army first to equip its board theme.';
     }
-    if (next.equippedPieceSetId != 'standard' &&
-        !state.ownedArmies.containsKey(next.equippedPieceSetId)) {
+    if (!isBaseOrOwnedPieceSet(next.equippedPieceSetId)) {
       return 'Unlock that army first to equip its piece set.';
+    }
+    if (!isBaseOrOwnedPieceSet(next.soundPackId)) {
+      return 'Unlock that army first to equip its sound pack.';
     }
     if (next.profileBackgroundId != 'standard' &&
         !state.ownedArmies.containsKey(next.profileBackgroundId)) {
@@ -442,13 +464,49 @@ class AppStateNotifier extends Notifier<AppState> {
     state = state.copyWith(
       cosmetics: next,
       equippedArmyId: next.equippedPieceSetId,
+      audioSettings: state.audioSettings.copyWith(activeSoundPackId: next.soundPackId),
     );
     _persistState();
     return null;
   }
 
-  void playSound(AscendraSoundEvent event) {
-    SoundHapticsService.trigger(event, state.audioSettings);
+  void playSound(AscendraSoundEvent event, {String? dedupeKey}) {
+    SoundHapticsService.trigger(event, state.audioSettings, dedupeKey: dedupeKey);
+  }
+
+  void playArmyClip(String armyId, String cue) {
+    SoundHapticsService.playArmyClip(
+      resolver: _boot.resolver,
+      settings: state.audioSettings,
+      armyId: armyId,
+      cue: cue,
+    );
+  }
+
+  void playMoveCue({
+    required String matchId,
+    required int ply,
+    required String armyId,
+    required Role movingRoleBeforeMove,
+    required bool isCapture,
+    required bool isCastle,
+    required bool isPromotion,
+    required bool isCheck,
+    required bool isCheckmate,
+  }) {
+    SoundHapticsService.playMoveCue(
+      resolver: _boot.resolver,
+      settings: state.audioSettings,
+      matchId: matchId,
+      ply: ply,
+      armyId: armyId,
+      movingRoleBeforeMove: movingRoleBeforeMove,
+      isCapture: isCapture,
+      isCastle: isCastle,
+      isPromotion: isPromotion,
+      isCheck: isCheck,
+      isCheckmate: isCheckmate,
+    );
   }
 
   Future<void> completeOnboarding() async {
@@ -482,6 +540,7 @@ class AppStateNotifier extends Notifier<AppState> {
 
   Future<bool> pingBackend() async {
     final ok = await apiClient.checkHealth();
+    if (!ref.mounted) return ok;
     state = state.copyWith(
       backendOnline: ok,
       backendStatusLabel: ok
@@ -551,7 +610,7 @@ class AppStateNotifier extends Notifier<AppState> {
       totalXp: (profile['totalXp'] as num).toInt(),
       apBalance: (profile['apBalance'] as num).toInt(),
       puzzleRating: (profile['puzzleRating'] as num).toInt(),
-      equippedArmyId: profile['equippedArmyId'] as String? ?? 'standard',
+      equippedArmyId: profile['equippedArmyId'] as String? ?? state.equippedArmyId,
       onlineVisualMode: profile['onlineVisualMode'] as String? ?? 'classic',
       ratings: {
         'bullet': ((ratingsRaw['bullet'] as Map<String, dynamic>)['rating'] as num).toDouble(),
@@ -578,6 +637,8 @@ class AppStateNotifier extends Notifier<AppState> {
     required String pgn,
     required String finalFen,
     required List<String> uciMoves,
+    String? whiteArmyId,
+    String? blackArmyId,
     required String whiteName,
     required String blackName,
   }) {
@@ -683,6 +744,8 @@ class AppStateNotifier extends Notifier<AppState> {
       finalFen: finalFen,
       uciMoves: uciMoves,
       botId: bot.id,
+      whiteArmyId: whiteArmyId,
+      blackArmyId: blackArmyId,
       xpDelta: xpDelta,
       apDelta: apDelta,
       isVerifiedServer: false,
@@ -723,6 +786,8 @@ class AppStateNotifier extends Notifier<AppState> {
     required String pgn,
     required String finalFen,
     required List<String> uciMoves,
+    String? whiteArmyId,
+    String? blackArmyId,
   }) {
     final summary = StoredMatchSummary(
       id: _uuid.v4(),
@@ -734,6 +799,8 @@ class AppStateNotifier extends Notifier<AppState> {
       pgn: pgn,
       finalFen: finalFen,
       uciMoves: uciMoves,
+      whiteArmyId: whiteArmyId,
+      blackArmyId: blackArmyId,
       xpDelta: 0,
       apDelta: 0,
       isVerifiedServer: false,
@@ -812,8 +879,11 @@ class AppStateNotifier extends Notifier<AppState> {
   }
 
   void equipArmy(String armyId) {
-    if (armyId != 'standard' && !state.ownedArmies.containsKey(armyId)) return;
-    state = state.copyWith(equippedArmyId: armyId);
+    if (!isBaseOrOwnedPieceSet(armyId)) return;
+    state = state.copyWith(
+      equippedArmyId: armyId,
+      cosmetics: state.cosmetics.copyWith(equippedPieceSetId: armyId),
+    );
     _persistState();
   }
 

@@ -257,6 +257,8 @@ class StoredMatchSummary {
   final String finalFen;
   final List<String> uciMoves;
   final String? botId;
+  final String? whiteArmyId;
+  final String? blackArmyId;
   final int xpDelta;
   final int apDelta;
   final bool isVerifiedServer;
@@ -274,6 +276,8 @@ class StoredMatchSummary {
     required this.finalFen,
     required this.uciMoves,
     this.botId,
+    this.whiteArmyId,
+    this.blackArmyId,
     this.xpDelta = 0,
     this.apDelta = 0,
     this.isVerifiedServer = false,
@@ -292,6 +296,8 @@ class StoredMatchSummary {
         'finalFen': finalFen,
         'uciMoves': uciMoves,
         'botId': botId,
+        'whiteArmyId': whiteArmyId,
+        'blackArmyId': blackArmyId,
         'xpDelta': xpDelta,
         'apDelta': apDelta,
         'isVerifiedServer': isVerifiedServer,
@@ -310,6 +316,8 @@ class StoredMatchSummary {
         finalFen: j['finalFen'] as String,
         uciMoves: (j['uciMoves'] as List<dynamic>).map((e) => e.toString()).toList(),
         botId: j['botId'] as String?,
+        whiteArmyId: j['whiteArmyId'] as String?,
+        blackArmyId: j['blackArmyId'] as String?,
         xpDelta: j['xpDelta'] as int? ?? 0,
         apDelta: j['apDelta'] as int? ?? 0,
         isVerifiedServer: j['isVerifiedServer'] as bool? ?? false,

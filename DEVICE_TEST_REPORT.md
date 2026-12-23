@@ -1,19 +1,59 @@
 # Chess Ascendra — Real-Device Test Report (POCO X6 5G)
 
 **Test Date:** 2026-12-23  
-**Package ID:** `com.haryx.chessascendra`  
-**Repository:** `HariAcharyaKhatri/CHESS-ASCENDRA` (`main`)
+**Production Package ID:** `com.haryx.chessascendra`  
+**Isolated Stress-Test Package ID:** `com.haryx.chessascendra.test`  
+**Repository:** `HariAcharyaKhatri/CHESS-ASCENDRA` (`main`, local asset integration commit **NOT pushed** to public GitHub)
 
 ## Connected Device Information
 - **Device:** POCO X6 5G (`23122PCD1I`, product `garnetp_in`, serial `26d538bd`)
 - **OS:** Android 16 (API 36)
 - **CPU Architecture:** `arm64-v8a,armeabi-v7a,armeabi`
-- **RAM:** ~11.55 GB total (`MemTotal: 11550220 kB`, ~4.5 GB available at measurement)
+- **RAM:** ~11.55 GB total (`MemTotal: 11550220 kB`)
 - **Storage:** 463 GB total, **118 GB free** (75% used)
 - **Screen:** `1220 × 2712` px @ `480 dpi`
 - **Renderer:** Impeller (Vulkan)
 
-## Installation, Launch & Performance Measurements
+## ARM64 Debug APK Size Investigation (`178,607,054` → `132,046,960` bytes)
+- **Observed change:** `178,607,054` bytes (`170.33 MB`) → `132,046,960` bytes (`125.93 MB`), delta **`−46,560,094` bytes (`−44.40 MB`)**.
+- **Root cause (verified via Python `zipfile` entry comparison):** Incremental ZIP slack from repeated in-place AGP `packageDebug` builds left `~46.85 MB` of dead unreferenced space in the earlier `178.6 MB` APK. When Gradle cleanly repacked the APK after `-PtestAppIdSuffix` invalidated the archive, ZIP overhead dropped to **`295,794` bytes (`0.28 MB`)**.
+- **Entry comparison proves ZERO missing assets, libs, or plugins:**
+  - `lib/`: `58,639,596` bytes (`11` `.so` files) — **identical** in both builds (`arm64-v8a/libflutter.so` `38,076,728`, `libVkLayer_khronos_validation.so` `15,684,360`, `libsqlite3.so` + `libdartjni.so` + `libdatastore_shared_counter.so` across `arm64-v8a`, `armeabi-v7a`, `x86_64`).
+  - `flutter_assets/kernel_blob.bin`: `113,840,256` raw / `36,981,052` compressed (vs `113,842,448` / `36,982,114` earlier).
+  - `flutter_assets/isolate_snapshot_data`: `11,587,909` raw / `4,349,034` compressed — **identical**.
+  - `classes*.dex`: `13` dex files (`7,124,782` comp / `17,961,756` raw). Confirmed present: `xyz/luan/audioplayers`, `io/flutter/plugins/sharedpreferences`, `com/it_nomads/fluttersecurestorage`, `eu/simonbinder/sqlite3`, `io/flutter/embedding/engine/FlutterJNI`.
+  - `kingdoms_v1`: **`264` files** (`23,106,318` raw / `23,052,184` compressed) — **identical**, `0` duplicate entries, `0` leaked ZIP/staging/HTML/backend/`node_modules`/`.env` files.
+  - `assets/chess/standard/`: `12` SVGs; `assets/audio/standard/`: `13` WAVs (`171,230` bytes); all JSON configs + `AssetManifest.bin` + `AndroidManifest.xml` present.
+  - **Badging (`aapt`):** `package: name='com.haryx.chessascendra' versionCode='1' versionName='1.0.0'`, `minSdk='24'`, `targetSdk='36'`, `application-label:'Chess Ascendra'`, `uses-permission: android.permission.INTERNET`.
+  - **Isolated test APK (`app-kingdoms-test.apk` / `app-perf-test.apk`):** `132,096,160` / `132,101,220` bytes (`com.haryx.chessascendra.test`), matching the compacted production APK within `54 KB`.
+
+## Extended Memory & Performance Stress Test (POCO X6 5G)
+- **Strict App Separation:** Measured exclusively on **`com.haryx.chessascendra.test` (PID `18308`)** while `com.haryx.chessascendra` was not running (`ORIGINAL_PID=` empty), guaranteeing zero app/data confusion. Production app data was never modified or cleared.
+- **Test script:** `app/integration_test/kingdoms_perf_stress_test.dart`.
+- **Cold launch (`com.haryx.chessascendra.test`):** `TotalTime: 5468 ms` / `WaitTime: 5481 ms` (final production launch `com.haryx.chessascendra`: `5841 ms`).
+
+| Checkpoint (`PID 18308`, Debug JIT) | Dart RSS | `ImageCache` | `KingdomAtlasCache` | `totalRefCount` | `brokenAssets` |
+|---|---:|---:|---:|---:|---:|
+| Baseline (start) | `527.7 MB` (`553,336,832 B`) | `4.5 MB` (10 imgs) | `0 / 6` | `0` | `0` |
+| After opening all 27 Army previews (`Pieces` tab) | `562.7 MB` (peak `606.0 MB`) | `11.9 MB` (29 imgs) | **`6 / 6` (peak `6`)** | **`0`** | `0` |
+| After 4 themed board switches + flips | `563.6 MB` (`+0.8 MB`) | `16.9 MB` | `6 / 6` | **`0`** | `0` |
+| After 3 computer games (Mochi, Sahir, Ignis) | `582.1 MB` | `16.9 MB` | `6 / 6` | **`0`** | `0` |
+| After 30 repeated MP3 sound plays + mute check | `582.6 MB` (`+0.5 MB`) | — | `6 / 6` | **`0`** | `0` |
+| Final post-lifecycle summary | **`558.6 MB` (`+30.91 MB`)** | **`0 B` (0 imgs)** | **`6 / 6`** | **`0`** | `0` |
+
+- **Android `dumpsys meminfo` (`PID 18308`):**
+  - Baseline: `TOTAL PSS: 540,730 KB` (`528.1 MB`), `Native Heap: 68,008 KB`, `Graphics: 86,884 KB`.
+  - Post-stress (before restore re-run): `TOTAL PSS: 579,520 KB` (`565.9 MB`, `+37.9 MB`), `Native Heap: 59,704 KB` (**−8.3 MB**), `Graphics: 4,204 KB` (**−82.7 MB** while backgrounded).
+  - Post-`KEYCODE_HOME` + `am start` restore: `PID 18308` stayed alive without crashing. *(Note: restoring an `integration_test` APK via `am start` re-triggered the test harness once inside the same process, raising `TOTAL PSS` to `749,815 KB`; this is an `integration_test` artifact rather than normal app restore behavior.)*
+- **LRU Eviction Confirmed:** After opening all 27 army `Pieces` tabs sequentially, only the 6 most recent sheets remained cached (`fallen_angels`, `serpent_court`, `automatons`, `time_owls`, `eclipse_panthers`, `celestial_court`) — **21/27 sheets evicted & disposed automatically**, `totalRefCount: 0`.
+- **Sound Stress Check:** `30 / 30` clip play calls succeeded; muted call returned `false`; zero app `MediaPlayer` errors. (Repeated Xiaomi OS `/odm/etc/audio/audio_lowpower_app_list.xml` lines come from system `audioserver` PID `2454`.)
+- **Frame Timing (`SchedulerBinding`, `471` debug JIT frames):**
+  - **GPU Raster:** `avgRasterMs: 2.42 ms`, `maxRasterMs: 23.86 ms`, `slowRasterOver16ms: 1`, **`slowRasterOver33ms: 0`**.
+  - **Dart Build (debug JIT):** `avgBuildMs: 34.77 ms`, `maxBuildMs: 2084.96 ms`, `slowBuildOver16ms: 277` (debug JIT + rapid pushing of 27 full tabs + initial test decode spikes; true 60 FPS UI build timing requires Linux CI release/profile AOT build).
+  - *Note:* `dumpsys gfxinfo` reported `0` frames because Impeller Vulkan renders directly to a `SurfaceView` outside Android HWUI.
+- **Test Harness Note (Remaining Minor Test Bug):** In `kingdoms_perf_stress_test.dart`, calling `binding.handleAppLifecycleStateChanged` directly from `resumed` → `inactive` → `paused` → `resumed` skipped Flutter 3.x's `hidden` state, triggering 3 framework state-machine assertions (`previousState == null || previousState == ...`). App runtime did not crash; update the test sequence to pass through `AppLifecycleState.hidden` in a future test cleanup.
+
+## Previous Installation, Launch & Performance History
 - **Initial APK (`df04e87`):** Installed cleanly (`Performing Streamed Install -> Success`, 170.3 MB / 178,572,327 bytes).
 - **Cold Launch Time (`am start -W`):** `TotalTime: 7256 ms` / `WaitTime: 7270 ms` (debug JIT + Impeller Vulkan init).
 - **Memory (`dumpsys meminfo`, debug build):** `TOTAL PSS: 513 MB` (`Native Heap: 43 MB`, `Graphics: 99 MB`, `Dalvik Heap: 1.9 MB`). *Debug builds include Dart VM service + JIT overhead; release AOT builds are substantially smaller.*
