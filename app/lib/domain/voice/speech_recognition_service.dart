@@ -73,12 +73,13 @@ class AndroidMethodChannelVoiceBridge implements VoicePlatformBridge {
   static const _method = MethodChannel('com.haryx.chessascendra/voice');
   static const _event = EventChannel('com.haryx.chessascendra/voice_events');
 
-  Stream<VoicePlatformEvent>? _cachedStream;
+  static final _events = _event.receiveBroadcastStream();
+  static int _sequence = 0;
+  int? _requestId;
 
   @override
-  Stream<VoicePlatformEvent> get events => _cachedStream ??= _event
-      .receiveBroadcastStream()
-      .where((e) => e is Map)
+  Stream<VoicePlatformEvent> get events => _events
+      .where((e) => e is Map && (e['requestId'] == null || e['requestId'] == _requestId))
       .map((e) => VoicePlatformEvent.fromMap(e as Map<dynamic, dynamic>));
 
   @override
@@ -129,7 +130,9 @@ class AndroidMethodChannelVoiceBridge implements VoicePlatformBridge {
   @override
   Future<bool> startListening({required String locale, required bool preferOffline}) async {
     try {
+      _requestId = ++_sequence;
       return (await _method.invokeMethod<bool>('startListening', {
+            'requestId': _requestId,
             'locale': locale,
             'preferOffline': preferOffline,
           })) ??
@@ -148,6 +151,7 @@ class AndroidMethodChannelVoiceBridge implements VoicePlatformBridge {
 
   @override
   Future<void> cancelListening() async {
+    _requestId = null;
     try {
       await _method.invokeMethod<void>('cancelListening');
     } catch (_) {}
@@ -204,6 +208,7 @@ class AndroidMethodChannelVoiceBridge implements VoicePlatformBridge {
 
   @override
   Future<void> release() async {
+    _requestId = null;
     try {
       await _method.invokeMethod<void>('release');
     } catch (_) {}

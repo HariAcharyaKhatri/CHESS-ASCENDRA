@@ -16,6 +16,7 @@ import 'package:flutter_test/flutter_test.dart';
 class _FakeVoiceBridge implements VoicePlatformBridge {
   final _ctrl = StreamController<VoicePlatformEvent>.broadcast();
   bool permGranted = true;
+  Completer<bool>? permissionDialog;
   bool speechAvail = true;
   bool onDeviceAvail = true;
   bool headset = false;
@@ -34,7 +35,11 @@ class _FakeVoiceBridge implements VoicePlatformBridge {
   Future<bool> hasPermission() async => permGranted;
 
   @override
-  Future<bool> requestPermission() async => permGranted;
+  Future<bool> requestPermission() async {
+    final dialog = permissionDialog;
+    if (dialog != null) permGranted = await dialog.future;
+    return permGranted;
+  }
 
   @override
   Future<bool> isSpeechAvailable() async => speechAvail;
@@ -585,6 +590,191 @@ void main() {
     ctrl.dispose();
   });
 
+  VoiceSessionController session(_FakeVoiceBridge bridge, ChessGameController game,
+      {VoiceMode mode = VoiceMode.handsFree}) {
+    final ctrl = VoiceSessionController(
+      speech: SpeechRecognitionService(bridge: bridge),
+      permissions: VoicePermissionManager(bridge),
+      parser: parser,
+      resolver: resolver,
+      initialPreferences: VoicePreferences(mode: mode),
+      callbacks: VoiceSessionCallbacks(
+        currentSnapshot: () => VoiceTurnSnapshot(
+          gameId: 'voice', fen: game.fen, ply: game.moves.length, turn: game.turn,
+        ),
+        currentGame: () => game,
+        playerSide: () => Side.white,
+        isMyTurn: () => !game.isGameOver && game.turn == Side.white,
+        myTimeMs: () => 180000,
+        opponentTimeMs: () => 180000,
+        canUndo: () => false,
+        canRestart: () => false,
+        submitMove: (from, to, promo) => game.playSquares(from, to, promotion: promo),
+        onFlipBoard: () {},
+        onOfferDraw: () {},
+        onAcceptDraw: () {},
+        onDeclineDraw: () {},
+        onResign: () {},
+        onUndo: () {},
+        onRestart: () {},
+      ),
+    );
+    return ctrl;
+  }
+
+  testWidgets('Only native readiness reports listening and only the final plays a move', (tester) async {
+    final bridge = _FakeVoiceBridge()..onDeviceAvail = false;
+    final game = ChessGameController();
+    final ctrl = session(bridge, game);
+    await ctrl.startListeningTurn();
+    expect(ctrl.state, VoiceSessionState.starting);
+    expect(bridge.lastPreferOffline, isFalse);
+    bridge.emit(const VoicePlatformEvent(type: 'status', status: 'listening'));
+    await tester.pump();
+    expect(ctrl.state, VoiceSessionState.listening);
+    bridge.emit(const VoicePlatformEvent(type: 'partial', text: 'd4'));
+    await tester.pump();
+    expect(ctrl.state, VoiceSessionState.recognizing);
+    expect(ctrl.partialText, 'd4');
+    expect(game.moves, isEmpty);
+    bridge.emit(const VoicePlatformEvent(type: 'status', status: 'processing'));
+    await tester.pump();
+    expect(ctrl.state, VoiceSessionState.resolving);
+    bridge.emit(const VoicePlatformEvent(type: 'final', text: 'e four'));
+    await tester.pump();
+    expect(game.uciMoves, ['e2e4']);
+    expect(ctrl.micActive, isFalse);
+    await tester.pump(const Duration(seconds: 20));
+    expect(bridge.startListenCalls, 1);
+    ctrl.dispose();
+  });
+
+  testWidgets('Silent startup is cancelled and falls back once even in tap mode', (tester) async {
+    final bridge = _FakeVoiceBridge();
+    final game = ChessGameController();
+    final ctrl = session(bridge, game, mode: VoiceMode.tapToSpeak);
+    await ctrl.startListeningTurn(userInitiated: true);
+    expect(bridge.lastPreferOffline, isTrue);
+    await tester.pump(const Duration(seconds: 5));
+    expect(ctrl.state, VoiceSessionState.recovering);
+    expect(bridge.cancelListenCalls, 1);
+    bridge.emit(const VoicePlatformEvent(type: 'final', text: 'a4'));
+    await tester.pump();
+    expect(game.moves, isEmpty);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(bridge.startListenCalls, 2);
+    expect(bridge.lastPreferOffline, isFalse);
+    await tester.pump(const Duration(seconds: 6));
+    expect(ctrl.micActive, isFalse);
+    expect(ctrl.lastError, contains('did not start'));
+    await tester.pump(const Duration(seconds: 20));
+    expect(bridge.startListenCalls, 2);
+    ctrl.dispose();
+  });
+
+  testWidgets('Missing speech model falls back and recovers after TTS', (tester) async {
+    final bridge = _FakeVoiceBridge();
+    final game = ChessGameController();
+    final ctrl = session(bridge, game);
+    ctrl.onTurnChanged();
+    await tester.pump();
+    expect(bridge.startListenCalls, 1);
+    bridge.emit(const VoicePlatformEvent(type: 'error', errorMessage: 'language_unavailable'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(bridge.lastPreferOffline, isFalse);
+    expect(bridge.startListenCalls, 2);
+    bridge.emit(const VoicePlatformEvent(type: 'tts_start'));
+    bridge.emit(const VoicePlatformEvent(type: 'final', text: 'd4'));
+    await tester.pump();
+    expect(ctrl.micActive, isFalse);
+    expect(game.moves, isEmpty);
+    bridge.emit(const VoicePlatformEvent(type: 'tts_done'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(bridge.startListenCalls, 3);
+    bridge.emit(const VoicePlatformEvent(type: 'final', text: 'e4'));
+    await tester.pump();
+    expect(game.uciMoves, ['e2e4']);
+    ctrl.dispose();
+  });
+
+  testWidgets('No audio or missing final never leaves the mic stuck', (tester) async {
+    final bridge = _FakeVoiceBridge()..onDeviceAvail = false;
+    final game = ChessGameController();
+    final ctrl = session(bridge, game, mode: VoiceMode.tapToSpeak);
+    for (final status in ['listening', 'recognizing', 'processing']) {
+      await ctrl.startListeningTurn(userInitiated: true);
+      bridge.emit(VoicePlatformEvent(type: 'status', status: status));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 16));
+      expect(ctrl.state, VoiceSessionState.idle);
+      expect(ctrl.micActive, isFalse);
+      expect(ctrl.lastError, isNotNull);
+    }
+    expect(game.moves, isEmpty);
+    expect(bridge.cancelListenCalls, 3);
+    ctrl.dispose();
+  });
+
+  testWidgets('Background and stop suppress stale results, errors and retries', (tester) async {
+    final bridge = _FakeVoiceBridge();
+    final game = ChessGameController();
+    final ctrl = session(bridge, game);
+    await ctrl.startListeningTurn();
+    await ctrl.pauseForBackground();
+    bridge.emit(const VoicePlatformEvent(type: 'final', text: 'd4'));
+    await tester.pump(const Duration(seconds: 15));
+    expect(bridge.startListenCalls, 1);
+    ctrl.resumeFromBackground();
+    await tester.pump();
+    expect(bridge.startListenCalls, 2);
+    bridge.emit(const VoicePlatformEvent(type: 'error', errorMessage: 'speech_timeout'));
+    await tester.pump();
+    await ctrl.stopSession();
+    bridge.emit(const VoicePlatformEvent(type: 'status', status: 'listening'));
+    bridge.emit(const VoicePlatformEvent(type: 'final', text: 'e4'));
+    await tester.pump(const Duration(seconds: 20));
+    expect(game.moves, isEmpty);
+    expect(ctrl.state, VoiceSessionState.stopped);
+    expect(bridge.startListenCalls, 2);
+    ctrl.dispose();
+  });
+
+  testWidgets('Muted microphone gives actionable feedback instead of looping', (tester) async {
+    final bridge = _FakeVoiceBridge();
+    final ctrl = session(bridge, ChessGameController());
+    await ctrl.startListeningTurn();
+    bridge.emit(const VoicePlatformEvent(type: 'partial', text: 'old text'));
+    bridge.emit(const VoicePlatformEvent(type: 'error', errorMessage: 'mic_muted'));
+    await tester.pump();
+    expect(ctrl.partialText, isEmpty);
+    expect(ctrl.state, VoiceSessionState.stopped);
+    expect(ctrl.statusMessage, contains('muted'));
+    await tester.pump(const Duration(seconds: 20));
+    expect(bridge.startListenCalls, 1);
+    ctrl.dispose();
+  });
+
+  testWidgets('Permission dialog resumes the original tap once and honours manual stop', (tester) async {
+    for (final stop in [false, true]) {
+      final bridge = _FakeVoiceBridge()
+        ..permGranted = false
+        ..permissionDialog = Completer<bool>();
+      final ctrl = session(bridge, ChessGameController(), mode: VoiceMode.tapToSpeak);
+      final pending = ctrl.startListeningTurn(userInitiated: true);
+      await tester.pump();
+      await ctrl.pauseForBackground();
+      if (stop) await ctrl.stopSession();
+      ctrl.resumeFromBackground();
+      bridge.permissionDialog!.complete(true);
+      await pending;
+      await tester.pump();
+      expect(bridge.startListenCalls, stop ? 0 : 1);
+      ctrl.dispose();
+    }
+  });
+
   test('n-best alternatives match legal move, manual tap breaks stuck TTS, and quiet retries persist', () async {
     final game = ChessGameController(allowUndo: true, allowHints: false);
     final bridge = _FakeVoiceBridge();
@@ -639,6 +829,9 @@ void main() {
     expect(ctrl.isSpeaking, isTrue);
     await ctrl.startListeningTurn(userInitiated: true);
     expect(ctrl.isSpeaking, isFalse);
+    expect(ctrl.state, VoiceSessionState.starting);
+    bridge.emit(const VoicePlatformEvent(type: 'status', status: 'listening'));
+    await Future<void>.delayed(Duration.zero);
     expect(ctrl.state, VoiceSessionState.listening);
 
     // 3. n-best alternatives: primary misheard "if I", alt #2 "e four" -> executes e2e4!
@@ -653,6 +846,7 @@ void main() {
     // 4. Quiet speech_timeout retries do NOT stop after 3 retries (up to maxQuietTurnRetries = 12).
     game.playSan('c5'); // White's turn again
     for (int i = 0; i < 4; i++) {
+      await ctrl.startListeningTurn();
       bridge.emit(const VoicePlatformEvent(type: 'error', errorCode: 6, errorMessage: 'speech_timeout'));
       await Future<void>.delayed(Duration.zero);
       expect(ctrl.state, VoiceSessionState.recovering);

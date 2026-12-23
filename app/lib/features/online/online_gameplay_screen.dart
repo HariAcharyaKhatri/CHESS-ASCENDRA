@@ -55,6 +55,8 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
   bool _timeoutClaimSent = false;
   String? _endedBanner;
   VoiceSessionController? _voice;
+  bool _creatingVoice = false;
+  bool _listenWhenReady = false;
 
   @override
   void initState() {
@@ -81,12 +83,17 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused || state == AppLifecycleState.inactive) {
       _voice?.pauseForBackground();
+    } else if (state == AppLifecycleState.resumed && ModalRoute.of(context)?.isCurrent == true) {
+      _voice?.resumeFromBackground();
     }
   }
 
   Future<void> _ensureVoiceController({bool startListeningAfter = false}) async {
     if (!mounted) return;
+    _listenWhenReady |= startListeningAfter;
+    if (_creatingVoice) return;
     if (_voice == null) {
+      _creatingVoice = true;
       final prefs = ref.read(appStateProvider).voicePreferences;
       final ctrl = await VoiceSessionController.create(
         initialPreferences: prefs,
@@ -99,7 +106,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
           ),
           currentGame: () => _game,
           playerSide: () => _mySide,
-          isMyTurn: () => _matchId != null && _endedBanner == null && _game.turn == _mySide,
+          isMyTurn: () => _connected && _matchId != null && _endedBanner == null && _game.turn == _mySide,
           myTimeMs: () => _mySide == Side.white ? _whiteMs : _blackMs,
           opponentTimeMs: () => _mySide == Side.white ? _blackMs : _whiteMs,
           canUndo: () => false,
@@ -119,15 +126,40 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
           onUndo: () {},
           onRestart: () {},
         ),
-      );
+      ).whenComplete(() => _creatingVoice = false);
       if (!mounted) {
         ctrl.dispose();
         return;
       }
       setState(() => _voice = ctrl);
     }
-    if (startListeningAfter && _voice != null && _matchId != null) {
-      await _voice!.startListeningTurn(userInitiated: true);
+    final voice = _voice!;
+    final requested = _listenWhenReady;
+    _listenWhenReady = false;
+    final current = ref.read(appStateProvider).voicePreferences;
+    voice.updatePreferences(current, autoStart: false);
+    if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      await voice.pauseForBackground();
+    } else if (requested) {
+      await voice.startListeningTurn(userInitiated: true);
+    } else {
+      voice.onTurnChanged();
+    }
+  }
+
+  Future<void> _openVoiceSettings() async {
+    await _voice?.pauseForBackground();
+    if (!mounted) return;
+    await Navigator.push(context, MaterialPageRoute(builder: (_) => const VoiceChessSettingsScreen()));
+    if (!mounted) return;
+    final prefs = ref.read(appStateProvider).voicePreferences;
+    if (_voice == null && prefs.isVoiceEnabled) {
+      await _ensureVoiceController();
+    } else {
+      _voice?.updatePreferences(prefs, autoStart: false);
+      if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+        _voice?.resumeFromBackground();
+      }
     }
   }
 
@@ -143,8 +175,8 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       await _ensureVoiceController(startListeningAfter: true);
       return;
     }
-    _voice!.updatePreferences(prefs);
-    if (_voice!.state == VoiceSessionState.listening || _voice!.state == VoiceSessionState.recognizing) {
+    _voice!.updatePreferences(prefs, autoStart: false);
+    if (_voice!.micActive || _voice!.state == VoiceSessionState.recovering) {
       await _voice!.stopSession();
     } else {
       await _voice!.startListeningTurn(userInitiated: true);
@@ -195,6 +227,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
         _connected = false;
         if (_endedBanner == null) _status = 'Disconnected — attempting reconnect...';
       });
+      _voice?.onTurnChanged();
     });
 
     sock.on('matchmaking:matched', (data) {
@@ -211,6 +244,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
         _status = 'Match live — you play ${_mySide == Side.white ? "White" : "Black"}';
       });
       _startClock();
+      _voice?.onTurnChanged();
     });
 
     sock.on('match:state', (data) {
@@ -241,6 +275,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
           _status = 'Match synced with server';
         });
         _startClock();
+        _voice?.onTurnChanged();
       }
     });
 
@@ -453,12 +488,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                   MaterialPageRoute(builder: (_) => const ProfileCustomizationScreen()),
                 );
               } else if (v == 'voice') {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const VoiceChessSettingsScreen()),
-                ).then((_) {
-                  if (mounted) _voice?.updatePreferences(ref.read(appStateProvider).voicePreferences);
-                });
+                _openVoiceSettings();
               }
             },
             itemBuilder: (_) => const [
@@ -531,12 +561,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                           boardRevealedTemporarily: !app.voicePreferences.boardRevealedTemporarily,
                         ),
                       ),
-                  onOpenSettings: () => Navigator.push(
-                    context,
-                    MaterialPageRoute(builder: (_) => const VoiceChessSettingsScreen()),
-                  ).then((_) {
-                    if (mounted) _voice?.updatePreferences(ref.read(appStateProvider).voicePreferences);
-                  }),
+                  onOpenSettings: _openVoiceSettings,
                 ),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),

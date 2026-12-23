@@ -39,7 +39,8 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
     private var audioManager: AudioManager? = null
     private var audioFocusRequest: AudioFocusRequest? = null
     private var pendingPermResult: MethodChannel.Result? = null
-    private var isListening = false
+    private var activeRequest: Long? = null
+    private var utterance: String? = null
     private var currentPreferOffline: Boolean? = null
     private var pendingStartRunnable: Runnable? = null
     private var needsRecreate = false
@@ -78,8 +79,8 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
                     "startListening" -> {
                         val locale = call.argument<String>("locale") ?: "en-IN"
                         val preferOffline = call.argument<Boolean>("preferOffline") ?: true
-                        startListening(locale, preferOffline)
-                        result.success(true)
+                        val id = call.argument<Number>("requestId")?.toLong()
+                        result.success(id != null && startListening(id, locale, preferOffline))
                     }
                     "stopListening" -> {
                         stopListening()
@@ -121,6 +122,10 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
             result.success(true)
             return
         }
+        if (pendingPermResult != null) {
+            result.success(false)
+            return
+        }
         pendingPermResult = result
         ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), audioPermReqCode)
     }
@@ -158,180 +163,159 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
         mainHandler.post { eventSink?.success(map) }
     }
 
-    private fun ensureRecognizer(preferOffline: Boolean) {
-        if (recognizer != null && !needsRecreate && currentPreferOffline == preferOffline) return
-        if (recognizer != null) {
-            try {
-                recognizer?.cancel()
-                recognizer?.destroy()
-            } catch (_: Exception) {}
-            recognizer = null
-        }
-        needsRecreate = false
-        currentPreferOffline = preferOffline
-        recognizer = if (preferOffline &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-            SpeechRecognizer.isOnDeviceRecognitionAvailable(this)
-        ) {
+    // Keep the service connection across completed turns. Never reuse an
+    // in-flight recognizer which had to be cancelled or timed out.
+    private fun ensureRecognizer(offline: Boolean): SpeechRecognizer {
+        val current = recognizer
+        if (current != null && !needsRecreate && currentPreferOffline == offline) return current
+        current?.destroy()
+        recognizer = null
+        val next = if (offline && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
         } else {
             SpeechRecognizer.createSpeechRecognizer(this)
         }
-
-        recognizer?.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) {
-                isListening = true
-                emit(mapOf("type" to "status", "status" to "listening"))
-            }
-
-            override fun onBeginningOfSpeech() {
-                emit(mapOf("type" to "status", "status" to "recognizing"))
-            }
-
-            override fun onRmsChanged(rmsdB: Float) {
-                emit(mapOf("type" to "rms", "rms" to rmsdB.toDouble()))
-            }
-
-            override fun onBufferReceived(buffer: ByteArray?) {}
-
-            override fun onEndOfSpeech() {
-                isListening = false
-                emit(mapOf("type" to "status", "status" to "processing"))
-            }
-
-            override fun onError(error: Int) {
-                isListening = false
-                if (error == SpeechRecognizer.ERROR_CLIENT ||
-                    error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
-                    error == SpeechRecognizer.ERROR_SERVER_DISCONNECTED
-                ) {
-                    needsRecreate = true
-                }
-                emit(mapOf("type" to "error", "code" to error, "message" to speechErrorName(error)))
-            }
-
-            override fun onResults(results: Bundle?) {
-                isListening = false
-                val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: arrayListOf()
-                val scores = results?.getFloatArray(SpeechRecognizer.CONFIDENCE_SCORES)
-                val confidence = if (scores != null && scores.isNotEmpty()) scores[0].toDouble() else 0.8
-                emit(
-                    mapOf(
-                        "type" to "final",
-                        "text" to (matches.firstOrNull() ?: ""),
-                        "alternatives" to matches,
-                        "confidence" to confidence,
-                    ),
-                )
-            }
-
-            override fun onPartialResults(partialResults: Bundle?) {
-                val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                val text = matches?.firstOrNull() ?: return
-                emit(mapOf("type" to "partial", "text" to text))
-            }
-
-            override fun onEvent(eventType: Int, params: Bundle?) {}
-        })
+        recognizer = next
+        needsRecreate = false
+        currentPreferOffline = offline
+        return next
     }
 
-    private fun startListening(localeTag: String, preferOffline: Boolean) {
-        if (!hasAudioPermission()) {
-            emit(mapOf("type" to "error", "code" to -1, "message" to "permission_denied"))
-            return
+    private fun listenerFor(id: Long) = object : RecognitionListener {
+        private fun send(type: String, vararg fields: Pair<String, Any?>) {
+            if (id != activeRequest) return
+            if (type == "final" || type == "error") activeRequest = null
+            emit(mapOf("type" to type, "requestId" to id, *fields))
         }
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            emit(mapOf("type" to "error", "code" to -2, "message" to "speech_unavailable"))
-            return
+
+        override fun onReadyForSpeech(params: Bundle?) = send("status", "status" to "listening")
+        override fun onBeginningOfSpeech() = send("status", "status" to "recognizing")
+        override fun onEndOfSpeech() = send("status", "status" to "processing")
+        override fun onRmsChanged(rmsdB: Float) {}
+        override fun onBufferReceived(buffer: ByteArray?) {}
+        override fun onEvent(eventType: Int, params: Bundle?) {}
+
+        override fun onError(error: Int) {
+            if (id != activeRequest) return
+            if (error == SpeechRecognizer.ERROR_CLIENT ||
+                error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
+                error == SpeechRecognizer.ERROR_SERVER_DISCONNECTED ||
+                error == SpeechRecognizer.ERROR_AUDIO
+            ) needsRecreate = true
+            send("error", "code" to error, "message" to speechErrorName(error))
         }
+
+        override fun onResults(results: Bundle?) {
+            val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
+            val scores = results?.getFloatArray(SpeechRecognizer.CONFIDENCE_SCORES)
+            send("final", "text" to matches.firstOrNull().orEmpty(), "alternatives" to matches,
+                "confidence" to (scores?.firstOrNull()?.toDouble() ?: 0.8))
+        }
+
+        override fun onPartialResults(partialResults: Bundle?) {
+            val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                ?.firstOrNull() ?: return
+            send("partial", "text" to text)
+        }
+    }
+
+    private fun startListening(id: Long, localeTag: String, preferOffline: Boolean): Boolean {
+        if (activeRequest != null) cancelListening()
         stopSpeaking()
-        pendingStartRunnable?.let { mainHandler.removeCallbacks(it) }
+        activeRequest = id
         val runnable = Runnable {
+            if (id != activeRequest) return@Runnable
             pendingStartRunnable = null
+            fun fail(reason: String) {
+                activeRequest = null
+                emit(mapOf("type" to "error", "requestId" to id, "message" to reason))
+            }
             try {
-                // Reuse the existing recognizer instance to prevent Android 16 AiAi
-                // "Client has opened 2 sessions" / "Pipe closed" failures!
-                val willRecreate = recognizer == null || needsRecreate || currentPreferOffline != preferOffline
-                if (!willRecreate && isListening) {
-                    try {
-                        recognizer?.cancel()
-                    } catch (_: Exception) {}
-                    isListening = false
+                val offline = preferOffline && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    SpeechRecognizer.isOnDeviceRecognitionAvailable(this)
+                when {
+                    !hasAudioPermission() -> fail("permission_denied")
+                    audioManager?.isMicrophoneMute == true -> fail("mic_muted")
+                    !offline && !SpeechRecognizer.isRecognitionAvailable(this) -> fail("speech_unavailable")
+                    else -> {
+                        val engine = ensureRecognizer(offline)
+                        engine.setRecognitionListener(listenerFor(id))
+                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, localeTag)
+                            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+                            if (offline) putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                        }
+                        engine.startListening(intent)
+                    }
                 }
-                ensureRecognizer(preferOffline)
-                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, localeTag)
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, localeTag)
-                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
-                    putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, preferOffline)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
-                }
-                isListening = true
-                recognizer?.startListening(intent)
-            } catch (e: Exception) {
-                isListening = false
+            } catch (_: SecurityException) {
                 needsRecreate = true
-                emit(mapOf("type" to "error", "code" to -3, "message" to (e.message ?: "start_failed")))
+                fail("permission_denied")
+            } catch (_: Exception) {
+                needsRecreate = true
+                fail("start_failed")
             }
         }
         pendingStartRunnable = runnable
-        val delayMs = if (needsRecreate) 260L else 60L
-        mainHandler.postDelayed(runnable, delayMs)
+        // Acceptance only queues the start. onReadyForSpeech signals readiness.
+        return mainHandler.postDelayed(runnable, if (needsRecreate) 300L else 60L)
     }
 
     private fun stopListening() {
-        pendingStartRunnable?.let { mainHandler.removeCallbacks(it) }
-        pendingStartRunnable = null
-        mainHandler.post {
-            isListening = false
+        if (pendingStartRunnable != null) {
+            cancelListening()
+        } else if (activeRequest != null) {
             try {
                 recognizer?.stopListening()
-            } catch (_: Exception) {}
+            } catch (_: Exception) {
+                cancelListening()
+            }
         }
     }
 
     private fun cancelListening() {
-        pendingStartRunnable?.let { mainHandler.removeCallbacks(it) }
+        val pending = pendingStartRunnable
+        pending?.let { mainHandler.removeCallbacks(it) }
         pendingStartRunnable = null
-        mainHandler.post {
-            isListening = false
-            try {
-                recognizer?.cancel()
-            } catch (_: Exception) {}
-        }
+        if (activeRequest == null) return
+        activeRequest = null
+        if (pending != null) return
+        needsRecreate = true
+        try {
+            recognizer?.cancel()
+        } catch (_: Exception) {}
+        try {
+            recognizer?.destroy()
+        } catch (_: Exception) {}
+        recognizer = null
     }
 
     override fun onInit(status: Int) {
         ttsReady = status == TextToSpeech.SUCCESS
         if (!ttsReady) return
         tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(utteranceId: String?) {
-                emit(mapOf("type" to "tts_start", "id" to utteranceId))
+            private fun report(id: String?, type: String) {
+                mainHandler.post {
+                    // QUEUE_FLUSH can finish the old announcement after a new
+                    // one started. Never let it reopen or cancel the mic.
+                    if (id == null || id != utterance) return@post
+                    if (type != "tts_start") {
+                        utterance = null
+                        abandonAudioFocus()
+                    }
+                    eventSink?.success(mapOf("type" to type, "id" to id))
+                }
             }
 
-            override fun onDone(utteranceId: String?) {
-                abandonAudioFocus()
-                emit(mapOf("type" to "tts_done", "id" to utteranceId))
-            }
-
-            override fun onStop(utteranceId: String?, interrupted: Boolean) {
-                abandonAudioFocus()
-                emit(mapOf("type" to "tts_done", "id" to utteranceId))
-            }
-
-            override fun onError(utteranceId: String?, errorCode: Int) {
-                abandonAudioFocus()
-                emit(mapOf("type" to "tts_error", "id" to utteranceId))
-            }
+            override fun onStart(utteranceId: String?) = report(utteranceId, "tts_start")
+            override fun onDone(utteranceId: String?) = report(utteranceId, "tts_done")
+            override fun onStop(utteranceId: String?, interrupted: Boolean) = report(utteranceId, "tts_done")
+            override fun onError(utteranceId: String?, errorCode: Int) = report(utteranceId, "tts_error")
 
             @Deprecated("Deprecated in Java")
-            override fun onError(utteranceId: String?) {
-                abandonAudioFocus()
-                emit(mapOf("type" to "tts_error", "id" to utteranceId))
-            }
+            override fun onError(utteranceId: String?) = report(utteranceId, "tts_error")
         })
     }
 
@@ -355,6 +339,7 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
         val am = audioManager ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+            audioFocusRequest = null
         }
     }
 
@@ -369,6 +354,7 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
         val engine = tts
         if (!ttsReady || engine == null || text.isBlank()) return false
         cancelListening()
+        abandonAudioFocus()
         requestAudioFocus()
         val loc = Locale.forLanguageTag(localeTag)
         engine.language = loc
@@ -381,11 +367,18 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
             putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volume.coerceIn(0f, 1f))
         }
         val id = UUID.randomUUID().toString()
+        utterance = id
         val res = engine.speak(text, TextToSpeech.QUEUE_FLUSH, params, id)
-        return res == TextToSpeech.SUCCESS
+        if (res != TextToSpeech.SUCCESS) {
+            utterance = null
+            abandonAudioFocus()
+            return false
+        }
+        return true
     }
 
     private fun stopSpeaking() {
+        utterance = null
         try {
             tts?.stop()
         } catch (_: Exception) {}
@@ -410,6 +403,8 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
         SpeechRecognizer.ERROR_AUDIO -> "audio_error"
         SpeechRecognizer.ERROR_CLIENT -> "client_error"
         SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "permission_denied"
+        SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED -> "language_not_supported"
+        SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> "language_unavailable"
         SpeechRecognizer.ERROR_NETWORK -> "network_error"
         SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "network_timeout"
         SpeechRecognizer.ERROR_NO_MATCH -> "no_match"
@@ -421,23 +416,18 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun releaseVoiceResources() {
-        isListening = false
+        cancelListening()
+        try {
+            recognizer?.destroy()
+        } catch (_: Exception) {}
+        recognizer = null
         needsRecreate = false
         currentPreferOffline = null
-        pendingStartRunnable?.let { mainHandler.removeCallbacks(it) }
-        pendingStartRunnable = null
-        mainHandler.post {
-            try {
-                recognizer?.cancel()
-                recognizer?.destroy()
-            } catch (_: Exception) {}
-            recognizer = null
-        }
         stopSpeaking()
     }
 
     override fun onPause() {
-        if (isListening) cancelListening()
+        cancelListening()
         super.onPause()
     }
 

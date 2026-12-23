@@ -84,6 +84,8 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
   int _blackMs = 0;
   bool _checkingDrawOffer = false;
   VoiceSessionController? _voice;
+  bool _creatingVoice = false;
+  bool _listenWhenReady = false;
   bool _lowTimeWarnedWhite = false;
   bool _lowTimeWarnedBlack = false;
 
@@ -102,12 +104,17 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused || state == AppLifecycleState.inactive) {
       _voice?.pauseForBackground();
+    } else if (state == AppLifecycleState.resumed && ModalRoute.of(context)?.isCurrent == true) {
+      _voice?.resumeFromBackground();
     }
   }
 
   Future<void> _ensureVoiceController({bool startListeningAfter = false}) async {
     if (!mounted) return;
+    _listenWhenReady |= startListeningAfter;
+    if (_creatingVoice) return;
     if (_voice == null) {
+      _creatingVoice = true;
       final prefs = ref.read(appStateProvider).voicePreferences;
       final ctrl = await VoiceSessionController.create(
         initialPreferences: prefs,
@@ -150,15 +157,40 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
           onUndo: _undo,
           onRestart: () => setState(_initMatch),
         ),
-      );
+      ).whenComplete(() => _creatingVoice = false);
       if (!mounted) {
         ctrl.dispose();
         return;
       }
       setState(() => _voice = ctrl);
     }
-    if (startListeningAfter && _voice != null) {
-      await _voice!.startListeningTurn(userInitiated: true);
+    final voice = _voice!;
+    final requested = _listenWhenReady;
+    _listenWhenReady = false;
+    final current = ref.read(appStateProvider).voicePreferences;
+    voice.updatePreferences(current, autoStart: false);
+    if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      await voice.pauseForBackground();
+    } else if (requested) {
+      await voice.startListeningTurn(userInitiated: true);
+    } else {
+      voice.onTurnChanged();
+    }
+  }
+
+  Future<void> _openVoiceSettings() async {
+    await _voice?.pauseForBackground();
+    if (!mounted) return;
+    await Navigator.push(context, MaterialPageRoute(builder: (_) => const VoiceChessSettingsScreen()));
+    if (!mounted) return;
+    final prefs = ref.read(appStateProvider).voicePreferences;
+    if (_voice == null && prefs.isVoiceEnabled) {
+      await _ensureVoiceController();
+    } else {
+      _voice?.updatePreferences(prefs, autoStart: false);
+      if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+        _voice?.resumeFromBackground();
+      }
     }
   }
 
@@ -175,8 +207,8 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       await _ensureVoiceController(startListeningAfter: true);
       return;
     }
-    _voice!.updatePreferences(prefs);
-    if (_voice!.state == VoiceSessionState.listening || _voice!.state == VoiceSessionState.recognizing) {
+    _voice!.updatePreferences(prefs, autoStart: false);
+    if (_voice!.micActive || _voice!.state == VoiceSessionState.recovering) {
       await _voice!.stopSession();
     } else {
       await _voice!.startListeningTurn(userInitiated: true);
@@ -766,12 +798,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
                         boardRevealedTemporarily: !app.voicePreferences.boardRevealedTemporarily,
                       ),
                     ),
-                onOpenSettings: () => Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const VoiceChessSettingsScreen()),
-                ).then((_) {
-                  if (mounted) _voice?.updatePreferences(ref.read(appStateProvider).voicePreferences);
-                }),
+                onOpenSettings: _openVoiceSettings,
               ),
             _PlayerBar(
               name: topSide == Side.white

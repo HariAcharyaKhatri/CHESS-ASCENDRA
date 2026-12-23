@@ -90,7 +90,7 @@ class VoiceStatusBar extends StatelessWidget {
                   children: [
                     Text(
                       headline,
-                      maxLines: 1,
+                      maxLines: controller.lastError == null ? 1 : 2,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
                         fontSize: 11.5,
