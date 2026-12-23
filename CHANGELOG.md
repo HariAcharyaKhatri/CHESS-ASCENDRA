@@ -32,3 +32,7 @@
 ### Added
 - Permanent two-client Socket.IO E2E test (`backend/src/tests/socket_multiplayer.test.ts`) covering matchmaking, real-time moves, out-of-turn rejection, disconnect/reconnect state & clock resync, checkmate adjudication, Glicko-2 ratings, verified counters, and XP/AP ledger credits (`16/16` backend tests passing).
 - Exact debug APK size breakdown and verified ARM64-only debug build (`170.30 MB` vs `207.41 MB` universal) in `DEVICE_TEST_REPORT.md`, plus documented Windows WDAC block on `--release` `gen_snapshot.exe`/`font-subset.exe`.
+- Verified redesigned ARM64 APK live install on POCO X6 5G (`6165 ms` cold start, `441.3 MB` Total PSS, zero Logcat errors) and screenshot `testing/screenshots/02_redesigned_splash_onboarding.png`.
+
+### Fixed
+- VS Battle Intro dialog (`campaign_screens.dart`) now skips cleanly when tapping inside the card (not only outside).

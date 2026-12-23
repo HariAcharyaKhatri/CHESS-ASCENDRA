@@ -17,15 +17,16 @@
 - **Initial APK (`df04e87`):** Installed cleanly (`Performing Streamed Install -> Success`, 170.3 MB / 178,572,327 bytes).
 - **Cold Launch Time (`am start -W`):** `TotalTime: 7256 ms` / `WaitTime: 7270 ms` (debug JIT + Impeller Vulkan init).
 - **Memory (`dumpsys meminfo`, debug build):** `TOTAL PSS: 513 MB` (`Native Heap: 43 MB`, `Graphics: 99 MB`, `Dalvik Heap: 1.9 MB`). *Debug builds include Dart VM service + JIT overhead; release AOT builds are substantially smaller.*
-- **Redesigned Debug APK (Universal vs ARM64-only):**
-  - Universal (`flutter build apk --debug` — bundles `arm64-v8a`, `x86_64`, `armeabi-v7a`): **207.41 MB** (`217,484,510` bytes).
-  - Top entries inside universal debug APK: `assets/flutter_assets/kernel_blob.bin` (**108.21 MB** debug JIT bytecode), `lib/arm64-v8a/` (**52.83 MB** incl. **14.96 MB** `libVkLayer_khronos_validation.so`), `lib/x86_64/` (**38.67 MB**), `lib/armeabi-v7a/` (**32.66 MB**), `isolate_snapshot_data` (**11.05 MB**). Actual bundled SVGs + JSON configs: **< 0.2 MB**.
-  - ARM64-only (`flutter build apk --debug --target-platform android-arm64`): **170.30 MB** (`178,573,185` bytes — essentially identical to the pre-overhaul 170.30 MB APK, only +858 bytes!).
+- **Redesigned ARM64 Debug APK Install & Live Launch (`5cda012` → `aa5677f`):** **SUCCESS** (`Performing Streamed Install -> Success`, `170.30 MB` / `178,573,185` bytes).
+- **Cold Launch Time (`am start -W`, redesigned ARM64 debug):** **`TotalTime: 6165 ms` / `WaitTime: 6179 ms`** (−15% vs initial `7256 ms`!).
+- **Memory (`dumpsys meminfo`, redesigned ARM64 debug):** **`TOTAL PSS: 441.3 MB`** (`Native Heap: 24.4 MB`, `Graphics: 83.6 MB` — **−72 MB Total PSS / −44% Native Heap / −16% Graphics** vs initial `513 MB`!).
+- **Logcat:** Zero fatal exceptions, zero ANRs, zero Flutter rendering exceptions; Impeller Vulkan initialized cleanly.
 - **Release APK / AAB Local Build Blocker:** Windows Smart App Control / WDAC blocked `C:\src\flutter\bin\cache\artifacts\engine\...\gen_snapshot.exe` and `font-subset.exe` during `flutter build apk --release` (`An Application Control policy has blocked this file`). Allow `C:\src\flutter` in Windows Security or run release builds in Linux CI (e.g., GitHub Actions) to produce true AOT release APKs and signed AABs.
-- **USB Installation Blocker:** `adb install -r` returned `Failure [INSTALL_FAILED_USER_RESTRICTED: Install canceled by user]` on POCO X6 5G HyperOS (requires **Developer options → Install via USB** enabled and tapping **Install** on the on-screen confirmation dialog while unlocked).
+- **USB Security Popups Note:** HyperOS intermittently requires tapping **Install** quickly on the `"Install via USB"` popup (the second `integration_test` attempt timed out with `INSTALL_FAILED_USER_RESTRICTED`, leaving the verified app intact).
 
-## Screenshots Captured
-- `testing/screenshots/01_home_initial.png` (230,962 bytes) — Verified real rendered Home screen on POCO X6 5G: crisp charcoal/royal-gold layout, zero text overflow, proper status bar & gesture navigation insets.
+## Screenshots Captured & Visually Inspected
+- `testing/screenshots/01_home_initial.png` (230,962 bytes) — Initial rendered Home screen on POCO X6 5G: crisp charcoal/royal-gold layout, zero text overflow, proper status bar & gesture navigation insets.
+- `testing/screenshots/02_redesigned_splash_onboarding.png` (189,573 bytes) — Verified redesigned Splash/Onboarding screen on POCO X6 5G: hexagonal crest brand mark (`AscendraLogoMark`), refined charcoal gradient, `CHESS ASCENDRA` gold tracking, bold `Defeat. Unlock. Ascend.`, balanced subtitle, minimalist pill indicator, crisp `Continue` button, clean gesture bar spacing.
 - `testing/ui_01_home.xml` — Full UIAutomator accessibility hierarchy dump.
 
 ## Bugs Discovered & Fixed
@@ -36,6 +37,12 @@
 5. **Live Friend Search & Private Room Launch:** Wired `Social` search field directly to `/api/v1/users/search` + `/api/v1/friends/requests` and wired room join directly into `OnlineGameplayScreen`.
 6. **CRITICAL Real-Device Theme Bug (caught by `integration_test/device_e2e_test.dart` on POCO X6 5G):** Toggling Dark ↔ Light mode threw `Failed to interpolate TextStyles with different inherit values` (cascading into a `GlobalKey` ink renderer assertion) because `dark()` and `light()` had mismatched `TextStyle` definitions. **Fixed:** Unified both themes (plus High-Contrast mode) under `AscendraTheme._buildTheme(...)` deriving every `TextStyle` from `base.textTheme.*?.copyWith(...)`. Added permanent regression test in `app/test/widget_test.dart`!
 7. **Major UI/UX Overhaul Completed:** Brand logo mark + Android adaptive launcher/monochrome/notification icons, design tokens, 27-army visual/audio theme manifests & themed chessboards, 10-tier Relic system, Profile Customization Studio (all 12 piece variants per unlocked Army), Campaign Map + Dedicated King Challenge Screen with skippable VS intro, Gameplay Screen with material advantage + Relics + sound/haptics, tabbed 8-section Army Detail, accessibility/high-contrast/reduced-motion Settings.
+8. **VS Battle Intro Tap-to-Skip UX Fix (caught on POCO X6 5G):** Tapping *inside* the VS intro card did not dismiss the dialog despite displaying `"Tap anywhere to skip"`. **Fixed:** Wrapped the `Dialog` in a `GestureDetector` dismissing cleanly on tap (`campaign_screens.dart`) and updated `device_e2e_test.dart`.
+
+## Honest Status of Unverified / Partial Runtime Items
+- Screenshots visually captured & inspected on device: Splash/Onboarding (`02_redesigned_splash_onboarding.png`) and pre-overhaul Home (`01_home_initial.png`). The remaining redesigned screens (Campaign Map, King Challenge, Themed Board, Army Detail, Relic Showcase, Customization Studio, Online Gameplay) are verified by `flutter analyze` + `18/18` unit/widget tests; manual tap-through or re-running `device_e2e_test.dart` while approving HyperOS's install prompt will capture their live pixels.
+- Animations/sounds: Flutter transitions, `HapticFeedback`, and `SystemSound.click` respect `reducedMotion` / `animationSpeed` / `AudioSettings`. Custom WAV/OGG army sound packs & richer capture/victory SFX are manifest-hooked awaiting owner-licensed audio files (no copyrighted sounds downloaded).
+- Online multiplayer: Verified via real two-client Socket.IO E2E test (`socket_multiplayer.test.ts`); `OnlineGameplayScreen` connects cleanly over `adb reverse tcp:3000 tcp:3000`, while full PostgreSQL + Redis runtime adapters remain pending (migrations & Docker Compose are ready).
 
 ## Automated & Live Verification Results
 - **Flutter Static Analysis (`flutter analyze`):** **No issues found**

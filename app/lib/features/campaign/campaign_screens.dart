@@ -318,9 +318,13 @@ class _BotDetailScreenState extends ConsumerState<BotDetailScreen> {
             if (ctx.mounted && Navigator.of(ctx).canPop()) Navigator.of(ctx).pop();
           });
           final theme = ref.read(bootstrapProvider).config.themeFor(widget.bot.armyId);
-          return Dialog(
-            backgroundColor: Colors.transparent,
-            child: Container(
+          return GestureDetector(
+            onTap: () {
+              if (ctx.mounted && Navigator.of(ctx).canPop()) Navigator.of(ctx).pop();
+            },
+            child: Dialog(
+              backgroundColor: Colors.transparent,
+              child: Container(
               padding: const EdgeInsets.all(20),
               decoration: BoxDecoration(
                 gradient: LinearGradient(colors: [theme.primaryColor, theme.secondaryColor]),
@@ -344,6 +348,7 @@ class _BotDetailScreenState extends ConsumerState<BotDetailScreen> {
                   const Text('Tap anywhere to skip', style: TextStyle(fontSize: 11, color: Colors.white60)),
                 ],
               ),
+            ),
             ),
           );
         },

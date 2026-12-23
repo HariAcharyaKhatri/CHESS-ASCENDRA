@@ -82,6 +82,11 @@ void main() {
     await safeTap(tester, find.textContaining('1. Mochi'));
     expect(find.textContaining('Mochi — 100 ELO'), findsOneWidget);
     await safeTap(tester, find.text('Start Reward-Eligible Conquest'));
+    // Wait for optional 900ms VS battle intro to auto-dismiss cleanly (or tap to skip!)
+    if (find.text('Tap anywhere to skip').evaluate().isNotEmpty) {
+      await safeTap(tester, find.text('Tap anywhere to skip'));
+    }
+    await tester.pumpAndSettle(const Duration(milliseconds: 1200));
 
     // 4. Verify live chessboard rendered & play a real tap-to-move opening move (e2 -> e4)
     expect(find.byType(ChessBoardWidget), findsOneWidget);
