@@ -1,27 +1,26 @@
-import 'package:dartchess/dartchess.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
 import '../../core/theme/app_theme.dart';
-import '../../domain/models/bot_model.dart';
 import '../../domain/relics/relic_system.dart';
 import '../../shared/widgets/ascendra_logo.dart';
+import '../../shared/widgets/chapter_scenery.dart';
+import '../../shared/widgets/king_picker_widgets.dart';
 import '../../state/app_state.dart';
-import '../campaign/campaign_screens.dart';
-import '../gameplay/gameplay_screen.dart';
-import '../online/online_gameplay_screen.dart';
+import '../armies/army_screens.dart';
+import '../campaign/bot_picker_screen.dart';
 import '../puzzles/puzzles_screen.dart';
 import '../review/review_screen.dart';
 
 class HomeScreen extends ConsumerWidget {
   final VoidCallback onOpenPlay;
-  final VoidCallback onOpenArmies;
+  final VoidCallback onOpenKingdoms;
   final VoidCallback onOpenSocial;
   final VoidCallback onOpenProfile;
 
   const HomeScreen({
     super.key,
     required this.onOpenPlay,
-    required this.onOpenArmies,
+    required this.onOpenKingdoms,
     required this.onOpenSocial,
     required this.onOpenProfile,
   });
@@ -30,642 +29,723 @@ class HomeScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final app = ref.watch(appStateProvider);
     final boot = ref.watch(bootstrapProvider);
-
-    final nextBot = boot.config.bots.firstWhere(
-      (b) => (app.botProgress[b.id]?.unlocked ?? false) && !(app.botProgress[b.id]?.defeatedOnce ?? false),
-      orElse: () => boot.config.bots.last,
-    );
-    final nextTheme = boot.config.themeFor(nextBot.armyId, highContrast: app.highContrast);
-    final nextPack = boot.config.kingdomsPack?.entryForArmy(nextBot.armyId);
+    final bots = boot.config.bots;
+    final currentIdx = app.currentCampaignIndex(bots);
+    final nextBot = bots[currentIdx.clamp(0, bots.length - 1)];
+    final chapter = (currentIdx ~/ 9).clamp(0, 2);
+    final pack = boot.config.kingdomsPack?.entryForArmy(nextBot.armyId);
     final relic = RelicSystem.tierById(app.cosmetics.equippedRelicId, tiers: boot.config.relicTiers);
+    final cleared = app.clearedCampaignCount(bots);
     final ownedCount = app.ownedArmies.length;
+    final scheme = Theme.of(context).colorScheme;
 
     return Scaffold(
       appBar: AppBar(
-        title: const Row(
+        titleSpacing: 14,
+        title: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            AscendraLogoMark(size: 28),
-            SizedBox(width: 9),
-            Text('Chess Ascendra'),
+            Icon(Icons.workspace_premium_rounded, color: scheme.secondary, size: 22),
+            const SizedBox(width: 6),
+            Flexible(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text('Ascendra', style: AscendraTheme.serifStyle(context, fontSize: 24)),
+              ),
+            ),
           ],
         ),
         actions: [
-          Container(
-            margin: const EdgeInsets.symmetric(vertical: 12),
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            decoration: BoxDecoration(
-              color: AscendraColors.gold.withValues(alpha: 0.12),
+          Tooltip(
+            message: 'Level ${app.playerLevel}, ${app.totalXp}/${app.xpForNextLevel} XP',
+            child: InkWell(
               borderRadius: BorderRadius.circular(AscendraRadii.pill),
-              border: Border.all(color: AscendraColors.goldMuted),
-            ),
-            child: Center(
-              child: Text(
-                '${app.apBalance} AP',
-                style: const TextStyle(color: AscendraColors.gold, fontWeight: FontWeight.w800, fontSize: 12),
+              onTap: onOpenProfile,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
+                child: Text(
+                  '${app.apBalance} AP',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: scheme.secondary),
+                ),
               ),
             ),
           ),
           IconButton(
             tooltip: 'Notifications',
+            visualDensity: VisualDensity.compact,
             onPressed: onOpenSocial,
             icon: Badge(
               isLabelVisible: app.notifications.isNotEmpty,
               label: Text('${app.notifications.length}'),
-              child: const Icon(Icons.notifications_outlined, size: 22),
+              child: const Icon(Icons.notifications_outlined, size: 21),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(right: 10),
+            child: Semantics(
+              button: true,
+              label: 'Open profile, ${app.username}, Level ${app.playerLevel}',
+              child: InkWell(
+                customBorder: const CircleBorder(),
+                onTap: onOpenProfile,
+                child: SizedBox(
+                  width: 44,
+                  height: 48,
+                  child: Center(
+                    child: PlayerAvatarWidget(
+                      resolver: boot.resolver,
+                      armyId: app.cosmetics.avatarArmyId,
+                      pieceColor: app.cosmetics.avatarPieceColor,
+                      pieceRole: app.cosmetics.avatarPieceRole,
+                      frameColor: scheme.secondary,
+                      size: 32,
+                    ),
+                  ),
+                ),
+              ),
             ),
           ),
         ],
       ),
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(14, 8, 14, 20),
-        children: [
-          // Compact Player Identity Header with Relic + Level/XP Progress
-          InkWell(
-            borderRadius: BorderRadius.circular(AscendraRadii.lg),
-            onTap: onOpenProfile,
-            child: Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: Theme.of(context).cardTheme.color,
-                borderRadius: BorderRadius.circular(AscendraRadii.lg),
-                border: Border.all(color: Theme.of(context).dividerColor),
-              ),
-              child: Row(
+      body: SafeArea(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final compact = constraints.maxHeight < 620;
+            final heroH = (constraints.maxHeight * (compact ? 0.25 : 0.28)).clamp(140.0, 224.0);
+            final body = Padding(
+              padding: const EdgeInsets.symmetric(horizontal: AscendraSpace.sideMargin),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  PlayerAvatarWidget(
-                    resolver: boot.resolver,
-                    armyId: app.cosmetics.avatarArmyId,
-                    pieceColor: app.cosmetics.avatarPieceColor,
-                    pieceRole: app.cosmetics.avatarPieceRole,
-                    frameColor: AscendraColors.gold,
-                    size: 48,
+                  // Primary Play online action with last used preset
+                  _PrimaryOnlineButton(
+                    tcLabel: app.lastOnlineTimeControlLabel,
+                    modeLabel: app.lastOnlineMode == 'casual' ? 'Casual' : 'Ranked',
+                    onTap: () => showOnlineSetupSheet(context, ref),
                   ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                  SizedBox(height: compact ? 10 : 14),
+
+                  // Single illustrated Hero Next King banner
+                  _HeroSceneryCard(
+                    height: heroH,
+                    chapterIndex: chapter,
+                    highContrast: app.highContrast,
+                    eyebrow: currentIdx >= bots.length ? 'ALL 27 CLEARED' : 'NEXT CHALLENGE · L${app.playerLevel}',
+                    title: nextBot.kingName,
+                    subtitle: '${nextBot.targetElo} Elo · ${pack?.kingdom ?? nextBot.armyName}',
+                    trailingMedallions: [
+                      KingMedallionAvatar(
+                        resolver: boot.resolver,
+                        armyId: nextBot.armyId,
+                        size: (heroH * 0.56).clamp(70.0, 108.0),
+                        state: MedallionState.current,
+                        showStatusBadge: false,
+                        ringOverride: Colors.transparent,
+                      ),
+                    ],
+                    onTap: () => showKingDetailSheet(context, ref, bot: nextBot),
+                  ),
+
+                  const SizedBox(height: 8),
+                  // Compact identity/XP/Relic strip without boxed card clutter
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    child: Row(
                       children: [
-                        Row(
-                          children: [
-                            Flexible(
-                              child: Text(
-                                app.username,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
-                              ),
-                            ),
-                            const SizedBox(width: 6),
-                            RelicBadgeWidget(tier: relic, size: 18),
-                          ],
-                        ),
-                        const SizedBox(height: 3),
-                        Text(
-                          'Level ${app.playerLevel}  •  ${app.totalXp}/${app.xpForNextLevel} XP  •  Blitz ${app.ratings['blitz']?.round() ?? 1200}',
-                          style: TextStyle(fontSize: 11.5, color: Colors.grey.shade400),
-                        ),
-                        const SizedBox(height: 6),
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(4),
-                          child: LinearProgressIndicator(
-                            value: app.levelProgress,
-                            minHeight: 5,
-                            backgroundColor: AscendraColors.borderDark,
-                            color: AscendraColors.gold,
+                        RelicBadgeWidget(tier: relic, size: 16),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            'Level ${app.playerLevel} · ${app.totalXp}/${app.xpForNextLevel} XP · ${app.backendOnline ? "Online ready" : "Offline"}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
                           ),
                         ),
                       ],
                     ),
                   ),
+
+                  // Compact full-width rows with clean separators
+                  Expanded(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                      children: [
+                        _HubRow(
+                          icon: Icons.map_outlined,
+                          label: 'Kingdom journey',
+                          trailingText: '$cleared / 27',
+                          onTap: () => Navigator.push(
+                            context,
+                            MaterialPageRoute(builder: (_) => const KingdomsScreen(initialView: 1)),
+                          ),
+                        ),
+                        const Divider(height: 1),
+                        _HubRow(
+                          icon: Icons.extension_outlined,
+                          label: 'Daily puzzle',
+                          trailingText: '${app.puzzleRating}',
+                          onTap: () => Navigator.push(
+                            context,
+                            MaterialPageRoute(builder: (_) => const PuzzlesScreen()),
+                          ),
+                        ),
+                        const Divider(height: 1),
+                        _HubRow(
+                          icon: Icons.group_outlined,
+                          label: 'Challenge a friend',
+                          onTap: onOpenSocial,
+                        ),
+                        const Divider(height: 1),
+                        _HubRow(
+                          icon: Icons.shield_outlined,
+                          label: 'Kingdoms collection',
+                          trailingText: '$ownedCount / 27',
+                          onTap: onOpenKingdoms,
+                        ),
+                        const Divider(height: 1),
+                        _HubRow(
+                          icon: Icons.history_rounded,
+                          label: 'Recent games',
+                          trailingText: app.matchHistory.isEmpty ? null : '${app.matchHistory.length}',
+                          onTap: () => Navigator.push(
+                            context,
+                            MaterialPageRoute(builder: (_) => const GameHistoryScreen()),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 6),
                 ],
+              ),
+            );
+
+            // Allow scrolling ONLY on extreme heights or large text scales so zero content clips.
+            final textScale = MediaQuery.textScalerOf(context).scale(1.0);
+            if (constraints.maxHeight < 500 || textScale >= 1.45) {
+              return SingleChildScrollView(
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(minHeight: constraints.maxHeight),
+                  child: IntrinsicHeight(child: body),
+                ),
+              );
+            }
+            return body;
+          },
+        ),
+      ),
+    );
+  }
+}
+
+/// Zero-scroll Play Hub matching `Ascendra-Preview.html` — uses `SafeArea` + `LayoutBuilder`
+/// on the exact remaining body height after the AppBar and bottom NavigationBar.
+class PlayModeScreen extends ConsumerWidget {
+  const PlayModeScreen({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final app = ref.watch(appStateProvider);
+    final boot = ref.watch(bootstrapProvider);
+    final bots = boot.config.bots;
+    final mochi = bots.first;
+    final ignis = bots.length > 9 ? bots[9] : bots.last;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Text('Play', style: AscendraTheme.serifStyle(context, fontSize: 28)),
+        actions: [
+          IconButton(
+            tooltip: 'Preferences & Settings',
+            icon: const Icon(Icons.tune_rounded, size: 22),
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => const _QuickSettingsJump(),
               ),
             ),
           ),
-          const SizedBox(height: 12),
+        ],
+      ),
+      body: SafeArea(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final h = constraints.maxHeight;
+            final textScale = MediaQuery.textScalerOf(context).scale(1.0);
 
-          // Hero Current King Challenge Banner (procedural army-themed gradient + mini board!)
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [
-                  nextTheme.primaryColor.withValues(alpha: 0.72),
-                  nextTheme.secondaryColor,
-                ],
-              ),
-              borderRadius: BorderRadius.circular(AscendraRadii.lg),
-              border: Border.all(color: nextTheme.accentColor.withValues(alpha: 0.55)),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    KingAvatarWidget(
-                      resolver: boot.resolver,
-                      armyId: nextBot.armyId,
-                      fallbackColor: Side.black,
-                      fallbackRole: Role.king,
-                      frameColor: nextTheme.accentColor,
-                      backdropColor: nextTheme.primaryColor,
-                      size: 56,
+            // Minimum intrinsic height needed for 1 CTA + 1 hero + 5 rows (>= 48 dp tap targets!)
+            final rowMinH = (48.0 * textScale).clamp(48.0, 74.0);
+            final ctaH = (h * 0.088).clamp(48.0, 68.0);
+            final gapH = h < 440 ? 4.0 : (h < 540 ? 8.0 : 14.0);
+            final listGapTop = h < 440 ? 2.0 : 6.0;
+            final listGapBottom = h < 440 ? 2.0 : 6.0;
+            final dividerOverhead = 4.0;
+            final remainingForHero = h - (ctaH + gapH + listGapTop + (5 * rowMinH) + dividerOverhead + listGapBottom);
+            final heroH = h < 460
+                ? remainingForHero.clamp(86.0, 140.0)
+                : (h * 0.27).clamp(112.0, 214.0);
+            final requiredMinH = ctaH + gapH + heroH + listGapTop + (5 * rowMinH) + dividerOverhead + listGapBottom;
+
+            final needsScroll = h < requiredMinH - 0.5 || textScale > 1.25;
+            final content = Padding(
+              padding: const EdgeInsets.symmetric(horizontal: AscendraSpace.sideMargin),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SizedBox(
+                    height: ctaH,
+                    child: _PrimaryOnlineButton(
+                      tcLabel: app.lastOnlineTimeControlLabel,
+                      modeLabel: app.lastOnlineMode == 'casual' ? 'Casual' : 'Ranked',
+                      onTap: () => showOnlineSetupSheet(context, ref),
                     ),
-                    const SizedBox(width: 12),
+                  ),
+                  SizedBox(height: gapH),
+                  _HeroSceneryCard(
+                    height: heroH,
+                    chapterIndex: 0,
+                    highContrast: app.highContrast,
+                    eyebrow: 'RISE OF KINGS',
+                    title: 'Play bots',
+                    subtitle: 'Choose a King',
+                    trailingMedallions: [
+                      Positioned(
+                        right: 10,
+                        top: heroH * 0.09,
+                        child: KingMedallionAvatar(
+                          resolver: boot.resolver,
+                          armyId: ignis.armyId,
+                          size: (heroH * 0.36).clamp(38.0, 72.0),
+                          state: MedallionState.current,
+                          showStatusBadge: false,
+                          ringOverride: Colors.transparent,
+                        ),
+                      ),
+                      Positioned(
+                        right: (heroH * 0.26).clamp(28.0, 56.0),
+                        top: heroH * 0.26,
+                        child: KingMedallionAvatar(
+                          resolver: boot.resolver,
+                          armyId: mochi.armyId,
+                          size: (heroH * 0.56).clamp(56.0, 112.0),
+                          state: MedallionState.current,
+                          showStatusBadge: false,
+                          ringOverride: Colors.transparent,
+                        ),
+                      ),
+                    ],
+                    usePositionedTrailing: true,
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const BotPickerScreen()),
+                    ),
+                  ),
+                  SizedBox(height: listGapTop),
+                  if (!needsScroll)
                     Expanded(
                       child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'CONTINUE CAMPAIGN • ${nextBot.order}/27',
-                            style: TextStyle(
-                              fontSize: 10.5,
-                              letterSpacing: 0.8,
-                              fontWeight: FontWeight.w800,
-                              color: nextTheme.accentColor,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            nextBot.kingName,
-                            style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800, color: Colors.white),
-                          ),
-                          Text(
-                            '${nextBot.armyName} • ${nextBot.targetElo} ELO'
-                            '${nextPack?.kingdom != null ? " • ${nextPack!.kingdom}" : ""}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 12, color: Color(0xFFDDE2EB)),
-                          ),
-                        ],
+                        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                        children: _buildRows(context, ref, app, rowMinH),
                       ),
+                    )
+                  else
+                    Column(
+                      children: _buildRows(context, ref, app, rowMinH),
                     ),
-                    MiniBoardPreview(
-                      lightSquare: nextTheme.lightSquare,
-                      darkSquare: nextTheme.darkSquare,
-                      borderColor: nextTheme.boardBorder,
-                      size: 46,
+                  SizedBox(height: listGapBottom),
+                ],
+              ),
+            );
+
+            if (needsScroll) {
+              return SingleChildScrollView(
+                child: content,
+              );
+            }
+            return content;
+          },
+        ),
+      ),
+    );
+  }
+
+  List<Widget> _buildRows(BuildContext context, WidgetRef ref, AppState app, double minH) {
+    return [
+      _HubRow(
+        icon: Icons.map_outlined,
+        label: 'Kingdom journey',
+        minHeight: minH,
+        onTap: () => Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => const KingdomsScreen(initialView: 1)),
+        ),
+      ),
+      const Divider(height: 1),
+      _HubRow(
+        icon: Icons.group_outlined,
+        label: 'Play a friend',
+        minHeight: minH,
+        onTap: () {
+          // Jump to Social tab cleanly via root ancestor if present, else push info route
+          final nav = Navigator.of(context);
+          final shell = context.findAncestorStateOfType<MainShellControllerMixin>();
+          if (shell != null) {
+            shell.selectTab(3);
+          } else {
+            nav.maybePop();
+          }
+        },
+      ),
+      const Divider(height: 1),
+      _HubRow(
+        icon: Icons.smartphone_rounded,
+        label: 'Pass & Play',
+        minHeight: minH,
+        onTap: () => showPassAndPlaySetupSheet(context, ref),
+      ),
+      const Divider(height: 1),
+      _HubRow(
+        icon: Icons.track_changes_rounded,
+        label: 'Practice',
+        minHeight: minH,
+        onTap: () => Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => const BotPickerScreen(practiceMode: true)),
+        ),
+      ),
+      const Divider(height: 1),
+      _HubRow(
+        icon: Icons.extension_outlined,
+        label: 'Puzzles & Training',
+        minHeight: minH,
+        onTap: () => Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => const PuzzlesScreen()),
+        ),
+      ),
+    ];
+  }
+}
+
+/// Mixin allowing child hub screens to switch bottom navigation tabs cleanly without tight coupling.
+abstract class MainShellControllerMixin<T extends StatefulWidget> extends State<T> {
+  void selectTab(int index);
+}
+
+class _QuickSettingsJump extends StatelessWidget {
+  const _QuickSettingsJump();
+
+  @override
+  Widget build(BuildContext context) {
+    // Re-uses the app's existing Settings route cleanly.
+    return const SettingsRouteProxy();
+  }
+}
+
+/// Thin proxy to avoid circular imports while keeping Settings as a single canonical widget.
+class SettingsRouteProxy extends ConsumerWidget {
+  const SettingsRouteProxy({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final shell = context.findAncestorStateOfType<MainShellControllerMixin>();
+    final app = ref.watch(appStateProvider);
+    final notifier = ref.read(appStateProvider.notifier);
+    return Scaffold(
+      appBar: AppBar(title: Text('Preferences', style: AscendraTheme.serifStyle(context, fontSize: 24))),
+      body: ListView(
+        padding: const EdgeInsets.all(AscendraSpace.sideMargin),
+        children: [
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Dark theme'),
+            value: app.darkMode,
+            onChanged: notifier.setDarkMode,
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Sound effects'),
+            value: app.audioSettings.gameplaySoundsEnabled,
+            onChanged: (v) => notifier.updateAudioSettings(app.audioSettings.copyWith(gameplaySoundsEnabled: v)),
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Reduce motion'),
+            value: app.reducedMotion,
+            onChanged: notifier.setReducedMotion,
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('High contrast'),
+            value: app.highContrast,
+            onChanged: notifier.setHighContrast,
+          ),
+          const Divider(height: 24),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.settings_outlined),
+            title: const Text('All settings & server diagnostics'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () {
+              Navigator.pop(context);
+              shell?.selectTab(4);
+            },
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PrimaryOnlineButton extends StatelessWidget {
+  final String tcLabel;
+  final String modeLabel;
+  final VoidCallback onTap;
+
+  const _PrimaryOnlineButton({
+    required this.tcLabel,
+    required this.modeLabel,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Material(
+      color: scheme.primary,
+      borderRadius: BorderRadius.circular(AscendraRadii.lg),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(AscendraRadii.lg),
+        onTap: onTap,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 48),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
+            child: Row(
+              children: [
+                Icon(Icons.public_rounded, color: scheme.onPrimary, size: 23),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    'Play online',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 16.5,
+                      fontWeight: FontWeight.w700,
+                      color: scheme.onPrimary,
                     ),
-                  ],
+                  ),
                 ),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Expanded(
-                      child: ElevatedButton(
-                        onPressed: () => Navigator.push(
-                          context,
-                          MaterialPageRoute(builder: (_) => BotDetailScreen(bot: nextBot)),
+                Text(
+                  tcLabel,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                    color: scheme.onPrimary.withValues(alpha: 0.78),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Icon(Icons.chevron_right_rounded, color: scheme.onPrimary, size: 21),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _HeroSceneryCard extends StatelessWidget {
+  final double height;
+  final int chapterIndex;
+  final bool highContrast;
+  final String eyebrow;
+  final String title;
+  final String subtitle;
+  final List<Widget> trailingMedallions;
+  final bool usePositionedTrailing;
+  final VoidCallback onTap;
+
+  const _HeroSceneryCard({
+    required this.height,
+    required this.chapterIndex,
+    required this.highContrast,
+    required this.eyebrow,
+    required this.title,
+    required this.subtitle,
+    required this.trailingMedallions,
+    this.usePositionedTrailing = false,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final textScale = MediaQuery.textScalerOf(context).scale(1.0);
+    final effectiveH = textScale > 1.3 ? height + 24 : height;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(AscendraRadii.xl),
+      child: Material(
+        color: const Color(0xFF154650),
+        child: InkWell(
+          onTap: onTap,
+          child: SizedBox(
+            height: effectiveH,
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: ChapterSceneryView(
+                    chapterIndex: chapterIndex,
+                    isMap: false,
+                    highContrast: highContrast,
+                  ),
+                ),
+                // Left scrim for effortless ivory/mint readability across all 3 chapter palettes
+                Positioned.fill(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.centerLeft,
+                        end: Alignment.centerRight,
+                        colors: [
+                          const Color(0xEC0B2A35),
+                          const Color(0xA60F3343),
+                          const Color(0x00162637),
+                        ],
+                        stops: const [0.0, 0.45, 0.80],
+                      ),
+                    ),
+                  ),
+                ),
+                if (usePositionedTrailing) ...trailingMedallions,
+                Positioned.fill(
+                  child: Padding(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: 20,
+                      vertical: effectiveH < 120 ? 8 : 14,
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                eyebrow,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: 1.4,
+                                  color: Color(0xFFACFBEA),
+                                ),
+                              ),
+                              SizedBox(height: effectiveH < 120 ? 2 : 4),
+                              Text(
+                                title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: AscendraTheme.serifStyle(
+                                  context,
+                                  fontSize: effectiveH < 120 ? 22 : (effectiveH < 150 ? 24 : 30),
+                                  color: AscendraColors.ivory,
+                                ),
+                              ),
+                              SizedBox(height: effectiveH < 120 ? 4 : 8),
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      subtitle,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w600,
+                                        color: AscendraColors.ivory,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 5),
+                                  const Icon(Icons.arrow_forward_rounded, size: 16, color: AscendraColors.ivory),
+                                ],
+                              ),
+                            ],
+                          ),
                         ),
-                        child: const Text('Challenge King'),
-                      ),
+                        if (!usePositionedTrailing && trailingMedallions.isNotEmpty) ...[
+                          const SizedBox(width: 10),
+                          ...trailingMedallions,
+                        ],
+                      ],
                     ),
-                    const SizedBox(width: 8),
-                    OutlinedButton(
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: Colors.white,
-                        side: BorderSide(color: Colors.white.withValues(alpha: 0.35)),
-                      ),
-                      onPressed: () => Navigator.push(
-                        context,
-                        MaterialPageRoute(builder: (_) => const CampaignScreen()),
-                      ),
-                      child: const Text('Map (27)'),
-                    ),
-                  ],
+                  ),
                 ),
               ],
             ),
           ),
-          const SizedBox(height: 12),
-
-          // Primary Quick Play row
-          Row(
-            children: [
-              Expanded(
-                child: _LobbyActionTile(
-                  icon: Icons.public,
-                  title: 'Quick Online',
-                  subtitle: app.backendOnline ? 'Server live' : 'Offline mode',
-                  accent: app.backendOnline ? AscendraColors.success : AscendraColors.warning,
-                  onTap: onOpenPlay,
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _LobbyActionTile(
-                  icon: Icons.group_add_outlined,
-                  title: 'Friends',
-                  subtitle: 'Private rooms',
-                  accent: AscendraColors.gold,
-                  onTap: onOpenSocial,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              Expanded(
-                child: _LobbyActionTile(
-                  icon: Icons.extension_outlined,
-                  title: 'Daily Challenge',
-                  subtitle: 'Puzzle rating ${app.puzzleRating}',
-                  accent: AscendraColors.info,
-                  onTap: () => Navigator.push(
-                    context,
-                    MaterialPageRoute(builder: (_) => const PuzzlesScreen()),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _LobbyActionTile(
-                  icon: Icons.people_outline,
-                  title: 'Pass & Play',
-                  subtitle: 'Local 2P offline',
-                  accent: AscendraColors.goldSoft,
-                  onTap: () => Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => const GameplayScreen(
-                        config: GameplayConfig(mode: GameModeType.passAndPlay),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
-
-          // Army Collection Progress Strip
-          InkWell(
-            borderRadius: BorderRadius.circular(AscendraRadii.lg),
-            onTap: onOpenArmies,
-            child: Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: Theme.of(context).cardTheme.color,
-                borderRadius: BorderRadius.circular(AscendraRadii.lg),
-                border: Border.all(color: Theme.of(context).dividerColor),
-              ),
-              child: Row(
-                children: [
-                  const Icon(Icons.shield_outlined, color: AscendraColors.gold, size: 22),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            const Text('Army Collection', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
-                            Text('$ownedCount / 27', style: const TextStyle(fontWeight: FontWeight.w800, color: AscendraColors.gold, fontSize: 12.5)),
-                          ],
-                        ),
-                        const SizedBox(height: 6),
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(4),
-                          child: LinearProgressIndicator(
-                            value: ownedCount / 27.0,
-                            minHeight: 5,
-                            backgroundColor: AscendraColors.borderDark,
-                            color: AscendraColors.gold,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 14),
-
-          // Recent Games section
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              const Text('Recent Games', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5)),
-              TextButton(
-                onPressed: () => Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const GameHistoryScreen()),
-                ),
-                child: const Text('See All'),
-              ),
-            ],
-          ),
-          if (app.matchHistory.isEmpty)
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: Theme.of(context).cardTheme.color,
-                borderRadius: BorderRadius.circular(AscendraRadii.lg),
-                border: Border.all(color: Theme.of(context).dividerColor),
-              ),
-              child: Text(
-                'No matches yet. Challenge Mochi or start a Pass & Play game!',
-                style: TextStyle(fontSize: 12.5, color: Colors.grey.shade400),
-              ),
-            )
-          else
-            ...app.matchHistory.take(3).map(
-                  (m) => Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(AscendraRadii.md),
-                      onTap: () => Navigator.push(
-                        context,
-                        MaterialPageRoute(builder: (_) => GameReviewScreen(match: m)),
-                      ),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                        decoration: BoxDecoration(
-                          color: Theme.of(context).cardTheme.color,
-                          borderRadius: BorderRadius.circular(AscendraRadii.md),
-                          border: Border.all(color: Theme.of(context).dividerColor),
-                        ),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text('${m.whiteName} vs ${m.blackName}',
-                                      style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
-                                  Text('${m.mode} • ${m.terminationReason}',
-                                      style: TextStyle(fontSize: 11, color: Colors.grey.shade400)),
-                                ],
-                              ),
-                            ),
-                            Text(m.result, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5)),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-        ],
-      ),
-    );
-  }
-}
-
-class PlayModeScreen extends ConsumerStatefulWidget {
-  const PlayModeScreen({super.key});
-
-  @override
-  ConsumerState<PlayModeScreen> createState() => _PlayModeScreenState();
-}
-
-class _PlayModeScreenState extends ConsumerState<PlayModeScreen> {
-  TimeControlPreset? _selectedTc;
-
-  @override
-  Widget build(BuildContext context) {
-    final boot = ref.watch(bootstrapProvider);
-    final app = ref.watch(appStateProvider);
-    final tc = _selectedTc ?? boot.config.timeControls.firstWhere((e) => e.label == '5+0');
-
-    return Scaffold(
-      appBar: AppBar(title: const Text('Play')),
-      body: ListView(
-        padding: const EdgeInsets.all(14),
-        children: [
-          _ModeCard(
-            icon: Icons.workspace_premium_outlined,
-            title: 'Rise of Kings (Campaign)',
-            subtitle: 'Defeat 27 Kings sequentially on themed battlefields.',
-            badge: 'MAIN',
-            onTap: () => Navigator.push(
-              context,
-              MaterialPageRoute(builder: (_) => const CampaignScreen()),
-            ),
-          ),
-          const SizedBox(height: 10),
-          _ModeCard(
-            icon: Icons.public,
-            title: 'Ranked Online (Glicko-2)',
-            subtitle: app.backendOnline
-                ? 'Live server matchmaking • ${tc.label} (${tc.category.name})'
-                : 'Backend offline — start server or update URL in Settings.',
-            badge: app.backendOnline ? 'LIVE' : 'OFFLINE',
-            onTap: () => _showOnlineDialog(context, tc, ranked: true),
-          ),
-          const SizedBox(height: 10),
-          _ModeCard(
-            icon: Icons.sports_esports_outlined,
-            title: 'Casual Online',
-            subtitle: 'Unrated human matches. Does not count toward Relics or Veteran.',
-            onTap: () => _showOnlineDialog(context, tc, ranked: false),
-          ),
-          const SizedBox(height: 10),
-          _ModeCard(
-            icon: Icons.school_outlined,
-            title: 'Computer Practice',
-            subtitle: 'Hints, undo, restart, clocks, and FEN setup. No rewards.',
-            onTap: () => Navigator.push(
-              context,
-              MaterialPageRoute(builder: (_) => const CampaignScreen()),
-            ),
-          ),
-          const SizedBox(height: 10),
-          _ModeCard(
-            icon: Icons.people_outline,
-            title: 'Pass & Play (Local 2P)',
-            subtitle: 'Fully offline on one device. No rating, XP, AP, or Relic progress.',
-            onTap: () => Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (_) => GameplayScreen(
-                  config: GameplayConfig(mode: GameModeType.passAndPlay, timeControl: tc),
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(height: 14),
-          const Text('Time Control', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [TimeControlPreset.untimed, ...boot.config.timeControls].map((preset) {
-              return ChoiceChip(
-                label: Text(preset.label),
-                selected: tc.label == preset.label,
-                onSelected: (_) => setState(() => _selectedTc = preset),
-              );
-            }).toList(),
-          ),
-          const SizedBox(height: 14),
-          _ModeCard(
-            icon: Icons.extension_outlined,
-            title: 'Puzzles & Training',
-            subtitle: 'Validated tactical puzzles, checkmate patterns, and lessons.',
-            onTap: () => Navigator.push(
-              context,
-              MaterialPageRoute(builder: (_) => const PuzzlesScreen()),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  void _showOnlineDialog(BuildContext context, TimeControlPreset tc, {required bool ranked}) {
-    final app = ref.read(appStateProvider);
-    if (app.backendOnline && tc.initialSeconds > 0) {
-      Navigator.push(
-        context,
-        MaterialPageRoute(
-          builder: (_) => OnlineGameplayScreen(
-            mode: ranked ? 'ranked' : 'casual',
-            timeControl: tc,
-          ),
         ),
-      );
-      return;
-    }
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(ranked ? 'Ranked Matchmaking (${tc.label})' : 'Casual Matchmaking (${tc.label})'),
-        content: Text(
-          tc.initialSeconds == 0
-              ? 'Select a timed control preset (Bullet, Blitz, Rapid, or Classical) for online matchmaking.'
-              : 'The authoritative backend at ${app.backendUrl} is currently unreachable.\n\nFor a USB-connected phone with `adb reverse tcp:3000 tcp:3000`, set Backend URL in Settings to `http://127.0.0.1:3000`.',
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
-          ElevatedButton(
-            onPressed: () async {
-              await ref.read(appStateProvider.notifier).pingBackend();
-              if (ctx.mounted) Navigator.pop(ctx);
-            },
-            child: const Text('Retry Server'),
-          ),
-        ],
       ),
     );
   }
 }
 
-class _LobbyActionTile extends StatelessWidget {
+class _HubRow extends StatelessWidget {
   final IconData icon;
-  final String title;
-  final String subtitle;
-  final Color accent;
+  final String label;
+  final String? trailingText;
+  final double minHeight;
   final VoidCallback onTap;
 
-  const _LobbyActionTile({
+  const _HubRow({
     required this.icon,
-    required this.title,
-    required this.subtitle,
-    required this.accent,
+    required this.label,
+    this.trailingText,
+    this.minHeight = 48,
     required this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
     return InkWell(
-      borderRadius: BorderRadius.circular(AscendraRadii.lg),
+      borderRadius: BorderRadius.circular(AscendraRadii.md),
       onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.all(13),
-        decoration: BoxDecoration(
-          color: Theme.of(context).cardTheme.color,
-          borderRadius: BorderRadius.circular(AscendraRadii.lg),
-          border: Border.all(color: Theme.of(context).dividerColor),
-        ),
-        child: Row(
-          children: [
-            Container(
-              width: 36,
-              height: 36,
-              decoration: BoxDecoration(
-                color: accent.withValues(alpha: 0.14),
-                borderRadius: BorderRadius.circular(AscendraRadii.md),
-              ),
-              child: Icon(icon, color: accent, size: 19),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
-                  Text(subtitle, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 10.5, color: Colors.grey.shade400)),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _ModeCard extends StatelessWidget {
-  final IconData icon;
-  final String title;
-  final String subtitle;
-  final String? badge;
-  final VoidCallback onTap;
-
-  const _ModeCard({
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-    this.badge,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return InkWell(
-      borderRadius: BorderRadius.circular(AscendraRadii.lg),
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          color: Theme.of(context).cardTheme.color,
-          borderRadius: BorderRadius.circular(AscendraRadii.lg),
-          border: Border.all(color: Theme.of(context).dividerColor),
-        ),
-        child: Row(
-          children: [
-            Icon(icon, color: AscendraColors.gold, size: 24),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Expanded(child: Text(title, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5))),
-                      if (badge != null)
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: AscendraColors.gold.withValues(alpha: 0.14),
-                            borderRadius: BorderRadius.circular(6),
-                          ),
-                          child: Text(badge!, style: const TextStyle(fontSize: 9.5, fontWeight: FontWeight.w800, color: AscendraColors.gold)),
-                        ),
-                    ],
+      child: ConstrainedBox(
+        constraints: BoxConstraints(minHeight: minHeight),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+          child: Row(
+            children: [
+              Icon(icon, color: scheme.primary, size: 22),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w600,
+                    color: scheme.onSurface,
                   ),
-                  const SizedBox(height: 3),
-                  Text(subtitle, style: TextStyle(fontSize: 12, color: Colors.grey.shade400)),
-                ],
+                ),
               ),
-            ),
-            const Icon(Icons.chevron_right, color: Colors.grey, size: 20),
-          ],
+              if (trailingText != null) ...[
+                Text(
+                  trailingText!,
+                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: scheme.onSurfaceVariant),
+                ),
+                const SizedBox(width: 6),
+              ],
+              Icon(Icons.chevron_right_rounded, color: scheme.onSurfaceVariant, size: 20),
+            ],
+          ),
         ),
       ),
     );

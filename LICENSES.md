@@ -30,6 +30,11 @@ This file documents all bundled assets, libraries, and architectural license obl
 ## Audio Assets
 - `app/assets/audio/standard/*.wav` (13 files, ~166 KB total): **100% original synthesized sine/harmonic tones** generated programmatically by Chess Ascendra (zero copyrighted external audio). Replaceable per Army under `app/assets/audio/<army_id>/`.
 
+## Bundled Typography (SIL Open Font License 1.1)
+- **DM Sans** (`app/assets/fonts/DMSans-Variable.ttf`, `56,344` bytes) — Copyright 2014 The DM Sans Project Authors (`https://github.com/googlefonts/dm-fonts`). Licensed under SIL Open Font License 1.1.
+- **Fraunces** (`app/assets/fonts/Fraunces-Variable.ttf`, `72,492` bytes) — Copyright 2018 The Fraunces Project Authors (`https://github.com/undercasetype/Fraunces`). Licensed under SIL Open Font License 1.1.
+- Full license text bundled in `app/assets/fonts/OFL_LICENSES.txt` (`9,088` bytes). Devanagari script renders via Android system fallback (`Noto Sans Devanagari`).
+
 > **IMPORTANT GPL-3.0 NOTICE:** `dartchess` is licensed under **GPL-3.0**. Stockfish (when integrated via the modular `StockfishUciAdapter` / native binary in a distributed Android build) is also **GPL-3.0**. Public distribution of an APK/AAB linking GPL-3.0 code carries GPL-3.0 copyleft obligations for the combined work unless replaced by a permissively licensed chess rules library (e.g., MIT/BSD) and/or keeping Stockfish strictly server-side behind a separate network process. Review with legal counsel before store publication.
 
 ## Key Backend Dependencies

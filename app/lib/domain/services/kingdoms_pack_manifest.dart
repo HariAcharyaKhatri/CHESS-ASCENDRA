@@ -327,6 +327,17 @@ class KingdomAtlasCache {
     }
   }
 
+  /// Evicts only unreferenced cached sheets (`refCount <= 0`), leaving active gameplay sheets pinned.
+  /// Returns the number of disposed sheets so tests and telemetry can observe cleanup accurately.
+  int evictUnused() {
+    final victims = _entries.entries.where((e) => e.value.refCount <= 0).toList();
+    for (final v in victims) {
+      _entries.remove(v.key);
+      v.value.image.dispose();
+    }
+    return victims.length;
+  }
+
   int get cachedSheetCount => _entries.length;
   int get inFlightCount => _inFlight.length;
   int get totalRefCount => _entries.values.fold(0, (sum, e) => sum + e.refCount);

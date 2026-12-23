@@ -14,6 +14,7 @@ import '../../shared/widgets/ascendra_logo.dart';
 import '../../shared/widgets/chess_board_widget.dart';
 import '../../shared/widgets/piece_asset_widget.dart';
 import '../../state/app_state.dart';
+import '../armies/army_screens.dart';
 import '../review/review_screen.dart';
 
 const _uuid = Uuid();
@@ -273,6 +274,9 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
     final app = ref.read(appStateProvider);
     final notifier = ref.read(appStateProvider.notifier);
     String rewardSummary = '';
+    String? unlockedArmyBanner;
+    String? unlockedBotBanner;
+    bool hasNewJump = false;
 
     final whiteName = widget.config.bot != null
         ? (widget.config.playerSide == Side.white ? app.username : widget.config.bot!.kingName)
@@ -313,10 +317,10 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
       if (outcome.isPracticeOnly) {
         rewardSummary = 'Practice Only — No XP, AP, conquest progress, or army unlock awarded.';
       } else {
-        rewardSummary =
-            '+${outcome.xp} XP • +${outcome.ap} AP (provisional offline)'
-            '${outcome.unlockedBotName != null ? '\nNext Opponent Unlocked: ${outcome.unlockedBotName}' : ''}'
-            '${outcome.unlockedArmyName != null ? '\nArmy Unlocked: ${outcome.unlockedArmyName}' : ''}';
+        rewardSummary = '+${outcome.xp} XP • +${outcome.ap} AP (provisional offline)';
+        unlockedBotBanner = outcome.unlockedBotName;
+        unlockedArmyBanner = outcome.unlockedArmyName;
+        hasNewJump = outcome.unlockedBotName != null || ref.read(appStateProvider).hasPendingCampaignJump;
       }
     } else if (widget.config.isPassAndPlay) {
       final resStr = _game.winner == null
@@ -367,14 +371,46 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text(title),
+        title: Text(title, style: AscendraTheme.serifStyle(ctx, fontSize: 24)),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(_game.terminationLabel(), style: const TextStyle(fontWeight: FontWeight.w600)),
+            Text(_game.terminationLabel(), style: const TextStyle(fontWeight: FontWeight.w700)),
             const SizedBox(height: 8),
-            Text(rewardSummary, style: TextStyle(color: Colors.grey.shade400, fontSize: 13)),
+            Text(rewardSummary, style: TextStyle(color: Theme.of(ctx).colorScheme.onSurfaceVariant, fontSize: 13)),
+            if (unlockedBotBanner != null) ...[
+              const SizedBox(height: 10),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: AscendraColors.mint.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(AscendraRadii.md),
+                  border: Border.all(color: AscendraColors.mint.withValues(alpha: 0.45)),
+                ),
+                child: Text(
+                  'Next King reached: $unlockedBotBanner',
+                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                ),
+              ),
+            ],
+            if (unlockedArmyBanner != null) ...[
+              const SizedBox(height: 8),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: AscendraColors.amber.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(AscendraRadii.md),
+                  border: Border.all(color: AscendraColors.amber.withValues(alpha: 0.55)),
+                ),
+                child: Text(
+                  'Collection reward: $unlockedArmyBanner unlocked!',
+                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: AscendraColors.amber),
+                ),
+              ),
+            ],
           ],
         ),
         actions: [
@@ -386,7 +422,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
                 MaterialPageRoute(builder: (_) => GameReviewScreen(match: matchForReview)),
               );
             },
-            child: const Text('Review Game'),
+            child: const Text('Review'),
           ),
           TextButton(
             onPressed: () {
@@ -395,13 +431,25 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
             },
             child: const Text('Rematch'),
           ),
-          ElevatedButton(
-            onPressed: () {
-              Navigator.pop(ctx);
-              Navigator.pop(context);
-            },
-            child: const Text('Done'),
-          ),
+          if (hasNewJump)
+            ElevatedButton(
+              onPressed: () {
+                Navigator.pop(ctx);
+                Navigator.pushReplacement(
+                  context,
+                  MaterialPageRoute(builder: (_) => const KingdomsScreen(initialView: 1)),
+                );
+              },
+              child: const Text('Continue'),
+            )
+          else
+            ElevatedButton(
+              onPressed: () {
+                Navigator.pop(ctx);
+                Navigator.pop(context);
+              },
+              child: const Text('Done'),
+            ),
         ],
       ),
     );

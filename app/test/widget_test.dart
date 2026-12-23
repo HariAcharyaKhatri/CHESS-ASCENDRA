@@ -43,10 +43,10 @@ void main() {
     final navBar = find.byType(NavigationBar);
     expect(find.descendant(of: navBar, matching: find.text('Home')), findsOneWidget);
     expect(find.descendant(of: navBar, matching: find.text('Play')), findsOneWidget);
-    expect(find.descendant(of: navBar, matching: find.text('Armies')), findsOneWidget);
+    expect(find.descendant(of: navBar, matching: find.text('Kingdoms')), findsOneWidget);
     expect(find.descendant(of: navBar, matching: find.text('Social')), findsOneWidget);
     expect(find.descendant(of: navBar, matching: find.text('Profile')), findsOneWidget);
-    expect(find.text('Chess Ascendra'), findsOneWidget);
+    expect(find.text('Ascendra'), findsOneWidget);
 
     // Regression test for POCO X6 5G theme-lerp bug: Dark <-> Light toggle must throw zero exceptions
     final container = ProviderScope.containerOf(tester.element(find.byType(ChessAscendraApp)));

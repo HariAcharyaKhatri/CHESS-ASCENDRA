@@ -1,5 +1,22 @@
 # Chess Ascendra — Changelog
 
+## [0.4.0] — 2026-12-23 (Native Ascendra UI Redesign & POCO X6 5G Verification, Local Only)
+### Added
+- Bundled SIL OFL 1.1 variable fonts `DMSans-Variable.ttf` (`56,344` B) and `Fraunces-Variable.ttf` (`72,492` B) in `app/assets/fonts/` (`75,292` B compressed in APK) with `OFL_LICENSES.txt` and `LICENSES.md` attribution.
+- Original `CustomPainter` vector scenery (`chapter_scenery.dart`, `RepaintBoundary`) for all 3 Elo chapters: Verdant Highlands (`100–1400`), Ember Peaks (`1500–2300`), Celestial Starvault (`2400–3200`), plus High-Contrast flat fallback.
+- Shared `KingMedallionAvatar`, `EloRangeTabs`, `KingPortraitGrid`, `OnlineSetupSheet` (all 13 timed presets), `PassAndPlaySetupSheet` (incl. `Untimed`), and `KingDetailSheet` (`king_picker_widgets.dart`).
+- `BotPickerScreen` (`bot_picker_screen.dart`) with `9-9-9` Elo chapters, swipeable `PageView`, search/filter/favorites/list toggle.
+- Animated serpentine `JourneyChapterMap` (`journey_map_widget.dart`) with single-shot `pendingCampaignJump` persistence (`app_state.dart`), skip control, reduced-motion instant crossfade, and cross-chapter transitions.
+- `app/test/redesign_layout_and_journey_test.dart` and `app/integration_test/redesign_device_test.dart` (`40/40` Flutter tests passing; `12` `rd_*` + `rd_final_live.png` screenshots on POCO X6 5G).
+
+### Changed
+- Redesigned deep-blue/ivory/mint/amber theme tokens and unified `AscendraTheme._buildTheme(...)` (`Dark`, `Light`, `High-Contrast`), crisp selected `ChoiceChip` border, and `Kingdoms` bottom tab (index 2 & saved `armyId` keys preserved).
+- Refreshed `HomeScreen`, zero-scroll `PlayModeScreen`, `KingdomsScreen` (`Collection` `0/27` + separate `Starlight` bar vs `Journey`), `GameplayScreen` result banners, `Onboarding`, `Social`, and `Profile`/`Settings` (`Technical Diagnostics`).
+- Added `KingdomAtlasCache.evictUnused()` triggered on `AppLifecycleState.paused` / `didHaveMemoryPressure()` (`atlasCachedAfterBg: 0` verified on device) and physical-size `cacheWidth`/`cacheHeight` decoding.
+
+### Removed
+- Dead legacy `_LegacyCampaignPlaceholderRemoved` / `_CampaignScreenState` widget class (`12,491` chars) from `app/lib/features/campaign/campaign_screens.dart`.
+
 ## [0.1.0] — 2026-12-23
 ### Added
 - Phase 0 complete: environment audit, Flutter stable SDK installed at `C:\src\flutter`, Git repository initialized (`main`).

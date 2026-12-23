@@ -84,6 +84,13 @@ class AppState {
   final List<String> notifications;
   final Set<String> solvedPuzzleIds;
   final DateTime accountCreatedAt;
+  final String lastOnlineMode; // 'ranked' | 'casual'
+  final String lastOnlineTimeControlLabel;
+  final String lastPassAndPlayTimeControlLabel;
+  final int? lastBotPickerPage;
+  final int? pendingCampaignJumpFromOrder; // 1..27
+  final int? pendingCampaignJumpToOrder; // 2..28 (28 = all 27 completed)
+  final bool campaignCompletedCelebrated;
 
   const AppState({
     required this.darkMode,
@@ -123,7 +130,39 @@ class AppState {
     required this.notifications,
     required this.solvedPuzzleIds,
     required this.accountCreatedAt,
+    this.lastOnlineMode = 'ranked',
+    this.lastOnlineTimeControlLabel = '5+0',
+    this.lastPassAndPlayTimeControlLabel = 'Untimed',
+    this.lastBotPickerPage,
+    this.pendingCampaignJumpFromOrder,
+    this.pendingCampaignJumpToOrder,
+    this.campaignCompletedCelebrated = false,
   });
+
+  bool get hasPendingCampaignJump =>
+      pendingCampaignJumpFromOrder != null && pendingCampaignJumpToOrder != null;
+
+  /// Returns 0-based index of the current reachable undefeated King (0..26),
+  /// or `bots.length` (27) when all 27 campaign Kings have been defeated.
+  int currentCampaignIndex(List<BotEntry> bots) {
+    for (int i = 0; i < bots.length; i++) {
+      final p = botProgress[bots[i].id];
+      final unlocked = p?.unlocked ?? (i == 0);
+      final defeated = p?.defeatedOnce ?? false;
+      if (unlocked && !defeated) return i;
+    }
+    final allDefeated = bots.isNotEmpty &&
+        bots.every((b) => botProgress[b.id]?.defeatedOnce ?? false);
+    return allDefeated ? bots.length : 0;
+  }
+
+  int currentCampaignChapter(List<BotEntry> bots) {
+    final idx = currentCampaignIndex(bots);
+    return (idx ~/ 9).clamp(0, 2);
+  }
+
+  int clearedCampaignCount(List<BotEntry> bots) =>
+      bots.where((b) => botProgress[b.id]?.defeatedOnce ?? false).length;
 
   int get playerLevel => ProgressionEngine.calculatePlayerLevel(totalXp);
 
@@ -193,6 +232,14 @@ class AppState {
     List<String>? notifications,
     Set<String>? solvedPuzzleIds,
     DateTime? accountCreatedAt,
+    String? lastOnlineMode,
+    String? lastOnlineTimeControlLabel,
+    String? lastPassAndPlayTimeControlLabel,
+    int? lastBotPickerPage,
+    int? pendingCampaignJumpFromOrder,
+    int? pendingCampaignJumpToOrder,
+    bool clearPendingCampaignJump = false,
+    bool? campaignCompletedCelebrated,
   }) {
     return AppState(
       darkMode: darkMode ?? this.darkMode,
@@ -232,6 +279,19 @@ class AppState {
       notifications: notifications ?? this.notifications,
       solvedPuzzleIds: solvedPuzzleIds ?? this.solvedPuzzleIds,
       accountCreatedAt: accountCreatedAt ?? this.accountCreatedAt,
+      lastOnlineMode: lastOnlineMode ?? this.lastOnlineMode,
+      lastOnlineTimeControlLabel: lastOnlineTimeControlLabel ?? this.lastOnlineTimeControlLabel,
+      lastPassAndPlayTimeControlLabel:
+          lastPassAndPlayTimeControlLabel ?? this.lastPassAndPlayTimeControlLabel,
+      lastBotPickerPage: lastBotPickerPage ?? this.lastBotPickerPage,
+      pendingCampaignJumpFromOrder: clearPendingCampaignJump
+          ? null
+          : (pendingCampaignJumpFromOrder ?? this.pendingCampaignJumpFromOrder),
+      pendingCampaignJumpToOrder: clearPendingCampaignJump
+          ? null
+          : (pendingCampaignJumpToOrder ?? this.pendingCampaignJumpToOrder),
+      campaignCompletedCelebrated:
+          campaignCompletedCelebrated ?? this.campaignCompletedCelebrated,
     );
   }
 }
@@ -354,6 +414,12 @@ class AppStateNotifier extends Notifier<AppState> {
               : state.audioSettings,
           cosmetics: hydratedCosmetics,
           matchHistory: matches,
+          lastOnlineMode: saved['lastOnlineMode'] as String? ?? 'ranked',
+          lastOnlineTimeControlLabel: saved['lastOnlineTimeControlLabel'] as String? ?? '5+0',
+          lastPassAndPlayTimeControlLabel:
+              saved['lastPassAndPlayTimeControlLabel'] as String? ?? 'Untimed',
+          lastBotPickerPage: saved['lastBotPickerPage'] as int?,
+          campaignCompletedCelebrated: saved['campaignCompletedCelebrated'] as bool? ?? false,
         );
       } else if (matches.isNotEmpty) {
         state = state.copyWith(matchHistory: matches);
@@ -390,6 +456,11 @@ class AppStateNotifier extends Notifier<AppState> {
         'showLegalHighlights': state.showLegalHighlights,
         'audioSettings': state.audioSettings.toJson(),
         'cosmetics': state.cosmetics.toJson(),
+        'lastOnlineMode': state.lastOnlineMode,
+        'lastOnlineTimeControlLabel': state.lastOnlineTimeControlLabel,
+        'lastPassAndPlayTimeControlLabel': state.lastPassAndPlayTimeControlLabel,
+        'lastBotPickerPage': state.lastBotPickerPage,
+        'campaignCompletedCelebrated': state.campaignCompletedCelebrated,
       });
     } catch (_) {}
   }
@@ -668,6 +739,8 @@ class AppStateNotifier extends Notifier<AppState> {
     int apDelta = 0;
     String? unlockedBotName;
     String? unlockedArmyName;
+    int? jumpFromOrder;
+    int? jumpToOrder;
     final notifs = List<String>.from(state.notifications);
     final titles = List<String>.from(state.titles);
 
@@ -707,7 +780,12 @@ class AppStateNotifier extends Notifier<AppState> {
               bpMap[nextBot.id] = nextPrev.copyWith(unlocked: true);
               unlockedBotName = '${nextBot.kingName} (${nextBot.targetElo} ELO)';
               notifs.insert(0, 'New campaign opponent unlocked: $unlockedBotName!');
+              jumpFromOrder = bot.order;
+              jumpToOrder = nextBot.order;
             }
+          } else if (bot.isFinalBoss) {
+            jumpFromOrder = bot.order;
+            jumpToOrder = bot.order + 1; // 28 = journey complete!
           }
         }
 
@@ -765,6 +843,8 @@ class AppStateNotifier extends Notifier<AppState> {
       matchHistory: nextHistory,
       notifications: notifs,
       titles: titles,
+      pendingCampaignJumpFromOrder: jumpFromOrder ?? state.pendingCampaignJumpFromOrder,
+      pendingCampaignJumpToOrder: jumpToOrder ?? state.pendingCampaignJumpToOrder,
     );
 
     _boot.database.saveMatch(summary).catchError((_) {});
@@ -900,6 +980,35 @@ class AppStateNotifier extends Notifier<AppState> {
 
   void setOnlineVisualMode(String mode) {
     state = state.copyWith(onlineVisualMode: mode == 'fantasy' ? 'fantasy' : 'classic');
+    _persistState();
+  }
+
+  void setOnlinePreferences({required String mode, required String timeControlLabel}) {
+    state = state.copyWith(
+      lastOnlineMode: mode == 'casual' ? 'casual' : 'ranked',
+      lastOnlineTimeControlLabel: timeControlLabel,
+    );
+    _persistState();
+  }
+
+  void setPassAndPlayTimeControl(String timeControlLabel) {
+    state = state.copyWith(lastPassAndPlayTimeControlLabel: timeControlLabel);
+    _persistState();
+  }
+
+  void setLastBotPickerPage(int page) {
+    state = state.copyWith(lastBotPickerPage: page.clamp(0, 2));
+    _persistState();
+  }
+
+  void consumePendingCampaignJump() {
+    if (!state.hasPendingCampaignJump) return;
+    state = state.copyWith(clearPendingCampaignJump: true);
+  }
+
+  void markCampaignCompletedCelebrated() {
+    if (state.campaignCompletedCelebrated) return;
+    state = state.copyWith(campaignCompletedCelebrated: true);
     _persistState();
   }
 

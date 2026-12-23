@@ -42,7 +42,7 @@ class _SplashIntroScreenState extends ConsumerState<SplashIntroScreen> {
           gradient: LinearGradient(
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
-            colors: [Color(0xFF151924), AscendraColors.bgDark],
+            colors: [AscendraColors.surfaceDark, AscendraColors.bgDark],
           ),
         ),
         child: SafeArea(
@@ -72,17 +72,17 @@ class _SplashIntroScreenState extends ConsumerState<SplashIntroScreen> {
                 const Text(
                   'CHESS ASCENDRA',
                   style: TextStyle(
-                    letterSpacing: 3.0,
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w800,
-                    color: AscendraColors.gold,
+                    letterSpacing: 2.6,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: AscendraColors.mint,
                   ),
                 ),
                 const SizedBox(height: AscendraSpace.sm),
                 Text(
                   page.$1,
                   textAlign: TextAlign.center,
-                  style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
+                  style: AscendraTheme.serifStyle(context, fontSize: 28),
                 ),
                 const SizedBox(height: AscendraSpace.sm),
                 Padding(

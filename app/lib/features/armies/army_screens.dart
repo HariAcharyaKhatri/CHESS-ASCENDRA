@@ -1,293 +1,376 @@
 import 'package:dartchess/dartchess.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
 import '../../core/theme/app_theme.dart';
 import '../../domain/models/bot_model.dart';
 import '../../domain/progression/progression_engine.dart';
 import '../../domain/services/kingdoms_pack_manifest.dart';
 import '../../shared/widgets/ascendra_logo.dart';
+import '../../shared/widgets/journey_map_widget.dart';
+import '../../shared/widgets/king_picker_widgets.dart';
 import '../../shared/widgets/piece_asset_widget.dart';
 import '../../state/app_state.dart';
 
-class ArmiesScreen extends ConsumerStatefulWidget {
+/// Legacy route alias preserving deep links / tests that reference `ArmiesScreen`.
+class ArmiesScreen extends StatelessWidget {
   const ArmiesScreen({super.key});
 
   @override
-  ConsumerState<ArmiesScreen> createState() => _ArmiesScreenState();
+  Widget build(BuildContext context) => const KingdomsScreen();
 }
 
-class _ArmiesScreenState extends ConsumerState<ArmiesScreen> {
-  String _search = '';
-  String _filter = 'all';
+/// Redesign "Kingdoms" hub with two views:
+///  0. Collection — paged 3x3 portrait grid (ownership semantics) + separate Starlight starter bar
+///  1. Journey — 3 original vector-scenery serpentine maps with single-shot jump animation
+class KingdomsScreen extends ConsumerStatefulWidget {
+  final int initialView; // 0 = Collection, 1 = Journey
+  const KingdomsScreen({super.key, this.initialView = 0});
+
+  @override
+  ConsumerState<KingdomsScreen> createState() => _KingdomsScreenState();
+}
+
+class _KingdomsScreenState extends ConsumerState<KingdomsScreen> {
+  late int _view; // 0 = Collection, 1 = Journey
+  late PageController _pageCtrl;
+  int _page = 0;
+  bool _initialized = false;
+
+  // Optional Collection filters (hidden until toggled)
+  bool _showSearch = false;
+  bool _listMode = false;
+  String _filter = 'all'; // all | owned | locked | favorites
   bool _sortDesc = false;
+  String _query = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _view = widget.initialView.clamp(0, 1);
+  }
+
+  @override
+  void dispose() {
+    if (_initialized) _pageCtrl.dispose();
+    super.dispose();
+  }
+
+  void _initPage(int initialPage) {
+    if (_initialized) return;
+    _initialized = true;
+    _page = initialPage.clamp(0, 2);
+    _pageCtrl = PageController(initialPage: _page);
+  }
+
+  void _setPage(int next) {
+    final safe = next.clamp(0, 2);
+    setState(() => _page = safe);
+    if (_pageCtrl.hasClients) {
+      _pageCtrl.animateToPage(
+        safe,
+        duration: ref.read(appStateProvider).animationPolicy.normal,
+        curve: Curves.easeOutCubic,
+      );
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final boot = ref.watch(bootstrapProvider);
     final app = ref.watch(appStateProvider);
-    final total = boot.config.bots.length;
+    final bots = boot.config.bots;
+    final chapters = deriveEloChapters(bots);
+    final currentIdx = app.currentCampaignIndex(bots);
+    final currentChapter = (currentIdx ~/ 9).clamp(0, chapters.length - 1);
+    final cleared = app.clearedCampaignCount(bots);
     final ownedCount = app.ownedArmies.length;
-    final pct = total > 0 ? ((ownedCount / total) * 100).round() : 0;
+    final isJourney = _view == 1;
+    final scheme = Theme.of(context).colorScheme;
 
-    final filtered = boot.config.bots.where((b) {
-      final matchesSearch = _search.isEmpty ||
-          b.armyName.toLowerCase().contains(_search.toLowerCase()) ||
-          b.kingName.toLowerCase().contains(_search.toLowerCase());
-      final isOwned = app.ownedArmies.containsKey(b.armyId);
-      final isFav = app.favoriteArmyIds.contains(b.armyId);
-      final matchesFilter = switch (_filter) {
-        'owned' => isOwned,
-        'locked' => !isOwned,
-        'favorites' => isFav,
+    // When a genuine pending campaign jump awaits animation on Journey, start on the source chapter!
+    final jumpStartChapter = isJourney && app.hasPendingCampaignJump
+        ? ((app.pendingCampaignJumpFromOrder! - 1) ~/ 9).clamp(0, chapters.length - 1)
+        : currentChapter;
+    _initPage(jumpStartChapter);
+
+    final isFiltering = _query.isNotEmpty || _filter != 'all' || _sortDesc;
+    final filtered = bots.where((b) {
+      final matchesQ = _query.isEmpty ||
+          b.armyName.toLowerCase().contains(_query.toLowerCase()) ||
+          b.kingName.toLowerCase().contains(_query.toLowerCase()) ||
+          b.targetElo.toString().contains(_query);
+      final owned = app.ownedArmies.containsKey(b.armyId);
+      final fav = app.favoriteArmyIds.contains(b.armyId);
+      final matchesF = switch (_filter) {
+        'owned' => owned,
+        'locked' => !owned,
+        'favorites' => fav,
         _ => true,
       };
-      return matchesSearch && matchesFilter;
+      return matchesQ && matchesF;
     }).toList();
+    if (_sortDesc) {
+      filtered.sort((a, b) => b.targetElo.compareTo(a.targetElo));
+    }
 
-    filtered.sort((a, b) => _sortDesc ? b.targetElo.compareTo(a.targetElo) : a.targetElo.compareTo(b.targetElo));
+    final starter = boot.config.kingdomsPack?.playerStarter;
+    final currentBot = bots[currentIdx.clamp(0, bots.length - 1)];
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Army Collection'),
+        title: Text('Kingdoms', style: AscendraTheme.serifStyle(context, fontSize: 28)),
         actions: [
-          IconButton(
-            tooltip: 'Sort by ELO',
-            icon: Icon(_sortDesc ? Icons.arrow_downward : Icons.arrow_upward),
-            onPressed: () => setState(() => _sortDesc = !_sortDesc),
+          if (!isJourney)
+            IconButton(
+              tooltip: _showSearch ? 'Hide filters' : 'Search & filter collection',
+              icon: Icon(_showSearch ? Icons.close : Icons.search, size: 22),
+              onPressed: () => setState(() => _showSearch = !_showSearch),
+            ),
+          Padding(
+            padding: const EdgeInsets.only(right: 16),
+            child: Center(
+              child: Text(
+                isJourney ? '$cleared / 27 cleared' : '$ownedCount / 27 owned',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: scheme.secondary,
+                ),
+              ),
+            ),
           ),
         ],
       ),
-      body: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 6, 14, 8),
-            child: Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: Theme.of(context).cardTheme.color,
-                borderRadius: BorderRadius.circular(AscendraRadii.lg),
-                border: Border.all(color: Theme.of(context).dividerColor),
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: AscendraSpace.sideMargin),
+          child: Column(
+            children: [
+              // 2-way Collection | Journey switch
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: SegmentedButton<int>(
+                  segments: const [
+                    ButtonSegment(value: 0, icon: Icon(Icons.grid_view_rounded, size: 17), label: Text('Collection')),
+                    ButtonSegment(value: 1, icon: Icon(Icons.map_outlined, size: 17), label: Text('Journey')),
+                  ],
+                  selected: {_view},
+                  onSelectionChanged: (s) {
+                    setState(() {
+                      _view = s.first;
+                      if (_view == 1) _showSearch = false;
+                    });
+                  },
+                ),
               ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+
+              if (!isJourney && _showSearch) ...[
+                TextField(
+                  decoration: const InputDecoration(
+                    prefixIcon: Icon(Icons.search),
+                    hintText: 'Search army, King, or Elo',
+                    isDense: true,
+                  ),
+                  onChanged: (v) => setState(() => _query = v.trim()),
+                ),
+                const SizedBox(height: 6),
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
                     children: [
-                      Text('Collection: $ownedCount / $total ($pct%)', style: const TextStyle(fontWeight: FontWeight.w700)),
-                      Text('${app.apBalance} AP', style: const TextStyle(fontWeight: FontWeight.w800, color: AscendraColors.gold)),
+                      for (final f in const ['all', 'owned', 'locked', 'favorites'])
+                        Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: ChoiceChip(
+                            label: Text(f[0].toUpperCase() + f.substring(1)),
+                            selected: _filter == f,
+                            onSelected: (_) => setState(() => _filter = f),
+                          ),
+                        ),
+                      FilterChip(
+                        label: const Text('High Elo'),
+                        selected: _sortDesc,
+                        onSelected: (v) => setState(() => _sortDesc = v),
+                      ),
+                      const SizedBox(width: 6),
+                      FilterChip(
+                        label: const Text('List'),
+                        selected: _listMode,
+                        onSelected: (v) => setState(() => _listMode = v),
+                      ),
                     ],
                   ),
-                  const SizedBox(height: 8),
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(4),
-                    child: LinearProgressIndicator(
-                      value: total > 0 ? ownedCount / total : 0,
-                      backgroundColor: AscendraColors.borderDark,
-                      color: AscendraColors.gold,
-                      minHeight: 6,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    '27 collectible kingdoms + free starter Starlight — Jelly Slimes. Installing art never bypasses unlocks.',
-                    style: TextStyle(fontSize: 11, color: Colors.grey.shade400),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14),
-            child: TextField(
-              decoration: const InputDecoration(
-                prefixIcon: Icon(Icons.search),
-                hintText: 'Search army or King name...',
-                isDense: true,
-              ),
-              onChanged: (v) => setState(() => _search = v.trim()),
-            ),
-          ),
-          const SizedBox(height: 8),
-          SizedBox(
-            height: 36,
-            child: ListView(
-              padding: const EdgeInsets.symmetric(horizontal: 14),
-              scrollDirection: Axis.horizontal,
-              children: ['all', 'owned', 'locked', 'favorites'].map((f) {
-                return Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: ChoiceChip(
-                    label: Text(f[0].toUpperCase() + f.substring(1)),
-                    selected: _filter == f,
-                    onSelected: (_) => setState(() => _filter = f),
-                  ),
-                );
-              }).toList(),
-            ),
-          ),
-          const SizedBox(height: 6),
-          Expanded(
-            child: ListView.separated(
-              padding: const EdgeInsets.fromLTRB(14, 4, 14, 18),
-              itemCount: filtered.length + (boot.config.kingdomsPack != null && _filter != 'locked' && _filter != 'favorites' ? 1 : 0),
-              separatorBuilder: (_, _) => const SizedBox(height: 8),
-              itemBuilder: (ctx, i) {
-                final showStarter = boot.config.kingdomsPack != null && _filter != 'locked' && _filter != 'favorites';
-                if (showStarter && i == 0) {
-                  final starter = boot.config.kingdomsPack!.playerStarter;
-                  final starterEquipped = app.cosmetics.equippedPieceSetId == starter.armyId;
-                  final starterColor = parseHexColor(starter.accentHex);
-                  return InkWell(
-                    borderRadius: BorderRadius.circular(AscendraRadii.lg),
-                    onTap: () => Navigator.push(
-                      context,
-                      MaterialPageRoute(builder: (_) => StarlightDetailScreen(entry: starter)),
-                    ),
-                    child: Container(
-                      padding: const EdgeInsets.all(11),
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.centerLeft,
-                          end: Alignment.centerRight,
-                          colors: [
-                            starterColor.withValues(alpha: 0.28),
-                            Theme.of(context).cardTheme.color ?? Theme.of(context).colorScheme.surfaceContainerLow,
-                          ],
-                        ),
-                        borderRadius: BorderRadius.circular(AscendraRadii.lg),
-                        border: Border.all(
-                          color: starterEquipped ? starterColor : Theme.of(context).dividerColor,
-                          width: starterEquipped ? 1.5 : 1,
-                        ),
-                      ),
-                      child: Row(
-                        children: [
-                          KingAvatarWidget(
-                            resolver: boot.resolver,
-                            armyId: starter.armyId,
-                            frameColor: starterColor,
-                            backdropColor: const Color(0xFF282040),
-                            size: 48,
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  children: [
-                                    Expanded(
-                                      child: Text(
-                                        '${starter.name} — ${starter.armyName}',
-                                        style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5),
-                                      ),
-                                    ),
-                                    Text(
-                                      'STARTER',
-                                      style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, color: starterColor),
-                                    ),
-                                  ],
-                                ),
-                                Text(
-                                  'Free player appearance • Does NOT count toward 0/27',
-                                  style: TextStyle(fontSize: 11, color: Colors.grey.shade400),
-                                ),
-                                const SizedBox(height: 3),
-                                Text(
-                                  starterEquipped
-                                      ? 'Equipped • Tap to view pieces, avatars & sounds'
-                                      : 'Available • Tap to equip or preview',
-                                  style: const TextStyle(fontSize: 10.5, color: AscendraColors.success),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  );
-                }
+                ),
+                const SizedBox(height: 4),
+              ],
 
-                final bot = filtered[showStarter ? i - 1 : i];
-                final owned = app.ownedArmies.containsKey(bot.armyId);
-                final equipped = app.cosmetics.equippedPieceSetId == bot.armyId;
-                final fav = app.favoriteArmyIds.contains(bot.armyId);
-                final theme = boot.config.themeFor(bot.armyId, highContrast: app.highContrast);
-                final packEntry = boot.config.kingdomsPack?.entryForArmy(bot.armyId);
-                final bp = app.botProgress[bot.id] ?? BotProgressState(botId: bot.id, unlocked: bot.order == 1);
+              // Hide Elo chapter tabs when collection filter/list narrows results
+              if (isJourney || (!isFiltering && !_listMode))
+                EloRangeTabs(
+                  chapters: chapters,
+                  activeIndex: _page.clamp(0, chapters.length - 1),
+                  onSelect: _setPage,
+                ),
 
-                return InkWell(
-                  borderRadius: BorderRadius.circular(AscendraRadii.lg),
-                  onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => ArmyDetailScreen(bot: bot))),
-                  child: Container(
-                    padding: const EdgeInsets.all(11),
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.centerLeft,
-                        end: Alignment.centerRight,
-                        colors: [
-                          theme.primaryColor.withValues(alpha: 0.25),
-                          Theme.of(context).cardTheme.color ?? Theme.of(context).colorScheme.surfaceContainerLow,
-                        ],
-                      ),
-                      borderRadius: BorderRadius.circular(AscendraRadii.lg),
-                      border: Border.all(
-                        color: owned ? theme.accentColor.withValues(alpha: 0.7) : Theme.of(context).dividerColor,
-                      ),
-                    ),
-                    child: Row(
-                      children: [
-                        KingAvatarWidget(
-                          resolver: boot.resolver,
-                          armyId: bot.armyId,
-                          frameColor: owned ? theme.accentColor : theme.boardBorder,
-                          backdropColor: theme.secondaryColor,
-                          size: 48,
+              Expanded(
+                child: isJourney
+                    ? Padding(
+                        padding: const EdgeInsets.only(top: 10, bottom: 6),
+                        child: PageView.builder(
+                          controller: _pageCtrl,
+                          itemCount: chapters.length,
+                          onPageChanged: (i) => setState(() => _page = i),
+                          itemBuilder: (_, i) {
+                            final range = chapters[i];
+                            return JourneyChapterMap(
+                              chapterIndex: i,
+                              chapterBots: bots.sublist(range.start, range.end),
+                              currentGlobalIndex: currentIdx,
+                              onRequestChapterChange: _setPage,
+                              onTapNode: (b) => showKingDetailSheet(context, ref, bot: b),
+                            );
+                          },
                         ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
+                      )
+                    : (_listMode || isFiltering
+                        ? (filtered.isEmpty
+                            ? Center(
+                                child: Text(
+                                  'No armies match your filter.',
+                                  style: TextStyle(color: scheme.onSurfaceVariant),
+                                ),
+                              )
+                            : _listMode
+                                ? ListView.separated(
+                                    padding: const EdgeInsets.symmetric(vertical: 8),
+                                    itemCount: filtered.length,
+                                    separatorBuilder: (_, _) => const Divider(height: 1),
+                                    itemBuilder: (_, i) {
+                                      final b = filtered[i];
+                                      final owned = app.ownedArmies.containsKey(b.armyId);
+                                      return ListTile(
+                                        contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                                        leading: KingMedallionAvatar(
+                                          resolver: boot.resolver,
+                                          armyId: b.armyId,
+                                          size: 44,
+                                          state: owned ? MedallionState.owned : MedallionState.locked,
+                                        ),
+                                        title: Text(b.armyName, style: const TextStyle(fontWeight: FontWeight.w700)),
+                                        subtitle: Text('King ${b.kingName} · ${b.targetElo} Elo'),
+                                        trailing: Text(
+                                          owned ? 'Owned' : '${b.pointsPrice} AP',
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w700,
+                                            color: owned ? AscendraColors.success : scheme.onSurfaceVariant,
+                                          ),
+                                        ),
+                                        onTap: () => showKingDetailSheet(context, ref, bot: b, isCollection: true),
+                                      );
+                                    },
+                                  )
+                                : KingPortraitGrid(
+                                    bots: filtered,
+                                    isCollection: true,
+                                    resolver: boot.resolver,
+                                    app: app,
+                                    config: boot.config,
+                                    onTapBot: (b) => showKingDetailSheet(context, ref, bot: b, isCollection: true),
+                                  ))
+                        : PageView.builder(
+                            controller: _pageCtrl,
+                            itemCount: chapters.length,
+                            onPageChanged: (i) => setState(() => _page = i),
+                            itemBuilder: (_, i) {
+                              final range = chapters[i];
+                              return KingPortraitGrid(
+                                bots: bots.sublist(range.start, range.end),
+                                isCollection: true,
+                                resolver: boot.resolver,
+                                app: app,
+                                config: boot.config,
+                                onTapBot: (b) => showKingDetailSheet(context, ref, bot: b, isCollection: true),
+                              );
+                            },
+                          )),
+              ),
+
+              // Bottom contextual control: Starlight Starter (Collection) or Jump-to-Current (Journey)
+              Padding(
+                padding: const EdgeInsets.only(top: 6, bottom: 10),
+                child: isJourney
+                    ? SizedBox(
+                        width: double.infinity,
+                        child: ElevatedButton.icon(
+                          icon: const Icon(Icons.my_location_rounded, size: 18),
+                          label: Text(
+                            currentIdx >= bots.length
+                                ? 'All 27 Kings conquered'
+                                : _page == currentChapter
+                                    ? 'Challenge ${currentBot.kingName}'
+                                    : 'Go to ${currentBot.kingName} (${currentBot.targetElo} Elo)',
+                          ),
+                          onPressed: () {
+                            if (currentIdx >= bots.length) {
+                              _setPage(2);
+                              return;
+                            }
+                            if (_page != currentChapter) {
+                              _setPage(currentChapter);
+                            } else {
+                              showKingDetailSheet(context, ref, bot: currentBot);
+                            }
+                          },
+                        ),
+                      )
+                    : (starter == null
+                        ? const SizedBox.shrink()
+                        : SizedBox(
+                            width: double.infinity,
+                            child: OutlinedButton(
+                              style: OutlinedButton.styleFrom(
+                                backgroundColor: scheme.surface,
+                                side: BorderSide(color: Theme.of(context).dividerColor),
+                                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                                minimumSize: const Size(48, 50),
+                              ),
+                              onPressed: () => Navigator.push(
+                                context,
+                                MaterialPageRoute(builder: (_) => StarlightDetailScreen(entry: starter)),
+                              ),
+                              child: Row(
                                 children: [
-                                  Expanded(
-                                    child: Text(bot.armyName, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5)),
+                                  KingMedallionAvatar(
+                                    resolver: boot.resolver,
+                                    armyId: starter.armyId,
+                                    size: 32,
+                                    state: MedallionState.owned,
+                                    showStatusBadge: false,
                                   ),
-                                  if (fav) const Icon(Icons.star, size: 15, color: AscendraColors.gold),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Text(
+                                      starter.name,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5),
+                                    ),
+                                  ),
+                                  Text(
+                                    'Starter set',
+                                    style: TextStyle(fontSize: 12.5, color: scheme.onSurfaceVariant),
+                                  ),
                                   const SizedBox(width: 4),
-                                  Text('${bot.targetElo}', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: theme.accentColor)),
+                                  Icon(Icons.chevron_right_rounded, size: 19, color: scheme.onSurfaceVariant),
                                 ],
                               ),
-                              Text(
-                                'King ${bot.kingName} • ${bot.difficultyTier}'
-                                '${packEntry?.kingdom != null ? " • ${packEntry!.kingdom}" : ""}',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(fontSize: 11.5, color: Colors.grey.shade400),
-                              ),
-                              const SizedBox(height: 3),
-                              Text(
-                                owned
-                                    ? (equipped ? 'Owned • Equipped' : 'Owned — Tap to customize')
-                                    : 'Conquest ${bp.conquestWins}/${bot.requiredConquestWins} • ${bot.pointsPrice} AP • Vet ${app.counters.verifiedRankedGames}/${bot.veteranGamesRequired}',
-                                style: TextStyle(
-                                  fontSize: 10.5,
-                                  color: owned ? AscendraColors.success : Colors.grey.shade400,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                );
-              },
-            ),
+                            ),
+                          )),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }
@@ -337,7 +420,7 @@ class ArmyDetailScreen extends ConsumerWidget {
           actions: [
             IconButton(
               tooltip: 'Favorite Army',
-              icon: Icon(fav ? Icons.star : Icons.star_border, color: fav ? AscendraColors.gold : null),
+              icon: Icon(fav ? Icons.star : Icons.star_border, color: fav ? AscendraColors.amber : null),
               onPressed: () => notifier.toggleFavoriteArmy(bot.armyId),
             ),
           ],
@@ -424,7 +507,7 @@ class ArmyDetailScreen extends ConsumerWidget {
                 ],
               ],
             ),
-            // 2. Pieces (White & Black 12 pieces)
+            // 2. Pieces (White & Black 12 pieces in royal order)
             ListView(
               padding: const EdgeInsets.all(16),
               children: [
@@ -505,7 +588,7 @@ class ArmyDetailScreen extends ConsumerWidget {
                   Container(
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
-                      color: Theme.of(context).cardTheme.color,
+                      color: Theme.of(context).colorScheme.surfaceContainerLow,
                       borderRadius: BorderRadius.circular(AscendraRadii.md),
                       border: Border.all(color: theme.accentColor.withValues(alpha: 0.4)),
                     ),
@@ -867,7 +950,7 @@ class _SoundPreviewRow extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
         decoration: BoxDecoration(
-          color: Theme.of(context).cardTheme.color,
+          color: Theme.of(context).colorScheme.surfaceContainerLow,
           borderRadius: BorderRadius.circular(AscendraRadii.md),
           border: Border.all(color: Theme.of(context).dividerColor),
         ),
@@ -889,7 +972,7 @@ class _SoundPreviewRow extends StatelessWidget {
             ),
             IconButton(
               tooltip: 'Listen',
-              icon: const Icon(Icons.volume_up, color: AscendraColors.gold),
+              icon: const Icon(Icons.volume_up, color: AscendraColors.amber),
               onPressed: onPlay,
             ),
           ],
@@ -911,7 +994,7 @@ class _ManifestRow extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.all(10),
         decoration: BoxDecoration(
-          color: Theme.of(context).cardTheme.color,
+          color: Theme.of(context).colorScheme.surfaceContainerLow,
           borderRadius: BorderRadius.circular(AscendraRadii.md),
           border: Border.all(color: Theme.of(context).dividerColor),
         ),
@@ -949,7 +1032,7 @@ class _UnlockCard extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: Theme.of(context).cardTheme.color,
+        color: Theme.of(context).colorScheme.surfaceContainerLow,
         borderRadius: BorderRadius.circular(AscendraRadii.lg),
         border: Border.all(color: Theme.of(context).dividerColor),
       ),
@@ -962,7 +1045,12 @@ class _UnlockCard extends StatelessWidget {
           const SizedBox(height: 8),
           ClipRRect(
             borderRadius: BorderRadius.circular(4),
-            child: LinearProgressIndicator(value: progress, color: AscendraColors.gold, backgroundColor: AscendraColors.borderDark, minHeight: 5),
+            child: LinearProgressIndicator(
+              value: progress,
+              color: AscendraColors.amber,
+              backgroundColor: AscendraColors.borderDark,
+              minHeight: 5,
+            ),
           ),
           const SizedBox(height: 5),
           Text(note, style: TextStyle(fontSize: 11, color: Colors.grey.shade400)),

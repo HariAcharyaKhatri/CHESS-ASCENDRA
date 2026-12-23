@@ -2,19 +2,46 @@
 
 **Test Date:** 2026-12-23  
 **Production Package ID:** `com.haryx.chessascendra`  
-**Isolated Stress-Test Package ID:** `com.haryx.chessascendra.test`  
-**Repository:** `HariAcharyaKhatri/CHESS-ASCENDRA` (`main`, local asset integration commit **NOT pushed** to public GitHub)
+**Isolated Test Package ID:** `com.haryx.chessascendra.test`  
+**Repository:** `HariAcharyaKhatri/CHESS-ASCENDRA` (`main`, local commits **NOT pushed** to public GitHub)
 
-## Connected Device Information
-- **Device:** POCO X6 5G (`23122PCD1I`, product `garnetp_in`, serial `26d538bd`)
-- **OS:** Android 16 (API 36)
-- **CPU Architecture:** `arm64-v8a,armeabi-v7a,armeabi`
-- **RAM:** ~11.55 GB total (`MemTotal: 11550220 kB`)
-- **Storage:** 463 GB total, **118 GB free** (75% used)
-- **Screen:** `1220 × 2712` px @ `480 dpi`
-- **Renderer:** Impeller (Vulkan)
+## Ascendra UI Redesign Verification (starting from `5c6561c`, LOCAL ONLY)
+- **Visual Reference:** `Ascendra-Antigravity.md` + `Ascendra-Preview.html` (implemented in native Flutter; **zero** HTML/WebView/preview/instruction bundling; `Ascendra-Screens.png` was not present in Downloads).
+- **Clean ARM64 Debug APK (`com.haryx.chessascendra`):**
+  - Final size: **`132,220,530` bytes (`126.10 MB`)** vs `5c6561c` baseline `132,046,960` bytes (`+173,570` B / `+169.5 KB`).
+  - Entries: `948`, duplicates: **`0`**, raw sum `228,698,395` B, compressed sum `131,924,363` B, ZIP overhead **`296,167` B (`0.28 MB`)**.
+  - Bundled `kingdoms_v1`: **`264` files** (`23,106,318` raw / `23,052,184` comp) — unchanged.
+  - Bundled SIL OFL variable fonts: `DMSans-Variable.ttf` (`56,344` raw / `31,212` comp) + `Fraunces-Variable.ttf` (`72,492` raw / `44,080` comp) = **`128,836` B raw / `75,292` B comp (~`73.5 KB`)**. License stored in `app/assets/fonts/OFL_LICENSES.txt` (`9,088` B) and `LICENSES.md`.
+  - Leak check: **`0` leaks** (no HTML, preview, instruction MD, backend, `node_modules`, `.env`, staging ZIPs, or screenshots inside APK).
+  - Native libraries: `lib/arm64-v8a/` (`5` files, `55,393,488` B), `lib/armeabi-v7a/` (`3` files, `1,588,396` B), `lib/x86_64/` (`3` files, `1,657,712` B).
+- **Isolated Redesign Integration Test (`com.haryx.chessascendra.test`, `PID 32546`, `PROD_PID=` empty):**
+  - Script: `app/integration_test/redesign_device_test.dart` (`All tests passed!`).
+  - Cold start (`am start -W`): `TotalTime: 5742 ms` (`WaitTime: 5754 ms`).
+  - `dumpsys meminfo` baseline: `TOTAL PSS: 547,906 KB` (`535.1 MB`), `TOTAL RSS: 672,984 KB`, `Native Heap: 52,332 KB`, `Graphics: 127,704 KB`.
+  - `REDESIGN_PERF` (`119` debug JIT frames): `rssStartMB: 510.16`, `rssBeforeBgMB: 602.44`, `rssEndMB: 614.69`, **`atlasCachedAfterBg: 0`** (`evictUnused()` verified on `paused`), `atlasTotalRefs: 0`, `brokenAssets: 0`.
+  - Frame timings (debug JIT): `buildP50: 17.08 ms`, `buildP95: 166.99 ms`, `buildP99: 523.78 ms` (`buildOver16ms: 60`, influenced by debug JIT + screenshot encoding); **`rasterP50: 4.99 ms`, `rasterP95: 14.02 ms`, `rasterP99: 25.08 ms`**, `rasterOver16ms: 5`, **`rasterOver33ms: 0`**.
+  - Post-drive `dumpsys meminfo` (`.test` kept alive under driver): `TOTAL PSS: 814,308 KB`, `TOTAL RSS: 933,976 KB`, `Native Heap: 85,628 KB`, `Graphics: 165,020 KB`.
+  - Test screenshots captured & visually inspected (`testing/screenshots/rd_01_home.png` .. `rd_12_light_play_hub.png`): crisp Fraunces/DM Sans hierarchy, zero scroll on Play hub (`Puzzles & Training` clearly above bottom nav in dark & light themes), exact 9-9-9 Elo chapters, clean `Starlight` starter bar separate from `0 / 27 owned` Collection, 3 distinct custom vector Journey chapters, Sahir detail sheet with explicit `Listen · Gold Bangles`, and light-theme ivory/teal contrast.
+- **Issues Found During Visual Inspection & Polish Applied (Included in Final Installed APK):**
+  1. Vertical dashed Bezier loops on the Journey map brushed the rounded card edges (`ctrlX` offset `0.14` → `0.095`).
+  2. Selected `ChoiceChip` border in `OnlineSetupSheet` was low-contrast dark grey; updated `chipTheme.side` to crisp `primary` (`1.3 px`) when selected.
+  3. Widened Home AppBar avatar tap box (`40×44` → `44×48`).
+  4. Removed dead `_LegacyCampaignPlaceholderRemoved` / `_CampaignScreenState` class (`12,491` chars) from `campaign_screens.dart`.
+  5. Note on `rd_11_journey_mid_jump.png`: `Skip` pill and `1 → 2` amber segment appeared, while the player token was still at `t = 0` on node 1 because the first `pump(280)` initialized the ticker start timestamp; updated `redesign_device_test.dart` to pump `16 ms` then `300 ms` (not re-run on `.test` after the polish edits — the final normal APK was verified via `flutter analyze`, `40/40` `flutter test`, `verify_kingdoms.py`, APK forensic check, and live install/launch).
+- **Final Normal App Install & Live Verification (`com.haryx.chessascendra`, `adb install -r`, data preserved, `PROD_PID=3733`, `TEST_PID=` empty):**
+  - Cold start (`am start -W`): **`TotalTime: 4516 ms`** (`WaitTime: 4527 ms` — down from `5841 ms` at `5c6561c`).
+  - `dumpsys meminfo` (5s post-launch, debug JIT): **`TOTAL PSS: 457,344 KB` (`446.6 MB`)**, `TOTAL RSS: 584,172 KB`, `Native Heap: 37,112 KB`, `Graphics: 83,876 KB`.
+  - Logcat `flutter:E` / `AndroidRuntime:E`: **0 errors**.
+  - Live screenshot inspected & saved: `testing/screenshots/rd_final_live.png` (`1,008,947` B) — `Kingdoms` tab rendered cleanly on POCO X6 5G with safe status bar/gesture insets and `0 / 27 owned` + `Starlight` starter bar.
+- **Automated Checks (Final Code):**
+  - `tools/verify_kingdoms.py`: **PASS** (`27` sheets, `324` bot frames, `12` Starlight PNGs, `28` avatars, `196` MP3s, `264` files).
+  - `flutter analyze`: **No issues found! (8.4s)**.
+  - `flutter test`: **40/40 PASS** (includes `redesign_layout_and_journey_test.dart`: zero-scroll Play hub across all 7 portrait sizes `320×568`–`430×932`, `1.3×`/`2.0×` text scale + landscape, `9-9-9` chapters, search hiding tabs, 13 online presets + `Untimed` Pass & Play, Light/Dark/High-Contrast themes, and campaign jump gating / Surya `300`-ranked gate / Aetherion `10k/4k` Veteran rule).
+- **Known Limitations:** Local Windows Smart App Control / WDAC continues to block `gen_snapshot.exe` / `font-subset.exe` for AOT `--profile`/`--release` builds, so true release AOT RAM/frame timings remain unmeasured locally.
 
-## ARM64 Debug APK Size Investigation (`178,607,054` → `132,046,960` bytes)
+---
+
+## Previous `kingdoms_v1` ARM64 Debug APK Size Investigation (`178,607,054` → `132,046,960` bytes)
 - **Observed change:** `178,607,054` bytes (`170.33 MB`) → `132,046,960` bytes (`125.93 MB`), delta **`−46,560,094` bytes (`−44.40 MB`)**.
 - **Root cause (verified via Python `zipfile` entry comparison):** Incremental ZIP slack from repeated in-place AGP `packageDebug` builds left `~46.85 MB` of dead unreferenced space in the earlier `178.6 MB` APK. When Gradle cleanly repacked the APK after `-PtestAppIdSuffix` invalidated the archive, ZIP overhead dropped to **`295,794` bytes (`0.28 MB`)**.
 - **Entry comparison proves ZERO missing assets, libs, or plugins:**

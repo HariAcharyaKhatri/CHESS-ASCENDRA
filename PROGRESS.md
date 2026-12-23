@@ -1,9 +1,16 @@
 # Chess Ascendra — Progress Tracker
 
 **Last Updated:** 2026-12-23  
-**Current Milestone:** Local Official `kingdoms_v1` Fantasy Asset & Audio Integration complete (NOT pushed to public GitHub per `ANTIGRAVITY.md` §6.5)
+**Current Milestone:** Native Flutter Ascendra UI Redesign & POCO X6 5G verification complete (**LOCAL ONLY** — NOT pushed to public GitHub)
 
 ## Completed
+- [x] **Ascendra Native UI Redesign (from `5c6561c`, LOCAL ONLY):**
+  - SIL OFL variable fonts extracted from `Ascendra-Preview.html` into `app/assets/fonts/` (`DMSans-Variable.ttf` `56,344` B + `Fraunces-Variable.ttf` `72,492` B = `128,836` B raw / `75,292` B compressed; `OFL_LICENSES.txt` + `LICENSES.md`). Devanagari relies on Android `Noto Sans Devanagari` fallback.
+  - Design system tokens & unified Dark / Light / High-Contrast themes (`#0D1D29` bg, `#F4F5ED` light ivory, `#80E3CF` mint, `#F7C971` amber, crisp selected `ChoiceChip` border, `48 dp+` tap targets).
+  - Refreshed `HomeScreen`, zero-scroll `PlayModeScreen` (verified across 7 portrait sizes `320×568`–`430×932` + `1.3×`/`2.0×` + landscape), `OnlineSetupSheet` (all 13 timed presets, zero network call on open), `PassAndPlaySetupSheet` (incl. `Untimed`), `BotPickerScreen` (`9-9-9` Elo chapters, search/filter/favorites/list toggle), `KingDetailSheet` (`King`/`Pieces`/`Unlock`, explicit Listen button), `KingdomsScreen` (`Collection` `0/27` + separate `Starlight` bar vs animated serpentine `Journey` with 3 original vector `ChapterSceneryView` chapters inside `RepaintBoundary`).
+  - Added single-shot `pendingCampaignJump` persistence (first-time campaign defeat only; replays/practice/purchases/Veteran unlocks never fake a jump), `evictUnused()` on `paused`/memory pressure (`atlasCachedAfterBg: 0` verified on device), physical-size `cacheWidth`/`cacheHeight` decoding, and removed dead legacy campaign widget class (`campaign_screens.dart`).
+  - Preserved all 27 official Kings/Armies/ELOs, `Starlight` separate from `0/27`, 336 piece variants, 28 avatars, 196 MP3s, 13 WAVs, 10 Relic tiers, post-1500 online gates, 3 unlock paths, and `10,000` ranked games + `4,000` ranked wins Veteran rule (no win-rate %).
+  - **Verification:** `verify_kingdoms.py` PASS (`264` files), `flutter analyze` No issues found, `flutter test` **40/40 PASS**, `redesign_device_test.dart` PASS on POCO X6 5G (`12` `rd_*` screenshots visually inspected), clean ARM64 APK **`132,220,530` B** (`0` leaks, `0` dups), installed via `adb install -r` (cold start **`4516 ms`**, `TOTAL PSS: 457,344 KB`, `0` error logs, `rd_final_live.png`).
 - [x] **Official Fantasy Pack Integration (`kingdoms_v1`, LOCAL ONLY):**
   - Verified with `python tools/verify_kingdoms.py --registry config/bot_army_registry.v1.json`: **264 files PASS** (27 WebP sprite sheets / 324 frames, 12 Starlight PNGs, 28 avatars, 196 MP3s, `manifest.json`).
   - Replaced obsolete zero-artwork CI gate in `.github/workflows/ci-android.yml` with `tools/verify_kingdoms.py`.
@@ -34,8 +41,8 @@
 - **Local Backup & Publishing Status:** Complete clean backup stored outside the repo at `D:\HARI KHATRI\CHESS-ASCENDRA-BACKUP-2026-12-23` (excludes build caches, credentials, `node_modules`, staging archives; retains all 27 armies / 336 pieces / 28 avatars / 196 MP3s). Verified asset integration is committed **locally only** — **NOT pushed** to the public GitHub repository.
 
 ## Remaining External / Owner Items
-- [ ] Optional: add `evictUnused()` call on `AppLifecycleState.paused` / memory pressure to drop background atlas cache from `6` sheets to `0` while idle
-- [ ] Minor test fix: pass through `AppLifecycleState.hidden` in `kingdoms_perf_stress_test.dart` lifecycle simulation
+- [ ] Optional: re-run `redesign_device_test.dart` and `kingdoms_perf_stress_test.dart` (after adding `AppLifecycleState.hidden`) to visually verify the tightened Journey Bezier loop, crisp `ChoiceChip` border, and `t = 300 ms` mid-jump screenshot
+- [ ] Optional: update `app/integration_test/device_e2e_test.dart` selectors (`Armies` → `Kingdoms`, `Map (27)` → `Kingdom journey`, `Chess Ascendra` → `Ascendra`)
 - [ ] Physical ear-check of Sahir's Gold Bangles (`select`), Arabian Horse (`N`), Vajrak's Thunder Pegasus (`N`), and Starlight piece MP3s on device
 - [ ] Release AOT profiling (`avgBuildMs` / 60 FPS validation) via Linux CI with private pack access or local WDAC exception
 - [ ] Optional standalone full-scene backgrounds, final logo, and Relic artwork (not included in `kingdoms_v1`)

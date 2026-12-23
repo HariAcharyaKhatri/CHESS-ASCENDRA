@@ -95,20 +95,52 @@ class MainShell extends StatefulWidget {
   State<MainShell> createState() => _MainShellState();
 }
 
-class _MainShellState extends State<MainShell> {
+class _MainShellState extends MainShellControllerMixin<MainShell> with WidgetsBindingObserver {
   int _index = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused) {
+      // Release only unreferenced decoded sheets while keeping active gameplay sheets pinned.
+      final boot = ProviderScope.containerOf(context, listen: false).read(bootstrapProvider);
+      boot.resolver.atlasCache.evictUnused();
+    }
+  }
+
+  @override
+  void didHaveMemoryPressure() {
+    final boot = ProviderScope.containerOf(context, listen: false).read(bootstrapProvider);
+    boot.resolver.atlasCache.evictUnused();
+  }
+
+  @override
+  void selectTab(int index) {
+    setState(() => _index = index.clamp(0, 4));
+  }
 
   @override
   Widget build(BuildContext context) {
     final pages = [
       HomeScreen(
-        onOpenPlay: () => setState(() => _index = 1),
-        onOpenArmies: () => setState(() => _index = 2),
-        onOpenSocial: () => setState(() => _index = 3),
-        onOpenProfile: () => setState(() => _index = 4),
+        onOpenPlay: () => selectTab(1),
+        onOpenKingdoms: () => selectTab(2),
+        onOpenSocial: () => selectTab(3),
+        onOpenProfile: () => selectTab(4),
       ),
       const PlayModeScreen(),
-      const ArmiesScreen(),
+      const KingdomsScreen(),
       const SocialScreen(),
       const ProfileScreen(),
     ];
@@ -117,13 +149,33 @@ class _MainShellState extends State<MainShell> {
       body: IndexedStack(index: _index, children: pages),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _index,
-        onDestinationSelected: (i) => setState(() => _index = i),
+        onDestinationSelected: selectTab,
         destinations: const [
-          NavigationDestination(icon: Icon(Icons.home_outlined), selectedIcon: Icon(Icons.home), label: 'Home'),
-          NavigationDestination(icon: Icon(Icons.sports_esports_outlined), selectedIcon: Icon(Icons.sports_esports), label: 'Play'),
-          NavigationDestination(icon: Icon(Icons.shield_outlined), selectedIcon: Icon(Icons.shield), label: 'Armies'),
-          NavigationDestination(icon: Icon(Icons.groups_outlined), selectedIcon: Icon(Icons.groups), label: 'Social'),
-          NavigationDestination(icon: Icon(Icons.person_outline), selectedIcon: Icon(Icons.person), label: 'Profile'),
+          NavigationDestination(
+            icon: Icon(Icons.home_outlined),
+            selectedIcon: Icon(Icons.home),
+            label: 'Home',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.sports_esports_outlined),
+            selectedIcon: Icon(Icons.sports_esports),
+            label: 'Play',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.workspace_premium_outlined),
+            selectedIcon: Icon(Icons.workspace_premium),
+            label: 'Kingdoms',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.groups_outlined),
+            selectedIcon: Icon(Icons.groups),
+            label: 'Social',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.person_outline),
+            selectedIcon: Icon(Icons.person),
+            label: 'Profile',
+          ),
         ],
       ),
     );

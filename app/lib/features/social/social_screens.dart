@@ -122,7 +122,7 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
                         const SizedBox(width: 10),
                         Expanded(
                           child: Text(
-                            'Your ID: ${app.playerCode}\n${app.backendStatusLabel}',
+                            'Your ID: ${app.playerCode}\n${app.backendOnline ? "Online connected" : "Offline right now"}',
                             style: const TextStyle(fontSize: 12.5),
                           ),
                         ),

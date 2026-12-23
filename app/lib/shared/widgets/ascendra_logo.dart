@@ -201,6 +201,8 @@ class KingAvatarWidget extends StatelessWidget {
 
     final radius = size * 0.24;
     final borderW = (size * 0.045).clamp(1.2, 2.5);
+    final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 2.0;
+    final decodePx = (size * dpr).round().clamp(64, 320);
 
     return Container(
       width: size,
@@ -223,6 +225,8 @@ class KingAvatarWidget extends StatelessWidget {
           avatarPath,
           width: size,
           height: size,
+          cacheWidth: decodePx,
+          cacheHeight: decodePx,
           fit: BoxFit.cover,
           gaplessPlayback: true,
           filterQuality: FilterQuality.medium,

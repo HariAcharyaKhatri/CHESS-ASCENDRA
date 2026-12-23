@@ -201,10 +201,14 @@ class _PieceAssetWidgetState extends State<PieceAssetWidget> {
 
     // Loose PNG or WebP (e.g., Starlight 512x512 starter pieces)
     final fallbackPath = _standardFallback().assetPath;
+    final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 2.0;
+    final decodePx = (widget.size * dpr).round().clamp(48, 512);
     return Image.asset(
       resolved.assetPath,
       width: widget.size,
       height: widget.size,
+      cacheWidth: decodePx,
+      cacheHeight: decodePx,
       fit: BoxFit.contain,
       gaplessPlayback: true,
       filterQuality: FilterQuality.medium,

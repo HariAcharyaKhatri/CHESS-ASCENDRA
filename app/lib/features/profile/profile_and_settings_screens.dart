@@ -203,7 +203,7 @@ class ProfileScreen extends ConsumerWidget {
                   'Informational Win Rate: ${app.counters.informationalWinRatePercent.toStringAsFixed(1)}% (never used to lock armies or Relics)',
                   style: TextStyle(fontSize: 11.5, color: Colors.grey.shade400),
                 ),
-                Text('Armies Owned: ${app.ownedArmies.length} / 27'),
+                Text('Kingdoms Owned: ${app.ownedArmies.length} / 27'),
               ],
             ),
           ),
@@ -604,7 +604,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         padding: const EdgeInsets.all(14),
         children: [
           SwitchListTile(
-            title: const Text('Dark Theme (Charcoal & Gold)'),
+            title: const Text('Dark Theme (Deep Blue & Mint)'),
             value: app.darkMode,
             onChanged: (v) => notifier.setDarkMode(v),
           ),
@@ -692,6 +692,16 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                Text(
+                  'Technical Diagnostics',
+                  style: AscendraTheme.serifStyle(context, fontSize: 18),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  app.backendStatusLabel,
+                  style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant),
+                ),
+                const SizedBox(height: 10),
                 Text('Local AI Search Depth Cap: ${app.aiDepthCap}', style: const TextStyle(fontWeight: FontWeight.w600)),
                 Slider(
                   min: 1,
