@@ -21,9 +21,14 @@ This file documents all bundled assets, libraries, and architectural license obl
 | `flutter_svg` | MIT | SVG piece rendering |
 | `flutter_secure_storage` | BSD-3-Clause | Secure credential storage |
 | `dartchess` | **GPL-3.0** | Bitboard chess rules, FEN/PGN/SAN/UCI |
-| `http` / `socket_io_client` | BSD-3-Clause / MIT | REST & real-time transport |
+| `http` | BSD-3-Clause | REST HTTP client |
+| `socket_io_client` | MIT | Real-time multiplayer WebSockets |
+| `audioplayers` | MIT | Android AudioFocus sound playback |
 | `shared_preferences` | BSD-3-Clause | Non-sensitive preferences |
 | `uuid` | MIT | Local identifiers |
+
+## Audio Assets
+- `app/assets/audio/standard/*.wav` (13 files, ~166 KB total): **100% original synthesized sine/harmonic tones** generated programmatically by Chess Ascendra (zero copyrighted external audio). Replaceable per Army under `app/assets/audio/<army_id>/`.
 
 > **IMPORTANT GPL-3.0 NOTICE:** `dartchess` is licensed under **GPL-3.0**. Stockfish (when integrated via the modular `StockfishUciAdapter` / native binary in a distributed Android build) is also **GPL-3.0**. Public distribution of an APK/AAB linking GPL-3.0 code carries GPL-3.0 copyleft obligations for the combined work unless replaced by a permissively licensed chess rules library (e.g., MIT/BSD) and/or keeping Stockfish strictly server-side behind a separate network process. Review with legal counsel before store publication.
 

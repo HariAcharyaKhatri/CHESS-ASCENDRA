@@ -22,6 +22,7 @@ dependencies:
   shared_preferences: ^2.3.5
   http: ^1.2.2
   socket_io_client: ^3.0.2
+  audioplayers: ^6.1.0
   uuid: ^4.5.1
   intl: ^0.20.2
 
@@ -41,6 +42,7 @@ flutter:
     - assets/boards/
     - assets/icons/
     - assets/audio/
+    - assets/audio/standard/
     - assets/bots/
     - assets/chess/standard/white/
     - assets/chess/standard/black/

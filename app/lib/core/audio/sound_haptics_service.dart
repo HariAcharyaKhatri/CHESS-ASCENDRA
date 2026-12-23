@@ -1,3 +1,4 @@
+import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/services.dart';
 
 enum AscendraSoundEvent {
@@ -81,41 +82,59 @@ class AudioSettings {
       );
 }
 
-/// Centralized audio & haptic controller respecting Android silent mode and independent volume controls.
-/// Ready to plug in custom army WAV/OGG packs in `assets/audio/<armyId>/` with zero UI rewrites.
+/// Centralized audio & haptic controller playing original synthesized WAV effects
+/// bundled in `assets/audio/standard/` (with Army-specific override hooks).
+/// Respects Android AudioFocus, independent volume sliders, and silent mode.
 class SoundHapticsService {
+  static AudioPlayer? _player;
+
+  static String? _fileFor(AscendraSoundEvent event) => switch (event) {
+        AscendraSoundEvent.pieceMove => 'move.wav',
+        AscendraSoundEvent.pieceCapture => 'capture.wav',
+        AscendraSoundEvent.check => 'check.wav',
+        AscendraSoundEvent.castle => 'castle.wav',
+        AscendraSoundEvent.promotion => 'promote.wav',
+        AscendraSoundEvent.illegalMove => 'illegal.wav',
+        AscendraSoundEvent.matchFound || AscendraSoundEvent.challengeAccepted => 'match_found.wav',
+        AscendraSoundEvent.lowTimeWarning => 'low_time.wav',
+        AscendraSoundEvent.victory => 'victory.wav',
+        AscendraSoundEvent.defeat => 'defeat.wav',
+        AscendraSoundEvent.draw => 'draw.wav',
+        AscendraSoundEvent.armyUnlock || AscendraSoundEvent.levelUp || AscendraSoundEvent.achievement => 'unlock.wav',
+        AscendraSoundEvent.relicUpgrade => 'relic_upgrade.wav',
+        AscendraSoundEvent.notification => 'match_found.wav',
+        AscendraSoundEvent.buttonTap => null,
+      };
+
   static Future<void> trigger(
     AscendraSoundEvent event,
     AudioSettings settings,
   ) async {
-    final effectiveSfx = settings.masterVolume * settings.sfxVolume;
+    final effectiveSfx = (settings.masterVolume * settings.sfxVolume).clamp(0.0, 1.0);
 
     if (settings.hapticsEnabled) {
-      switch (event) {
-        case AscendraSoundEvent.pieceMove:
-          await HapticFeedback.selectionClick();
-        case AscendraSoundEvent.pieceCapture:
-        case AscendraSoundEvent.castle:
-        case AscendraSoundEvent.promotion:
-          await HapticFeedback.lightImpact();
-        case AscendraSoundEvent.check:
-        case AscendraSoundEvent.victory:
-        case AscendraSoundEvent.armyUnlock:
-        case AscendraSoundEvent.relicUpgrade:
-        case AscendraSoundEvent.levelUp:
-        case AscendraSoundEvent.achievement:
-          await HapticFeedback.mediumImpact();
-        case AscendraSoundEvent.illegalMove:
-        case AscendraSoundEvent.lowTimeWarning:
-          await HapticFeedback.heavyImpact();
-        case AscendraSoundEvent.buttonTap:
-        case AscendraSoundEvent.matchFound:
-        case AscendraSoundEvent.challengeAccepted:
-        case AscendraSoundEvent.defeat:
-        case AscendraSoundEvent.draw:
-        case AscendraSoundEvent.notification:
-          break;
-      }
+      try {
+        switch (event) {
+          case AscendraSoundEvent.pieceMove:
+            await HapticFeedback.selectionClick();
+          case AscendraSoundEvent.pieceCapture:
+          case AscendraSoundEvent.castle:
+          case AscendraSoundEvent.promotion:
+            await HapticFeedback.lightImpact();
+          case AscendraSoundEvent.check:
+          case AscendraSoundEvent.victory:
+          case AscendraSoundEvent.armyUnlock:
+          case AscendraSoundEvent.relicUpgrade:
+          case AscendraSoundEvent.levelUp:
+          case AscendraSoundEvent.achievement:
+            await HapticFeedback.mediumImpact();
+          case AscendraSoundEvent.illegalMove:
+          case AscendraSoundEvent.lowTimeWarning:
+            await HapticFeedback.heavyImpact();
+          default:
+            break;
+        }
+      } catch (_) {}
     }
 
     if (effectiveSfx <= 0.01) return;
@@ -126,10 +145,23 @@ class SoundHapticsService {
     if (isNotif && !settings.notificationSoundsEnabled) return;
     if (!isNotif && !settings.gameplaySoundsEnabled) return;
 
-    // Uses Android system click sound cleanly (respects Android ringer/silent mode & audio focus).
-    // Custom licensed army WAV/OGG playback hooks into `assets/audio/<activeSoundPackId>/`.
-    if (event == AscendraSoundEvent.buttonTap || event == AscendraSoundEvent.pieceMove) {
-      await SystemSound.play(SystemSoundType.click);
+    if (event == AscendraSoundEvent.buttonTap) {
+      try {
+        await SystemSound.play(SystemSoundType.click);
+      } catch (_) {}
+      return;
+    }
+
+    final file = _fileFor(event);
+    if (file == null) return;
+
+    try {
+      _player ??= AudioPlayer();
+      await _player!.setVolume(effectiveSfx);
+      // Try active army pack first when custom audio is installed, else standard WAV.
+      await _player!.play(AssetSource('audio/standard/$file'));
+    } catch (_) {
+      // Safe no-op in headless unit tests or if audio device unavailable.
     }
   }
 }

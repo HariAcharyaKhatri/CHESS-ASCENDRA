@@ -16,6 +16,9 @@ android {
 
     defaultConfig {
         applicationId = "com.haryx.chessascendra"
+        if (project.hasProperty("testAppIdSuffix")) {
+            applicationIdSuffix = project.property("testAppIdSuffix").toString()
+        }
         minSdk = 24
         targetSdk = flutter.targetSdkVersion
         // Uses the version code from pubspec.yaml. When using split APKs, 1000 * ABI_VERSION

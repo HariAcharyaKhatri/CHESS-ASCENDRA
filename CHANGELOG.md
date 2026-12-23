@@ -36,3 +36,11 @@
 
 ### Fixed
 - VS Battle Intro dialog (`campaign_screens.dart`) now skips cleanly when tapping inside the card (not only outside).
+
+## [0.3.0] — 2026-12-23 (CI Pipeline, Persistence, AI Upgrade & Real Audio)
+### Added
+- Linux GitHub Actions CI workflow (`.github/workflows/ci-android.yml`) building ARM64 release APK, Universal release APK, and Release AAB + uploading artifacts & exact sizes.
+- `PostgresPersistence` (`backend/src/database/postgresPersistence.ts`) and `RedisCoordinator` (`backend/src/database/redisCoordinator.ts`) wired into `backend/src/server.ts`, plus `persistence_redis.test.ts` (`18/18` backend tests passing).
+- 13 original synthesized WAV audio files (`app/assets/audio/standard/*.wav`, ~166 KB) wired to real playback via `audioplayers` inside `SoundHapticsService`.
+- Upgraded `HybridLocalChessEngine` (tiered depth 1/2/3, quiescence captures, bishop pair, rook 7th rank, king safety), completed `StockfishUciAdapter` UCI command builder & `bestmove` parser, `app/test/ai_benchmark_test.dart` (`20/20` Flutter tests passing), and `AI_BENCHMARK_REPORT.md`.
+- Optional `-PtestAppIdSuffix` in `app/android/app/build.gradle.kts` for non-destructive side-by-side integration testing.

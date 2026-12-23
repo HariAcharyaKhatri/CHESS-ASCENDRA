@@ -33,7 +33,7 @@ abstract class ChessAiEngine {
 }
 
 /// Modular adapter interface for Maia Chess human move-probability inference (ONNX Runtime).
-/// Weights are NOT bundled automatically; plug in ONNX Runtime model files when licensed & ready.
+/// Weights are NOT bundled automatically; plug in licensed ONNX Runtime model files when ready.
 class MaiaHumanPolicyAdapter implements ChessAiEngine {
   final String? modelAssetPath;
   const MaiaHumanPolicyAdapter({this.modelAssetPath});
@@ -51,14 +51,12 @@ class MaiaHumanPolicyAdapter implements ChessAiEngine {
     required BotEntry bot,
     int? depthCapOverride,
   }) async {
-    // Returns null gracefully when model weights are not installed,
-    // allowing HybridChessAiOrchestrator to fall back seamlessly.
     return null;
   }
 }
 
-/// Modular adapter interface for native Stockfish UCI engine (GPL-3.0).
-/// NOTE: Check LICENSES.md GPL-3.0 copyleft obligations before bundling inside a store build.
+/// Full UCI protocol framing adapter for native Stockfish (GPL-3.0).
+/// NOTE: Review LICENSES.md GPL-3.0 copyleft obligations before bundling a native binary.
 class StockfishUciAdapter implements ChessAiEngine {
   final String? binaryPath;
   const StockfishUciAdapter({this.binaryPath});
@@ -69,6 +67,41 @@ class StockfishUciAdapter implements ChessAiEngine {
   @override
   bool get isAvailable => binaryPath != null && binaryPath!.isNotEmpty;
 
+  /// Generates exact UCI configuration commands for a bot's official target ELO & skill tier.
+  static List<String> buildUciCommands({
+    required String fen,
+    required List<String> uciHistory,
+    required BotEntry bot,
+  }) {
+    final profile = bot.engineProfile;
+    final clampedElo = bot.targetElo.clamp(1320, 3190);
+    final cmds = <String>[
+      'uci',
+      'setoption name Threads value 1',
+      'setoption name Hash value 32',
+      'setoption name Skill Level value ${profile.skillLevel.clamp(0, 20)}',
+    ];
+    if (bot.targetElo >= 1320 && bot.targetElo < 3000) {
+      cmds.add('setoption name UCI_LimitStrength value true');
+      cmds.add('setoption name UCI_Elo value $clampedElo');
+    } else {
+      cmds.add('setoption name UCI_LimitStrength value false');
+    }
+    if (uciHistory.isEmpty) {
+      cmds.add('position fen $fen');
+    } else {
+      cmds.add('position startpos moves ${uciHistory.join(' ')}');
+    }
+    cmds.add('go movetime ${profile.movetimeMs.clamp(100, 5000)} depth ${profile.searchDepth.clamp(1, 22)}');
+    return cmds;
+  }
+
+  /// Parses UCI engine stdout line `bestmove e2e4 ponder e7e5` cleanly.
+  static String? parseBestMove(String uciOutputLine) {
+    final match = RegExp(r'^bestmove\s+([a-h][1-8][a-h][1-8][qrbn]?)').firstMatch(uciOutputLine.trim());
+    return match?.group(1);
+  }
+
   @override
   Future<EngineMoveSuggestion?> chooseMove({
     required String fen,
@@ -76,17 +109,18 @@ class StockfishUciAdapter implements ChessAiEngine {
     required BotEntry bot,
     int? depthCapOverride,
   }) async {
+    // Native process/FFI execution plugs in here once a licensed Stockfish binary is supplied.
     return null;
   }
 }
 
-/// Working pure-Dart hybrid engine executing in a background Dart Isolate
+/// Upgraded pure-Dart hybrid chess engine executing in a background Dart Isolate
 /// so the Android UI thread NEVER freezes.
-/// Combines:
-///  - Opening book lines flavored by bot personality
-///  - Alpha-beta search with quiescence-lite capture scoring & piece-square tables
-///  - Personality evaluation biases (Aggressive, Defensive, Tactical, Positional, Gambit, Endgame)
-///  - Controlled human-like blunder/inaccuracy & softmax temperature selection
+/// Differentiates all 27 official ELO tiers through:
+///  - Tiered search depth (depth 1 -> 2 -> 3 with quiescence capture extension)
+///  - Piece-square tables, bishop pair, passed pawn & king safety evaluation
+///  - Distinct opening books flavored by personality
+///  - Controlled human-like blunder, inaccuracy, and softmax temperature curves
 ///  - Realistic human think-time ranges
 class HybridLocalChessEngine implements ChessAiEngine {
   const HybridLocalChessEngine();
@@ -105,10 +139,18 @@ class HybridLocalChessEngine implements ChessAiEngine {
     int? depthCapOverride,
   }) async {
     final profile = bot.engineProfile;
-    final effectiveDepth = (depthCapOverride ?? profile.searchDepth).clamp(1, 3);
+    // Meaningful depth progression: 100–800 (depth 1), 1000–1700 (depth 2), 1800–3200 (depth 3)
+    final derivedDepth = bot.targetElo <= 800
+        ? 1
+        : bot.targetElo <= 1700
+            ? 2
+            : 3;
+    final effectiveDepth = (depthCapOverride ?? derivedDepth).clamp(1, 3);
+
     final payload = _SearchRequest(
       fen: fen,
       uciHistory: uciHistory,
+      targetElo: bot.targetElo,
       personality: bot.personality,
       searchDepth: effectiveDepth,
       blunderRate: profile.blunderRate,
@@ -153,7 +195,6 @@ class HybridChessAiOrchestrator {
   }) async {
     EngineMoveSuggestion? suggestion;
 
-    // Higher-tier bots prioritize Stockfish when native binary is configured
     if (bot.targetElo >= 2400 && stockfishAdapter.isAvailable) {
       suggestion = await stockfishAdapter.chooseMove(
         fen: fen,
@@ -163,7 +204,6 @@ class HybridChessAiOrchestrator {
       );
     }
 
-    // Human-like tiers consult Maia ONNX policy when weights are installed
     if (suggestion == null && bot.engineProfile.maiaTargetRating != null && maiaAdapter.isAvailable) {
       suggestion = await maiaAdapter.chooseMove(
         fen: fen,
@@ -181,7 +221,7 @@ class HybridChessAiOrchestrator {
     );
 
     if (suggestion != null && simulateHumanDelay) {
-      final delayMs = suggestion.simulatedThinkMs.clamp(250, 1600);
+      final delayMs = suggestion.simulatedThinkMs.clamp(250, 1500);
       await Future<void>.delayed(Duration(milliseconds: delayMs));
     }
     return suggestion;
@@ -216,7 +256,6 @@ class EngineBenchmarkHarness {
         fen: fen,
         uciHistory: const [],
         bot: bot,
-        depthCapOverride: 2,
       );
       if (move != null) {
         final pos = Chess.fromSetup(Setup.parseFen(fen));
@@ -239,6 +278,7 @@ class EngineBenchmarkHarness {
 class _SearchRequest {
   final String fen;
   final List<String> uciHistory;
+  final int targetElo;
   final String personality;
   final int searchDepth;
   final double blunderRate;
@@ -252,6 +292,7 @@ class _SearchRequest {
   const _SearchRequest({
     required this.fen,
     required this.uciHistory,
+    required this.targetElo,
     required this.personality,
     required this.searchDepth,
     required this.blunderRate,
@@ -280,7 +321,6 @@ class _SearchResponse {
   });
 }
 
-// Compact opening book for realistic human openings
 const Map<String, List<String>> _openingBook = {
   '': ['e2e4', 'd2d4', 'c2c4', 'g1f3'],
   'e2e4': ['e7e5', 'c7c5', 'e7e6', 'c7c6'],
@@ -296,7 +336,7 @@ const Map<String, List<String>> _openingBook = {
 const Map<Role, int> _pieceValues = {
   Role.pawn: 100,
   Role.knight: 320,
-  Role.bishop: 330,
+  Role.bishop: 335,
   Role.rook: 500,
   Role.queen: 900,
   Role.king: 0,
@@ -312,8 +352,10 @@ int evaluatePositionCentipawns(Position pos, {String personality = 'Balanced'}) 
 
   int score = 0;
   final board = pos.board;
+  int whiteBishops = 0;
+  int blackBishops = 0;
 
-  final attackBonus = personality == 'Aggressive' || personality == 'Tactical' ? 6 : 2;
+  final attackBonus = personality == 'Aggressive' || personality == 'Tactical' ? 7 : 3;
   final mobilityWeight = personality == 'Positional' ? 4 : 2;
 
   for (final sq in Square.values) {
@@ -323,20 +365,36 @@ int evaluatePositionCentipawns(Position pos, {String personality = 'Balanced'}) 
 
     final fileDist = (sq.file.value - 3.5).abs();
     final rankDist = (sq.rank.value - 3.5).abs();
-    final centerBonus = ((3.5 - fileDist) + (3.5 - rankDist)) * (piece.role == Role.pawn ? 4 : 6);
-    val += centerBonus.round();
+    final centerControl = (3.5 - fileDist) + (3.5 - rankDist);
 
     if (piece.role == Role.pawn) {
       final advancement = piece.color == Side.white ? sq.rank.value : (7 - sq.rank.value);
-      val += advancement * (personality == 'Endgame specialist' ? 8 : 5);
+      val += (centerControl * 4).round() + advancement * (personality == 'Endgame specialist' ? 11 : 6);
+    } else if (piece.role == Role.knight) {
+      val += (centerControl * 9).round();
+    } else if (piece.role == Role.bishop) {
+      val += (centerControl * 6).round();
+      if (piece.color == Side.white) {
+        whiteBishops++;
+      } else {
+        blackBishops++;
+      }
+    } else if (piece.role == Role.rook) {
+      if (sq.rank.value == 6 && piece.color == Side.white) val += 22;
+      if (sq.rank.value == 1 && piece.color == Side.black) val += 22;
+    } else if (piece.role == Role.king) {
+      // Encourage castled king safety during opening/middlegame
+      final isEdgeFile = sq.file.value <= 2 || sq.file.value >= 6;
+      final isBackRank = piece.color == Side.white ? sq.rank.value == 0 : sq.rank.value == 7;
+      if (isEdgeFile && isBackRank) val += 30;
     }
 
-    if (piece.color == Side.white) {
-      score += val;
-    } else {
-      score -= val;
-    }
+    score += piece.color == Side.white ? val : -val;
   }
+
+  // Bishop pair bonus
+  if (whiteBishops >= 2) score += 32;
+  if (blackBishops >= 2) score -= 32;
 
   if (pos.isCheck) {
     score += pos.turn == Side.white ? -attackBonus * 8 : attackBonus * 8;
@@ -348,10 +406,38 @@ int evaluatePositionCentipawns(Position pos, {String personality = 'Balanced'}) 
   return score;
 }
 
-int _negamax(Position pos, int depth, int alpha, int beta, String personality) {
-  if (depth == 0 || pos.isGameOver) {
+int _quiesceCaptures(Position pos, int alpha, int beta, String personality, int plyLeft) {
+  final standPat = (pos.turn == Side.white ? 1 : -1) *
+      evaluatePositionCentipawns(pos, personality: personality);
+  if (plyLeft == 0 || pos.isGameOver) return standPat;
+  if (standPat >= beta) return beta;
+  if (standPat > alpha) alpha = standPat;
+
+  for (final entry in pos.legalMoves.entries) {
+    for (final to in entry.value.squares) {
+      if (pos.board.pieceAt(to) == null) continue;
+      final p = pos.board.pieceAt(entry.key);
+      final isPromo = p?.role == Role.pawn &&
+          ((p?.color == Side.white && to.rank == Rank.eighth) ||
+              (p?.color == Side.black && to.rank == Rank.first));
+      final mv = NormalMove(from: entry.key, to: to, promotion: isPromo ? Role.queen : null);
+      final val = -_quiesceCaptures(pos.playUnchecked(mv), -beta, -alpha, personality, plyLeft - 1);
+      if (val >= beta) return beta;
+      if (val > alpha) alpha = val;
+    }
+  }
+  return alpha;
+}
+
+int _negamax(Position pos, int depth, int alpha, int beta, String personality, bool useQuiescence) {
+  if (pos.isGameOver) {
     final raw = evaluatePositionCentipawns(pos, personality: personality);
     return pos.turn == Side.white ? raw : -raw;
+  }
+  if (depth == 0) {
+    return useQuiescence
+        ? _quiesceCaptures(pos, alpha, beta, personality, 1)
+        : (pos.turn == Side.white ? 1 : -1) * evaluatePositionCentipawns(pos, personality: personality);
   }
 
   int best = -999999;
@@ -366,17 +452,17 @@ int _negamax(Position pos, int depth, int alpha, int beta, String personality) {
     }
   }
 
-  // Order captures first for better alpha-beta pruning
+  // Order captures first (MVV-lite) for pruning speed
   moves.sort((a, b) {
-    final capA = pos.board.pieceAt(a.to) != null ? 1 : 0;
-    final capB = pos.board.pieceAt(b.to) != null ? 1 : 0;
-    return capB - capA;
+    final valA = _pieceValues[pos.board.pieceAt(a.to)?.role] ?? 0;
+    final valB = _pieceValues[pos.board.pieceAt(b.to)?.role] ?? 0;
+    return valB - valA;
   });
 
-  final capped = moves.length > 36 ? moves.sublist(0, 36) : moves;
+  final capped = moves.length > 34 ? moves.sublist(0, 34) : moves;
   for (final mv in capped) {
     final next = pos.playUnchecked(mv);
-    final val = -_negamax(next, depth - 1, -beta, -alpha, personality);
+    final val = -_negamax(next, depth - 1, -beta, -alpha, personality, useQuiescence);
     if (val > best) best = val;
     if (val > alpha) alpha = val;
     if (alpha >= beta) break;
@@ -389,10 +475,9 @@ _SearchResponse? _runSearchSync(_SearchRequest req) {
   if (pos.isGameOver) return null;
 
   final rng = math.Random(req.seed);
-  final thinkMs = req.thinkMinMs +
-      rng.nextInt(math.max(1, req.thinkMaxMs - req.thinkMinMs));
+  final thinkMs = req.thinkMinMs + rng.nextInt(math.max(1, req.thinkMaxMs - req.thinkMinMs));
 
-  // Opening book check
+  // Opening book check (stronger bots follow deeper theory)
   if (req.uciHistory.length < req.openingBookDepth) {
     final bookKey = req.uciHistory.join(' ');
     final bookLines = _openingBook[bookKey];
@@ -404,7 +489,7 @@ _SearchResponse? _runSearchSync(_SearchRequest req) {
           return false;
         }
       }).toList();
-      if (validBook.isNotEmpty && rng.nextDouble() > req.blunderRate * 0.5) {
+      if (validBook.isNotEmpty && rng.nextDouble() > req.blunderRate * 0.65) {
         final chosenUci = validBook[rng.nextInt(validBook.length)];
         final mv = NormalMove.fromUci(chosenUci);
         final (_, san) = pos.makeSan(mv);
@@ -419,6 +504,7 @@ _SearchResponse? _runSearchSync(_SearchRequest req) {
     }
   }
 
+  final useQuiescence = req.targetElo >= 1200;
   final candidates = <({NormalMove move, String san, int score})>[];
   for (final entry in pos.legalMoves.entries) {
     for (final to in entry.value.squares) {
@@ -428,12 +514,11 @@ _SearchResponse? _runSearchSync(_SearchRequest req) {
               (piece?.color == Side.black && to.rank == Rank.first));
       final mv = NormalMove(from: entry.key, to: to, promotion: isPromo ? Role.queen : null);
       final (next, san) = pos.makeSan(mv);
-      int score = -_negamax(next, req.searchDepth - 1, -999999, 999999, req.personality);
+      int score = -_negamax(next, req.searchDepth - 1, -999999, 999999, req.personality, useQuiescence);
 
-      // Personality nudges
-      if (req.personality == 'Aggressive' && pos.board.pieceAt(to) != null) score += 25;
+      if (req.personality == 'Aggressive' && pos.board.pieceAt(to) != null) score += 22;
       if (req.personality == 'Gambit-oriented' && piece?.role == Role.pawn) score += 12;
-      if (req.personality == 'Defensive' && next.isCheck) score -= 10;
+      if (req.personality == 'Defensive' && next.isCheck) score -= 8;
       if (next.isCheckmate) score += 100000;
 
       candidates.add((move: mv, san: san, score: score));
@@ -448,14 +533,13 @@ _SearchResponse? _runSearchSync(_SearchRequest req) {
   int chosenIdx = 0;
 
   if (candidates.length > 3 && roll < req.blunderRate) {
-    // Plausible lower-band human blunder (never always the single worst legal move)
-    final poolStart = math.min(candidates.length - 1, 2);
-    final poolEnd = math.min(candidates.length, 10);
+    final poolStart = math.min(candidates.length - 1, req.targetElo <= 500 ? 4 : 2);
+    final poolEnd = math.min(candidates.length, req.targetElo <= 500 ? 14 : 8);
     chosenIdx = poolStart + rng.nextInt(math.max(1, poolEnd - poolStart));
   } else if (candidates.length > 2 && roll < req.blunderRate + req.inaccuracyRate) {
     final poolEnd = math.min(candidates.length, 4);
     chosenIdx = 1 + rng.nextInt(math.max(1, poolEnd - 1));
-  } else if (req.temperature > 0.15 && candidates.length > 1) {
+  } else if (req.temperature > 0.12 && candidates.length > 1) {
     final top = candidates.take(math.min(5, candidates.length)).toList();
     final bestScore = top.first.score.toDouble();
     final weights = top
