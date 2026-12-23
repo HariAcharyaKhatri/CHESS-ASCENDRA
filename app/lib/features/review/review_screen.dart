@@ -151,6 +151,10 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
             _progressTotal = evt.total;
             if (evt.report != null) {
               _report = evt.report;
+              ref.read(appStateProvider.notifier).recordReviewStats(
+                    brilliant: evt.report!.totalBrilliant,
+                    great: evt.report!.totalGreat,
+                  );
             }
           });
         },
@@ -168,6 +172,112 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
   void dispose() {
     _reviewSub?.cancel();
     super.dispose();
+  }
+
+  void _showMoveDetailSheet(
+    BuildContext context,
+    AnalyzedMove m,
+    dynamic resolver,
+    String whiteArmyId,
+    String blackArmyId,
+    bool highContrast,
+  ) {
+    final beforePos = Chess.fromSetup(Setup.parseFen(m.fenBefore));
+    final parsed = NormalMove.fromUci(m.uci);
+    String fmtCp(int cp) => cp >= 25000
+        ? 'M+'
+        : cp <= -25000
+            ? 'M-'
+            : '${cp >= 0 ? "+" : ""}${(cp / 100.0).toStringAsFixed(2)}';
+
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: m.quality.badgeColor,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      '${m.quality.badgeSymbol} ${m.quality.displayLabel.toUpperCase()}',
+                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w900, color: Color(0xFF0A1218)),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'Move ${m.ply}: ${m.san}',
+                      style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Center(
+                child: SizedBox(
+                  width: 210,
+                  height: 210,
+                  child: ChessBoardWidget(
+                    board: beforePos.board,
+                    sideToMove: beforePos.turn,
+                    resolver: resolver,
+                    whiteArmyId: whiteArmyId,
+                    blackArmyId: blackArmyId,
+                    interactive: false,
+                    showCoordinates: true,
+                    externalCoordinates: true,
+                    showLegalHighlights: false,
+                    arrows: [BoardArrow(from: parsed.from, to: parsed.to, color: m.quality.badgeColor.withValues(alpha: 0.85))],
+                    legalDestinationsFor: (_) => const {},
+                    isPromotionMove: (_, _) => false,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              Text(m.explanation, style: const TextStyle(fontSize: 13.5)),
+              const SizedBox(height: 8),
+              Text(
+                'Evaluation: ${fmtCp(m.evalBeforeCp)} → ${fmtCp(m.evalAfterCp)} • Source: ${m.analysisSource}',
+                style: const TextStyle(fontSize: 12, color: Colors.grey),
+              ),
+              if (m.materialSacrificeCp > 0) ...[
+                const SizedBox(height: 4),
+                Text(
+                  'Material sacrificed / offered: ${(m.materialSacrificeCp / 100.0).toStringAsFixed(1)} pawns (${m.materialSacrificeCp} cp)',
+                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: Color(0xFF1ECAD3)),
+                ),
+              ],
+              if (m.principalVariationSan.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Text('Continuation: ${m.principalVariationSan.join(" ")}',
+                    style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+              ],
+              if (m.alternatives.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                const Text('Top Alternatives', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5)),
+                const SizedBox(height: 4),
+                for (final alt in m.alternatives)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 2),
+                    child: Text('${alt.san}  (${fmtCp(alt.evalWhiteCp)})', style: const TextStyle(fontSize: 12)),
+                  ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   @override
@@ -382,55 +492,60 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
                       );
                     },
                   ),
-                  // Move classification coaching card
+                  // Move classification coaching card (tap Brilliant/any move to inspect details!)
                   if (analyzedMove != null)
                     Padding(
                       padding: const EdgeInsets.fromLTRB(10, 8, 10, 0),
-                      child: Card(
-                        margin: EdgeInsets.zero,
-                        child: Padding(
-                          padding: const EdgeInsets.all(12),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                                    decoration: BoxDecoration(
-                                      color: analyzedMove.quality.badgeColor,
-                                      borderRadius: BorderRadius.circular(6),
-                                    ),
-                                    child: Text(
-                                      '${analyzedMove.quality.badgeSymbol} ${analyzedMove.quality.displayLabel.toUpperCase()}',
-                                      style: const TextStyle(
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w900,
-                                        color: Color(0xFF0A1218),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(12),
+                        onTap: () => _showMoveDetailSheet(context, analyzedMove, boot.resolver, whiteArmyId, blackArmyId, app.highContrast),
+                        child: Card(
+                          margin: EdgeInsets.zero,
+                          child: Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                      decoration: BoxDecoration(
+                                        color: analyzedMove.quality.badgeColor,
+                                        borderRadius: BorderRadius.circular(6),
+                                      ),
+                                      child: Text(
+                                        '${analyzedMove.quality.badgeSymbol} ${analyzedMove.quality.displayLabel.toUpperCase()}',
+                                        style: const TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w900,
+                                          color: Color(0xFF0A1218),
+                                        ),
                                       ),
                                     ),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Expanded(
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        'Move ${analyzedMove.ply}: ${analyzedMove.san}'
+                                        '${analyzedMove.moveAccuracy != null ? " (${analyzedMove.moveAccuracy}%)" : ""}',
+                                        style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                                      ),
+                                    ),
+                                    const Icon(Icons.open_in_new, size: 15, color: Colors.grey),
+                                  ],
+                                ),
+                                const SizedBox(height: 6),
+                                Text(analyzedMove.explanation, style: const TextStyle(fontSize: 13)),
+                                if (analyzedMove.bestAlternativeSan != null && !isPlayedBest)
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 6),
                                     child: Text(
-                                      'Move ${analyzedMove.ply}: ${analyzedMove.san}'
-                                      '${analyzedMove.moveAccuracy != null ? " (${analyzedMove.moveAccuracy}%)" : ""}',
-                                      style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                                      'Best move: ${analyzedMove.bestAlternativeSan}',
+                                      style: const TextStyle(fontSize: 12, color: AscendraColors.success, fontWeight: FontWeight.w700),
                                     ),
                                   ),
-                                ],
-                              ),
-                              const SizedBox(height: 6),
-                              Text(analyzedMove.explanation, style: const TextStyle(fontSize: 13)),
-                              if (analyzedMove.bestAlternativeSan != null && !isPlayedBest)
-                                Padding(
-                                  padding: const EdgeInsets.only(top: 6),
-                                  child: Text(
-                                    'Best move: ${analyzedMove.bestAlternativeSan}',
-                                    style: const TextStyle(fontSize: 12, color: AscendraColors.success, fontWeight: FontWeight.w700),
-                                  ),
-                                ),
-                            ],
+                              ],
+                            ),
                           ),
                         ),
                       ),
@@ -505,13 +620,17 @@ class _QualitySummaryCard extends StatelessWidget {
   const _QualitySummaryCard({required this.report});
 
   static const _tiers = [
+    MoveQuality.brilliant,
     MoveQuality.great,
+    MoveQuality.best,
     MoveQuality.excellent,
     MoveQuality.good,
     MoveQuality.book,
     MoveQuality.inaccuracy,
     MoveQuality.mistake,
     MoveQuality.blunder,
+    MoveQuality.missedOpportunity,
+    MoveQuality.forced,
   ];
 
   @override

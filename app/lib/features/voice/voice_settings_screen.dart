@@ -1,0 +1,286 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+import '../../core/theme/app_theme.dart';
+import '../../domain/voice/speech_recognition_service.dart';
+import '../../domain/voice/voice_permission_manager.dart';
+import '../../domain/voice/voice_preferences.dart';
+import '../../state/app_state.dart';
+
+class VoiceChessSettingsScreen extends ConsumerStatefulWidget {
+  const VoiceChessSettingsScreen({super.key});
+
+  @override
+  ConsumerState<VoiceChessSettingsScreen> createState() => _VoiceChessSettingsScreenState();
+}
+
+class _VoiceChessSettingsScreenState extends ConsumerState<VoiceChessSettingsScreen> {
+  final _bridge = AndroidMethodChannelVoiceBridge();
+  VoicePermissionStatus? _permStatus;
+  List<VoiceDeviceOption> _voices = const [];
+  bool _testingTts = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _refreshDeviceInfo();
+  }
+
+  Future<void> _refreshDeviceInfo() async {
+    final perm = await VoicePermissionManager(_bridge).checkStatus();
+    final voices = await _bridge.listVoices();
+    if (!mounted) return;
+    setState(() {
+      _permStatus = perm;
+      _voices = voices;
+    });
+  }
+
+  Future<void> _testSpeech(VoicePreferences prefs) async {
+    setState(() => _testingTts = true);
+    final phrase = prefs.announcementStyle == VoiceAnnouncementStyle.hindi
+        ? 'वॉइस चेस तैयार है। सफेद की बारी है।'
+        : 'Voice chess ready. White Bishop from C One to F Four.';
+    await _bridge.speak(
+      text: phrase,
+      locale: prefs.announcementStyle == VoiceAnnouncementStyle.hindi ? 'hi-IN' : prefs.language,
+      voiceName: prefs.voiceName,
+      rate: prefs.speakingSpeed,
+      pitch: prefs.pitch,
+      volume: prefs.volume,
+    );
+    if (mounted) setState(() => _testingTts = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final prefs = ref.watch(appStateProvider).voicePreferences;
+    final notifier = ref.read(appStateProvider.notifier);
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Voice & Blindfold Chess')),
+      body: ListView(
+        padding: const EdgeInsets.all(14),
+        children: [
+          // Device capability status card
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: Theme.of(context).cardTheme.color,
+              borderRadius: BorderRadius.circular(AscendraRadii.lg),
+              border: Border.all(color: Theme.of(context).dividerColor),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Device Speech Status', style: TextStyle(fontWeight: FontWeight.w700)),
+                const SizedBox(height: 6),
+                Text(
+                  _permStatus == null
+                      ? 'Checking microphone & Android SpeechRecognizer...'
+                      : 'Microphone: ${_permStatus!.microphoneGranted ? "Granted" : "Not granted"} • '
+                          'Speech Service: ${_permStatus!.speechServiceAvailable ? "Available" : "Missing"} • '
+                          'On-Device: ${_permStatus!.onDeviceAvailable ? "Supported" : "Fallback to network"} • '
+                          'Headset: ${_permStatus!.headsetConnected ? "Connected" : "Speaker"}',
+                  style: TextStyle(fontSize: 12, color: Colors.grey.shade300),
+                ),
+                const SizedBox(height: 6),
+                const Text(
+                  'Privacy: Chess Ascendra never records or stores raw audio. When offline language packs are unavailable, Android SpeechRecognizer may use network recognition.',
+                  style: TextStyle(fontSize: 11, color: Colors.grey),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.mic_outlined, size: 16),
+                      label: const Text('Grant Mic'),
+                      onPressed: () async {
+                        await VoicePermissionManager(_bridge).ensureMicrophonePermission();
+                        await _refreshDeviceInfo();
+                      },
+                    ),
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.volume_up_outlined, size: 16),
+                      label: Text(_testingTts ? 'Speaking...' : 'Test Voice'),
+                      onPressed: _testingTts ? null : () => _testSpeech(prefs),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+          const Text('Voice Mode', style: TextStyle(fontWeight: FontWeight.w700)),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              for (final entry in {
+                VoiceMode.off: 'Off',
+                VoiceMode.tapToSpeak: 'Tap to Speak',
+                VoiceMode.handsFree: 'Hands-Free',
+                VoiceMode.blindfold: 'Blindfold',
+              }.entries)
+                ChoiceChip(
+                  label: Text(entry.value),
+                  selected: prefs.mode == entry.key,
+                  onSelected: (_) => notifier.updateVoicePreferences(prefs.copyWith(mode: entry.key)),
+                ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          const Text('Recognition Language', style: TextStyle(fontWeight: FontWeight.w700)),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            children: [
+              for (final entry in {
+                'en-IN': 'English (India)',
+                'en-US': 'English (US)',
+                'hi-IN': 'Hindi (हिंदी)',
+              }.entries)
+                ChoiceChip(
+                  label: Text(entry.value),
+                  selected: prefs.language == entry.key,
+                  onSelected: (_) => notifier.updateVoicePreferences(prefs.copyWith(language: entry.key)),
+                ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          const Text('Announcement Style', style: TextStyle(fontWeight: FontWeight.w700)),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              for (final entry in {
+                VoiceAnnouncementStyle.shortNotation: 'Short ("B F Four")',
+                VoiceAnnouncementStyle.standard: 'Standard ("Bishop F Four")',
+                VoiceAnnouncementStyle.detailed: 'Detailed',
+                VoiceAnnouncementStyle.hindi: 'Hindi (ऊँट एफ पाँच)',
+              }.entries)
+                ChoiceChip(
+                  label: Text(entry.value),
+                  selected: prefs.announcementStyle == entry.key,
+                  onSelected: (_) => notifier.updateVoicePreferences(prefs.copyWith(announcementStyle: entry.key)),
+                ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          const Text('Move Confirmation Policy', style: TextStyle(fontWeight: FontWeight.w700)),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              for (final entry in {
+                VoiceConfirmPolicy.instant: 'Instant',
+                VoiceConfirmPolicy.uncertainOnly: 'Uncertain Only',
+                VoiceConfirmPolicy.always: 'Always Confirm',
+              }.entries)
+                ChoiceChip(
+                  label: Text(entry.value),
+                  selected: prefs.confirmPolicy == entry.key,
+                  onSelected: (_) => notifier.updateVoicePreferences(prefs.copyWith(confirmPolicy: entry.key)),
+                ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          const Text('Blindfold Display', style: TextStyle(fontWeight: FontWeight.w700)),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            children: [
+              ChoiceChip(
+                label: const Text('Hide Pieces Only'),
+                selected: prefs.blindfoldHideMode == BlindfoldHideMode.hidePieces,
+                onSelected: (_) =>
+                    notifier.updateVoicePreferences(prefs.copyWith(blindfoldHideMode: BlindfoldHideMode.hidePieces)),
+              ),
+              ChoiceChip(
+                label: const Text('Hide Entire Board'),
+                selected: prefs.blindfoldHideMode == BlindfoldHideMode.hideBoard,
+                onSelected: (_) =>
+                    notifier.updateVoicePreferences(prefs.copyWith(blindfoldHideMode: BlindfoldHideMode.hideBoard)),
+              ),
+            ],
+          ),
+          if (_voices.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            DropdownButtonFormField<String?>(
+              initialValue: _voices.any((v) => v.name == prefs.voiceName) ? prefs.voiceName : null,
+              decoration: const InputDecoration(labelText: 'Device TTS Voice'),
+              items: [
+                const DropdownMenuItem(value: null, child: Text('System Default')),
+                ..._voices.map((v) => DropdownMenuItem(value: v.name, child: Text('${v.locale} • ${v.name}', overflow: TextOverflow.ellipsis))),
+              ],
+              onChanged: (v) => notifier.updateVoicePreferences(
+                v == null ? prefs.copyWith(clearVoiceName: true) : prefs.copyWith(voiceName: v),
+              ),
+            ),
+          ],
+          const SizedBox(height: 14),
+          Text('Speaking Speed: ${prefs.speakingSpeed.toStringAsFixed(2)}x'),
+          Slider(
+            min: 0.5,
+            max: 1.8,
+            value: prefs.speakingSpeed,
+            onChanged: (v) => notifier.updateVoicePreferences(prefs.copyWith(speakingSpeed: v)),
+          ),
+          Text('Pitch: ${prefs.pitch.toStringAsFixed(2)}x'),
+          Slider(
+            min: 0.6,
+            max: 1.5,
+            value: prefs.pitch,
+            onChanged: (v) => notifier.updateVoicePreferences(prefs.copyWith(pitch: v)),
+          ),
+          Text('Voice Volume: ${(prefs.volume * 100).round()}%'),
+          Slider(
+            min: 0.0,
+            max: 1.0,
+            value: prefs.volume,
+            onChanged: (v) => notifier.updateVoicePreferences(prefs.copyWith(volume: v)),
+          ),
+          const Divider(),
+          SwitchListTile(
+            title: const Text('Auto-Listen on My Turn (Hands-Free)'),
+            value: prefs.autoListenOnMyTurn,
+            onChanged: (v) => notifier.updateVoicePreferences(prefs.copyWith(autoListenOnMyTurn: v)),
+          ),
+          SwitchListTile(
+            title: const Text('Prefer On-Device Recognition'),
+            value: prefs.preferOnDeviceRecognition,
+            onChanged: (v) => notifier.updateVoicePreferences(prefs.copyWith(preferOnDeviceRecognition: v)),
+          ),
+          SwitchListTile(
+            title: const Text('Announce Opponent Moves'),
+            value: prefs.announceOpponentMoves,
+            onChanged: (v) => notifier.updateVoicePreferences(prefs.copyWith(announceOpponentMoves: v)),
+          ),
+          SwitchListTile(
+            title: const Text('Announce My Moves'),
+            value: prefs.announceMyMoves,
+            onChanged: (v) => notifier.updateVoicePreferences(prefs.copyWith(announceMyMoves: v)),
+          ),
+          SwitchListTile(
+            title: const Text('Announce Captures'),
+            value: prefs.announceCaptures,
+            onChanged: (v) => notifier.updateVoicePreferences(prefs.copyWith(announceCaptures: v)),
+          ),
+          SwitchListTile(
+            title: const Text('Announce Checks'),
+            value: prefs.announceChecks,
+            onChanged: (v) => notifier.updateVoicePreferences(prefs.copyWith(announceChecks: v)),
+          ),
+          SwitchListTile(
+            title: const Text('Announce Low Time Warnings'),
+            value: prefs.announceTime,
+            onChanged: (v) => notifier.updateVoicePreferences(prefs.copyWith(announceTime: v)),
+          ),
+        ],
+      ),
+    );
+  }
+}

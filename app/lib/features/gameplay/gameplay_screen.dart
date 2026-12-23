@@ -10,6 +10,8 @@ import '../../domain/chess/chess_game_controller.dart';
 import '../../domain/models/bot_model.dart';
 import '../../domain/progression/progression_engine.dart';
 import '../../domain/relics/relic_system.dart';
+import '../../domain/voice/voice_preferences.dart';
+import '../../domain/voice/voice_session_controller.dart';
 import '../../shared/widgets/ascendra_logo.dart';
 import '../../shared/widgets/chess_board_widget.dart';
 import '../../shared/widgets/move_strip_widget.dart';
@@ -17,6 +19,8 @@ import '../../shared/widgets/piece_asset_widget.dart';
 import '../../state/app_state.dart';
 import '../armies/army_screens.dart';
 import '../review/review_screen.dart';
+import '../voice/voice_bar_widget.dart';
+import '../voice/voice_settings_screen.dart';
 
 const _uuid = Uuid();
 
@@ -66,7 +70,7 @@ class GameplayScreen extends ConsumerStatefulWidget {
   ConsumerState<GameplayScreen> createState() => _GameplayScreenState();
 }
 
-class _GameplayScreenState extends ConsumerState<GameplayScreen> {
+class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBindingObserver {
   late ChessGameController _game;
   final _ai = const HybridChessAiOrchestrator();
   late String _matchId;
@@ -79,11 +83,104 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
   int _whiteMs = 0;
   int _blackMs = 0;
   bool _checkingDrawOffer = false;
+  VoiceSessionController? _voice;
+  bool _lowTimeWarnedWhite = false;
+  bool _lowTimeWarnedBlack = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _initMatch();
+    final vPrefs = ref.read(appStateProvider).voicePreferences;
+    if (vPrefs.isVoiceEnabled) {
+      Future.microtask(_ensureVoiceController);
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.inactive) {
+      _voice?.pauseForBackground();
+    }
+  }
+
+  Future<void> _ensureVoiceController({bool startListeningAfter = false}) async {
+    if (!mounted) return;
+    if (_voice == null) {
+      final prefs = ref.read(appStateProvider).voicePreferences;
+      final ctrl = await VoiceSessionController.create(
+        initialPreferences: prefs,
+        callbacks: VoiceSessionCallbacks(
+          currentSnapshot: () => VoiceTurnSnapshot(
+            gameId: _matchId,
+            fen: _game.fen,
+            ply: _game.moves.length,
+            turn: _game.turn,
+          ),
+          currentGame: () => _game,
+          playerSide: () => widget.config.isPassAndPlay ? _game.turn : widget.config.playerSide,
+          isMyTurn: () =>
+              !_game.isGameOver &&
+              !_aiThinking &&
+              (widget.config.bot == null || _game.turn == widget.config.playerSide),
+          myTimeMs: () => (widget.config.isPassAndPlay ? _game.turn : widget.config.playerSide) == Side.white
+              ? _whiteMs
+              : _blackMs,
+          opponentTimeMs: () => (widget.config.isPassAndPlay ? _game.turn : widget.config.playerSide) == Side.white
+              ? _blackMs
+              : _whiteMs,
+          canUndo: () => widget.config.allowUndo,
+          canRestart: () => widget.config.isPractice || widget.config.isPassAndPlay,
+          submitMove: _onPlayerMove,
+          onFlipBoard: () => setState(() => _flipped = !_flipped),
+          onOfferDraw: _handleOfferDraw,
+          onAcceptDraw: () {
+            if (_game.pendingDrawOfferBy != null &&
+                _game.acceptDraw(_game.pendingDrawOfferBy!.opposite)) {
+              setState(() {});
+              _handleGameFinished();
+            }
+          },
+          onDeclineDraw: () => setState(() => _game.declineDraw()),
+          onResign: () {
+            setState(() => _game.resign(widget.config.isPassAndPlay ? _game.turn : widget.config.playerSide));
+            _handleGameFinished();
+          },
+          onUndo: _undo,
+          onRestart: () => setState(_initMatch),
+        ),
+      );
+      if (!mounted) {
+        ctrl.dispose();
+        return;
+      }
+      setState(() => _voice = ctrl);
+    }
+    if (startListeningAfter && _voice != null) {
+      await _voice!.startListeningTurn();
+    }
+  }
+
+  Future<void> _toggleMic() async {
+    final notifier = ref.read(appStateProvider.notifier);
+    final prefs = ref.read(appStateProvider).voicePreferences;
+    if (!prefs.isVoiceEnabled) {
+      final next = prefs.copyWith(mode: VoiceMode.tapToSpeak);
+      notifier.updateVoicePreferences(next);
+      await _ensureVoiceController(startListeningAfter: true);
+      return;
+    }
+    if (_voice == null) {
+      await _ensureVoiceController(startListeningAfter: true);
+      return;
+    }
+    _voice!.updatePreferences(prefs);
+    if (_voice!.state == VoiceSessionState.listening || _voice!.state == VoiceSessionState.recognizing) {
+      await _voice!.stopSession();
+    } else {
+      await _voice!.startListeningTurn();
+    }
   }
 
   void _initMatch() {
@@ -101,6 +198,8 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
     _blackMs = widget.config.timeControl.initialSeconds * 1000;
     _lastClockTickAt = DateTime.now();
     _checkingDrawOffer = false;
+    _lowTimeWarnedWhite = false;
+    _lowTimeWarnedBlack = false;
     _clockTimer?.cancel();
     if (widget.config.timeControl.initialSeconds > 0) {
       _clockTimer = Timer.periodic(const Duration(milliseconds: 200), (_) {
@@ -113,9 +212,21 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
         setState(() {
           if (_game.turn == Side.white) {
             _whiteMs = (_whiteMs - elapsed).clamp(0, 999999999);
+            if (_whiteMs > 0 && _whiteMs <= 15000 && !_lowTimeWarnedWhite) {
+              _lowTimeWarnedWhite = true;
+              if (widget.config.bot == null || widget.config.playerSide == Side.white) {
+                _voice?.announceLowTime(_whiteMs);
+              }
+            }
             if (_whiteMs == 0) _game.adjudicateTimeout(Side.white);
           } else {
             _blackMs = (_blackMs - elapsed).clamp(0, 999999999);
+            if (_blackMs > 0 && _blackMs <= 15000 && !_lowTimeWarnedBlack) {
+              _lowTimeWarnedBlack = true;
+              if (widget.config.bot == null || widget.config.playerSide == Side.black) {
+                _voice?.announceLowTime(_blackMs);
+              }
+            }
             if (_blackMs == 0) _game.adjudicateTimeout(Side.black);
           }
         });
@@ -130,7 +241,9 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _clockTimer?.cancel();
+    _voice?.dispose();
     super.dispose();
   }
 
@@ -150,23 +263,25 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
     return sum;
   }
 
-  String _resolvePlayerArmyId(AppState app) {
-    final chosen = app.cosmetics.equippedPieceSetId;
+  String _resolvePieceSet(String chosen, AppState app) {
     if (chosen == 'standard' || chosen == 'starlight' || app.ownedArmies.containsKey(chosen)) {
       return chosen;
     }
-    return 'starlight';
+    return 'standard';
   }
 
+  /// Resolves player & opponent pieces strictly from equipped cosmetics (Standard default everywhere!).
+  /// Never forces a Bot's fantasy army onto the chessboard simply because that Bot is challenged.
   ({String whiteArmyId, String blackArmyId}) _resolveArmies(AppState app) {
-    final playerArmy = _resolvePlayerArmyId(app);
+    final mySet = _resolvePieceSet(app.cosmetics.equippedPieceSetId, app);
+    final oppSet = _resolvePieceSet(app.cosmetics.opponentPieceSetId, app);
     if (widget.config.bot != null) {
       return (
-        whiteArmyId: widget.config.playerSide == Side.white ? playerArmy : widget.config.bot!.armyId,
-        blackArmyId: widget.config.playerSide == Side.black ? playerArmy : widget.config.bot!.armyId,
+        whiteArmyId: widget.config.playerSide == Side.white ? mySet : oppSet,
+        blackArmyId: widget.config.playerSide == Side.black ? mySet : oppSet,
       );
     }
-    return (whiteArmyId: playerArmy, blackArmyId: playerArmy);
+    return (whiteArmyId: mySet, blackArmyId: oppSet);
   }
 
   void _playMoveFeedback() {
@@ -175,11 +290,14 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
     final app = ref.read(appStateProvider);
     final notifier = ref.read(appStateProvider.notifier);
     final armies = _resolveArmies(app);
-    final movingArmyId = last.movedBy == Side.white ? armies.whiteArmyId : armies.blackArmyId;
+    final isPlayerSide = widget.config.bot == null || last.movedBy == widget.config.playerSide;
+    final soundPack = isPlayerSide
+        ? _resolvePieceSet(app.cosmetics.soundPackId, app)
+        : (last.movedBy == Side.white ? armies.whiteArmyId : armies.blackArmyId);
     notifier.playMoveCue(
       matchId: _matchId,
       ply: last.ply,
-      armyId: movingArmyId,
+      armyId: soundPack,
       movingRoleBeforeMove: last.movedRole,
       isCapture: last.capturedRole != null,
       isCastle: last.isCastle,
@@ -208,6 +326,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
     _lastClockTickAt = DateTime.now();
 
     _playMoveFeedback();
+    final playedRec = _game.lastMove;
     setState(() {
       _hintText = null;
       if (widget.config.isPassAndPlay && ref.read(appStateProvider).autoRotatePassAndPlay) {
@@ -215,10 +334,22 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
       }
     });
 
+    if (playedRec != null) {
+      _voice?.announceMoveRecord(
+        playedRec,
+        isMyMove: widget.config.bot != null,
+        isCheck: _game.isCheck,
+        isCheckmate: _game.termination == GameTermination.checkmate,
+      );
+    }
+
     if (_game.isGameOver) {
       _handleGameFinished();
     } else if (widget.config.bot != null) {
+      _voice?.onTurnChanged();
       _triggerBotMove();
+    } else {
+      _voice?.onTurnChanged();
     }
   }
 
@@ -244,9 +375,22 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
       }
       _lastClockTickAt = DateTime.now();
       _playMoveFeedback();
+      final botRec = _game.lastMove;
+      if (botRec != null) {
+        _voice?.announceMoveRecord(
+          botRec,
+          isMyMove: false,
+          isCheck: _game.isCheck,
+          isCheckmate: _game.termination == GameTermination.checkmate,
+        );
+      }
     }
     setState(() => _aiThinking = false);
-    if (_game.isGameOver) _handleGameFinished();
+    if (_game.isGameOver) {
+      _handleGameFinished();
+    } else {
+      _voice?.onTurnChanged();
+    }
   }
 
   Future<void> _showHint() async {
@@ -347,6 +491,14 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
     if (_resultShown) return;
     _resultShown = true;
     _clockTimer?.cancel();
+    _voice?.announceGameOutcome(
+      _game.terminationLabel(),
+      winnerName: _game.winner == null
+          ? null
+          : (widget.config.bot != null
+              ? (_game.winner == widget.config.playerSide ? ref.read(appStateProvider).username : widget.config.bot!.kingName)
+              : (_game.winner == Side.white ? 'White' : 'Black')),
+    );
 
     final app = ref.read(appStateProvider);
     final notifier = ref.read(appStateProvider.notifier);
@@ -556,11 +708,8 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
           )
         : null;
 
-    // Campaign defaults to the challenged King's themed board (unless high-contrast override!)
-    final boardThemeId = widget.config.bot != null && widget.config.mode == GameModeType.botCampaign
-        ? widget.config.bot!.armyId
-        : app.cosmetics.equippedBoardThemeId;
-    final boardTheme = boot.config.themeFor(boardThemeId, highContrast: app.highContrast);
+    // Standard Classic board is default everywhere unless player equips an unlocked board theme.
+    final boardTheme = boot.config.themeFor(app.cosmetics.equippedBoardThemeId, highContrast: app.highContrast);
 
     final armies = _resolveArmies(app);
     final whiteArmyId = armies.whiteArmyId;
@@ -584,6 +733,14 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
                   : 'Match',
         ),
         actions: [
+          IconButton(
+            tooltip: 'Voice Chess Mic',
+            icon: Icon(
+              app.voicePreferences.isVoiceEnabled ? Icons.mic : Icons.mic_none,
+              color: app.voicePreferences.isVoiceEnabled ? AscendraColors.mint : null,
+            ),
+            onPressed: _toggleMic,
+          ),
           if (widget.config.isPractice || (gate != null && gate.isPracticeOnly))
             _ModeBadge('PRACTICE ONLY', AscendraColors.warning)
           else if (widget.config.isRewardEligibleConquest)
@@ -599,6 +756,23 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
               labelAt: _game.moveLabelAt,
               activeIndex: _game.moves.length - 1,
             ),
+            if (_voice != null && app.voicePreferences.isVoiceEnabled)
+              VoiceStatusBar(
+                controller: _voice!,
+                prefs: app.voicePreferences,
+                onToggleListen: _toggleMic,
+                onToggleRevealBoard: () => ref.read(appStateProvider.notifier).updateVoicePreferences(
+                      app.voicePreferences.copyWith(
+                        boardRevealedTemporarily: !app.voicePreferences.boardRevealedTemporarily,
+                      ),
+                    ),
+                onOpenSettings: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const VoiceChessSettingsScreen()),
+                ).then((_) {
+                  if (mounted) _voice?.updatePreferences(ref.read(appStateProvider).voicePreferences);
+                }),
+              ),
             _PlayerBar(
               name: topSide == Side.white
                   ? (widget.config.bot != null && widget.config.playerSide == Side.black
@@ -654,11 +828,16 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
                     showCoordinates: app.showCoordinates,
                     externalCoordinates: true,
                     showLegalHighlights: app.showLegalHighlights,
-                    moveAnimationDuration: Duration(
-                      milliseconds: (240 / app.animationSpeed).round().clamp(90, 480),
+                    moveAnimationDuration: app.cosmetics.moveAnimationDuration(
+                      reducedMotion: app.reducedMotion,
+                      speedMultiplier: app.animationSpeed,
                     ),
                     reducedMotion: app.reducedMotion,
                     flipped: _flipped,
+                    blindfoldHidePieces: app.voicePreferences.isBlindfold &&
+                        app.voicePreferences.blindfoldHideMode == BlindfoldHideMode.hidePieces,
+                    blindfoldHideBoard: app.voicePreferences.isBlindfold &&
+                        app.voicePreferences.blindfoldHideMode == BlindfoldHideMode.hideBoard,
                     interactive: !_game.isGameOver &&
                         !_aiThinking &&
                         (widget.config.bot == null || _game.turn == widget.config.playerSide),

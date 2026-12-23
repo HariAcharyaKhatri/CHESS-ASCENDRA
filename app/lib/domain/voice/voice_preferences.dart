@@ -1,0 +1,160 @@
+enum VoiceMode {
+  off,
+  tapToSpeak,
+  handsFree,
+  blindfold,
+}
+
+enum VoiceConfirmPolicy {
+  instant,
+  uncertainOnly,
+  always,
+}
+
+enum VoiceAnnouncementStyle {
+  shortNotation,
+  standard,
+  detailed,
+  hindi,
+}
+
+enum BlindfoldHideMode {
+  hidePieces,
+  hideBoard,
+}
+
+/// Complete persisted preferences for Voice Chess and Blindfold Chess.
+class VoicePreferences {
+  final VoiceMode mode;
+  final String language; // e.g., 'en-IN', 'en-US', 'hi-IN'
+  final String? voiceName;
+  final double speakingSpeed; // 0.5 .. 1.8 (1.0 normal)
+  final double pitch; // 0.6 .. 1.5
+  final double volume; // 0.0 .. 1.0
+  final bool announceMyMoves;
+  final bool announceOpponentMoves;
+  final bool announceChecks;
+  final bool announceCaptures;
+  final bool announceTime;
+  final VoiceAnnouncementStyle announcementStyle;
+  final bool autoListenOnMyTurn;
+  final VoiceConfirmPolicy confirmPolicy;
+  final bool preferOnDeviceRecognition;
+  final BlindfoldHideMode blindfoldHideMode;
+  final bool boardRevealedTemporarily;
+
+  const VoicePreferences({
+    this.mode = VoiceMode.off,
+    this.language = 'en-IN',
+    this.voiceName,
+    this.speakingSpeed = 1.0,
+    this.pitch = 1.0,
+    this.volume = 0.9,
+    this.announceMyMoves = false,
+    this.announceOpponentMoves = true,
+    this.announceChecks = true,
+    this.announceCaptures = true,
+    this.announceTime = false,
+    this.announcementStyle = VoiceAnnouncementStyle.standard,
+    this.autoListenOnMyTurn = true,
+    this.confirmPolicy = VoiceConfirmPolicy.uncertainOnly,
+    this.preferOnDeviceRecognition = true,
+    this.blindfoldHideMode = BlindfoldHideMode.hidePieces,
+    this.boardRevealedTemporarily = false,
+  });
+
+  bool get isVoiceEnabled => mode != VoiceMode.off;
+  bool get isBlindfold => mode == VoiceMode.blindfold && !boardRevealedTemporarily;
+  bool get isHandsFree => mode == VoiceMode.handsFree || mode == VoiceMode.blindfold;
+
+  VoicePreferences copyWith({
+    VoiceMode? mode,
+    String? language,
+    String? voiceName,
+    bool clearVoiceName = false,
+    double? speakingSpeed,
+    double? pitch,
+    double? volume,
+    bool? announceMyMoves,
+    bool? announceOpponentMoves,
+    bool? announceChecks,
+    bool? announceCaptures,
+    bool? announceTime,
+    VoiceAnnouncementStyle? announcementStyle,
+    bool? autoListenOnMyTurn,
+    VoiceConfirmPolicy? confirmPolicy,
+    bool? preferOnDeviceRecognition,
+    BlindfoldHideMode? blindfoldHideMode,
+    bool? boardRevealedTemporarily,
+  }) {
+    return VoicePreferences(
+      mode: mode ?? this.mode,
+      language: language ?? this.language,
+      voiceName: clearVoiceName ? null : (voiceName ?? this.voiceName),
+      speakingSpeed: (speakingSpeed ?? this.speakingSpeed).clamp(0.5, 1.8),
+      pitch: (pitch ?? this.pitch).clamp(0.6, 1.5),
+      volume: (volume ?? this.volume).clamp(0.0, 1.0),
+      announceMyMoves: announceMyMoves ?? this.announceMyMoves,
+      announceOpponentMoves: announceOpponentMoves ?? this.announceOpponentMoves,
+      announceChecks: announceChecks ?? this.announceChecks,
+      announceCaptures: announceCaptures ?? this.announceCaptures,
+      announceTime: announceTime ?? this.announceTime,
+      announcementStyle: announcementStyle ?? this.announcementStyle,
+      autoListenOnMyTurn: autoListenOnMyTurn ?? this.autoListenOnMyTurn,
+      confirmPolicy: confirmPolicy ?? this.confirmPolicy,
+      preferOnDeviceRecognition: preferOnDeviceRecognition ?? this.preferOnDeviceRecognition,
+      blindfoldHideMode: blindfoldHideMode ?? this.blindfoldHideMode,
+      boardRevealedTemporarily: boardRevealedTemporarily ?? this.boardRevealedTemporarily,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'mode': mode.name,
+        'language': language,
+        'voiceName': voiceName,
+        'speakingSpeed': speakingSpeed,
+        'pitch': pitch,
+        'volume': volume,
+        'announceMyMoves': announceMyMoves,
+        'announceOpponentMoves': announceOpponentMoves,
+        'announceChecks': announceChecks,
+        'announceCaptures': announceCaptures,
+        'announceTime': announceTime,
+        'announcementStyle': announcementStyle.name,
+        'autoListenOnMyTurn': autoListenOnMyTurn,
+        'confirmPolicy': confirmPolicy.name,
+        'preferOnDeviceRecognition': preferOnDeviceRecognition,
+        'blindfoldHideMode': blindfoldHideMode.name,
+      };
+
+  factory VoicePreferences.fromJson(Map<String, dynamic> j) => VoicePreferences(
+        mode: VoiceMode.values.firstWhere(
+          (m) => m.name == j['mode'],
+          orElse: () => VoiceMode.off,
+        ),
+        language: j['language'] as String? ?? 'en-IN',
+        voiceName: j['voiceName'] as String?,
+        speakingSpeed: (j['speakingSpeed'] as num?)?.toDouble() ?? 1.0,
+        pitch: (j['pitch'] as num?)?.toDouble() ?? 1.0,
+        volume: (j['volume'] as num?)?.toDouble() ?? 0.9,
+        announceMyMoves: j['announceMyMoves'] as bool? ?? false,
+        announceOpponentMoves: j['announceOpponentMoves'] as bool? ?? true,
+        announceChecks: j['announceChecks'] as bool? ?? true,
+        announceCaptures: j['announceCaptures'] as bool? ?? true,
+        announceTime: j['announceTime'] as bool? ?? false,
+        announcementStyle: VoiceAnnouncementStyle.values.firstWhere(
+          (s) => s.name == j['announcementStyle'],
+          orElse: () => VoiceAnnouncementStyle.standard,
+        ),
+        autoListenOnMyTurn: j['autoListenOnMyTurn'] as bool? ?? true,
+        confirmPolicy: VoiceConfirmPolicy.values.firstWhere(
+          (c) => c.name == j['confirmPolicy'],
+          orElse: () => VoiceConfirmPolicy.uncertainOnly,
+        ),
+        preferOnDeviceRecognition: j['preferOnDeviceRecognition'] as bool? ?? true,
+        blindfoldHideMode: BlindfoldHideMode.values.firstWhere(
+          (b) => b.name == j['blindfoldHideMode'],
+          orElse: () => BlindfoldHideMode.hidePieces,
+        ),
+      );
+}

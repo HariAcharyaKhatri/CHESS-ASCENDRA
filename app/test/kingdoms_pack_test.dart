@@ -208,8 +208,9 @@ void main() {
 
       final state = container.read(appStateProvider);
       expect(state.ownedArmies.length, 0);
-      expect(state.cosmetics.equippedPieceSetId, 'starlight');
-      expect(state.cosmetics.avatarArmyId, 'starlight');
+      expect(state.cosmetics.equippedPieceSetId, 'standard');
+      expect(state.cosmetics.opponentPieceSetId, 'standard');
+      expect(state.cosmetics.avatarArmyId, 'standard');
       expect(state.onlineVisualMode, 'classic');
 
       final notifier = container.read(appStateProvider.notifier);

@@ -41,7 +41,7 @@ class AudioSettings {
     this.gameplaySoundsEnabled = true,
     this.notificationSoundsEnabled = true,
     this.hapticsEnabled = true,
-    this.activeSoundPackId = 'starlight',
+    this.activeSoundPackId = 'standard',
   });
 
   AudioSettings copyWith({

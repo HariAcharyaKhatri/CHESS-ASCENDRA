@@ -1,9 +1,25 @@
 # Chess Ascendra — Progress Tracker
 
 **Last Updated:** 2026-12-23  
-**Current Milestone:** Native Flutter Ascendra UI Redesign & POCO X6 5G verification complete (**LOCAL ONLY** — NOT pushed to public GitHub)
+**Current Milestone:** Phase 1 (Standard Classic Defaults & 9 Independent Cosmetics), Phase 2 (Brilliant Move `!!` Deep Verification), and Phase 3 (Hands-Free Voice Chess & Blindfold Mode) implemented & verified with automated tests (**LOCAL ONLY** — NOT pushed to public GitHub)
 
 ## Completed
+- [x] **Phase 1 — Standard Default Chess Pieces & 9 Independent Cosmetics (LOCAL ONLY):**
+  - Switched all defaults across Campaign, Practice, Ranked/Casual Online, Friends, Pass & Play, and Puzzles to `standard` (Standard White/Black pieces, Standard board, Standard WAV sounds). Bot themes never override the active board/pieces.
+  - Expanded Cosmetics Studio (`ProfileCustomizationScreen`) with all 9 independent customization slots (`My Pieces`, `Opponent Pieces`, `Board Theme`, `Profile Avatar` 12 variants, `Profile Background`, `Avatar Frame`, `Gameplay Sound Pack`, `Move Animation`, `Victory Animation`) + `Reset to Classic`.
+  - Wired `soundPackId` independently for player move cues (`gameplay_screen.dart`, `online_gameplay_screen.dart`), migrated untouched legacy auto-Starlight saves carefully (`cosmeticsSchemaVersion: 2`), kept `starlight` free/optional (`0/27`), replaced obsolete `Online Piece Visual Mode` toggle in Settings/Online AppBar.
+- [x] **Phase 2 — Brilliant Move Detection & Verification (LOCAL ONLY):**
+  - Implemented 12-tier `MoveQuality` (`brilliant` `#1ECAD3` `!!`, `great`, `best`, `excellent`, `good`, `book`, `inaccuracy`, `mistake`, `blunder`, `missedOpportunity`, `forced`, `checkmate`) with configurable `BrilliantMoveConfig`, `computeMaterialSacrificeCp`, deep reply/follow-up verification, `principalVariationSan`, `alternatives`, and honest `analysisSource: 'hybrid_local_depth3'`.
+  - Added tap-to-inspect move detail bottom sheet with pre-move mini-board in `GameReviewScreen`, updated summary table for all tiers, persisted White/Black `Brilliant (!!)` and `Great (!)` counters on `ProfileScreen`, and kept active ranked `StateError` lock intact.
+- [x] **Phase 3 — Hands-Free Voice Chess & Blindfold Mode (LOCAL ONLY):**
+  - Bundled strictly the 3 compact runtime JSON dictionaries (`app/assets/voice/commands.json`, `capture_commands.json`, `vocabulary.json`; zero CSVs / zero `positions.json` in APK; 23 fixtures staged in `app/test/fixtures/positions.json`).
+  - Added native Android `SpeechRecognizer` + `TextToSpeech` + `AudioFocusRequest` + headset detection bridge in `MainActivity.kt` and `AndroidManifest.xml` (`RECORD_AUDIO`, queries).
+  - Implemented all modular services (`voice_preferences.dart`, `voice_dictionary.dart`, `chess_voice_command_parser.dart`, `voice_move_resolver.dart`, `voice_announcement_service.dart`, `voice_permission_manager.dart`, `speech_recognition_service.dart`, `voice_session_controller.dart` with 11-state machine, stale snapshot guard, duplicate suppression, partial rejection, TTS echo blocking, confirmation gates, bounded retries).
+  - Added `VoiceChessSettingsScreen`, compact `VoiceStatusBar`, Blindfold mode (`hidePieces`/`hideBoard` + `Reveal Board`), and lifecycle pause handling in `GameplayScreen` & `OnlineGameplayScreen`.
+  - Fixed Hindi multi-word capture/promotion replacement (Dart RegExp `\b` is ASCII-only) and `tts_done` restoration of `awaitingConfirmation`/`awaitingClarification`.
+  - **Verification:** `verify_kingdoms.py` PASS (`264` files), `flutter analyze` **No issues found**, `flutter test --no-test-assets` **90/90 PASS** (`169` parser cases + `23/23` `positions.json` fixtures + Phase 1/2/3 tests), backend `npm run lint` & `npm test` **21/21 PASS**.
+  - **Docs:** Created/updated `VOICE_CHESS.md`, `BRILLIANT_MOVE_SYSTEM.md`, `COSMETICS_SYSTEM.md`, `DEVICE_TEST_REPORT.md`, `PROGRESS.md`, `CHANGELOG.md`.
+  - **Blocked (Honest Status):** Local APK build blocked by Windows WDAC on `impellerc.exe`/`gen_snapshot.exe`; CI build not triggered because `HariAcharyaKhatri/CHESS-ASCENDRA` currently reports `PUBLIC` (refused to push private artwork). Live POCO X6 5G mic/TTS testing awaits private CI build or unrestricted build host.
 - [x] **Ascendra Native UI Redesign (from `5c6561c`, LOCAL ONLY):**
   - SIL OFL variable fonts extracted from `Ascendra-Preview.html` into `app/assets/fonts/` (`DMSans-Variable.ttf` `56,344` B + `Fraunces-Variable.ttf` `72,492` B = `128,836` B raw / `75,292` B compressed; `OFL_LICENSES.txt` + `LICENSES.md`). Devanagari relies on Android `Noto Sans Devanagari` fallback.
   - Design system tokens & unified Dark / Light / High-Contrast themes (`#0D1D29` bg, `#F4F5ED` light ivory, `#80E3CF` mint, `#F7C971` amber, crisp selected `ChoiceChip` border, `48 dp+` tap targets).

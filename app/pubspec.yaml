@@ -51,6 +51,7 @@ flutter:
     - assets/icons/
     - assets/audio/
     - assets/audio/standard/
+    - assets/voice/
     - assets/bots/
     - assets/chess/standard/white/
     - assets/chess/standard/black/

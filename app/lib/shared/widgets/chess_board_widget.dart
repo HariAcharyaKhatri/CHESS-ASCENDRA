@@ -42,6 +42,8 @@ class ChessBoardWidget extends StatefulWidget {
   final Duration moveAnimationDuration;
   final bool reducedMotion;
   final Widget? Function(Square sq, double sqSize)? squareBadgeBuilder;
+  final bool blindfoldHidePieces;
+  final bool blindfoldHideBoard;
 
   const ChessBoardWidget({
     super.key,
@@ -66,6 +68,8 @@ class ChessBoardWidget extends StatefulWidget {
     this.moveAnimationDuration = const Duration(milliseconds: 220),
     this.reducedMotion = false,
     this.squareBadgeBuilder,
+    this.blindfoldHidePieces = false,
+    this.blindfoldHideBoard = false,
   });
 
   @override
@@ -278,8 +282,41 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> with TickerProvider
   }
 
   Widget _buildBoardGrid(BuildContext context, double boardSide) {
+    if (widget.blindfoldHideBoard) {
+      return Container(
+        width: boardSide,
+        height: boardSide,
+        decoration: BoxDecoration(
+          color: const Color(0xFF0E1726),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: widget.boardTheme.boardBorder, width: 2.0),
+        ),
+        child: const Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.visibility_off_outlined, size: 42, color: Color(0xFF8FA8C8)),
+              SizedBox(height: 10),
+              Text(
+                'Blindfold Mode Active',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: Color(0xFFE6ECF5)),
+              ),
+              SizedBox(height: 4),
+              Text(
+                'Play by voice or tap Reveal Board',
+                style: TextStyle(fontSize: 12, color: Color(0xFF8FA8C8)),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     final sqSize = boardSide / 8.0;
-    final animActive = _moveAnimCtrl.isAnimating && _animPiece != null && _animFrom != null && _animTo != null;
+    final animActive = !widget.blindfoldHidePieces &&
+        _moveAnimCtrl.isAnimating &&
+        _animPiece != null &&
+        _animFrom != null &&
+        _animTo != null;
 
     return Container(
       width: boardSide,
@@ -395,8 +432,8 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> with TickerProvider
                                             );
                                     }(),
                                   ),
-                                // Piece widget (bigger 96% fill inside box, hidden during slide animation)
-                                if (piece != null && !hideForAnim)
+                                // Piece widget (bigger 96% fill inside box, hidden during slide animation or blindfold)
+                                if (piece != null && !hideForAnim && !widget.blindfoldHidePieces)
                                   Center(
                                     child: widget.interactive && piece.color == widget.sideToMove
                                         ? Draggable<Square>(

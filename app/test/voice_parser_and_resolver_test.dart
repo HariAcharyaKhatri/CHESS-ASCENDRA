@@ -1,0 +1,451 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io' as io;
+import 'package:chess_ascendra/domain/chess/chess_game_controller.dart';
+import 'package:chess_ascendra/domain/voice/chess_voice_command_parser.dart';
+import 'package:chess_ascendra/domain/voice/speech_recognition_service.dart';
+import 'package:chess_ascendra/domain/voice/voice_announcement_service.dart';
+import 'package:chess_ascendra/domain/voice/voice_dictionary.dart';
+import 'package:chess_ascendra/domain/voice/voice_move_resolver.dart';
+import 'package:chess_ascendra/domain/voice/voice_permission_manager.dart';
+import 'package:chess_ascendra/domain/voice/voice_preferences.dart';
+import 'package:chess_ascendra/domain/voice/voice_session_controller.dart';
+import 'package:dartchess/dartchess.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+class _FakeVoiceBridge implements VoicePlatformBridge {
+  final _ctrl = StreamController<VoicePlatformEvent>.broadcast();
+  bool permGranted = true;
+  bool speechAvail = true;
+  bool onDeviceAvail = true;
+  bool headset = false;
+  bool lastPreferOffline = true;
+  int startListenCalls = 0;
+  int cancelListenCalls = 0;
+  final List<String> spoken = [];
+  bool simulateAutoTtsDone = false;
+
+  @override
+  Stream<VoicePlatformEvent> get events => _ctrl.stream;
+
+  void emit(VoicePlatformEvent evt) => _ctrl.add(evt);
+
+  @override
+  Future<bool> hasPermission() async => permGranted;
+
+  @override
+  Future<bool> requestPermission() async => permGranted;
+
+  @override
+  Future<bool> isSpeechAvailable() async => speechAvail;
+
+  @override
+  Future<bool> isOnDeviceAvailable() async => onDeviceAvail;
+
+  @override
+  Future<bool> isHeadsetConnected() async => headset;
+
+  @override
+  Future<bool> startListening({required String locale, required bool preferOffline}) async {
+    lastPreferOffline = preferOffline;
+    startListenCalls++;
+    return permGranted && speechAvail;
+  }
+
+  @override
+  Future<void> stopListening() async {}
+
+  @override
+  Future<void> cancelListening() async {
+    cancelListenCalls++;
+  }
+
+  @override
+  Future<bool> speak({
+    required String text,
+    required String locale,
+    String? voiceName,
+    required double rate,
+    required double pitch,
+    required double volume,
+  }) async {
+    spoken.add(text);
+    _ctrl.add(const VoicePlatformEvent(type: 'tts_start'));
+    if (simulateAutoTtsDone) {
+      Future.microtask(() => _ctrl.add(const VoicePlatformEvent(type: 'tts_done')));
+    }
+    return true;
+  }
+
+  @override
+  Future<void> stopSpeaking() async {}
+
+  @override
+  Future<List<VoiceDeviceOption>> listVoices() async => const [
+        VoiceDeviceOption(name: 'en-in-default', locale: 'en-IN'),
+        VoiceDeviceOption(name: 'hi-in-default', locale: 'hi-IN'),
+      ];
+
+  @override
+  Future<void> release() async {
+    await _ctrl.close();
+  }
+}
+
+void main() {
+  late VoiceDictionary dict;
+  late ChessVoiceCommandParser parser;
+  late VoiceMoveResolver resolver;
+
+  setUpAll(() {
+    dict = VoiceDictionary.parseFromJsonStrings(
+      commandsJson: io.File('assets/voice/commands.json').readAsStringSync(),
+      captureCommandsJson: io.File('assets/voice/capture_commands.json').readAsStringSync(),
+      vocabularyJson: io.File('assets/voice/vocabulary.json').readAsStringSync(),
+    );
+    parser = ChessVoiceCommandParser(dict);
+    resolver = VoiceMoveResolver(dict);
+  });
+
+  test('All 23 supplied positions.json fixtures match expectedLegalUci exactly', () {
+    final fixtures = jsonDecode(io.File('test/fixtures/positions.json').readAsStringSync()) as List<dynamic>;
+    expect(fixtures.length, 23);
+    for (int i = 0; i < fixtures.length; i++) {
+      final f = fixtures[i] as Map<String, dynamic>;
+      final fen = f['fen'] as String;
+      final voiceKey = f['voiceKey'] as String;
+      final expected = (f['expectedLegalUci'] as List<dynamic>).map((e) => e.toString()).toSet();
+      final pos = Chess.fromSetup(Setup.parseFen(fen));
+      final res = resolver.resolveByVoiceKey(pos: pos, voiceKey: voiceKey);
+      final actual = res.candidates.map((m) => m.uci).toSet();
+      expect(actual, expected, reason: 'Fixture #$i ($voiceKey) on $fen');
+    }
+  });
+
+  test('150+ automated parser test cases (English, Hindi, Hinglish, NATO, Devanagari, SAN, captures, utilities)', () {
+    final moveCases = <(String input, Role? role, String? target, {bool capture, Role? promo, bool ks, bool qs})>[
+      // 1..64: All 64 squares compact & spoken (pawn default)
+      for (final f in ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'])
+        for (int r = 1; r <= 8; r++)
+          ('$f$r', Role.pawn, '$f$r', capture: false, promo: null, ks: false, qs: false),
+      // 65..72: Spoken English ranks 1..8
+      ('e one', Role.pawn, 'e1', capture: false, promo: null, ks: false, qs: false),
+      ('e two', Role.pawn, 'e2', capture: false, promo: null, ks: false, qs: false),
+      ('e three', Role.pawn, 'e3', capture: false, promo: null, ks: false, qs: false),
+      ('e four', Role.pawn, 'e4', capture: false, promo: null, ks: false, qs: false),
+      ('e five', Role.pawn, 'e5', capture: false, promo: null, ks: false, qs: false),
+      ('e six', Role.pawn, 'e6', capture: false, promo: null, ks: false, qs: false),
+      ('e seven', Role.pawn, 'e7', capture: false, promo: null, ks: false, qs: false),
+      ('e eight', Role.pawn, 'e8', capture: false, promo: null, ks: false, qs: false),
+      // 73..80: NATO phonetic Alpha..Hotel
+      ('alpha three', Role.pawn, 'a3', capture: false, promo: null, ks: false, qs: false),
+      ('bravo four', Role.pawn, 'b4', capture: false, promo: null, ks: false, qs: false),
+      ('charlie five', Role.pawn, 'c5', capture: false, promo: null, ks: false, qs: false),
+      ('delta four', Role.pawn, 'd4', capture: false, promo: null, ks: false, qs: false),
+      ('echo four', Role.pawn, 'e4', capture: false, promo: null, ks: false, qs: false),
+      ('foxtrot five', Role.pawn, 'f5', capture: false, promo: null, ks: false, qs: false),
+      ('golf six', Role.pawn, 'g6', capture: false, promo: null, ks: false, qs: false),
+      ('hotel three', Role.pawn, 'h3', capture: false, promo: null, ks: false, qs: false),
+      // 81..94: Case sensitivity & piece names
+      ('B4', Role.pawn, 'b4', capture: false, promo: null, ks: false, qs: false),
+      ('B F four', Role.bishop, 'f4', capture: false, promo: null, ks: false, qs: false),
+      ('Bishop f4', Role.bishop, 'f4', capture: false, promo: null, ks: false, qs: false),
+      ('Bf4', Role.bishop, 'f4', capture: false, promo: null, ks: false, qs: false),
+      ('Knight f3', Role.knight, 'f3', capture: false, promo: null, ks: false, qs: false),
+      ('N f three', Role.knight, 'f3', capture: false, promo: null, ks: false, qs: false),
+      ('Horse f3', Role.knight, 'f3', capture: false, promo: null, ks: false, qs: false),
+      ('Queen h5', Role.queen, 'h5', capture: false, promo: null, ks: false, qs: false),
+      ('King e2', Role.king, 'e2', capture: false, promo: null, ks: false, qs: false),
+      ('Rook d1', Role.rook, 'd1', capture: false, promo: null, ks: false, qs: false),
+      ('Pawn e4', Role.pawn, 'e4', capture: false, promo: null, ks: false, qs: false),
+      ('Nbd2', Role.knight, 'd2', capture: false, promo: null, ks: false, qs: false),
+      ('N1d2', Role.knight, 'd2', capture: false, promo: null, ks: false, qs: false),
+      ('knight from b1 to d2', Role.knight, 'd2', capture: false, promo: null, ks: false, qs: false),
+      // 95..106: Hindi & Hinglish moves + Devanagari digits
+      ('ई फोर', Role.pawn, 'e4', capture: false, promo: null, ks: false, qs: false),
+      ('डी फोर', Role.pawn, 'd4', capture: false, promo: null, ks: false, qs: false),
+      ('घोड़ा एफ थ्री', Role.knight, 'f3', capture: false, promo: null, ks: false, qs: false),
+      ('ऊँट एफ फोर', Role.bishop, 'f4', capture: false, promo: null, ks: false, qs: false),
+      ('हाथी डी वन', Role.rook, 'd1', capture: false, promo: null, ks: false, qs: false),
+      ('रानी एच फाइव', Role.queen, 'h5', capture: false, promo: null, ks: false, qs: false),
+      ('वज़ीर एच फाइव', Role.queen, 'h5', capture: false, promo: null, ks: false, qs: false),
+      ('राजा ई टू', Role.king, 'e2', capture: false, promo: null, ks: false, qs: false),
+      ('प्यादा ई फोर', Role.pawn, 'e4', capture: false, promo: null, ks: false, qs: false),
+      ('सिपाही सी चार', Role.pawn, 'c4', capture: false, promo: null, ks: false, qs: false),
+      ('ई ४', Role.pawn, 'e4', capture: false, promo: null, ks: false, qs: false),
+      ('घोड़ा एफ ३', Role.knight, 'f3', capture: false, promo: null, ks: false, qs: false),
+      // 107..118: Captures (English + Hindi)
+      ('exd5', Role.pawn, 'd5', capture: true, promo: null, ks: false, qs: false),
+      ('Bxc4', Role.bishop, 'c4', capture: true, promo: null, ks: false, qs: false),
+      ('bxc4', Role.pawn, 'c4', capture: true, promo: null, ks: false, qs: false),
+      ('bishop takes c6', Role.bishop, 'c6', capture: true, promo: null, ks: false, qs: false),
+      ('knight captures e5', Role.knight, 'e5', capture: true, promo: null, ks: false, qs: false),
+      ('queen kills f7', Role.queen, 'f7', capture: true, promo: null, ks: false, qs: false),
+      ('rook takes on d8', Role.rook, 'd8', capture: true, promo: null, ks: false, qs: false),
+      ('king takes e2', Role.king, 'e2', capture: true, promo: null, ks: false, qs: false),
+      ('pawn takes f4', Role.pawn, 'f4', capture: true, promo: null, ks: false, qs: false),
+      ('e takes d5', Role.pawn, 'd5', capture: true, promo: null, ks: false, qs: false),
+      ('ऊँट मारो सी सिक्स', Role.bishop, 'c6', capture: true, promo: null, ks: false, qs: false),
+      ('घोड़ा ले लो ई फाइव', Role.knight, 'e5', capture: true, promo: null, ks: false, qs: false),
+      // 119..128: Castling
+      ('O-O', Role.king, null, capture: false, promo: null, ks: true, qs: false),
+      ('0-0', Role.king, null, capture: false, promo: null, ks: true, qs: false),
+      ('short castle', Role.king, null, capture: false, promo: null, ks: true, qs: false),
+      ('castle kingside', Role.king, null, capture: false, promo: null, ks: true, qs: false),
+      ('छोटी कैसलिंग', Role.king, null, capture: false, promo: null, ks: true, qs: false),
+      ('O-O-O', Role.king, null, capture: false, promo: null, ks: false, qs: true),
+      ('0-0-0', Role.king, null, capture: false, promo: null, ks: false, qs: true),
+      ('long castle', Role.king, null, capture: false, promo: null, ks: false, qs: true),
+      ('castle queenside', Role.king, null, capture: false, promo: null, ks: false, qs: true),
+      ('बड़ी कैसलिंग', Role.king, null, capture: false, promo: null, ks: false, qs: true),
+      // 129..136: Promotions & coordinate UCI
+      ('e8=Q', Role.pawn, 'e8', capture: false, promo: Role.queen, ks: false, qs: false),
+      ('e8=N', Role.pawn, 'e8', capture: false, promo: Role.knight, ks: false, qs: false),
+      ('e7e8q', null, 'e8', capture: false, promo: Role.queen, ks: false, qs: false),
+      ('e7e8n', null, 'e8', capture: false, promo: Role.knight, ks: false, qs: false),
+      ('a7b8r', null, 'b8', capture: false, promo: Role.rook, ks: false, qs: false),
+      ('e2 to e4', null, 'e4', capture: false, promo: null, ks: false, qs: false),
+      ('e8 promote to knight', Role.pawn, 'e8', capture: false, promo: Role.knight, ks: false, qs: false),
+      ('h1 promote to bishop', Role.pawn, 'h1', capture: false, promo: Role.bishop, ks: false, qs: false),
+      ('e8 promote to rook', Role.pawn, 'e8', capture: false, promo: Role.rook, ks: false, qs: false),
+      ('e8 promote to queen', Role.pawn, 'e8', capture: false, promo: Role.queen, ks: false, qs: false),
+      ('a8=Q', Role.pawn, 'a8', capture: false, promo: Role.queen, ks: false, qs: false),
+      ('b8=B', Role.pawn, 'b8', capture: false, promo: Role.bishop, ks: false, qs: false),
+    ];
+
+    int count = 0;
+    for (final c in moveCases) {
+      final parsed = parser.parse(c.$1);
+      expect(parsed, isA<ParsedMoveCommand>(), reason: 'Failed move parse: "${c.$1}"');
+      final mv = (parsed as ParsedMoveCommand).interpretations.first;
+      expect(mv.role, c.$2, reason: 'Role mismatch for "${c.$1}"');
+      if (c.$3 != null) expect(mv.targetSquare?.name, c.$3, reason: 'Target mismatch for "${c.$1}"');
+      expect(mv.requiresCapture, c.capture, reason: 'Capture flag mismatch for "${c.$1}"');
+      expect(mv.promotion, c.promo, reason: 'Promotion mismatch for "${c.$1}"');
+      expect(mv.isCastleKingside, c.ks, reason: 'KS castle mismatch for "${c.$1}"');
+      expect(mv.isCastleQueenside, c.qs, reason: 'QS castle mismatch for "${c.$1}"');
+      count++;
+    }
+
+    // 141..164: Utility commands in English & Hindi/Hinglish (24 cases!)
+    final utilCases = <(String, VoiceUtilityCommand)>[
+      ('repeat', VoiceUtilityCommand.repeat),
+      ('दोहराओ', VoiceUtilityCommand.repeat),
+      ('last move', VoiceUtilityCommand.lastMove),
+      ('पिछली चाल', VoiceUtilityCommand.lastMove),
+      ('my time', VoiceUtilityCommand.myTime),
+      ('मेरा समय', VoiceUtilityCommand.myTime),
+      ('opponent time', VoiceUtilityCommand.opponentTime),
+      ('whose turn', VoiceUtilityCommand.whoseTurn),
+      ('किसकी बारी', VoiceUtilityCommand.whoseTurn),
+      ('read board', VoiceUtilityCommand.readBoard),
+      ('read white pieces', VoiceUtilityCommand.readWhitePieces),
+      ('read black pieces', VoiceUtilityCommand.readBlackPieces),
+      ('where is my king', VoiceUtilityCommand.whereIsMyKing),
+      ('flip board', VoiceUtilityCommand.flipBoard),
+      ('cancel', VoiceUtilityCommand.cancel),
+      ('रद्द', VoiceUtilityCommand.cancel),
+      ('confirm', VoiceUtilityCommand.confirm),
+      ('हाँ', VoiceUtilityCommand.confirm),
+      ('stop listening', VoiceUtilityCommand.stopListening),
+      ('offer draw', VoiceUtilityCommand.offerDraw),
+      ('accept draw', VoiceUtilityCommand.acceptDraw),
+      ('decline draw', VoiceUtilityCommand.declineDraw),
+      ('resign', VoiceUtilityCommand.resign),
+      ('undo', VoiceUtilityCommand.undo),
+      ('restart', VoiceUtilityCommand.restart),
+    ];
+    for (final u in utilCases) {
+      final parsed = parser.parse(u.$1);
+      expect(parsed, isA<ParsedUtilityCommand>(), reason: 'Utility failed: "${u.$1}"');
+      expect((parsed as ParsedUtilityCommand).command, u.$2);
+      count++;
+    }
+
+    // 166..169: Rejects "e to" (never confuses "to" with "two") and garbage
+    for (final bad in ['e to', '', '   ', 'banana sandwich']) {
+      expect(parser.parse(bad), isA<ParsedUnrecognized>(), reason: 'Should reject "$bad"');
+      count++;
+    }
+
+    expect(count, greaterThanOrEqualTo(150));
+    expect(VoiceUtilityCommand.resign.requiresConfirmation, isTrue);
+    expect(VoiceUtilityCommand.acceptDraw.requiresConfirmation, isTrue);
+    expect(VoiceUtilityCommand.restart.requiresConfirmation, isTrue);
+  });
+
+  test('Capture rules: en passant, false capture rejection, B takes C4 ambiguity, promotion prompt', () {
+    // 1. En passant via explicit capture phrase AND plain destination
+    final epPos = Chess.fromSetup(Setup.parseFen('4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1'));
+    final epCapParsed = parser.parse('e takes d6') as ParsedMoveCommand;
+    final epCapRes = resolver.resolve(pos: epPos, command: epCapParsed);
+    expect(epCapRes.singleMove?.uci, 'e5d6');
+    expect(epCapRes.singleMove?.isEnPassant, isTrue);
+    expect(epCapRes.singleMove?.capturedRole, Role.pawn);
+
+    // 2. False capture request rejected on empty square
+    final startPos = Chess.initial;
+    final falseCapParsed = parser.parse('pawn takes e4') as ParsedMoveCommand;
+    expect(resolver.resolve(pos: startPos, command: falseCapParsed).status, VoiceMoveResolutionStatus.notFound);
+
+    // 3. "B takes C four" considers BOTH Bishop (Bxc4) and b-file pawn (bxc4) -> ambiguous!
+    final ambigPos = Chess.fromSetup(Setup.parseFen('4k3/8/8/8/2p5/1P1B4/8/4K3 w - - 0 1'));
+    final bTakes = parser.parse('B takes C four') as ParsedMoveCommand;
+    expect(bTakes.interpretations.length, 2);
+    final ambigRes = resolver.resolve(pos: ambigPos, command: bTakes);
+    expect(ambigRes.status, VoiceMoveResolutionStatus.ambiguous);
+    expect(ambigRes.candidates.map((m) => m.uci).toSet(), {'d3c4', 'b3c4'});
+
+    // 4. Case-sensitive written SAN distinguishes Bxc4 vs bxc4
+    final sanBishop = resolver.resolve(pos: ambigPos, command: parser.parse('Bxc4') as ParsedMoveCommand);
+    expect(sanBishop.singleMove?.uci, 'd3c4');
+    final sanPawn = resolver.resolve(pos: ambigPos, command: parser.parse('bxc4') as ParsedMoveCommand);
+    expect(sanPawn.singleMove?.uci, 'b3c4');
+
+    // 5. Missing promotion target asks clarification (never auto-promotes to Queen!)
+    final promoPos = Chess.fromSetup(Setup.parseFen('k7/4P3/8/8/8/8/8/4K3 w - - 0 1'));
+    final noPromoRes = resolver.resolve(pos: promoPos, command: parser.parse('e8') as ParsedMoveCommand);
+    expect(noPromoRes.status, VoiceMoveResolutionStatus.needsPromotionChoice);
+    expect(noPromoRes.candidates.length, 4);
+    final chosenN = resolver.resolvePromotionChoice(pending: noPromoRes.candidates, promotion: Role.knight);
+    expect(chosenN.singleMove?.uci, 'e7e8n');
+  });
+
+  test('VoiceAnnouncementService outputs pronounceable English & Hindi without raw SAN', () {
+    final shortB = VoiceAnnouncementService.formatMove(
+      style: VoiceAnnouncementStyle.shortNotation,
+      movedBy: Side.white,
+      movedRole: Role.bishop,
+      from: Square.c1,
+      to: Square.f4,
+    );
+    expect(shortB, 'B F Four');
+    expect(shortB.contains('Bf4'), isFalse);
+
+    final detailed = VoiceAnnouncementService.formatMove(
+      style: VoiceAnnouncementStyle.detailed,
+      movedBy: Side.black,
+      movedRole: Role.bishop,
+      from: Square.c8,
+      to: Square.f5,
+    );
+    expect(detailed, 'Black Bishop from C Eight to F Five');
+
+    final hindi = VoiceAnnouncementService.formatMove(
+      style: VoiceAnnouncementStyle.hindi,
+      movedBy: Side.black,
+      movedRole: Role.bishop,
+      from: Square.c8,
+      to: Square.f5,
+    );
+    expect(hindi, 'काले का ऊँट एफ पाँच पर');
+
+    final castle = VoiceAnnouncementService.formatMove(
+      style: VoiceAnnouncementStyle.standard,
+      movedBy: Side.white,
+      movedRole: Role.king,
+      from: Square.e1,
+      to: Square.g1,
+      isCastle: true,
+    );
+    expect(castle, 'Castle kingside');
+    expect(castle.contains('O-O'), isFalse);
+  });
+
+  test('VoiceSessionController enforces stale guard, duplicate dedup, TTS echo block, confirmations & fallback', () async {
+    final game = ChessGameController(allowUndo: true, allowHints: false);
+    final bridge = _FakeVoiceBridge();
+    final playedMoves = <String>[];
+    bool resigned = false;
+
+    final ctrl = VoiceSessionController(
+      speech: SpeechRecognitionService(bridge: bridge),
+      permissions: VoicePermissionManager(bridge),
+      parser: parser,
+      resolver: resolver,
+      initialPreferences: const VoicePreferences(
+        mode: VoiceMode.handsFree,
+        confirmPolicy: VoiceConfirmPolicy.instant,
+        autoListenOnMyTurn: true,
+        preferOnDeviceRecognition: true,
+      ),
+      callbacks: VoiceSessionCallbacks(
+        currentSnapshot: () => VoiceTurnSnapshot(
+          gameId: 'g1',
+          fen: game.fen,
+          ply: game.moves.length,
+          turn: game.turn,
+        ),
+        currentGame: () => game,
+        playerSide: () => Side.white,
+        isMyTurn: () => !game.isGameOver && game.turn == Side.white,
+        myTimeMs: () => 180000,
+        opponentTimeMs: () => 180000,
+        canUndo: () => true,
+        canRestart: () => true,
+        submitMove: (from, to, promo) {
+          playedMoves.add('${from.name}${to.name}${promo?.letter ?? ""}');
+          game.playSquares(from, to, promotion: promo);
+        },
+        onFlipBoard: () {},
+        onOfferDraw: () {},
+        onAcceptDraw: () {},
+        onDeclineDraw: () {},
+        onResign: () => resigned = true,
+        onUndo: () => game.undoLastMove(),
+        onRestart: () {},
+      ),
+    );
+
+    // 1. Permission denied stops cleanly without crashing
+    bridge.permGranted = false;
+    await ctrl.startListeningTurn();
+    expect(ctrl.state, VoiceSessionState.stopped);
+    expect(ctrl.lastError, contains('denied'));
+
+    // 2. Partial results never execute moves
+    bridge.permGranted = true;
+    bridge.onDeviceAvail = false; // offline fallback check
+    await ctrl.startListeningTurn();
+    expect(ctrl.onDeviceAvailable, isFalse);
+    bridge.emit(const VoicePlatformEvent(type: 'partial', text: 'e4'));
+    await Future<void>.delayed(Duration.zero);
+    expect(playedMoves, isEmpty);
+
+    // 3. Stale snapshot rejected!
+    final staleSnap = VoiceTurnSnapshot(gameId: 'g1', fen: game.fen, ply: 0, turn: Side.white);
+    game.playSan('d4');
+    await ctrl.processTranscript('e5', snapshotOverride: staleSnap);
+    expect(playedMoves, isEmpty);
+    expect(ctrl.lastError, contains('Board changed'));
+
+    // 4. Duplicate speech callback suppression
+    game.undoLastMove();
+    bridge.emit(const VoicePlatformEvent(type: 'tts_done'));
+    await Future<void>.delayed(Duration.zero);
+    final freshSnap = VoiceTurnSnapshot(gameId: 'g1', fen: game.fen, ply: 0, turn: Side.white);
+    await ctrl.processTranscript('e4', snapshotOverride: freshSnap);
+    await ctrl.processTranscript('e4', snapshotOverride: freshSnap);
+    expect(playedMoves, ['e2e4']);
+
+    // 5. TTS echo prevention discards transcript fired while speaking
+    bridge.emit(const VoicePlatformEvent(type: 'tts_start'));
+    await Future<void>.delayed(Duration.zero);
+    bridge.emit(const VoicePlatformEvent(type: 'final', text: 'd4', confidence: 0.99));
+    await Future<void>.delayed(Duration.zero);
+    expect(playedMoves.length, 1);
+
+    // 6. Irreversible command (`resign`) ALWAYS requires confirmation even in instant mode!
+    bridge.emit(const VoicePlatformEvent(type: 'tts_done'));
+    await Future<void>.delayed(Duration.zero);
+    game.playSan('e5'); // now White's turn again
+    final snap2 = VoiceTurnSnapshot(gameId: 'g1', fen: game.fen, ply: game.moves.length, turn: Side.white);
+    await ctrl.processTranscript('resign', snapshotOverride: snap2);
+    expect(resigned, isFalse);
+    expect(ctrl.pendingConfirmUtility, VoiceUtilityCommand.resign);
+    await ctrl.confirmPending();
+    expect(resigned, isTrue);
+
+    ctrl.dispose();
+  });
+}

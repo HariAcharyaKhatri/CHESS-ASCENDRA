@@ -1,22 +1,41 @@
-# Chess Ascendra — Cosmetics System
+# Chess Ascendra — Cosmetics & Standard Defaults System
 
-Source of truth: [`app/lib/domain/cosmetics/cosmetics_models.dart`](app/lib/domain/cosmetics/cosmetics_models.dart) and [`config/army_themes.v1.json`](config/army_themes.v1.json).
+## Default Classic Appearance
+Every new player starts with **Standard Classic** across **all game modes** (Computer Campaign, Practice, Ranked Online, Casual Online, Play with Friends, Pass & Play, and Puzzles):
+- **My Chess Pieces:** `standard`
+- **Opponent Chess Pieces:** `standard`
+- **Chessboard Theme:** `standard`
+- **Profile Avatar:** `standard` (White King)
+- **Profile Background:** `standard`
+- **Avatar Frame:** `frame_standard`
+- **Gameplay Sound Pack:** `standard` (`assets/audio/standard/*.wav`)
+- **Move Animation:** `anim_move_smooth` (240 ms base)
+- **Victory Animation:** `anim_victory_standard`
 
-## Ownership vs. Equipped State
-- **Army Ownership (`ownedArmies`)** is separate from **Equipped Cosmetics (`EquippedCosmetics`)**.
-- Unlocking an Army **never** forces auto-equipping of its pieces, board, avatar, or background.
-- Every cosmetic can be **previewed** in **Army Detail** (8 tabs) and **Profile Customization Studio** before equipping.
-- Locked cosmetics cannot be equipped (enforced inside `updateCosmetics(...)` and server-side).
+Challenging a campaign Bot displays its King portrait, Kingdom lore, personality, story, and challenge preview, **without** automatically overriding the chessboard or piece sets with that Bot's fantasy theme.
 
-## Supported Customizable Slots
-1. **Profile Avatar (`avatarArmyId`, `avatarPieceColor`, `avatarPieceRole`):** Any of the **12 piece variants** (White/Black × King/Queen/Rook/Bishop/Knight/Pawn) from Standard or any unlocked Army — independent of the active chessboard set!
-2. **Profile Background:** Standard or any unlocked Army theme backdrop.
-3. **Avatar Frame:** Procedural border frame themed to the equipped Army.
-4. **Equipped Relic:** Any unlocked achievement Relic tier.
-5. **Equipped Title:** Unlocked achievement titles (e.g. `Godslayer`, `Ascendant`, `Eternal Veteran`, `Absolute Sovereign`).
-6. **Chess Piece Set:** Classic or any unlocked Army (standard SVG fallback active until custom assets are uploaded).
-7. **Chessboard Theme:** Classic or any of the 27 Army-themed boards (Campaign defaults to the challenged King's battlefield; High-Contrast accessibility overrides automatically).
-8. **Sound Pack / Victory Animation / Promotion Animation:** Bound through `army_themes.v1.json` manifests for seamless future asset drop-in.
+## 9 Independent Customization Settings
+Accessible from **Cosmetics Studio** (`Profile -> Customize`, `Settings -> Cosmetics Studio`, and `Online -> Appearance & Voice`):
+1. **My Chess Pieces** (`equippedPieceSetId`)
+2. **Opponent Chess Pieces** (`opponentPieceSetId`)
+3. **Chessboard Theme** (`equippedBoardThemeId`)
+4. **Profile Avatar** (`avatarArmyId`, `avatarPieceColor`, `avatarPieceRole` — all 12 piece variants per eligible army)
+5. **Profile Background** (`profileBackgroundId`)
+6. **Avatar Frame** (`avatarFrameId`)
+7. **Gameplay Sound Pack** (`soundPackId` — independently drives player move sounds so e.g. `My: Sprout Slimes`, `Opponent: Standard`, `Board: Desert Jackals`, `Sound: Sahir` plays Sahir clips!)
+8. **Move Animation** (`anim_move_smooth`, `anim_move_fast`, `anim_move_instant`)
+9. **Victory Animation** (`anim_victory_standard`, `anim_victory_subtle`, `anim_victory_royal`)
 
-## Zero Pay-to-Win
-No cosmetic grants movement advantages, extra turns, evaluation hints, or competitive modifiers.
+A **Reset to Classic** action restores every cosmetic slot to Standard Classic while preserving unlocked armies, Relic tier, and title.
+
+## Starlight Starter & Collection Integrity
+- `starlight` (Jelly Slimes) remains a **free optional appearance**, separate from the 27 collectible armies.
+- New player collection progress remains **`0/27`**.
+- Unlocking any of the 27 campaign armies grants access to its cosmetics without automatically equipping them.
+- Locked armies can be **previewed** in Cosmetics Studio, but equipping them is rejected until unlocked.
+- All 336 fantasy piece variants (27 armies + Starlight), 28 avatars, 196 MP3 clips, and 13 standard WAV files remain preserved on disk.
+
+## Careful Legacy Migration
+`AppStateNotifier._hydrateFromLocalDb` performs a one-time migration (`cosmeticsSchemaVersion: 2`):
+- If an older save had `cosmeticsSchemaVersion < 2`, `cosmeticsUserCustomized == false`, and matched the exact untouched automatic Starlight starter default (`avatarArmyId == 'starlight'`, `equippedPieceSetId == 'starlight'`, `soundPackId == 'starlight'`, `opponentPieceSetId == 'standard'`, `equippedBoardThemeId == 'standard'`), it migrates cleanly to `EquippedCosmetics.classic` while keeping the player's Relic, title, and unlocked armies.
+- Any save with `cosmeticsUserCustomized == true` or custom mix-and-match choices is preserved verbatim.

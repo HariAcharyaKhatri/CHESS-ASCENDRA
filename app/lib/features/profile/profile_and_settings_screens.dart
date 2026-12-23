@@ -2,11 +2,13 @@ import 'package:dartchess/dartchess.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/theme/app_theme.dart';
+import '../../domain/cosmetics/cosmetics_models.dart';
 import '../../domain/relics/relic_system.dart';
 import '../../shared/widgets/ascendra_logo.dart';
 import '../../state/app_state.dart';
 import '../review/review_screen.dart';
 import '../social/social_screens.dart';
+import '../voice/voice_settings_screen.dart';
 
 class ProfileScreen extends ConsumerWidget {
   const ProfileScreen({super.key});
@@ -204,6 +206,11 @@ class ProfileScreen extends ConsumerWidget {
                   style: TextStyle(fontSize: 11.5, color: Colors.grey.shade400),
                 ),
                 Text('Kingdoms Owned: ${app.ownedArmies.length} / 27'),
+                const SizedBox(height: 4),
+                Text(
+                  'Reviewed Brilliant (!!): ${app.brilliantMovesCount} • Great (!): ${app.greatMovesCount}',
+                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: Color(0xFF1ECAD3)),
+                ),
               ],
             ),
           ),
@@ -251,28 +258,42 @@ class ProfileCustomizationScreen extends ConsumerStatefulWidget {
 }
 
 class _ProfileCustomizationScreenState extends ConsumerState<ProfileCustomizationScreen> {
-  String _selectedAvatarArmyId = 'starlight';
+  String _selectedAvatarArmyId = 'standard';
   Side _selectedColor = Side.white;
   Role _selectedRole = Role.king;
   String _selectedBoardId = 'standard';
-  String _selectedPieceSetId = 'starlight';
-  String _selectedSoundPackId = 'starlight';
+  String _selectedProfileBgId = 'standard';
+  String _selectedFrameId = 'frame_standard';
+  String _selectedPieceSetId = 'standard';
+  String _selectedOpponentPieceSetId = 'standard';
+  String _selectedSoundPackId = 'standard';
+  String _selectedMoveAnimId = 'anim_move_smooth';
+  String _selectedVictoryAnimId = 'anim_victory_standard';
 
   @override
   void initState() {
     super.initState();
     final c = ref.read(appStateProvider).cosmetics;
+    _syncFrom(c);
+  }
+
+  void _syncFrom(EquippedCosmetics c) {
     _selectedAvatarArmyId = c.avatarArmyId;
     _selectedColor = c.avatarPieceColor;
     _selectedRole = c.avatarPieceRole;
     _selectedBoardId = c.equippedBoardThemeId;
+    _selectedProfileBgId = c.profileBackgroundId;
+    _selectedFrameId = c.avatarFrameId;
     _selectedPieceSetId = c.equippedPieceSetId;
+    _selectedOpponentPieceSetId = c.opponentPieceSetId;
     _selectedSoundPackId = c.soundPackId;
+    _selectedMoveAnimId = c.moveAnimationId;
+    _selectedVictoryAnimId = c.victoryAnimationId;
   }
 
   String _armyLabel(String id, dynamic config) {
-    if (id == 'starlight') return 'Starlight (Starter)';
-    if (id == 'standard') return 'Classic';
+    if (id == 'starlight') return 'Starlight (Free)';
+    if (id == 'standard') return 'Standard Classic';
     return config.botByArmyId(id)?.armyName ?? id;
   }
 
@@ -281,15 +302,24 @@ class _ProfileCustomizationScreenState extends ConsumerState<ProfileCustomizatio
     final app = ref.watch(appStateProvider);
     final boot = ref.watch(bootstrapProvider);
     final boardTheme = boot.config.themeFor(_selectedBoardId, highContrast: app.highContrast);
-    final baseChoices = ['starlight', 'standard', ...app.ownedArmies.keys];
+    final bgTheme = boot.config.themeFor(_selectedProfileBgId, highContrast: app.highContrast);
+    final baseChoices = ['standard', 'starlight', ...app.ownedArmies.keys];
     final previewableChoices = [
       ...baseChoices,
       ...boot.config.bots.map((b) => b.armyId).where((id) => !baseChoices.contains(id)),
     ];
     final avatarIsEligible = baseChoices.contains(_selectedAvatarArmyId);
     final boardIsEligible = _selectedBoardId == 'standard' || app.ownedArmies.containsKey(_selectedBoardId);
+    final bgIsEligible = _selectedProfileBgId == 'standard' || app.ownedArmies.containsKey(_selectedProfileBgId);
     final pieceSetIsEligible = baseChoices.contains(_selectedPieceSetId);
-    final canSave = avatarIsEligible && boardIsEligible && pieceSetIsEligible;
+    final oppSetIsEligible = baseChoices.contains(_selectedOpponentPieceSetId);
+    final soundIsEligible = baseChoices.contains(_selectedSoundPackId);
+    final canSave = avatarIsEligible &&
+        boardIsEligible &&
+        bgIsEligible &&
+        pieceSetIsEligible &&
+        oppSetIsEligible &&
+        soundIsEligible;
     final avatarPack = boot.config.kingdomsPack?.entryForArmy(_selectedAvatarArmyId);
     String roleCode(Role r) => switch (r) {
           Role.king => 'K',
@@ -300,8 +330,29 @@ class _ProfileCustomizationScreenState extends ConsumerState<ProfileCustomizatio
           Role.pawn => 'P',
         };
 
+    final frameColor = _selectedFrameId == 'frame_gold'
+        ? AscendraColors.gold
+        : _selectedFrameId == 'frame_mint'
+            ? AscendraColors.mint
+            : bgTheme.accentColor;
+
     return Scaffold(
-      appBar: AppBar(title: const Text('Profile Customization')),
+      appBar: AppBar(
+        title: const Text('Cosmetics Studio'),
+        actions: [
+          TextButton.icon(
+            icon: const Icon(Icons.restore, size: 18),
+            label: const Text('Reset Classic'),
+            onPressed: () {
+              ref.read(appStateProvider.notifier).resetCosmeticsToClassic();
+              setState(() => _syncFrom(EquippedCosmetics.classic));
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('Reset to Standard Classic pieces, board & sounds.')),
+              );
+            },
+          ),
+        ],
+      ),
       body: ListView(
         padding: const EdgeInsets.all(14),
         children: [
@@ -309,9 +360,9 @@ class _ProfileCustomizationScreenState extends ConsumerState<ProfileCustomizatio
           Container(
             padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
-              gradient: LinearGradient(colors: [boardTheme.primaryColor, boardTheme.secondaryColor]),
+              gradient: LinearGradient(colors: [bgTheme.primaryColor, bgTheme.secondaryColor]),
               borderRadius: BorderRadius.circular(AscendraRadii.lg),
-              border: Border.all(color: boardTheme.accentColor),
+              border: Border.all(color: frameColor, width: 1.5),
             ),
             child: Row(
               children: [
@@ -320,7 +371,7 @@ class _ProfileCustomizationScreenState extends ConsumerState<ProfileCustomizatio
                   armyId: _selectedAvatarArmyId,
                   pieceColor: _selectedColor,
                   pieceRole: _selectedRole,
-                  frameColor: boardTheme.accentColor,
+                  frameColor: frameColor,
                   size: 62,
                 ),
                 const SizedBox(width: 14),
@@ -425,24 +476,39 @@ class _ProfileCustomizationScreenState extends ConsumerState<ProfileCustomizatio
             ],
           ),
           const SizedBox(height: 16),
-          const Text('Active Piece Set (Gameplay)', style: TextStyle(fontWeight: FontWeight.w700)),
+          const Text('1. My Chess Pieces (Preview Any, Equip Eligible)', style: TextStyle(fontWeight: FontWeight.w700)),
           const SizedBox(height: 8),
           Wrap(
             spacing: 8,
             runSpacing: 6,
-            children: baseChoices.map((id) {
+            children: previewableChoices.map((id) {
+              final eligible = baseChoices.contains(id);
               return ChoiceChip(
+                avatar: eligible ? null : const Icon(Icons.lock_outline, size: 14),
                 label: Text(_armyLabel(id, boot.config)),
                 selected: _selectedPieceSetId == id,
-                onSelected: (_) => setState(() {
-                  _selectedPieceSetId = id;
-                  _selectedSoundPackId = id;
-                }),
+                onSelected: (_) => setState(() => _selectedPieceSetId = id),
+              );
+            }).toList(),
+          ),
+          const SizedBox(height: 14),
+          const Text('2. Opponent Chess Pieces (Independent Mix & Match)', style: TextStyle(fontWeight: FontWeight.w700)),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: previewableChoices.map((id) {
+              final eligible = baseChoices.contains(id);
+              return ChoiceChip(
+                avatar: eligible ? null : const Icon(Icons.lock_outline, size: 14),
+                label: Text(_armyLabel(id, boot.config)),
+                selected: _selectedOpponentPieceSetId == id,
+                onSelected: (_) => setState(() => _selectedOpponentPieceSetId = id),
               );
             }).toList(),
           ),
           const SizedBox(height: 16),
-          const Text('Board Theme (Preview All, Equip Owned)', style: TextStyle(fontWeight: FontWeight.w700)),
+          const Text('3. Chessboard Theme (Preview All, Equip Owned)', style: TextStyle(fontWeight: FontWeight.w700)),
           const SizedBox(height: 8),
           SizedBox(
             height: 78,
@@ -477,6 +543,94 @@ class _ProfileCustomizationScreenState extends ConsumerState<ProfileCustomizatio
               }).toList(),
             ),
           ),
+          const SizedBox(height: 14),
+          const Text('5. Profile Background', style: TextStyle(fontWeight: FontWeight.w700)),
+          const SizedBox(height: 8),
+          SizedBox(
+            height: 40,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: previewableChoices.where((id) => id != 'starlight').length,
+              separatorBuilder: (_, _) => const SizedBox(width: 8),
+              itemBuilder: (_, idx) {
+                final list = previewableChoices.where((id) => id != 'starlight').toList();
+                final id = list[idx];
+                final eligible = id == 'standard' || app.ownedArmies.containsKey(id);
+                return ChoiceChip(
+                  avatar: eligible ? null : const Icon(Icons.lock_outline, size: 14),
+                  label: Text(_armyLabel(id, boot.config)),
+                  selected: _selectedProfileBgId == id,
+                  onSelected: (_) => setState(() => _selectedProfileBgId = id),
+                );
+              },
+            ),
+          ),
+          const SizedBox(height: 14),
+          const Text('6. Avatar Frame', style: TextStyle(fontWeight: FontWeight.w700)),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            children: [
+              for (final entry in {'frame_standard': 'Classic', 'frame_mint': 'Mint', 'frame_gold': 'Royal Gold'}.entries)
+                ChoiceChip(
+                  label: Text(entry.value),
+                  selected: _selectedFrameId == entry.key,
+                  onSelected: (_) => setState(() => _selectedFrameId = entry.key),
+                ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          const Text('7. Gameplay Sound Pack (Independent)', style: TextStyle(fontWeight: FontWeight.w700)),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: previewableChoices.map((id) {
+              final eligible = baseChoices.contains(id);
+              return ChoiceChip(
+                avatar: eligible ? null : const Icon(Icons.lock_outline, size: 14),
+                label: Text(_armyLabel(id, boot.config)),
+                selected: _selectedSoundPackId == id,
+                onSelected: (_) => setState(() => _selectedSoundPackId = id),
+              );
+            }).toList(),
+          ),
+          const SizedBox(height: 14),
+          const Text('8. Move Animation', style: TextStyle(fontWeight: FontWeight.w700)),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            children: [
+              for (final entry in {
+                'anim_move_smooth': 'Smooth (240ms)',
+                'anim_move_fast': 'Fast (120ms)',
+                'anim_move_instant': 'Instant',
+              }.entries)
+                ChoiceChip(
+                  label: Text(entry.value),
+                  selected: _selectedMoveAnimId == entry.key,
+                  onSelected: (_) => setState(() => _selectedMoveAnimId = entry.key),
+                ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          const Text('9. Victory Animation', style: TextStyle(fontWeight: FontWeight.w700)),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            children: [
+              for (final entry in {
+                'anim_victory_standard': 'Standard',
+                'anim_victory_subtle': 'Subtle',
+                'anim_victory_royal': 'Royal Burst',
+              }.entries)
+                ChoiceChip(
+                  label: Text(entry.value),
+                  selected: _selectedVictoryAnimId == entry.key,
+                  onSelected: (_) => setState(() => _selectedVictoryAnimId = entry.key),
+                ),
+            ],
+          ),
           const SizedBox(height: 18),
           ElevatedButton(
             onPressed: canSave
@@ -487,9 +641,13 @@ class _ProfileCustomizationScreenState extends ConsumerState<ProfileCustomizatio
                             avatarPieceColor: _selectedColor,
                             avatarPieceRole: _selectedRole,
                             equippedPieceSetId: _selectedPieceSetId,
+                            opponentPieceSetId: _selectedOpponentPieceSetId,
                             soundPackId: _selectedSoundPackId,
                             equippedBoardThemeId: _selectedBoardId,
-                            profileBackgroundId: app.ownedArmies.containsKey(_selectedBoardId) ? _selectedBoardId : 'standard',
+                            profileBackgroundId: _selectedProfileBgId,
+                            avatarFrameId: _selectedFrameId,
+                            moveAnimationId: _selectedMoveAnimId,
+                            victoryAnimationId: _selectedVictoryAnimId,
                           ),
                         );
                     ScaffoldMessenger.of(context).showSnackBar(
@@ -499,6 +657,18 @@ class _ProfileCustomizationScreenState extends ConsumerState<ProfileCustomizatio
                   }
                 : null,
             child: Text(canSave ? 'Save Equipped Cosmetics' : 'Unlock Selected Army to Equip'),
+          ),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            icon: const Icon(Icons.restore),
+            label: const Text('Reset to Classic'),
+            onPressed: () {
+              ref.read(appStateProvider.notifier).resetCosmeticsToClassic();
+              setState(() => _syncFrom(EquippedCosmetics.classic));
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('All cosmetics reset to Standard Classic.')),
+              );
+            },
           ),
         ],
       ),
@@ -746,15 +916,27 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   child: const Text('Save & Test Backend Connection'),
                 ),
                 const SizedBox(height: 16),
-                const Text('Online Piece Visual Mode', style: TextStyle(fontWeight: FontWeight.w600)),
-                const SizedBox(height: 6),
-                SegmentedButton<String>(
-                  segments: const [
-                    ButtonSegment(value: 'classic', label: Text('Classic')),
-                    ButtonSegment(value: 'fantasy', label: Text('Fantasy')),
-                  ],
-                  selected: {app.onlineVisualMode},
-                  onSelectionChanged: (s) => notifier.setOnlineVisualMode(s.first),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.mic_outlined, color: AscendraColors.mint),
+                  title: const Text('Voice & Blindfold Chess', style: TextStyle(fontWeight: FontWeight.w700)),
+                  subtitle: Text('Mode: ${app.voicePreferences.mode.name} • ${app.voicePreferences.language}'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const VoiceChessSettingsScreen()),
+                  ),
+                ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.palette_outlined, color: AscendraColors.gold),
+                  title: const Text('Cosmetics Studio (Classic & Fantasy)', style: TextStyle(fontWeight: FontWeight.w700)),
+                  subtitle: const Text('Independent My Pieces, Opponent Pieces, Board & Sounds everywhere'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const ProfileCustomizationScreen()),
+                  ),
                 ),
               ],
             ),

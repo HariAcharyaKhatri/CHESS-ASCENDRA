@@ -12,6 +12,7 @@ import '../domain/models/bot_model.dart';
 import '../domain/progression/progression_engine.dart';
 import '../domain/relics/relic_system.dart';
 import '../domain/services/asset_resolver.dart';
+import '../domain/voice/voice_preferences.dart';
 
 const _uuid = Uuid();
 
@@ -91,6 +92,10 @@ class AppState {
   final int? pendingCampaignJumpFromOrder; // 1..27
   final int? pendingCampaignJumpToOrder; // 2..28 (28 = all 27 completed)
   final bool campaignCompletedCelebrated;
+  final bool cosmeticsUserCustomized;
+  final int brilliantMovesCount;
+  final int greatMovesCount;
+  final VoicePreferences voicePreferences;
 
   const AppState({
     required this.darkMode,
@@ -137,6 +142,10 @@ class AppState {
     this.pendingCampaignJumpFromOrder,
     this.pendingCampaignJumpToOrder,
     this.campaignCompletedCelebrated = false,
+    this.cosmeticsUserCustomized = false,
+    this.brilliantMovesCount = 0,
+    this.greatMovesCount = 0,
+    this.voicePreferences = const VoicePreferences(),
   });
 
   bool get hasPendingCampaignJump =>
@@ -240,6 +249,10 @@ class AppState {
     int? pendingCampaignJumpToOrder,
     bool clearPendingCampaignJump = false,
     bool? campaignCompletedCelebrated,
+    bool? cosmeticsUserCustomized,
+    int? brilliantMovesCount,
+    int? greatMovesCount,
+    VoicePreferences? voicePreferences,
   }) {
     return AppState(
       darkMode: darkMode ?? this.darkMode,
@@ -292,6 +305,10 @@ class AppState {
           : (pendingCampaignJumpToOrder ?? this.pendingCampaignJumpToOrder),
       campaignCompletedCelebrated:
           campaignCompletedCelebrated ?? this.campaignCompletedCelebrated,
+      cosmeticsUserCustomized: cosmeticsUserCustomized ?? this.cosmeticsUserCustomized,
+      brilliantMovesCount: brilliantMovesCount ?? this.brilliantMovesCount,
+      greatMovesCount: greatMovesCount ?? this.greatMovesCount,
+      voicePreferences: voicePreferences ?? this.voicePreferences,
     );
   }
 }
@@ -333,7 +350,7 @@ class AppStateNotifier extends Notifier<AppState> {
       puzzleRating: 1200,
       puzzleStreak: 0,
       puzzleBestStreak: 0,
-      equippedArmyId: 'starlight',
+      equippedArmyId: 'standard',
       onlineVisualMode: 'classic',
       favoriteArmyIds: const {},
       ownedArmies: const {},
@@ -345,7 +362,7 @@ class AppStateNotifier extends Notifier<AppState> {
       titles: const [],
       notifications: const [
         'Welcome to Chess Ascendra! Begin the Rise of Kings against Mochi (100 ELO).',
-        'Starlight — Jelly Slimes is equipped as your free starter army. Collect all 27 Kings in the campaign!',
+        'Standard Classic pieces are equipped by default. Starlight is free in Cosmetics Studio, and 27 Kingdoms await in the campaign!',
       ],
       solvedPuzzleIds: const {},
       accountCreatedAt: DateTime.now(),
@@ -369,7 +386,9 @@ class AppStateNotifier extends Notifier<AppState> {
         );
         final savedEquipped = saved['equippedArmyId'] as String?;
         final savedCosmeticsRaw = saved['cosmetics'] as Map<String, dynamic>?;
-        final hydratedCosmetics = savedCosmeticsRaw != null
+        final cosmeticsSchemaVer = saved['cosmeticsSchemaVersion'] as int? ?? 1;
+        final userCustomized = saved['cosmeticsUserCustomized'] as bool? ?? false;
+        EquippedCosmetics hydratedCosmetics = savedCosmeticsRaw != null
             ? EquippedCosmetics.fromJson(savedCosmeticsRaw)
             : (savedEquipped != null
                 ? EquippedCosmetics(
@@ -377,7 +396,18 @@ class AppStateNotifier extends Notifier<AppState> {
                     equippedPieceSetId: savedEquipped,
                     soundPackId: savedEquipped,
                   )
-                : state.cosmetics);
+                : EquippedCosmetics.classic);
+        // Careful one-time migration: old automatic Starlight starter defaults migrate to
+        // Standard Classic; explicit user customizations and owned armies are preserved!
+        if (cosmeticsSchemaVer < 2 && !userCustomized && hydratedCosmetics.isLegacyAutoStarlightDefault) {
+          hydratedCosmetics = EquippedCosmetics.classic.copyWith(
+            equippedRelicId: hydratedCosmetics.equippedRelicId,
+            equippedTitle: hydratedCosmetics.equippedTitle,
+          );
+        }
+        final hydratedAudio = saved['audioSettings'] != null
+            ? AudioSettings.fromJson(saved['audioSettings'] as Map<String, dynamic>)
+            : AudioSettings(activeSoundPackId: hydratedCosmetics.soundPackId);
         state = state.copyWith(
           sessionActive: saved['sessionActive'] as bool? ?? false,
           isGuest: saved['isGuest'] as bool? ?? true,
@@ -388,7 +418,7 @@ class AppStateNotifier extends Notifier<AppState> {
           puzzleRating: saved['puzzleRating'] as int? ?? 1200,
           puzzleStreak: saved['puzzleStreak'] as int? ?? 0,
           puzzleBestStreak: saved['puzzleBestStreak'] as int? ?? 0,
-          equippedArmyId: savedEquipped ?? hydratedCosmetics.equippedPieceSetId,
+          equippedArmyId: hydratedCosmetics.equippedPieceSetId,
           onlineVisualMode: saved['onlineVisualMode'] as String? ?? 'classic',
           favoriteArmyIds: ((saved['favoriteArmyIds'] as List<dynamic>?) ?? [])
               .map((e) => e.toString())
@@ -409,10 +439,14 @@ class AppStateNotifier extends Notifier<AppState> {
           animationSpeed: (saved['animationSpeed'] as num?)?.toDouble() ?? 1.0,
           showCoordinates: saved['showCoordinates'] as bool? ?? true,
           showLegalHighlights: saved['showLegalHighlights'] as bool? ?? true,
-          audioSettings: saved['audioSettings'] != null
-              ? AudioSettings.fromJson(saved['audioSettings'] as Map<String, dynamic>)
-              : state.audioSettings,
+          audioSettings: hydratedAudio.copyWith(activeSoundPackId: hydratedCosmetics.soundPackId),
           cosmetics: hydratedCosmetics,
+          cosmeticsUserCustomized: userCustomized,
+          brilliantMovesCount: saved['brilliantMovesCount'] as int? ?? 0,
+          greatMovesCount: saved['greatMovesCount'] as int? ?? 0,
+          voicePreferences: saved['voicePreferences'] != null
+              ? VoicePreferences.fromJson(saved['voicePreferences'] as Map<String, dynamic>)
+              : const VoicePreferences(),
           matchHistory: matches,
           lastOnlineMode: saved['lastOnlineMode'] as String? ?? 'ranked',
           lastOnlineTimeControlLabel: saved['lastOnlineTimeControlLabel'] as String? ?? '5+0',
@@ -456,6 +490,11 @@ class AppStateNotifier extends Notifier<AppState> {
         'showLegalHighlights': state.showLegalHighlights,
         'audioSettings': state.audioSettings.toJson(),
         'cosmetics': state.cosmetics.toJson(),
+        'cosmeticsSchemaVersion': 2,
+        'cosmeticsUserCustomized': state.cosmeticsUserCustomized,
+        'brilliantMovesCount': state.brilliantMovesCount,
+        'greatMovesCount': state.greatMovesCount,
+        'voicePreferences': state.voicePreferences.toJson(),
         'lastOnlineMode': state.lastOnlineMode,
         'lastOnlineTimeControlLabel': state.lastOnlineTimeControlLabel,
         'lastPassAndPlayTimeControlLabel': state.lastPassAndPlayTimeControlLabel,
@@ -521,6 +560,9 @@ class AppStateNotifier extends Notifier<AppState> {
     if (!isBaseOrOwnedPieceSet(next.equippedPieceSetId)) {
       return 'Unlock that army first to equip its piece set.';
     }
+    if (!isBaseOrOwnedPieceSet(next.opponentPieceSetId)) {
+      return 'Unlock that army first to equip it for opponent pieces.';
+    }
     if (!isBaseOrOwnedPieceSet(next.soundPackId)) {
       return 'Unlock that army first to equip its sound pack.';
     }
@@ -534,11 +576,39 @@ class AppStateNotifier extends Notifier<AppState> {
     }
     state = state.copyWith(
       cosmetics: next,
+      cosmeticsUserCustomized: true,
       equippedArmyId: next.equippedPieceSetId,
       audioSettings: state.audioSettings.copyWith(activeSoundPackId: next.soundPackId),
     );
     _persistState();
     return null;
+  }
+
+  void resetCosmeticsToClassic() {
+    state = state.copyWith(
+      cosmetics: EquippedCosmetics.classic.copyWith(
+        equippedRelicId: state.cosmetics.equippedRelicId,
+        equippedTitle: state.cosmetics.equippedTitle,
+      ),
+      cosmeticsUserCustomized: true,
+      equippedArmyId: 'standard',
+      audioSettings: state.audioSettings.copyWith(activeSoundPackId: 'standard'),
+    );
+    _persistState();
+  }
+
+  void updateVoicePreferences(VoicePreferences next) {
+    state = state.copyWith(voicePreferences: next);
+    _persistState();
+  }
+
+  void recordReviewStats({required int brilliant, required int great}) {
+    if (brilliant <= 0 && great <= 0) return;
+    state = state.copyWith(
+      brilliantMovesCount: state.brilliantMovesCount + brilliant,
+      greatMovesCount: state.greatMovesCount + great,
+    );
+    _persistState();
   }
 
   void playSound(AscendraSoundEvent event, {String? dedupeKey}) {

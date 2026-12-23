@@ -1,0 +1,246 @@
+import 'dart:async';
+import 'package:flutter/services.dart';
+
+class VoicePlatformEvent {
+  final String type; // 'status' | 'rms' | 'partial' | 'final' | 'error' | 'tts_start' | 'tts_done' | 'tts_error'
+  final String? status;
+  final String? text;
+  final List<String> alternatives;
+  final double confidence;
+  final int? errorCode;
+  final String? errorMessage;
+  final double rms;
+
+  const VoicePlatformEvent({
+    required this.type,
+    this.status,
+    this.text,
+    this.alternatives = const [],
+    this.confidence = 0.0,
+    this.errorCode,
+    this.errorMessage,
+    this.rms = 0.0,
+  });
+
+  factory VoicePlatformEvent.fromMap(Map<dynamic, dynamic> map) {
+    final altsRaw = map['alternatives'];
+    return VoicePlatformEvent(
+      type: map['type']?.toString() ?? 'unknown',
+      status: map['status']?.toString(),
+      text: map['text']?.toString(),
+      alternatives: altsRaw is List ? altsRaw.map((e) => e.toString()).toList() : const [],
+      confidence: (map['confidence'] as num?)?.toDouble() ?? 0.0,
+      errorCode: (map['code'] as num?)?.toInt(),
+      errorMessage: map['message']?.toString(),
+      rms: (map['rms'] as num?)?.toDouble() ?? 0.0,
+    );
+  }
+}
+
+class VoiceDeviceOption {
+  final String name;
+  final String locale;
+  const VoiceDeviceOption({required this.name, required this.locale});
+}
+
+/// Abstract bridge over Android native SpeechRecognizer + TextToSpeech.
+/// Enables clean unit testing of echo prevention, timeouts, stale callbacks,
+/// permission denial, and confirmation gates without touching host audio hardware.
+abstract class VoicePlatformBridge {
+  Stream<VoicePlatformEvent> get events;
+  Future<bool> hasPermission();
+  Future<bool> requestPermission();
+  Future<bool> isSpeechAvailable();
+  Future<bool> isOnDeviceAvailable();
+  Future<bool> isHeadsetConnected();
+  Future<bool> startListening({required String locale, required bool preferOffline});
+  Future<void> stopListening();
+  Future<void> cancelListening();
+  Future<bool> speak({
+    required String text,
+    required String locale,
+    String? voiceName,
+    required double rate,
+    required double pitch,
+    required double volume,
+  });
+  Future<void> stopSpeaking();
+  Future<List<VoiceDeviceOption>> listVoices();
+  Future<void> release();
+}
+
+class AndroidMethodChannelVoiceBridge implements VoicePlatformBridge {
+  static const _method = MethodChannel('com.haryx.chessascendra/voice');
+  static const _event = EventChannel('com.haryx.chessascendra/voice_events');
+
+  Stream<VoicePlatformEvent>? _cachedStream;
+
+  @override
+  Stream<VoicePlatformEvent> get events => _cachedStream ??= _event
+      .receiveBroadcastStream()
+      .where((e) => e is Map)
+      .map((e) => VoicePlatformEvent.fromMap(e as Map<dynamic, dynamic>));
+
+  @override
+  Future<bool> hasPermission() async {
+    try {
+      return (await _method.invokeMethod<bool>('hasPermission')) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
+  Future<bool> requestPermission() async {
+    try {
+      return (await _method.invokeMethod<bool>('requestPermission')) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
+  Future<bool> isSpeechAvailable() async {
+    try {
+      return (await _method.invokeMethod<bool>('isSpeechAvailable')) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
+  Future<bool> isOnDeviceAvailable() async {
+    try {
+      return (await _method.invokeMethod<bool>('isOnDeviceAvailable')) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
+  Future<bool> isHeadsetConnected() async {
+    try {
+      return (await _method.invokeMethod<bool>('isHeadsetConnected')) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
+  Future<bool> startListening({required String locale, required bool preferOffline}) async {
+    try {
+      return (await _method.invokeMethod<bool>('startListening', {
+            'locale': locale,
+            'preferOffline': preferOffline,
+          })) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
+  Future<void> stopListening() async {
+    try {
+      await _method.invokeMethod<void>('stopListening');
+    } catch (_) {}
+  }
+
+  @override
+  Future<void> cancelListening() async {
+    try {
+      await _method.invokeMethod<void>('cancelListening');
+    } catch (_) {}
+  }
+
+  @override
+  Future<bool> speak({
+    required String text,
+    required String locale,
+    String? voiceName,
+    required double rate,
+    required double pitch,
+    required double volume,
+  }) async {
+    try {
+      return (await _method.invokeMethod<bool>('speak', {
+            'text': text,
+            'locale': locale,
+            'voiceName': voiceName,
+            'rate': rate,
+            'pitch': pitch,
+            'volume': volume,
+          })) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
+  Future<void> stopSpeaking() async {
+    try {
+      await _method.invokeMethod<void>('stopSpeaking');
+    } catch (_) {}
+  }
+
+  @override
+  Future<List<VoiceDeviceOption>> listVoices() async {
+    try {
+      final raw = await _method.invokeMethod<List<dynamic>>('listVoices');
+      if (raw == null) return const [];
+      return raw
+          .whereType<Map<dynamic, dynamic>>()
+          .map((m) => VoiceDeviceOption(
+                name: m['name']?.toString() ?? '',
+                locale: m['locale']?.toString() ?? 'en-IN',
+              ))
+          .where((v) => v.name.isNotEmpty)
+          .toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  @override
+  Future<void> release() async {
+    try {
+      await _method.invokeMethod<void>('release');
+    } catch (_) {}
+  }
+}
+
+/// Thin service wrapper around [VoicePlatformBridge].
+class SpeechRecognitionService {
+  final VoicePlatformBridge bridge;
+  SpeechRecognitionService({VoicePlatformBridge? bridge})
+      : bridge = bridge ?? AndroidMethodChannelVoiceBridge();
+
+  Stream<VoicePlatformEvent> get events => bridge.events;
+  Future<bool> isOnDeviceAvailable() => bridge.isOnDeviceAvailable();
+  Future<bool> isSpeechAvailable() => bridge.isSpeechAvailable();
+  Future<bool> isHeadsetConnected() => bridge.isHeadsetConnected();
+  Future<bool> startListening({required String locale, required bool preferOffline}) =>
+      bridge.startListening(locale: locale, preferOffline: preferOffline);
+  Future<void> stopListening() => bridge.stopListening();
+  Future<void> cancelListening() => bridge.cancelListening();
+  Future<bool> speak({
+    required String text,
+    required String locale,
+    String? voiceName,
+    required double rate,
+    required double pitch,
+    required double volume,
+  }) =>
+      bridge.speak(
+        text: text,
+        locale: locale,
+        voiceName: voiceName,
+        rate: rate,
+        pitch: pitch,
+        volume: volume,
+      );
+  Future<void> stopSpeaking() => bridge.stopSpeaking();
+  Future<List<VoiceDeviceOption>> listVoices() => bridge.listVoices();
+  Future<void> release() => bridge.release();
+}

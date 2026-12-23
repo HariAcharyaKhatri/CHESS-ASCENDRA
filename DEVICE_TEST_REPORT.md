@@ -3,7 +3,23 @@
 **Test Date:** 2026-12-23  
 **Production Package ID:** `com.haryx.chessascendra`  
 **Isolated Test Package ID:** `com.haryx.chessascendra.test`  
-**Repository:** `HariAcharyaKhatri/CHESS-ASCENDRA` (`main`, local commits **NOT pushed** to public GitHub)
+**Repository:** `HariAcharyaKhatri/CHESS-ASCENDRA` (`main`, currently reported **`PUBLIC`** — local commits **NOT pushed**!)
+
+## Phase 1–3 Milestone Status (Standard Defaults, Brilliant Moves & Voice Chess)
+- **Connected Device Detected:** POCO X6 5G (`23122PCD1I`, Android 16, `1220×2712`), existing installed app `com.haryx.chessascendra` `versionCode=2001` `versionName=1.0.0` (`lastUpdateTime=2026-12-23 17:31:49`, preserved untouched).
+- **Automated Verification (all PASS):**
+  - `python tools/verify_kingdoms.py`: **PASS** (`27` sheets, `324` bot frames, `12` Starlight PNGs, `28` avatars, `196` MP3s, `264` files verified).
+  - `flutter analyze`: **No issues found!**
+  - `flutter test --no-test-assets`: **90/90 PASS** (includes `169` automated voice parser cases, all `23` `positions.json` fixtures, capture/en passant/ambiguity/promotion-prompt resolver tests, `VoiceSessionController` stale/duplicate/partial/echo/confirmation/permission-denial tests, Phase 1 classic defaults/mix-and-match/migration/WAV-fallback tests, and Phase 2 Brilliant Move deep-verification tests).
+  - Backend `npm run lint` (`tsc --noEmit`) & `npm test` (Vitest): **5/5 test files, 21/21 PASS**.
+- **APK Build, Install & Live Microphone Testing Status (BLOCKED — NOT Claimed Verified):**
+  - Local Windows Smart App Control / WDAC blocks `C:\src\flutter\bin\cache\artifacts\engine\windows-x64\impellerc.exe` (and `gen_snapshot.exe` / `font-subset.exe` for release). Per policy, Windows security protections were **not** disabled.
+  - Linux GitHub Actions CI requires pushing to `HariAcharyaKhatri/CHESS-ASCENDRA`, which currently reports `visibility: PUBLIC` (`isPrivate: false`). Per explicit instruction, private fantasy assets were **not** pushed to a public repository.
+  - Live POCO X6 5G microphone recognition accuracy, real `TextToSpeech` playback, speech latency, and new-APK cold start / memory / APK size measurements are **pending** until the owner either sets the repository back to **Private** (allowing a CI ARM64 build + `adb install -r` re-signed install) or builds on an unrestricted Linux/macOS/Windows host. Existing installed app data on `23122PCD1I` remains completely untouched.
+
+---
+
+## Previous Verified Baseline (`b8dbe67` / Redesign `4f71de0`, LOCAL ONLY)
 
 ## Ascendra UI Redesign Verification (starting from `5c6561c`, LOCAL ONLY)
 - **Visual Reference:** `Ascendra-Antigravity.md` + `Ascendra-Preview.html` (implemented in native Flutter; **zero** HTML/WebView/preview/instruction bundling; `Ascendra-Screens.png` was not present in Downloads).

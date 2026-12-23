@@ -195,12 +195,12 @@ class ArmyThemeManifest {
   }
 }
 
-/// Player's equipped cosmetic loadout — strictly separated from Army ownership.
-/// New players default to the free starter appearance `starlight` (Jelly Slimes),
-/// which is separate from Mochi and does NOT count toward the 27 collectible armies.
-/// Never auto-equipped on unlock; previewable before equipping.
+/// Player's independently equipped cosmetic loadout — strictly separated from Army ownership.
+/// Every new player defaults to Standard Classic pieces (both sides), Standard board, and Standard sounds.
+/// `starlight` (Jelly Slimes) remains a free optional appearance separate from the 27 collectible armies.
+/// Unlocking an army grants access to its cosmetics without automatically equipping them.
 class EquippedCosmetics {
-  final String avatarArmyId; // 'starlight', 'standard', or any unlocked armyId
+  final String avatarArmyId; // 'standard', 'starlight', or any unlocked armyId
   final Side avatarPieceColor; // white or black
   final Role avatarPieceRole; // king/queen/rook/bishop/knight/pawn (all 12 variants!)
   final String profileBackgroundId; // 'standard' or any unlocked armyId
@@ -208,13 +208,15 @@ class EquippedCosmetics {
   final String equippedRelicId; // any unlocked Relic tier ID
   final String? equippedTitle;
   final String equippedBoardThemeId; // 'standard' or any unlocked armyId
-  final String equippedPieceSetId; // 'starlight', 'standard', or any unlocked armyId
-  final String soundPackId;
-  final String victoryAnimationId;
+  final String equippedPieceSetId; // My Chess Pieces: 'standard', 'starlight', or any unlocked armyId
+  final String opponentPieceSetId; // Opponent Chess Pieces: 'standard', 'starlight', or any unlocked armyId
+  final String soundPackId; // 'standard', 'starlight', or any unlocked armyId
+  final String moveAnimationId; // 'anim_move_smooth' | 'anim_move_fast' | 'anim_move_instant'
+  final String victoryAnimationId; // 'anim_victory_standard' | 'anim_victory_subtle' | 'anim_victory_royal'
   final String promotionAnimationId;
 
   const EquippedCosmetics({
-    this.avatarArmyId = 'starlight',
+    this.avatarArmyId = 'standard',
     this.avatarPieceColor = Side.white,
     this.avatarPieceRole = Role.king,
     this.profileBackgroundId = 'standard',
@@ -222,11 +224,30 @@ class EquippedCosmetics {
     this.equippedRelicId = 'relic_unranked',
     this.equippedTitle,
     this.equippedBoardThemeId = 'standard',
-    this.equippedPieceSetId = 'starlight',
-    this.soundPackId = 'starlight',
+    this.equippedPieceSetId = 'standard',
+    this.opponentPieceSetId = 'standard',
+    this.soundPackId = 'standard',
+    this.moveAnimationId = 'anim_move_smooth',
     this.victoryAnimationId = 'anim_victory_standard',
     this.promotionAnimationId = 'anim_promote_standard',
   });
+
+  static const classic = EquippedCosmetics();
+
+  Duration moveAnimationDuration({required bool reducedMotion, required double speedMultiplier}) {
+    if (reducedMotion || moveAnimationId == 'anim_move_instant') return Duration.zero;
+    final baseMs = moveAnimationId == 'anim_move_fast' ? 120 : 240;
+    return Duration(milliseconds: (baseMs / speedMultiplier).round().clamp(60, 480));
+  }
+
+  /// Detects legacy automatic Starlight starter loadout so migration can cleanly switch
+  /// untouched default saves to Classic without overwriting explicit player choices.
+  bool get isLegacyAutoStarlightDefault =>
+      avatarArmyId == 'starlight' &&
+      equippedPieceSetId == 'starlight' &&
+      soundPackId == 'starlight' &&
+      opponentPieceSetId == 'standard' &&
+      equippedBoardThemeId == 'standard';
 
   EquippedCosmetics copyWith({
     String? avatarArmyId,
@@ -239,7 +260,9 @@ class EquippedCosmetics {
     bool clearTitle = false,
     String? equippedBoardThemeId,
     String? equippedPieceSetId,
+    String? opponentPieceSetId,
     String? soundPackId,
+    String? moveAnimationId,
     String? victoryAnimationId,
     String? promotionAnimationId,
   }) {
@@ -253,7 +276,9 @@ class EquippedCosmetics {
       equippedTitle: clearTitle ? null : (equippedTitle ?? this.equippedTitle),
       equippedBoardThemeId: equippedBoardThemeId ?? this.equippedBoardThemeId,
       equippedPieceSetId: equippedPieceSetId ?? this.equippedPieceSetId,
+      opponentPieceSetId: opponentPieceSetId ?? this.opponentPieceSetId,
       soundPackId: soundPackId ?? this.soundPackId,
+      moveAnimationId: moveAnimationId ?? this.moveAnimationId,
       victoryAnimationId: victoryAnimationId ?? this.victoryAnimationId,
       promotionAnimationId: promotionAnimationId ?? this.promotionAnimationId,
     );
@@ -269,7 +294,9 @@ class EquippedCosmetics {
         'equippedTitle': equippedTitle,
         'equippedBoardThemeId': equippedBoardThemeId,
         'equippedPieceSetId': equippedPieceSetId,
+        'opponentPieceSetId': opponentPieceSetId,
         'soundPackId': soundPackId,
+        'moveAnimationId': moveAnimationId,
         'victoryAnimationId': victoryAnimationId,
         'promotionAnimationId': promotionAnimationId,
       };
@@ -287,7 +314,9 @@ class EquippedCosmetics {
         equippedTitle: j['equippedTitle'] as String?,
         equippedBoardThemeId: j['equippedBoardThemeId'] as String? ?? 'standard',
         equippedPieceSetId: j['equippedPieceSetId'] as String? ?? 'standard',
+        opponentPieceSetId: j['opponentPieceSetId'] as String? ?? 'standard',
         soundPackId: j['soundPackId'] as String? ?? 'standard',
+        moveAnimationId: j['moveAnimationId'] as String? ?? 'anim_move_smooth',
         victoryAnimationId: j['victoryAnimationId'] as String? ?? 'anim_victory_standard',
         promotionAnimationId: j['promotionAnimationId'] as String? ?? 'anim_promote_standard',
       );

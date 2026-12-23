@@ -1,0 +1,160 @@
+[
+  {
+    "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+    "voiceKey": "e4",
+    "expectedLegalUci": [
+      "e2e4"
+    ]
+  },
+  {
+    "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+    "voiceKey": "d4",
+    "expectedLegalUci": [
+      "d2d4"
+    ]
+  },
+  {
+    "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+    "voiceKey": "f4",
+    "expectedLegalUci": [
+      "f2f4"
+    ]
+  },
+  {
+    "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+    "voiceKey": "f5",
+    "expectedLegalUci": []
+  },
+  {
+    "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+    "voiceKey": "b4",
+    "expectedLegalUci": [
+      "b2b4"
+    ]
+  },
+  {
+    "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+    "voiceKey": "Bf4",
+    "expectedLegalUci": []
+  },
+  {
+    "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+    "voiceKey": "Nf3",
+    "expectedLegalUci": [
+      "g1f3"
+    ]
+  },
+  {
+    "fen": "rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR b KQkq - 0 1",
+    "voiceKey": "f5",
+    "expectedLegalUci": [
+      "f7f5"
+    ]
+  },
+  {
+    "fen": "rnbqkbnr/ppp1pppp/8/3p4/3P4/8/PPP1PPPP/RNBQKBNR w KQkq - 0 2",
+    "voiceKey": "Bf4",
+    "expectedLegalUci": [
+      "c1f4"
+    ]
+  },
+  {
+    "fen": "4k3/8/8/8/8/8/8/1N2KN2 w - - 0 1",
+    "voiceKey": "Nd2",
+    "expectedLegalUci": [
+      "b1d2",
+      "f1d2"
+    ]
+  },
+  {
+    "fen": "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1",
+    "voiceKey": "O-O",
+    "expectedLegalUci": [
+      "e1g1"
+    ]
+  },
+  {
+    "fen": "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1",
+    "voiceKey": "O-O-O",
+    "expectedLegalUci": [
+      "e1c1"
+    ]
+  },
+  {
+    "fen": "r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 0 1",
+    "voiceKey": "O-O",
+    "expectedLegalUci": [
+      "e8g8"
+    ]
+  },
+  {
+    "fen": "r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 0 1",
+    "voiceKey": "O-O-O",
+    "expectedLegalUci": [
+      "e8c8"
+    ]
+  },
+  {
+    "fen": "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1",
+    "voiceKey": "d6",
+    "expectedLegalUci": [
+      "e5d6"
+    ]
+  },
+  {
+    "fen": "1r2k3/P7/8/8/8/8/8/4K3 w - - 0 1",
+    "voiceKey": "b8=Q",
+    "expectedLegalUci": [
+      "a7b8q"
+    ]
+  },
+  {
+    "fen": "4k3/8/8/8/8/8/7p/4K3 b - - 0 1",
+    "voiceKey": "h1=Q",
+    "expectedLegalUci": [
+      "h2h1q"
+    ]
+  },
+  {
+    "fen": "1r2k3/P7/8/8/8/8/8/4K3 w - - 0 1",
+    "voiceKey": "b8=R",
+    "expectedLegalUci": [
+      "a7b8r"
+    ]
+  },
+  {
+    "fen": "4k3/8/8/8/8/8/7p/4K3 b - - 0 1",
+    "voiceKey": "h1=R",
+    "expectedLegalUci": [
+      "h2h1r"
+    ]
+  },
+  {
+    "fen": "1r2k3/P7/8/8/8/8/8/4K3 w - - 0 1",
+    "voiceKey": "b8=B",
+    "expectedLegalUci": [
+      "a7b8b"
+    ]
+  },
+  {
+    "fen": "4k3/8/8/8/8/8/7p/4K3 b - - 0 1",
+    "voiceKey": "h1=B",
+    "expectedLegalUci": [
+      "h2h1b"
+    ]
+  },
+  {
+    "fen": "1r2k3/P7/8/8/8/8/8/4K3 w - - 0 1",
+    "voiceKey": "b8=N",
+    "expectedLegalUci": [
+      "a7b8n"
+    ]
+  },
+  {
+    "fen": "4k3/8/8/8/8/8/7p/4K3 b - - 0 1",
+    "voiceKey": "h1=N",
+    "expectedLegalUci": [
+      "h2h1n"
+    ]
+  }
+]

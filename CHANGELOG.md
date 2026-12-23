@@ -1,5 +1,26 @@
 # Chess Ascendra — Changelog
 
+## [0.5.0] — 2026-12-23 (Standard Defaults, Brilliant Move `!!` & Voice/Blindfold Chess, Local Only)
+### Added
+- Runtime voice JSON pack in `app/assets/voice/` (`commands.json`, `capture_commands.json`, `vocabulary.json`; zero CSVs/`positions.json` bundled).
+- Test fixtures in `app/test/fixtures/positions.json` (all 23 supplied FEN fixtures).
+- Native Android Kotlin `MethodChannel`/`EventChannel` voice bridge (`MainActivity.kt`, `AndroidManifest.xml` `RECORD_AUDIO` + speech/TTS queries).
+- Modular Voice Chess services (`app/lib/domain/voice/`): `VoicePreferences`, `VoiceDictionary`, `ChessVoiceCommandParser`, `VoiceMoveResolver`, `VoiceAnnouncementService`, `VoicePermissionManager`, `SpeechRecognitionService`, `VoiceSessionController` (11-state machine with echo/stale/duplicate/partial/confirmation guards).
+- `VoiceChessSettingsScreen`, compact `VoiceStatusBar`, and Blindfold Chess (`hidePieces`/`hideBoard` + `Reveal Board`) integrated into `GameplayScreen`, `OnlineGameplayScreen`, `ChessBoardWidget`, and `SettingsScreen`.
+- 12-tier `MoveQuality` with turquoise `#1ECAD3` `Brilliant (!!)` deep-verification algorithm, `BrilliantMoveConfig`, `principalVariationSan`, `alternatives`, tap-to-inspect pre-move mini-board bottom sheet in `GameReviewScreen`, and `ProfileScreen` `Brilliant`/`Great` counters.
+- Comprehensive test suites: `app/test/voice_parser_and_resolver_test.dart` (`169` parser cases + `23` fixtures + session tests) and `app/test/brilliant_and_cosmetics_test.dart` (`90/90` Flutter tests passing).
+- Documentation: `VOICE_CHESS.md`, `BRILLIANT_MOVE_SYSTEM.md`, updated `COSMETICS_SYSTEM.md` & `DEVICE_TEST_REPORT.md`.
+
+### Changed
+- Switched default player/opponent pieces, board, and sound pack to `standard` (Classic) across all game modes; kept `starlight` free/optional (`0/27`) with careful one-time legacy starter migration (`cosmeticsSchemaVersion: 2`).
+- Expanded Cosmetics Studio to all 9 independent customization slots + `Reset to Classic`, and drove player move sounds directly from `soundPackId`.
+- Replaced obsolete `Online Piece Visual Mode` toggle in `SettingsScreen` and `OnlineGameplayScreen` with `Cosmetics Studio` and `Voice Chess Settings`.
+
+### Fixed
+- Hindi multi-word capture/promotion phrase parsing (`ले लो`, `बनाओ`, `प्रमोशन`) where Dart RegExp `\b` failed on Devanagari boundaries.
+- `VoiceSessionController` restoring `awaitingConfirmation`/`awaitingClarification` after `tts_done`.
+- Removed duplicate unused `_showMoveDetailSheet` in `review_screen.dart` and added missing `cosmetics_models.dart` import in `profile_and_settings_screens.dart`.
+
 ## [0.4.0] — 2026-12-23 (Native Ascendra UI Redesign & POCO X6 5G Verification, Local Only)
 ### Added
 - Bundled SIL OFL 1.1 variable fonts `DMSans-Variable.ttf` (`56,344` B) and `Fraunces-Variable.ttf` (`72,492` B) in `app/assets/fonts/` (`75,292` B compressed in APK) with `OFL_LICENSES.txt` and `LICENSES.md` attribution.

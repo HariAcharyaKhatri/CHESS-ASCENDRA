@@ -46,14 +46,19 @@ void main() {
     driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
   });
 
-  test('MoveQuality metadata covers Great, Best, Good, Book, Inaccuracy, Mistake, Blunder, Checkmate', () {
+  test('MoveQuality metadata covers Brilliant, Great, Best, Excellent, Good, Book, Inaccuracy, Mistake, Blunder, Missed, Forced, Checkmate', () {
+    expect(MoveQuality.brilliant.displayLabel, 'Brilliant');
+    expect(MoveQuality.brilliant.badgeSymbol, '!!');
     expect(MoveQuality.great.displayLabel, 'Great');
     expect(MoveQuality.great.badgeSymbol, '!');
-    expect(MoveQuality.excellent.displayLabel, 'Best');
+    expect(MoveQuality.best.displayLabel, 'Best');
+    expect(MoveQuality.excellent.displayLabel, 'Excellent');
     expect(MoveQuality.good.displayLabel, 'Good');
     expect(MoveQuality.inaccuracy.displayLabel, 'Inaccuracy');
     expect(MoveQuality.mistake.displayLabel, 'Mistake');
     expect(MoveQuality.blunder.displayLabel, 'Blunder');
+    expect(MoveQuality.missedOpportunity.displayLabel, 'Missed Opportunity');
+    expect(MoveQuality.forced.displayLabel, 'Forced Move');
     expect(MoveQuality.book.displayLabel, 'Book');
     expect(MoveQuality.checkmate.displayLabel, 'Checkmate');
 
