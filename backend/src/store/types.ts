@@ -1,0 +1,252 @@
+import type { TimeCategory } from '../config/index.js';
+import type { Glicko2Rating } from '../modules/ratings/glicko2.js';
+
+export type UserRole = 'player' | 'moderator' | 'admin';
+export type UserStatus = 'active' | 'restricted' | 'suspended' | 'banned';
+export type MatchMode =
+  | 'bot_campaign'
+  | 'bot_practice'
+  | 'ranked_online'
+  | 'casual_online'
+  | 'friend_online'
+  | 'pass_and_play';
+
+export interface UserRecord {
+  id: string;
+  playerCode: string;
+  username: string;
+  email: string | null;
+  passwordHash: string | null;
+  isGuest: boolean;
+  role: UserRole;
+  status: UserStatus;
+  createdAt: string;
+}
+
+export interface ProfileRecord {
+  userId: string;
+  displayName: string;
+  totalXp: number;
+  playerLevel: number;
+  apBalance: number;
+  puzzleRating: number;
+  highestDefeatedBotElo: number;
+  equippedArmyId: string;
+  onlineVisualMode: 'classic' | 'fantasy';
+  favoriteArmyIds: Set<string>;
+}
+
+export interface OnlineProgressionRecord {
+  totalRecordedGames: number;
+  verifiedRankedGames: number;
+  verifiedRankedWins: number;
+  draws: number;
+  losses: number;
+  abortedGames: number;
+  invalidatedGames: number;
+  pendingVerificationGames: number;
+}
+
+export interface BotProgressRecord {
+  botId: string;
+  unlocked: boolean;
+  defeatedOnce: boolean;
+  conquestWins: number;
+  rewardEligibleWinsPostOwnership: number;
+  drawCount: number;
+  lossCount: number;
+  practiceGames: number;
+  bestPerformance: string | null;
+}
+
+export interface ArmyOwnershipRecord {
+  armyId: string;
+  unlockPath: 'conquest' | 'currency' | 'veteran';
+  acquiredAt: string;
+  revoked: boolean;
+  revokedReason: string | null;
+}
+
+export interface MatchMoveRecord {
+  ply: number;
+  san: string;
+  uci: string;
+  fenAfter: string;
+  elapsedMs: number;
+  serverTimestamp: string;
+}
+
+export interface MatchRecord {
+  id: string;
+  mode: MatchMode;
+  timeCategory: TimeCategory | 'untimed';
+  timeControlLabel: string;
+  initialSeconds: number;
+  incrementSeconds: number;
+  whiteUserId: string | null;
+  blackUserId: string | null;
+  botId: string | null;
+  playerColor: 'white' | 'black' | null;
+  initialFen: string;
+  currentFen: string;
+  pgn: string;
+  whiteTimeMs: number;
+  blackTimeMs: number;
+  lastMoveAtMs: number | null;
+  status: 'waiting' | 'active' | 'completed' | 'aborted' | 'invalidated';
+  outcome: 'white_win' | 'black_win' | 'draw' | 'aborted' | null;
+  terminationReason: string | null;
+  isRewardEligible: boolean;
+  fairPlayStatus: 'clear' | 'pending_verification' | 'flagged' | 'invalidated';
+  drawOfferedBy: string | null;
+  moves: MatchMoveRecord[];
+  fenHistory: string[];
+  ratingDeltaWhite: number | null;
+  ratingDeltaBlack: number | null;
+  xpAwardedWhite: number;
+  xpAwardedBlack: number;
+  apAwardedWhite: number;
+  apAwardedBlack: number;
+  createdAt: string;
+  completedAt: string | null;
+}
+
+export interface XpTransactionRecord {
+  id: string;
+  userId: string;
+  amount: number;
+  reason: string;
+  matchId: string | null;
+  createdAt: string;
+}
+
+export interface ApTransactionRecord {
+  id: string;
+  userId: string;
+  amount: number;
+  balanceAfter: number;
+  reason: string;
+  matchId: string | null;
+  createdAt: string;
+}
+
+export interface RewardClaimRecord {
+  id: string;
+  idempotencyKey: string;
+  userId: string;
+  matchId: string | null;
+  claimType: string;
+  xpAmount: number;
+  apAmount: number;
+  armyId: string | null;
+  status: 'granted' | 'held' | 'denied' | 'reversed';
+  createdAt: string;
+}
+
+export interface FriendRequestRecord {
+  id: string;
+  senderId: string;
+  receiverId: string;
+  status: 'pending' | 'accepted' | 'rejected' | 'cancelled';
+  createdAt: string;
+}
+
+export interface PrivateRoomRecord {
+  id: string;
+  roomCode: string;
+  hostUserId: string;
+  guestUserId: string | null;
+  timeControlLabel: string;
+  initialSeconds: number;
+  incrementSeconds: number;
+  matchId: string | null;
+  status: 'open' | 'started' | 'closed' | 'expired';
+  createdAt: string;
+}
+
+export interface ReportRecord {
+  id: string;
+  reporterId: string;
+  reportedUserId: string;
+  matchId: string | null;
+  category: 'engine_assistance' | 'collusion' | 'sandbagging' | 'abuse' | 'other';
+  details: string;
+  status: 'open' | 'reviewed' | 'dismissed' | 'escalated';
+  createdAt: string;
+}
+
+export interface InvestigationRecord {
+  id: string;
+  userId: string;
+  matchId: string | null;
+  triggerReason: string;
+  signals: string[];
+  riskScore: number;
+  status: 'open' | 'screening' | 'deep_review' | 'cleared' | 'sanctioned';
+  resolutionNotes: string | null;
+  createdAt: string;
+  resolvedAt: string | null;
+}
+
+export interface SanctionRecord {
+  id: string;
+  userId: string;
+  investigationId: string | null;
+  sanctionType: 'warning' | 'reward_hold' | 'temporary_ban' | 'permanent_ban';
+  reason: string;
+  xpRevoked: number;
+  apRevoked: number;
+  armiesRevoked: string[];
+  active: boolean;
+  createdAt: string;
+}
+
+export interface AppealRecord {
+  id: string;
+  userId: string;
+  sanctionId: string;
+  statement: string;
+  status: 'submitted' | 'under_review' | 'approved' | 'denied';
+  reviewerNotes: string | null;
+  createdAt: string;
+}
+
+export interface TournamentRecord {
+  id: string;
+  name: string;
+  format: 'arena' | 'swiss' | 'knockout';
+  visibility: 'public' | 'private' | 'seasonal';
+  timeCategory: TimeCategory;
+  timeControlLabel: string;
+  maxPlayers: number;
+  status: 'upcoming' | 'active' | 'completed' | 'cancelled';
+  participants: Array<{ userId: string; score: number; wins: number; draws: number; losses: number }>;
+  createdAt: string;
+}
+
+export interface NotificationRecord {
+  id: string;
+  userId: string;
+  type: string;
+  title: string;
+  body: string;
+  read: boolean;
+  createdAt: string;
+}
+
+export interface AuditLogRecord {
+  id: string;
+  actorUserId: string | null;
+  action: string;
+  entityType: string;
+  entityId: string;
+  details: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface UserRatingsMap {
+  bullet: Glicko2Rating;
+  blitz: Glicko2Rating;
+  rapid: Glicko2Rating;
+  classical: Glicko2Rating;
+}

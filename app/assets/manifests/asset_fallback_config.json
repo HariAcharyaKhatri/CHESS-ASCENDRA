@@ -1,0 +1,29 @@
+﻿{
+    "schemaVersion":  "1.0.0",
+    "defaultArmyId":  "standard",
+    "fallbackExtensionOrder":  [
+                                   "webp",
+                                   "png",
+                                   "svg"
+                               ],
+    "enableFantasyAssetsOnlyWhenComplete":  false,
+    "allowPerPieceFallback":  true,
+    "standardPiecePaths":  {
+                               "white":  {
+                                             "king":  "assets/chess/standard/white/king.svg",
+                                             "queen":  "assets/chess/standard/white/queen.svg",
+                                             "rook":  "assets/chess/standard/white/rook.svg",
+                                             "bishop":  "assets/chess/standard/white/bishop.svg",
+                                             "knight":  "assets/chess/standard/white/knight.svg",
+                                             "pawn":  "assets/chess/standard/white/pawn.svg"
+                                         },
+                               "black":  {
+                                             "king":  "assets/chess/standard/black/king.svg",
+                                             "queen":  "assets/chess/standard/black/queen.svg",
+                                             "rook":  "assets/chess/standard/black/rook.svg",
+                                             "bishop":  "assets/chess/standard/black/bishop.svg",
+                                             "knight":  "assets/chess/standard/black/knight.svg",
+                                             "pawn":  "assets/chess/standard/black/pawn.svg"
+                                         }
+                           }
+}

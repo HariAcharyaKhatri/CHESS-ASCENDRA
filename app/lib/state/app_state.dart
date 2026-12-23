@@ -1,0 +1,723 @@
+import 'dart:async';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:uuid/uuid.dart';
+import '../core/config/app_config.dart';
+import '../data/local/app_database.dart';
+import '../data/network/api_client.dart';
+import '../domain/models/bot_model.dart';
+import '../domain/progression/progression_engine.dart';
+import '../domain/services/asset_resolver.dart';
+
+const _uuid = Uuid();
+
+class AppBootstrapData {
+  final AppRegistryConfig config;
+  final PieceAssetResolver resolver;
+  final LocalDriftDatabase database;
+  final LocalPreferences prefs;
+  final bool darkMode;
+  final bool onboarded;
+  final bool autoRotate;
+  final bool soundEnabled;
+  final int aiDepthCap;
+  final String backendUrl;
+
+  const AppBootstrapData({
+    required this.config,
+    required this.resolver,
+    required this.database,
+    required this.prefs,
+    required this.darkMode,
+    required this.onboarded,
+    required this.autoRotate,
+    required this.soundEnabled,
+    required this.aiDepthCap,
+    required this.backendUrl,
+  });
+}
+
+final bootstrapProvider = Provider<AppBootstrapData>((ref) {
+  throw UnimplementedError('bootstrapProvider must be overridden in main()');
+});
+
+class AppState {
+  final bool darkMode;
+  final bool onboarded;
+  final bool sessionActive;
+  final bool isGuest;
+  final String username;
+  final String playerCode;
+  final String backendUrl;
+  final bool backendOnline;
+  final String backendStatusLabel;
+  final bool autoRotatePassAndPlay;
+  final bool soundEnabled;
+  final int aiDepthCap;
+
+  final int totalXp;
+  final int apBalance;
+  final int puzzleRating;
+  final int puzzleStreak;
+  final int puzzleBestStreak;
+  final String equippedArmyId;
+  final String onlineVisualMode; // 'classic' | 'fantasy'
+  final Set<String> favoriteArmyIds;
+  final Map<String, ArmyOwnershipRecord> ownedArmies;
+  final Map<String, BotProgressState> botProgress;
+  final Set<String> claimedMatchIds;
+  final SavedPlayerCounters counters;
+  final Map<String, double> ratings;
+  final List<StoredMatchSummary> matchHistory;
+  final List<String> titles;
+  final List<String> notifications;
+  final Set<String> solvedPuzzleIds;
+  final DateTime accountCreatedAt;
+
+  const AppState({
+    required this.darkMode,
+    required this.onboarded,
+    required this.sessionActive,
+    required this.isGuest,
+    required this.username,
+    required this.playerCode,
+    required this.backendUrl,
+    required this.backendOnline,
+    required this.backendStatusLabel,
+    required this.autoRotatePassAndPlay,
+    required this.soundEnabled,
+    required this.aiDepthCap,
+    required this.totalXp,
+    required this.apBalance,
+    required this.puzzleRating,
+    required this.puzzleStreak,
+    required this.puzzleBestStreak,
+    required this.equippedArmyId,
+    required this.onlineVisualMode,
+    required this.favoriteArmyIds,
+    required this.ownedArmies,
+    required this.botProgress,
+    required this.claimedMatchIds,
+    required this.counters,
+    required this.ratings,
+    required this.matchHistory,
+    required this.titles,
+    required this.notifications,
+    required this.solvedPuzzleIds,
+    required this.accountCreatedAt,
+  });
+
+  int get playerLevel => ProgressionEngine.calculatePlayerLevel(totalXp);
+
+  int get highestDefeatedBotElo {
+    int maxElo = 0;
+    for (final p in botProgress.values) {
+      if (p.defeatedOnce) {
+        final match = RegExp(r'(\d+)$').firstMatch(p.botId);
+        final elo = match != null ? int.tryParse(match.group(1)!) ?? 0 : 0;
+        if (elo > maxElo) maxElo = elo;
+      }
+    }
+    return maxElo;
+  }
+
+  AppState copyWith({
+    bool? darkMode,
+    bool? onboarded,
+    bool? sessionActive,
+    bool? isGuest,
+    String? username,
+    String? playerCode,
+    String? backendUrl,
+    bool? backendOnline,
+    String? backendStatusLabel,
+    bool? autoRotatePassAndPlay,
+    bool? soundEnabled,
+    int? aiDepthCap,
+    int? totalXp,
+    int? apBalance,
+    int? puzzleRating,
+    int? puzzleStreak,
+    int? puzzleBestStreak,
+    String? equippedArmyId,
+    String? onlineVisualMode,
+    Set<String>? favoriteArmyIds,
+    Map<String, ArmyOwnershipRecord>? ownedArmies,
+    Map<String, BotProgressState>? botProgress,
+    Set<String>? claimedMatchIds,
+    SavedPlayerCounters? counters,
+    Map<String, double>? ratings,
+    List<StoredMatchSummary>? matchHistory,
+    List<String>? titles,
+    List<String>? notifications,
+    Set<String>? solvedPuzzleIds,
+    DateTime? accountCreatedAt,
+  }) {
+    return AppState(
+      darkMode: darkMode ?? this.darkMode,
+      onboarded: onboarded ?? this.onboarded,
+      sessionActive: sessionActive ?? this.sessionActive,
+      isGuest: isGuest ?? this.isGuest,
+      username: username ?? this.username,
+      playerCode: playerCode ?? this.playerCode,
+      backendUrl: backendUrl ?? this.backendUrl,
+      backendOnline: backendOnline ?? this.backendOnline,
+      backendStatusLabel: backendStatusLabel ?? this.backendStatusLabel,
+      autoRotatePassAndPlay: autoRotatePassAndPlay ?? this.autoRotatePassAndPlay,
+      soundEnabled: soundEnabled ?? this.soundEnabled,
+      aiDepthCap: aiDepthCap ?? this.aiDepthCap,
+      totalXp: totalXp ?? this.totalXp,
+      apBalance: apBalance ?? this.apBalance,
+      puzzleRating: puzzleRating ?? this.puzzleRating,
+      puzzleStreak: puzzleStreak ?? this.puzzleStreak,
+      puzzleBestStreak: puzzleBestStreak ?? this.puzzleBestStreak,
+      equippedArmyId: equippedArmyId ?? this.equippedArmyId,
+      onlineVisualMode: onlineVisualMode ?? this.onlineVisualMode,
+      favoriteArmyIds: favoriteArmyIds ?? this.favoriteArmyIds,
+      ownedArmies: ownedArmies ?? this.ownedArmies,
+      botProgress: botProgress ?? this.botProgress,
+      claimedMatchIds: claimedMatchIds ?? this.claimedMatchIds,
+      counters: counters ?? this.counters,
+      ratings: ratings ?? this.ratings,
+      matchHistory: matchHistory ?? this.matchHistory,
+      titles: titles ?? this.titles,
+      notifications: notifications ?? this.notifications,
+      solvedPuzzleIds: solvedPuzzleIds ?? this.solvedPuzzleIds,
+      accountCreatedAt: accountCreatedAt ?? this.accountCreatedAt,
+    );
+  }
+}
+
+class AppStateNotifier extends Notifier<AppState> {
+  late final AppBootstrapData _boot;
+  late final AscendraApiClient apiClient;
+
+  @override
+  AppState build() {
+    _boot = ref.read(bootstrapProvider);
+    apiClient = AscendraApiClient(baseUrl: _boot.backendUrl);
+
+    final initialBotProgress = <String, BotProgressState>{};
+    for (int i = 0; i < _boot.config.bots.length; i++) {
+      final b = _boot.config.bots[i];
+      // Campaign starts strictly at Mochi (index 0, 100 ELO)
+      initialBotProgress[b.id] = BotProgressState(botId: b.id, unlocked: i == 0);
+    }
+
+    Future.microtask(_hydrateFromLocalDb);
+    Future.microtask(pingBackend);
+
+    return AppState(
+      darkMode: _boot.darkMode,
+      onboarded: _boot.onboarded,
+      sessionActive: false,
+      isGuest: true,
+      username: 'Challenger',
+      playerCode: 'ASC-LOCAL',
+      backendUrl: _boot.backendUrl,
+      backendOnline: false,
+      backendStatusLabel: 'Offline (local provisional mode)',
+      autoRotatePassAndPlay: _boot.autoRotate,
+      soundEnabled: _boot.soundEnabled,
+      aiDepthCap: _boot.aiDepthCap,
+      totalXp: 0,
+      apBalance: 0,
+      puzzleRating: 1200,
+      puzzleStreak: 0,
+      puzzleBestStreak: 0,
+      equippedArmyId: 'standard',
+      onlineVisualMode: 'classic',
+      favoriteArmyIds: const {},
+      ownedArmies: const {},
+      botProgress: initialBotProgress,
+      claimedMatchIds: const {},
+      counters: const SavedPlayerCounters(),
+      ratings: const {'bullet': 1200, 'blitz': 1200, 'rapid': 1200, 'classical': 1200},
+      matchHistory: const [],
+      titles: const [],
+      notifications: const [
+        'Welcome to Chess Ascendra! Begin the Rise of Kings against Mochi (100 ELO).',
+        'Standard chess pieces are displayed as temporary placeholders until custom army artwork is uploaded.',
+      ],
+      solvedPuzzleIds: const {},
+      accountCreatedAt: DateTime.now(),
+    );
+  }
+
+  Future<void> _hydrateFromLocalDb() async {
+    try {
+      final matches = await _boot.database.loadMatches();
+      final saved = await _boot.database.getJson('player_state_v1');
+      if (saved != null) {
+        final bpRaw = saved['botProgress'] as Map<String, dynamic>? ?? {};
+        final bp = Map<String, BotProgressState>.from(state.botProgress);
+        for (final entry in bpRaw.entries) {
+          bp[entry.key] = BotProgressState.fromJson(entry.value as Map<String, dynamic>);
+        }
+        final ownedRaw = saved['ownedArmies'] as Map<String, dynamic>? ?? {};
+        final owned = ownedRaw.map(
+          (k, v) => MapEntry(k, ArmyOwnershipRecord.fromJson(v as Map<String, dynamic>)),
+        );
+        state = state.copyWith(
+          sessionActive: saved['sessionActive'] as bool? ?? false,
+          isGuest: saved['isGuest'] as bool? ?? true,
+          username: saved['username'] as String? ?? state.username,
+          playerCode: saved['playerCode'] as String? ?? state.playerCode,
+          totalXp: saved['totalXp'] as int? ?? 0,
+          apBalance: saved['apBalance'] as int? ?? 0,
+          puzzleRating: saved['puzzleRating'] as int? ?? 1200,
+          puzzleStreak: saved['puzzleStreak'] as int? ?? 0,
+          puzzleBestStreak: saved['puzzleBestStreak'] as int? ?? 0,
+          equippedArmyId: saved['equippedArmyId'] as String? ?? 'standard',
+          onlineVisualMode: saved['onlineVisualMode'] as String? ?? 'classic',
+          favoriteArmyIds: ((saved['favoriteArmyIds'] as List<dynamic>?) ?? [])
+              .map((e) => e.toString())
+              .toSet(),
+          ownedArmies: owned,
+          botProgress: bp,
+          claimedMatchIds: ((saved['claimedMatchIds'] as List<dynamic>?) ?? [])
+              .map((e) => e.toString())
+              .toSet(),
+          solvedPuzzleIds: ((saved['solvedPuzzleIds'] as List<dynamic>?) ?? [])
+              .map((e) => e.toString())
+              .toSet(),
+          counters: saved['counters'] != null
+              ? SavedPlayerCounters.fromJson(saved['counters'] as Map<String, dynamic>)
+              : state.counters,
+          matchHistory: matches,
+        );
+      } else if (matches.isNotEmpty) {
+        state = state.copyWith(matchHistory: matches);
+      }
+    } catch (_) {
+      // Safe fallback in unit test environments without SQLite native binary
+    }
+  }
+
+  Future<void> _persistState() async {
+    try {
+      await _boot.database.putJson('player_state_v1', {
+        'sessionActive': state.sessionActive,
+        'isGuest': state.isGuest,
+        'username': state.username,
+        'playerCode': state.playerCode,
+        'totalXp': state.totalXp,
+        'apBalance': state.apBalance,
+        'puzzleRating': state.puzzleRating,
+        'puzzleStreak': state.puzzleStreak,
+        'puzzleBestStreak': state.puzzleBestStreak,
+        'equippedArmyId': state.equippedArmyId,
+        'onlineVisualMode': state.onlineVisualMode,
+        'favoriteArmyIds': state.favoriteArmyIds.toList(),
+        'ownedArmies': state.ownedArmies.map((k, v) => MapEntry(k, v.toJson())),
+        'botProgress': state.botProgress.map((k, v) => MapEntry(k, v.toJson())),
+        'claimedMatchIds': state.claimedMatchIds.toList(),
+        'solvedPuzzleIds': state.solvedPuzzleIds.toList(),
+        'counters': state.counters.toJson(),
+      });
+    } catch (_) {}
+  }
+
+  Future<void> setDarkMode(bool value) async {
+    state = state.copyWith(darkMode: value);
+    await _boot.prefs.setDarkMode(value);
+  }
+
+  Future<void> completeOnboarding() async {
+    state = state.copyWith(onboarded: true);
+    await _boot.prefs.setOnboarded(true);
+  }
+
+  Future<void> setAutoRotatePassAndPlay(bool value) async {
+    state = state.copyWith(autoRotatePassAndPlay: value);
+    await _boot.prefs.setAutoRotatePassAndPlay(value);
+  }
+
+  Future<void> setSoundEnabled(bool value) async {
+    state = state.copyWith(soundEnabled: value);
+    await _boot.prefs.setSoundEnabled(value);
+  }
+
+  Future<void> setAiDepthCap(int cap) async {
+    final safe = cap.clamp(1, 3);
+    state = state.copyWith(aiDepthCap: safe);
+    await _boot.prefs.setAiDepthCap(safe);
+  }
+
+  Future<void> setBackendUrl(String url) async {
+    final cleaned = url.trim();
+    apiClient.baseUrl = cleaned;
+    state = state.copyWith(backendUrl: cleaned);
+    await _boot.prefs.setBackendUrl(cleaned);
+    await pingBackend();
+  }
+
+  Future<bool> pingBackend() async {
+    final ok = await apiClient.checkHealth();
+    state = state.copyWith(
+      backendOnline: ok,
+      backendStatusLabel: ok
+          ? 'Connected to authoritative server'
+          : 'Offline — local provisional mode (backend unreachable)',
+    );
+    return ok;
+  }
+
+  void continueAsLocalGuest({String name = 'Challenger'}) {
+    state = state.copyWith(
+      onboarded: true,
+      sessionActive: true,
+      isGuest: true,
+      username: name.trim().isEmpty ? 'Challenger' : name.trim(),
+    );
+    _persistState();
+  }
+
+  Future<String?> registerWithBackend(String username, String email, String password) async {
+    try {
+      final res = await apiClient.register(
+        username: username.trim(),
+        email: email.trim(),
+        password: password,
+      );
+      _applyServerUser(res['user'] as Map<String, dynamic>);
+      return null;
+    } on ApiException catch (e) {
+      return e.message;
+    } catch (_) {
+      return 'Unable to reach backend at ${state.backendUrl}. You can play offline as Guest.';
+    }
+  }
+
+  Future<String?> loginWithBackend(String email, String password) async {
+    try {
+      final res = await apiClient.login(email: email.trim(), password: password);
+      _applyServerUser(res['user'] as Map<String, dynamic>);
+      return null;
+    } on ApiException catch (e) {
+      return e.message;
+    } catch (_) {
+      return 'Unable to reach backend at ${state.backendUrl}. You can play offline as Guest.';
+    }
+  }
+
+  Future<void> logout() async {
+    await apiClient.saveToken(null);
+    apiClient.disconnectRealtime();
+    state = state.copyWith(sessionActive: false);
+    await _persistState();
+  }
+
+  void _applyServerUser(Map<String, dynamic> user) {
+    final profile = user['profile'] as Map<String, dynamic>;
+    final ratingsRaw = user['ratings'] as Map<String, dynamic>;
+    final onlineRaw = user['onlineProgression'] as Map<String, dynamic>;
+    state = state.copyWith(
+      onboarded: true,
+      sessionActive: true,
+      backendOnline: true,
+      backendStatusLabel: 'Authenticated (authoritative server)',
+      isGuest: user['isGuest'] as bool? ?? false,
+      username: user['username'] as String,
+      playerCode: user['playerCode'] as String,
+      totalXp: (profile['totalXp'] as num).toInt(),
+      apBalance: (profile['apBalance'] as num).toInt(),
+      puzzleRating: (profile['puzzleRating'] as num).toInt(),
+      equippedArmyId: profile['equippedArmyId'] as String? ?? 'standard',
+      onlineVisualMode: profile['onlineVisualMode'] as String? ?? 'classic',
+      ratings: {
+        'bullet': ((ratingsRaw['bullet'] as Map<String, dynamic>)['rating'] as num).toDouble(),
+        'blitz': ((ratingsRaw['blitz'] as Map<String, dynamic>)['rating'] as num).toDouble(),
+        'rapid': ((ratingsRaw['rapid'] as Map<String, dynamic>)['rating'] as num).toDouble(),
+        'classical': ((ratingsRaw['classical'] as Map<String, dynamic>)['rating'] as num).toDouble(),
+      },
+      counters: SavedPlayerCounters.fromJson(onlineRaw),
+    );
+    _persistState();
+  }
+
+  /// Records a completed Bot game (campaign conquest or practice).
+  /// - Idempotent via `matchId`.
+  /// - Practice games and gate-locked games NEVER grant XP, AP, conquest wins, or unlocks.
+  /// - Never retroactively awards prior practice games.
+  ({int xp, int ap, String? unlockedBotName, String? unlockedArmyName, bool isPracticeOnly})
+      recordBotMatchResult({
+    required String matchId,
+    required BotEntry bot,
+    required String result, // 'win' | 'draw' | 'loss'
+    required bool requestedPractice,
+    required String terminationReason,
+    required String pgn,
+    required String finalFen,
+    required List<String> uciMoves,
+    required String whiteName,
+    required String blackName,
+  }) {
+    if (state.claimedMatchIds.contains(matchId)) {
+      return (
+        xp: 0,
+        ap: 0,
+        unlockedBotName: null,
+        unlockedArmyName: null,
+        isPracticeOnly: requestedPractice,
+      );
+    }
+
+    final gate = ProgressionEngine.evaluateGate(
+      bot: bot,
+      config: _boot.config,
+      verifiedRankedGames: state.counters.verifiedRankedGames,
+    );
+    final isPracticeOnly = requestedPractice || !gate.isGateSatisfied;
+
+    final bpMap = Map<String, BotProgressState>.from(state.botProgress);
+    final currentProg = bpMap[bot.id] ?? BotProgressState(botId: bot.id, unlocked: bot.order == 1);
+    final ownedMap = Map<String, ArmyOwnershipRecord>.from(state.ownedArmies);
+    final alreadyOwns = ownedMap.containsKey(bot.armyId);
+
+    int xpDelta = 0;
+    int apDelta = 0;
+    String? unlockedBotName;
+    String? unlockedArmyName;
+    final notifs = List<String>.from(state.notifications);
+    final titles = List<String>.from(state.titles);
+
+    if (isPracticeOnly) {
+      bpMap[bot.id] = currentProg.copyWith(practiceGames: currentProg.practiceGames + 1);
+    } else {
+      final isFirstDefeat = result == 'win' && !currentProg.defeatedOnce;
+      final reward = ProgressionEngine.computeProvisionalBotReward(
+        bot: bot,
+        result: result,
+        isPracticeOnly: false,
+        isFirstDefeat: isFirstDefeat,
+        alreadyOwnsArmy: alreadyOwns,
+        rewardWinsPostOwnership: currentProg.rewardEligibleWinsPostOwnership,
+      );
+      xpDelta = reward.xp;
+      apDelta = reward.ap;
+
+      if (result == 'win') {
+        final nextWins = currentProg.conquestWins + 1;
+        final nextPost = alreadyOwns
+            ? currentProg.rewardEligibleWinsPostOwnership + 1
+            : currentProg.rewardEligibleWinsPostOwnership;
+        bpMap[bot.id] = currentProg.copyWith(
+          defeatedOnce: true,
+          conquestWins: nextWins,
+          rewardEligibleWinsPostOwnership: nextPost,
+          bestPerformance: 'Victory ($terminationReason)',
+        );
+
+        if (!currentProg.defeatedOnce) {
+          final nextBotIdx = bot.order; // 0-based index of order+1
+          if (nextBotIdx < _boot.config.bots.length) {
+            final nextBot = _boot.config.bots[nextBotIdx];
+            final nextPrev = bpMap[nextBot.id] ?? BotProgressState(botId: nextBot.id);
+            if (!nextPrev.unlocked) {
+              bpMap[nextBot.id] = nextPrev.copyWith(unlocked: true);
+              unlockedBotName = '${nextBot.kingName} (${nextBot.targetElo} ELO)';
+              notifs.insert(0, 'New campaign opponent unlocked: $unlockedBotName!');
+            }
+          }
+        }
+
+        if (!alreadyOwns && nextWins >= bot.requiredConquestWins) {
+          ownedMap[bot.armyId] = ArmyOwnershipRecord(
+            armyId: bot.armyId,
+            unlockPath: 'conquest',
+            acquiredAt: DateTime.now(),
+          );
+          unlockedArmyName = bot.armyName;
+          notifs.insert(0, 'Army unlocked via Conquest: ${bot.armyName}!');
+          if (bot.isFinalBoss && !titles.contains('Godslayer')) {
+            titles.add('Godslayer');
+          }
+        }
+      } else if (result == 'draw') {
+        bpMap[bot.id] = currentProg.copyWith(
+          drawCount: currentProg.drawCount + 1,
+          bestPerformance: currentProg.defeatedOnce ? currentProg.bestPerformance : 'Draw',
+        );
+      } else {
+        bpMap[bot.id] = currentProg.copyWith(lossCount: currentProg.lossCount + 1);
+      }
+    }
+
+    final summary = StoredMatchSummary(
+      id: matchId,
+      mode: isPracticeOnly ? 'Bot Practice' : 'Campaign Conquest',
+      whiteName: whiteName,
+      blackName: blackName,
+      result: result,
+      terminationReason: terminationReason,
+      pgn: pgn,
+      finalFen: finalFen,
+      uciMoves: uciMoves,
+      botId: bot.id,
+      xpDelta: xpDelta,
+      apDelta: apDelta,
+      isVerifiedServer: false,
+      isPracticeOnly: isPracticeOnly,
+      playedAt: DateTime.now(),
+    );
+
+    final nextHistory = [summary, ...state.matchHistory];
+    final nextClaimed = {...state.claimedMatchIds, matchId};
+
+    state = state.copyWith(
+      totalXp: state.totalXp + xpDelta,
+      apBalance: state.apBalance + apDelta,
+      botProgress: bpMap,
+      ownedArmies: ownedMap,
+      claimedMatchIds: nextClaimed,
+      matchHistory: nextHistory,
+      notifications: notifs,
+      titles: titles,
+    );
+
+    _boot.database.saveMatch(summary).catchError((_) {});
+    _persistState();
+
+    return (
+      xp: xpDelta,
+      ap: apDelta,
+      unlockedBotName: unlockedBotName,
+      unlockedArmyName: unlockedArmyName,
+      isPracticeOnly: isPracticeOnly,
+    );
+  }
+
+  /// Pass & Play awards ZERO XP, AP, conquest victories, or veteran progress.
+  void recordPassAndPlayMatch({
+    required String result,
+    required String terminationReason,
+    required String pgn,
+    required String finalFen,
+    required List<String> uciMoves,
+  }) {
+    final summary = StoredMatchSummary(
+      id: _uuid.v4(),
+      mode: 'Pass & Play',
+      whiteName: 'White Player',
+      blackName: 'Black Player',
+      result: result,
+      terminationReason: terminationReason,
+      pgn: pgn,
+      finalFen: finalFen,
+      uciMoves: uciMoves,
+      xpDelta: 0,
+      apDelta: 0,
+      isVerifiedServer: false,
+      isPracticeOnly: true,
+      playedAt: DateTime.now(),
+    );
+    state = state.copyWith(matchHistory: [summary, ...state.matchHistory]);
+    _boot.database.saveMatch(summary).catchError((_) {});
+    _persistState();
+  }
+
+  /// Unlock Army via AP. NEVER skips campaign opponents!
+  String? unlockArmyWithAp(BotEntry bot) {
+    if (state.ownedArmies.containsKey(bot.armyId)) return 'Already owned';
+    final gate = ProgressionEngine.evaluateGate(
+      bot: bot,
+      config: _boot.config,
+      verifiedRankedGames: state.counters.verifiedRankedGames,
+    );
+    if (!gate.isGateSatisfied) {
+      return 'Requires ${gate.remainingOnlineGames} more verified Ranked Online games.';
+    }
+    if (state.apBalance < bot.pointsPrice) {
+      return 'Insufficient AP (need ${bot.pointsPrice} AP).';
+    }
+    final nextOwned = Map<String, ArmyOwnershipRecord>.from(state.ownedArmies)
+      ..[bot.armyId] = ArmyOwnershipRecord(
+        armyId: bot.armyId,
+        unlockPath: 'currency',
+        acquiredAt: DateTime.now(),
+      );
+    final titles = List<String>.from(state.titles);
+    if (bot.isFinalBoss && !titles.contains('Ascendant')) {
+      titles.add('Ascendant');
+    }
+    state = state.copyWith(
+      apBalance: state.apBalance - bot.pointsPrice,
+      ownedArmies: nextOwned,
+      titles: titles,
+      notifications: [
+        'Army unlocked with AP: ${bot.armyName} (campaign progression unchanged).',
+        ...state.notifications,
+      ],
+    );
+    _persistState();
+    return null;
+  }
+
+  /// Unlock Army via cumulative Veteran ranked games & wins. ZERO percentage win-rate rule!
+  String? unlockArmyWithVeteran(BotEntry bot) {
+    if (state.ownedArmies.containsKey(bot.armyId)) return 'Already owned';
+    if (state.counters.verifiedRankedGames < bot.veteranGamesRequired ||
+        state.counters.verifiedRankedWins < bot.veteranWinsRequired) {
+      return 'Requires ${bot.veteranGamesRequired} verified ranked games and ${bot.veteranWinsRequired} verified ranked wins.';
+    }
+    final nextOwned = Map<String, ArmyOwnershipRecord>.from(state.ownedArmies)
+      ..[bot.armyId] = ArmyOwnershipRecord(
+        armyId: bot.armyId,
+        unlockPath: 'veteran',
+        acquiredAt: DateTime.now(),
+      );
+    final titles = List<String>.from(state.titles);
+    if (bot.isFinalBoss && !titles.contains('Eternal Veteran')) {
+      titles.add('Eternal Veteran');
+    }
+    state = state.copyWith(
+      ownedArmies: nextOwned,
+      titles: titles,
+      notifications: [
+        'Army unlocked via Veteran mastery: ${bot.armyName}!',
+        ...state.notifications,
+      ],
+    );
+    _persistState();
+    return null;
+  }
+
+  void equipArmy(String armyId) {
+    if (armyId != 'standard' && !state.ownedArmies.containsKey(armyId)) return;
+    state = state.copyWith(equippedArmyId: armyId);
+    _persistState();
+  }
+
+  void toggleFavoriteArmy(String armyId) {
+    final next = Set<String>.from(state.favoriteArmyIds);
+    if (next.contains(armyId)) {
+      next.remove(armyId);
+    } else {
+      next.add(armyId);
+    }
+    state = state.copyWith(favoriteArmyIds: next);
+    _persistState();
+  }
+
+  void setOnlineVisualMode(String mode) {
+    state = state.copyWith(onlineVisualMode: mode == 'fantasy' ? 'fantasy' : 'classic');
+    _persistState();
+  }
+
+  void recordPuzzleResult({required String puzzleId, required bool solved}) {
+    final nextSolved = Set<String>.from(state.solvedPuzzleIds);
+    final nextStreak = solved ? state.puzzleStreak + 1 : 0;
+    final nextBest = nextStreak > state.puzzleBestStreak ? nextStreak : state.puzzleBestStreak;
+    final nextRating = (state.puzzleRating + (solved ? 18 : -12)).clamp(400, 3200);
+    if (solved) nextSolved.add(puzzleId);
+    state = state.copyWith(
+      puzzleRating: nextRating,
+      puzzleStreak: nextStreak,
+      puzzleBestStreak: nextBest,
+      solvedPuzzleIds: nextSolved,
+    );
+    _persistState();
+  }
+}
+
+final appStateProvider = NotifierProvider<AppStateNotifier, AppState>(AppStateNotifier.new);

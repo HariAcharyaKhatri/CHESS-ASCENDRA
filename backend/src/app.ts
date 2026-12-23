@@ -1,0 +1,667 @@
+import crypto from 'node:crypto';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import cors from 'cors';
+import helmet from 'helmet';
+import { z } from 'zod';
+import { type AppConfig, type TimeCategory } from './config/index.js';
+import {
+  signAccessToken,
+  verifyAccessToken,
+  verifyPassword,
+  type AuthTokenPayload,
+} from './auth/authService.js';
+import { AscendraStore, DomainError } from './store/inMemoryStore.js';
+import { adjudicateTimeout } from './modules/chess/chessRules.js';
+
+interface AuthedRequest extends Request {
+  auth?: AuthTokenPayload;
+}
+
+function createRateLimiter(maxRequests: number, windowMs: number) {
+  const hits = new Map<string, { count: number; resetAt: number }>();
+  return (req: Request, res: Response, next: NextFunction) => {
+    const key = req.ip ?? req.socket.remoteAddress ?? 'local';
+    const now = Date.now();
+    const bucket = hits.get(key);
+    if (!bucket || now > bucket.resetAt) {
+      hits.set(key, { count: 1, resetAt: now + windowMs });
+      return next();
+    }
+    bucket.count += 1;
+    if (bucket.count > maxRequests) {
+      return res.status(429).json({ error: 'Too many requests. Please slow down.' });
+    }
+    return next();
+  };
+}
+
+export function createApp(store: AscendraStore, config: AppConfig) {
+  const app = express();
+  app.use(helmet());
+  app.use(cors({ origin: config.corsOrigin }));
+  app.use(express.json({ limit: '512kb' }));
+  app.use(createRateLimiter(240, 60_000));
+
+  const requireAuth = (req: AuthedRequest, res: Response, next: NextFunction) => {
+    const header = req.headers.authorization;
+    if (!header?.startsWith('Bearer ')) {
+      return res.status(401).json({ error: 'Authentication required' });
+    }
+    try {
+      const token = header.slice('Bearer '.length).trim();
+      const payload = verifyAccessToken(token, config.jwtSecret);
+      const user = store.users.get(payload.sub);
+      if (!user) return res.status(401).json({ error: 'Account no longer exists' });
+      req.auth = payload;
+      return next();
+    } catch {
+      return res.status(401).json({ error: 'Invalid or expired token' });
+    }
+  };
+
+  const requireModerator = (req: AuthedRequest, res: Response, next: NextFunction) => {
+    if (!req.auth || (req.auth.role !== 'moderator' && req.auth.role !== 'admin')) {
+      return res.status(403).json({ error: 'Moderator permissions required' });
+    }
+    return next();
+  };
+
+  const asyncWrap =
+    (fn: (req: AuthedRequest, res: Response) => unknown | Promise<unknown>) =>
+    async (req: AuthedRequest, res: Response, next: NextFunction) => {
+      try {
+        await fn(req, res);
+      } catch (err) {
+        next(err);
+      }
+    };
+
+  // Health & versioned config
+  app.get('/api/v1/health', (_req, res) => {
+    res.json({
+      status: 'ok',
+      service: 'chess-ascendra-backend',
+      version: '0.1.0',
+      persistence: config.databaseUrl ? 'postgresql_configured' : 'in_memory_dev_mode',
+      realtime: config.redisUrl ? 'redis_configured' : 'in_memory_dev_mode',
+      botsCount: config.registry.bots.length,
+    });
+  });
+
+  app.get('/api/v1/config/registry', (_req, res) => res.json(config.registry));
+  app.get('/api/v1/config/economy', (_req, res) => res.json(config.economy));
+  app.get('/api/v1/config/progression-gates', (_req, res) => res.json(config.gates));
+
+  // Auth
+  const registerSchema = z.object({
+    username: z.string().min(3).max(24).regex(/^[a-zA-Z0-9_]+$/),
+    email: z.string().email(),
+    password: z.string().min(8).max(128),
+  });
+
+  app.post(
+    '/api/v1/auth/register',
+    asyncWrap((req, res) => {
+      const body = registerSchema.parse(req.body);
+      const user = store.createUser({
+        username: body.username,
+        email: body.email,
+        password: body.password,
+      });
+      const token = signAccessToken(
+        { sub: user.id, username: user.username, role: user.role, isGuest: false },
+        config.jwtSecret,
+      );
+      res.status(201).json({ token, user: store.getUserSummary(user.id) });
+    }),
+  );
+
+  const loginSchema = z.object({
+    email: z.string().email(),
+    password: z.string().min(1),
+  });
+
+  app.post(
+    '/api/v1/auth/login',
+    asyncWrap((req, res) => {
+      const body = loginSchema.parse(req.body);
+      const user = [...store.users.values()].find(
+        (u) => u.email?.toLowerCase() === body.email.toLowerCase(),
+      );
+      if (!user || !user.passwordHash || !verifyPassword(body.password, user.passwordHash)) {
+        throw new DomainError(401, 'Invalid email or password', 'INVALID_CREDENTIALS');
+      }
+      const token = signAccessToken(
+        { sub: user.id, username: user.username, role: user.role, isGuest: user.isGuest },
+        config.jwtSecret,
+      );
+      res.json({ token, user: store.getUserSummary(user.id) });
+    }),
+  );
+
+  app.post(
+    '/api/v1/auth/guest',
+    asyncWrap((_req, res) => {
+      const suffix = crypto.randomBytes(3).toString('hex').toUpperCase();
+      const user = store.createUser({ username: `Guest_${suffix}`, isGuest: true });
+      const token = signAccessToken(
+        { sub: user.id, username: user.username, role: user.role, isGuest: true },
+        config.jwtSecret,
+      );
+      res.status(201).json({ token, user: store.getUserSummary(user.id) });
+    }),
+  );
+
+  app.get(
+    '/api/v1/auth/me',
+    requireAuth,
+    asyncWrap((req, res) => {
+      res.json(store.getUserSummary(req.auth!.sub));
+    }),
+  );
+
+  // Users
+  app.get(
+    '/api/v1/users/search',
+    requireAuth,
+    asyncWrap((req, res) => {
+      const q = String(req.query.q ?? '').trim().toLowerCase();
+      if (q.length < 2) return res.json({ users: [] });
+      const results = [...store.users.values()]
+        .filter(
+          (u) =>
+            u.status !== 'banned' &&
+            (u.username.toLowerCase().includes(q) || u.playerCode.toLowerCase().includes(q)),
+        )
+        .slice(0, 20)
+        .map((u) => ({
+          id: u.id,
+          username: u.username,
+          playerCode: u.playerCode,
+          online: store.onlinePresence.has(u.id),
+        }));
+      return res.json({ users: results });
+    }),
+  );
+
+  app.get(
+    '/api/v1/users/:id',
+    requireAuth,
+    asyncWrap((req, res) => {
+      res.json(store.getUserSummary(String(req.params.id)));
+    }),
+  );
+
+  // Bots & Campaign
+  app.get(
+    '/api/v1/bots',
+    requireAuth,
+    asyncWrap((req, res) => {
+      res.json({ bots: store.listBotsForUser(req.auth!.sub) });
+    }),
+  );
+
+  app.get(
+    '/api/v1/bots/:botId',
+    requireAuth,
+    asyncWrap((req, res) => {
+      const found = store.listBotsForUser(req.auth!.sub).find((b) => b.id === String(req.params.botId));
+      if (!found) throw new DomainError(404, 'Bot not found');
+      res.json(found);
+    }),
+  );
+
+  const startBotMatchSchema = z.object({
+    mode: z.enum(['campaign', 'practice']).default('campaign'),
+    playerColor: z.enum(['white', 'black']).default('white'),
+    initialFen: z.string().optional(),
+  });
+
+  app.post(
+    '/api/v1/bots/:botId/matches',
+    requireAuth,
+    asyncWrap((req, res) => {
+      const body = startBotMatchSchema.parse(req.body ?? {});
+      const result = store.startBotMatch(
+        req.auth!.sub,
+        String(req.params.botId),
+        body.mode,
+        body.playerColor,
+        body.initialFen,
+      );
+      res.status(201).json(result);
+    }),
+  );
+
+  const completeBotMatchSchema = z.object({
+    uciMoves: z.array(z.string()).max(600),
+    declaredResult: z.enum(['win', 'draw', 'loss']),
+    terminationReason: z.enum([
+      'checkmate',
+      'stalemate',
+      'resignation',
+      'insufficient_material',
+      'threefold_repetition',
+      'fivefold_repetition',
+      'fifty_move_rule',
+      'seventy_five_move_rule',
+      'timeout',
+    ]),
+    idempotencyKey: z.string().min(8).max(128),
+    moveElapsedMs: z.array(z.number().int().nonnegative()).optional(),
+  });
+
+  app.post(
+    '/api/v1/bots/:botId/matches/:matchId/complete',
+    requireAuth,
+    asyncWrap((req, res) => {
+      const body = completeBotMatchSchema.parse(req.body);
+      const result = store.completeBotMatch(req.auth!.sub, String(req.params.matchId), body);
+      res.json(result);
+    }),
+  );
+
+  // Armies & Collection
+  app.get(
+    '/api/v1/armies',
+    requireAuth,
+    asyncWrap((req, res) => {
+      res.json({ armies: store.listArmiesForUser(req.auth!.sub) });
+    }),
+  );
+
+  app.post(
+    '/api/v1/armies/:armyId/unlock/currency',
+    requireAuth,
+    asyncWrap((req, res) => {
+      const idempotencyKey =
+        typeof req.body?.idempotencyKey === 'string' ? req.body.idempotencyKey : undefined;
+      res.json(store.unlockArmyByCurrency(req.auth!.sub, String(req.params.armyId), idempotencyKey));
+    }),
+  );
+
+  app.post(
+    '/api/v1/armies/:armyId/unlock/veteran',
+    requireAuth,
+    asyncWrap((req, res) => {
+      res.json(store.unlockArmyByVeteran(req.auth!.sub, String(req.params.armyId)));
+    }),
+  );
+
+  app.put(
+    '/api/v1/armies/:armyId/equip',
+    requireAuth,
+    asyncWrap((req, res) => {
+      const armyId = String(req.params.armyId);
+      const profile = store.profiles.get(req.auth!.sub)!;
+      if (armyId !== 'standard') {
+        const ownership = store.armyOwnership.get(req.auth!.sub)!.get(armyId);
+        if (!ownership || ownership.revoked) {
+          throw new DomainError(403, 'You do not own this army', 'ARMY_NOT_OWNED');
+        }
+      }
+      profile.equippedArmyId = armyId;
+      res.json({ equippedArmyId: armyId });
+    }),
+  );
+
+  app.put(
+    '/api/v1/armies/:armyId/favorite',
+    requireAuth,
+    asyncWrap((req, res) => {
+      const armyId = String(req.params.armyId);
+      if (!store.getBotByArmyId(armyId)) throw new DomainError(404, 'Army not found');
+      const favs = store.profiles.get(req.auth!.sub)!.favoriteArmyIds;
+      if (favs.has(armyId)) favs.delete(armyId);
+      else favs.add(armyId);
+      res.json({ favorite: favs.has(armyId), favorites: [...favs] });
+    }),
+  );
+
+  // Matches
+  app.get(
+    '/api/v1/matches',
+    requireAuth,
+    asyncWrap((req, res) => {
+      const userId = req.auth!.sub;
+      const list = [...store.matches.values()]
+        .filter((m) => m.whiteUserId === userId || m.blackUserId === userId)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .slice(0, 50);
+      res.json({ matches: list });
+    }),
+  );
+
+  app.get(
+    '/api/v1/matches/:matchId',
+    requireAuth,
+    asyncWrap((req, res) => {
+      const m = store.matches.get(String(req.params.matchId));
+      if (!m) throw new DomainError(404, 'Match not found');
+      res.json(m);
+    }),
+  );
+
+  app.post(
+    '/api/v1/matches/:matchId/move',
+    requireAuth,
+    asyncWrap((req, res) => {
+      const schema = z.object({ uci: z.string().min(4).max(5) });
+      const body = schema.parse(req.body);
+      res.json(store.applyOnlineMove(String(req.params.matchId), req.auth!.sub, body.uci));
+    }),
+  );
+
+  app.post(
+    '/api/v1/matches/:matchId/resign',
+    requireAuth,
+    asyncWrap((req, res) => {
+      res.json(store.resignOnlineMatch(String(req.params.matchId), req.auth!.sub));
+    }),
+  );
+
+  app.post(
+    '/api/v1/matches/:matchId/draw',
+    requireAuth,
+    asyncWrap((req, res) => {
+      const schema = z.object({ action: z.enum(['offer', 'accept', 'decline', 'claim_timeout']) });
+      const body = schema.parse(req.body);
+      const match = store.matches.get(String(req.params.matchId));
+      if (!match) throw new DomainError(404, 'Match not found');
+      if (match.status !== 'active') throw new DomainError(409, 'Match not active');
+      const userId = req.auth!.sub;
+      if (match.whiteUserId !== userId && match.blackUserId !== userId) {
+        throw new DomainError(403, 'Not a participant');
+      }
+      if (body.action === 'offer') {
+        match.drawOfferedBy = userId;
+        return res.json({ status: 'draw_offered', by: userId });
+      }
+      if (body.action === 'accept' && match.drawOfferedBy && match.drawOfferedBy !== userId) {
+        store.finalizeOnlineMatch(match, 'draw', 'agreement');
+        return res.json({ status: 'draw_accepted', match });
+      }
+      if (body.action === 'decline') {
+        match.drawOfferedBy = null;
+        return res.json({ status: 'draw_declined' });
+      }
+      if (body.action === 'claim_timeout') {
+        const activeColor = match.currentFen.split(' ')[1] as 'w' | 'b';
+        const remaining = activeColor === 'w' ? match.whiteTimeMs : match.blackTimeMs;
+        if (remaining > 0) {
+          throw new DomainError(400, 'Opponent still has time on clock');
+        }
+        const adj = adjudicateTimeout(match.currentFen, activeColor);
+        store.finalizeOnlineMatch(match, adj.outcome, adj.terminationReason);
+        return res.json({ match });
+      }
+      throw new DomainError(400, 'Invalid draw action state');
+    }),
+  );
+
+  // Friends & Rooms
+  app.get(
+    '/api/v1/friends',
+    requireAuth,
+    asyncWrap((req, res) => {
+      const friendIds = store.friendships.get(req.auth!.sub)!;
+      const friends = [...friendIds]
+        .map((id) => store.users.get(id))
+        .filter((u): u is NonNullable<typeof u> => Boolean(u))
+        .map((u) => ({
+          id: u.id,
+          username: u.username,
+          playerCode: u.playerCode,
+          online: store.onlinePresence.has(u.id),
+        }));
+      res.json({ friends });
+    }),
+  );
+
+  app.post(
+    '/api/v1/friends/requests',
+    requireAuth,
+    asyncWrap((req, res) => {
+      const schema = z.object({ receiverId: z.string().uuid() });
+      const { receiverId } = schema.parse(req.body);
+      if (receiverId === req.auth!.sub) throw new DomainError(400, 'Cannot add yourself');
+      if (!store.users.has(receiverId)) throw new DomainError(404, 'User not found');
+      if (store.blocks.get(receiverId)?.has(req.auth!.sub)) {
+        throw new DomainError(403, 'Cannot send friend request');
+      }
+      const id = crypto.randomUUID();
+      const record = {
+        id,
+        senderId: req.auth!.sub,
+        receiverId,
+        status: 'pending' as const,
+        createdAt: new Date().toISOString(),
+      };
+      store.friendRequests.set(id, record);
+      store.pushNotification(
+        receiverId,
+        'friend_request',
+        'New Friend Request',
+        `${req.auth!.username} sent you a friend request.`,
+      );
+      res.status(201).json(record);
+    }),
+  );
+
+  app.post(
+    '/api/v1/friends/requests/:requestId/respond',
+    requireAuth,
+    asyncWrap((req, res) => {
+      const schema = z.object({ accept: z.boolean() });
+      const { accept } = schema.parse(req.body);
+      const fr = store.friendRequests.get(String(req.params.requestId));
+      if (!fr || fr.receiverId !== req.auth!.sub) throw new DomainError(404, 'Request not found');
+      if (fr.status !== 'pending') throw new DomainError(409, 'Already responded');
+      fr.status = accept ? 'accepted' : 'rejected';
+      if (accept) {
+        store.friendships.get(fr.senderId)!.add(fr.receiverId);
+        store.friendships.get(fr.receiverId)!.add(fr.senderId);
+      }
+      res.json(fr);
+    }),
+  );
+
+  app.delete(
+    '/api/v1/friends/:userId',
+    requireAuth,
+    asyncWrap((req, res) => {
+      const target = String(req.params.userId);
+      store.friendships.get(req.auth!.sub)!.delete(target);
+      store.friendships.get(target)?.delete(req.auth!.sub);
+      res.json({ removed: true });
+    }),
+  );
+
+  app.post(
+    '/api/v1/users/:userId/block',
+    requireAuth,
+    asyncWrap((req, res) => {
+      const target = String(req.params.userId);
+      store.blocks.get(req.auth!.sub)!.add(target);
+      store.friendships.get(req.auth!.sub)!.delete(target);
+      store.friendships.get(target)?.delete(req.auth!.sub);
+      res.json({ blocked: true });
+    }),
+  );
+
+  app.post(
+    '/api/v1/rooms',
+    requireAuth,
+    asyncWrap((req, res) => {
+      const schema = z.object({
+        timeControlLabel: z.string().default('5+0'),
+        initialSeconds: z.number().int().min(30).max(7200).default(300),
+        incrementSeconds: z.number().int().min(0).max(120).default(0),
+      });
+      const body = schema.parse(req.body ?? {});
+      const room = store.createPrivateRoom(
+        req.auth!.sub,
+        body.timeControlLabel,
+        body.initialSeconds,
+        body.incrementSeconds,
+      );
+      res.status(201).json(room);
+    }),
+  );
+
+  app.post(
+    '/api/v1/rooms/:code/join',
+    requireAuth,
+    asyncWrap((req, res) => {
+      res.json(store.joinPrivateRoom(String(req.params.code), req.auth!.sub));
+    }),
+  );
+
+  // Leaderboards, Notifications & Tournaments
+  app.get(
+    '/api/v1/leaderboards/:timeCategory',
+    asyncWrap((req, res) => {
+      const cat = String(req.params.timeCategory) as TimeCategory;
+      if (!['bullet', 'blitz', 'rapid', 'classical'].includes(cat)) {
+        throw new DomainError(400, 'Invalid time category');
+      }
+      res.json({ timeCategory: cat, entries: store.getLeaderboard(cat) });
+    }),
+  );
+
+  app.get(
+    '/api/v1/notifications',
+    requireAuth,
+    asyncWrap((req, res) => {
+      res.json({ notifications: store.notifications.get(req.auth!.sub) ?? [] });
+    }),
+  );
+
+  app.get(
+    '/api/v1/tournaments',
+    asyncWrap((_req, res) => {
+      res.json({ tournaments: [...store.tournaments.values()] });
+    }),
+  );
+
+  app.post(
+    '/api/v1/tournaments/:id/join',
+    requireAuth,
+    asyncWrap((req, res) => {
+      const t = store.tournaments.get(String(req.params.id));
+      if (!t) throw new DomainError(404, 'Tournament not found');
+      if (t.participants.some((p) => p.userId === req.auth!.sub)) {
+        return res.json({ joined: true, tournament: t });
+      }
+      if (t.participants.length >= t.maxPlayers) {
+        throw new DomainError(409, 'Tournament is full');
+      }
+      t.participants.push({ userId: req.auth!.sub, score: 0, wins: 0, draws: 0, losses: 0 });
+      return res.json({ joined: true, tournament: t });
+    }),
+  );
+
+  // Fair Play, Reports & Appeals
+  app.post(
+    '/api/v1/fair-play/reports',
+    requireAuth,
+    asyncWrap((req, res) => {
+      const schema = z.object({
+        reportedUserId: z.string().uuid(),
+        matchId: z.string().uuid().optional().nullable(),
+        category: z.enum(['engine_assistance', 'collusion', 'sandbagging', 'abuse', 'other']),
+        details: z.string().max(1000).default(''),
+      });
+      const body = schema.parse(req.body);
+      const id = crypto.randomUUID();
+      const report = {
+        id,
+        reporterId: req.auth!.sub,
+        reportedUserId: body.reportedUserId,
+        matchId: body.matchId ?? null,
+        category: body.category,
+        details: body.details,
+        status: 'open' as const,
+        createdAt: new Date().toISOString(),
+      };
+      store.reports.set(id, report);
+      res.status(201).json(report);
+    }),
+  );
+
+  app.get(
+    '/api/v1/fair-play/investigations',
+    requireAuth,
+    requireModerator,
+    asyncWrap((_req, res) => {
+      res.json({ investigations: [...store.investigations.values()] });
+    }),
+  );
+
+  app.post(
+    '/api/v1/fair-play/investigations/:id/resolve',
+    requireAuth,
+    requireModerator,
+    asyncWrap((req, res) => {
+      const schema = z.object({
+        decision: z.enum(['cleared', 'sanctioned']),
+        notes: z.string().min(3).max(1000),
+      });
+      const body = schema.parse(req.body);
+      res.json(
+        store.resolveInvestigation(req.auth!.sub, String(req.params.id), body.decision, body.notes),
+      );
+    }),
+  );
+
+  app.post(
+    '/api/v1/fair-play/appeals',
+    requireAuth,
+    asyncWrap((req, res) => {
+      const schema = z.object({
+        sanctionId: z.string().uuid(),
+        statement: z.string().min(10).max(2000),
+      });
+      const body = schema.parse(req.body);
+      const sanction = store.sanctions.get(body.sanctionId);
+      if (!sanction || sanction.userId !== req.auth!.sub) {
+        throw new DomainError(404, 'Sanction not found');
+      }
+      const id = crypto.randomUUID();
+      const appeal = {
+        id,
+        userId: req.auth!.sub,
+        sanctionId: body.sanctionId,
+        statement: body.statement,
+        status: 'submitted' as const,
+        reviewerNotes: null,
+        createdAt: new Date().toISOString(),
+      };
+      store.appeals.set(id, appeal);
+      res.status(201).json(appeal);
+    }),
+  );
+
+  app.get(
+    '/api/v1/fair-play/appeals/me',
+    requireAuth,
+    asyncWrap((req, res) => {
+      const mine = [...store.appeals.values()].filter((a) => a.userId === req.auth!.sub);
+      res.json({ appeals: mine });
+    }),
+  );
+
+  // Error handler
+  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    if (err instanceof DomainError) {
+      return res.status(err.statusCode).json({ error: err.message, code: err.code });
+    }
+    if (err instanceof z.ZodError) {
+      return res.status(400).json({ error: 'Invalid request payload', issues: err.issues });
+    }
+    console.error('[API Error]', err);
+    return res.status(500).json({ error: 'Internal server error' });
+  });
+
+  return app;
+}

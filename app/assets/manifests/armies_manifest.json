@@ -1,0 +1,876 @@
+﻿{
+    "schemaVersion":  "1.0.0",
+    "standardSetPath":  "assets/chess/standard",
+    "supportedExtensions":  [
+                                "webp",
+                                "png",
+                                "svg"
+                            ],
+    "developmentPlaceholderMode":  true,
+    "armies":  [
+                   {
+                       "armyId":  "sprout_slimes",
+                       "armyName":  "Sprout Slimes",
+                       "kingName":  "Mochi",
+                       "targetElo":  100,
+                       "basePath":  "assets/chess/armies/sprout_slimes",
+                       "installed":  false,
+                       "formatPriority":  [
+                                              "webp",
+                                              "png",
+                                              "svg"
+                                          ],
+                       "fallbackArmyId":  "standard",
+                       "expectedFiles":  {
+                                             "white":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ],
+                                             "black":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ]
+                                         }
+                   },
+                   {
+                       "armyId":  "goblin_band",
+                       "armyName":  "Goblin Band",
+                       "kingName":  "Gobbo",
+                       "targetElo":  400,
+                       "basePath":  "assets/chess/armies/goblin_band",
+                       "installed":  false,
+                       "formatPriority":  [
+                                              "webp",
+                                              "png",
+                                              "svg"
+                                          ],
+                       "fallbackArmyId":  "standard",
+                       "expectedFiles":  {
+                                             "white":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ],
+                                             "black":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ]
+                                         }
+                   },
+                   {
+                       "armyId":  "mushroom_folk",
+                       "armyName":  "Mushroom Folk",
+                       "kingName":  "Piko",
+                       "targetElo":  500,
+                       "basePath":  "assets/chess/armies/mushroom_folk",
+                       "installed":  false,
+                       "formatPriority":  [
+                                              "webp",
+                                              "png",
+                                              "svg"
+                                          ],
+                       "fallbackArmyId":  "standard",
+                       "expectedFiles":  {
+                                             "white":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ],
+                                             "black":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ]
+                                         }
+                   },
+                   {
+                       "armyId":  "wolf_pack",
+                       "armyName":  "Wolf Pack",
+                       "kingName":  "Fang",
+                       "targetElo":  800,
+                       "basePath":  "assets/chess/armies/wolf_pack",
+                       "installed":  false,
+                       "formatPriority":  [
+                                              "webp",
+                                              "png",
+                                              "svg"
+                                          ],
+                       "fallbackArmyId":  "standard",
+                       "expectedFiles":  {
+                                             "white":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ],
+                                             "black":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ]
+                                         }
+                   },
+                   {
+                       "armyId":  "viking_bears",
+                       "armyName":  "Viking Bears",
+                       "kingName":  "Ragnar",
+                       "targetElo":  1000,
+                       "basePath":  "assets/chess/armies/viking_bears",
+                       "installed":  false,
+                       "formatPriority":  [
+                                              "webp",
+                                              "png",
+                                              "svg"
+                                          ],
+                       "fallbackArmyId":  "standard",
+                       "expectedFiles":  {
+                                             "white":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ],
+                                             "black":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ]
+                                         }
+                   },
+                   {
+                       "armyId":  "otter_pirates",
+                       "armyName":  "Otter Pirates",
+                       "kingName":  "Nori",
+                       "targetElo":  1100,
+                       "basePath":  "assets/chess/armies/otter_pirates",
+                       "installed":  false,
+                       "formatPriority":  [
+                                              "webp",
+                                              "png",
+                                              "svg"
+                                          ],
+                       "fallbackArmyId":  "standard",
+                       "expectedFiles":  {
+                                             "white":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ],
+                                             "black":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ]
+                                         }
+                   },
+                   {
+                       "armyId":  "wood_elves",
+                       "armyName":  "Wood Elves",
+                       "kingName":  "Sylvan",
+                       "targetElo":  1200,
+                       "basePath":  "assets/chess/armies/wood_elves",
+                       "installed":  false,
+                       "formatPriority":  [
+                                              "webp",
+                                              "png",
+                                              "svg"
+                                          ],
+                       "fallbackArmyId":  "standard",
+                       "expectedFiles":  {
+                                             "white":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ],
+                                             "black":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ]
+                                         }
+                   },
+                   {
+                       "armyId":  "desert_jackals",
+                       "armyName":  "Desert Jackals",
+                       "kingName":  "Sahir",
+                       "targetElo":  1300,
+                       "basePath":  "assets/chess/armies/desert_jackals",
+                       "installed":  false,
+                       "formatPriority":  [
+                                              "webp",
+                                              "png",
+                                              "svg"
+                                          ],
+                       "fallbackArmyId":  "standard",
+                       "expectedFiles":  {
+                                             "white":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ],
+                                             "black":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ]
+                                         }
+                   },
+                   {
+                       "armyId":  "forge_dwarves",
+                       "armyName":  "Forge Dwarves",
+                       "kingName":  "Brannik",
+                       "targetElo":  1400,
+                       "basePath":  "assets/chess/armies/forge_dwarves",
+                       "installed":  false,
+                       "formatPriority":  [
+                                              "webp",
+                                              "png",
+                                              "svg"
+                                          ],
+                       "fallbackArmyId":  "standard",
+                       "expectedFiles":  {
+                                             "white":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ],
+                                             "black":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ]
+                                         }
+                   },
+                   {
+                       "armyId":  "fire_salamanders",
+                       "armyName":  "Fire Salamanders",
+                       "kingName":  "Ignis",
+                       "targetElo":  1500,
+                       "basePath":  "assets/chess/armies/fire_salamanders",
+                       "installed":  false,
+                       "formatPriority":  [
+                                              "webp",
+                                              "png",
+                                              "svg"
+                                          ],
+                       "fallbackArmyId":  "standard",
+                       "expectedFiles":  {
+                                             "white":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ],
+                                             "black":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ]
+                                         }
+                   },
+                   {
+                       "armyId":  "sky_eagles",
+                       "armyName":  "Sky Eagles",
+                       "kingName":  "Zephyros",
+                       "targetElo":  1600,
+                       "basePath":  "assets/chess/armies/sky_eagles",
+                       "installed":  false,
+                       "formatPriority":  [
+                                              "webp",
+                                              "png",
+                                              "svg"
+                                          ],
+                       "fallbackArmyId":  "standard",
+                       "expectedFiles":  {
+                                             "white":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ],
+                                             "black":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ]
+                                         }
+                   },
+                   {
+                       "armyId":  "samurai_foxes",
+                       "armyName":  "Samurai Foxes",
+                       "kingName":  "Kaien",
+                       "targetElo":  1700,
+                       "basePath":  "assets/chess/armies/samurai_foxes",
+                       "installed":  false,
+                       "formatPriority":  [
+                                              "webp",
+                                              "png",
+                                              "svg"
+                                          ],
+                       "fallbackArmyId":  "standard",
+                       "expectedFiles":  {
+                                             "white":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ],
+                                             "black":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ]
+                                         }
+                   },
+                   {
+                       "armyId":  "frost_lynxes",
+                       "armyName":  "Frost Lynxes",
+                       "kingName":  "Frostveil",
+                       "targetElo":  1800,
+                       "basePath":  "assets/chess/armies/frost_lynxes",
+                       "installed":  false,
+                       "formatPriority":  [
+                                              "webp",
+                                              "png",
+                                              "svg"
+                                          ],
+                       "fallbackArmyId":  "standard",
+                       "expectedFiles":  {
+                                             "white":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ],
+                                             "black":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ]
+                                         }
+                   },
+                   {
+                       "armyId":  "kraken_fleet",
+                       "armyName":  "Kraken Fleet",
+                       "kingName":  "Thalor",
+                       "targetElo":  1900,
+                       "basePath":  "assets/chess/armies/kraken_fleet",
+                       "installed":  false,
+                       "formatPriority":  [
+                                              "webp",
+                                              "png",
+                                              "svg"
+                                          ],
+                       "fallbackArmyId":  "standard",
+                       "expectedFiles":  {
+                                             "white":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ],
+                                             "black":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ]
+                                         }
+                   },
+                   {
+                       "armyId":  "vampire_bats",
+                       "armyName":  "Vampire Bats",
+                       "kingName":  "Vesper",
+                       "targetElo":  2000,
+                       "basePath":  "assets/chess/armies/vampire_bats",
+                       "installed":  false,
+                       "formatPriority":  [
+                                              "webp",
+                                              "png",
+                                              "svg"
+                                          ],
+                       "fallbackArmyId":  "standard",
+                       "expectedFiles":  {
+                                             "white":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ],
+                                             "black":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ]
+                                         }
+                   },
+                   {
+                       "armyId":  "undead_legion",
+                       "armyName":  "Undead Legion",
+                       "kingName":  "Necros",
+                       "targetElo":  2100,
+                       "basePath":  "assets/chess/armies/undead_legion",
+                       "installed":  false,
+                       "formatPriority":  [
+                                              "webp",
+                                              "png",
+                                              "svg"
+                                          ],
+                       "fallbackArmyId":  "standard",
+                       "expectedFiles":  {
+                                             "white":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ],
+                                             "black":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ]
+                                         }
+                   },
+                   {
+                       "armyId":  "crystal_golems",
+                       "armyName":  "Crystal Golems",
+                       "kingName":  "Orrix",
+                       "targetElo":  2200,
+                       "basePath":  "assets/chess/armies/crystal_golems",
+                       "installed":  false,
+                       "formatPriority":  [
+                                              "webp",
+                                              "png",
+                                              "svg"
+                                          ],
+                       "fallbackArmyId":  "standard",
+                       "expectedFiles":  {
+                                             "white":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ],
+                                             "black":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ]
+                                         }
+                   },
+                   {
+                       "armyId":  "solar_phoenixes",
+                       "armyName":  "Solar Phoenixes",
+                       "kingName":  "Surya",
+                       "targetElo":  2300,
+                       "basePath":  "assets/chess/armies/solar_phoenixes",
+                       "installed":  false,
+                       "formatPriority":  [
+                                              "webp",
+                                              "png",
+                                              "svg"
+                                          ],
+                       "fallbackArmyId":  "standard",
+                       "expectedFiles":  {
+                                             "white":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ],
+                                             "black":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ]
+                                         }
+                   },
+                   {
+                       "armyId":  "ancient_dragons",
+                       "armyName":  "Ancient Dragons",
+                       "kingName":  "Dravion",
+                       "targetElo":  2400,
+                       "basePath":  "assets/chess/armies/ancient_dragons",
+                       "installed":  false,
+                       "formatPriority":  [
+                                              "webp",
+                                              "png",
+                                              "svg"
+                                          ],
+                       "fallbackArmyId":  "standard",
+                       "expectedFiles":  {
+                                             "white":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ],
+                                             "black":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ]
+                                         }
+                   },
+                   {
+                       "armyId":  "thunder_lions",
+                       "armyName":  "Thunder Lions",
+                       "kingName":  "Vajrak",
+                       "targetElo":  2500,
+                       "basePath":  "assets/chess/armies/thunder_lions",
+                       "installed":  false,
+                       "formatPriority":  [
+                                              "webp",
+                                              "png",
+                                              "svg"
+                                          ],
+                       "fallbackArmyId":  "standard",
+                       "expectedFiles":  {
+                                             "white":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ],
+                                             "black":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ]
+                                         }
+                   },
+                   {
+                       "armyId":  "lunar_hares",
+                       "armyName":  "Lunar Hares",
+                       "kingName":  "Nyxar",
+                       "targetElo":  2600,
+                       "basePath":  "assets/chess/armies/lunar_hares",
+                       "installed":  false,
+                       "formatPriority":  [
+                                              "webp",
+                                              "png",
+                                              "svg"
+                                          ],
+                       "fallbackArmyId":  "standard",
+                       "expectedFiles":  {
+                                             "white":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ],
+                                             "black":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ]
+                                         }
+                   },
+                   {
+                       "armyId":  "fallen_angels",
+                       "armyName":  "Fallen Angels",
+                       "kingName":  "Azrael",
+                       "targetElo":  2700,
+                       "basePath":  "assets/chess/armies/fallen_angels",
+                       "installed":  false,
+                       "formatPriority":  [
+                                              "webp",
+                                              "png",
+                                              "svg"
+                                          ],
+                       "fallbackArmyId":  "standard",
+                       "expectedFiles":  {
+                                             "white":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ],
+                                             "black":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ]
+                                         }
+                   },
+                   {
+                       "armyId":  "serpent_court",
+                       "armyName":  "Serpent Court",
+                       "kingName":  "Naagar",
+                       "targetElo":  2800,
+                       "basePath":  "assets/chess/armies/serpent_court",
+                       "installed":  false,
+                       "formatPriority":  [
+                                              "webp",
+                                              "png",
+                                              "svg"
+                                          ],
+                       "fallbackArmyId":  "standard",
+                       "expectedFiles":  {
+                                             "white":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ],
+                                             "black":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ]
+                                         }
+                   },
+                   {
+                       "armyId":  "automatons",
+                       "armyName":  "Automatons",
+                       "kingName":  "Axion",
+                       "targetElo":  2900,
+                       "basePath":  "assets/chess/armies/automatons",
+                       "installed":  false,
+                       "formatPriority":  [
+                                              "webp",
+                                              "png",
+                                              "svg"
+                                          ],
+                       "fallbackArmyId":  "standard",
+                       "expectedFiles":  {
+                                             "white":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ],
+                                             "black":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ]
+                                         }
+                   },
+                   {
+                       "armyId":  "time_owls",
+                       "armyName":  "Time Owls",
+                       "kingName":  "Chronos",
+                       "targetElo":  3000,
+                       "basePath":  "assets/chess/armies/time_owls",
+                       "installed":  false,
+                       "formatPriority":  [
+                                              "webp",
+                                              "png",
+                                              "svg"
+                                          ],
+                       "fallbackArmyId":  "standard",
+                       "expectedFiles":  {
+                                             "white":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ],
+                                             "black":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ]
+                                         }
+                   },
+                   {
+                       "armyId":  "eclipse_panthers",
+                       "armyName":  "Eclipse Panthers",
+                       "kingName":  "Umbros",
+                       "targetElo":  3100,
+                       "basePath":  "assets/chess/armies/eclipse_panthers",
+                       "installed":  false,
+                       "formatPriority":  [
+                                              "webp",
+                                              "png",
+                                              "svg"
+                                          ],
+                       "fallbackArmyId":  "standard",
+                       "expectedFiles":  {
+                                             "white":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ],
+                                             "black":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ]
+                                         }
+                   },
+                   {
+                       "armyId":  "celestial_court",
+                       "armyName":  "Celestial Court",
+                       "kingName":  "Aetherion",
+                       "targetElo":  3200,
+                       "basePath":  "assets/chess/armies/celestial_court",
+                       "installed":  false,
+                       "formatPriority":  [
+                                              "webp",
+                                              "png",
+                                              "svg"
+                                          ],
+                       "fallbackArmyId":  "standard",
+                       "expectedFiles":  {
+                                             "white":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ],
+                                             "black":  [
+                                                           "king",
+                                                           "queen",
+                                                           "rook",
+                                                           "bishop",
+                                                           "knight",
+                                                           "pawn"
+                                                       ]
+                                         }
+                   }
+               ]
+}

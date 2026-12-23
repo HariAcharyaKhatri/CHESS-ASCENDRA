@@ -1,0 +1,97 @@
+{
+  "schemaVersion": "1.0.0",
+  "configVersion": "1.0.0",
+  "updatedAt": "2026-12-23T00:00:00Z",
+  "onlineRewards": {
+    "bullet": {
+      "winXp": 60,
+      "drawXp": 30,
+      "lossXpMin": 10,
+      "lossXpMax": 25,
+      "winAp": 20,
+      "drawAp": 0,
+      "lossAp": 0
+    },
+    "blitz": {
+      "winXp": 100,
+      "drawXp": 50,
+      "lossXpMin": 15,
+      "lossXpMax": 40,
+      "winAp": 40,
+      "drawAp": 0,
+      "lossAp": 0
+    },
+    "rapid": {
+      "winXp": 200,
+      "drawXp": 100,
+      "lossXpMin": 30,
+      "lossXpMax": 80,
+      "winAp": 80,
+      "drawAp": 0,
+      "lossAp": 0
+    },
+    "classical": {
+      "winXp": 350,
+      "drawXp": 175,
+      "lossXpMin": 50,
+      "lossXpMax": 140,
+      "winAp": 150,
+      "drawAp": 0,
+      "lossAp": 0
+    }
+  },
+  "botRewards": {
+    "baseWinXp": 40,
+    "baseDrawXp": 20,
+    "baseLossXp": 10,
+    "baseWinAp": 15,
+    "eloScaleDivisor": 400,
+    "firstDefeatBonusMultiplier": 2.0,
+    "conquestRepeatMultiplier": 1.0,
+    "postConquestFarmingDecay": {
+      "fullRewardWinsAfterOwnership": 3,
+      "reducedMultiplier": 0.25,
+      "minimumMultiplier": 0.1
+    },
+    "maxPerformanceBonusRatio": 0.35
+  },
+  "timeControlCategories": {
+    "bullet": [
+      { "label": "1+0", "initialSeconds": 60, "incrementSeconds": 0 },
+      { "label": "1+1", "initialSeconds": 60, "incrementSeconds": 1 },
+      { "label": "2+1", "initialSeconds": 120, "incrementSeconds": 1 }
+    ],
+    "blitz": [
+      { "label": "3+0", "initialSeconds": 180, "incrementSeconds": 0 },
+      { "label": "3+2", "initialSeconds": 180, "incrementSeconds": 2 },
+      { "label": "5+0", "initialSeconds": 300, "incrementSeconds": 0 },
+      { "label": "5+3", "initialSeconds": 300, "incrementSeconds": 3 }
+    ],
+    "rapid": [
+      { "label": "10+0", "initialSeconds": 600, "incrementSeconds": 0 },
+      { "label": "10+5", "initialSeconds": 600, "incrementSeconds": 5 },
+      { "label": "15+10", "initialSeconds": 900, "incrementSeconds": 10 }
+    ],
+    "classical": [
+      { "label": "30+0", "initialSeconds": 1800, "incrementSeconds": 0 },
+      { "label": "30+20", "initialSeconds": 1800, "incrementSeconds": 20 },
+      { "label": "60+0", "initialSeconds": 3600, "incrementSeconds": 0 }
+    ]
+  },
+  "levelCurve": {
+    "formula": "cumulativeXpForLevel(L) = 100 * (L - 1) * L / 2",
+    "baseStepXp": 100,
+    "hasMaxLevel": false
+  },
+  "antiFarming": {
+    "weightedGameCreditsEnabled": false,
+    "dailyGameLimitEnabled": false,
+    "allowGenuineEarlyCheckmate": true,
+    "allowGenuineResignation": true,
+    "suspiciousResignPliesThreshold": 4,
+    "repeatedQuickLossWindowMinutes": 60,
+    "repeatedQuickLossCountThreshold": 3,
+    "sameOpponentCollusionWindowHours": 24,
+    "sameOpponentRankedGamesThreshold": 6
+  }
+}

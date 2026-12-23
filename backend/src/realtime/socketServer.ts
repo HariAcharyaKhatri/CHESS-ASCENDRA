@@ -1,0 +1,179 @@
+import type { Server as HttpServer } from 'node:http';
+import { Server } from 'socket.io';
+import { verifyAccessToken } from '../auth/authService.js';
+import type { AppConfig, TimeCategory } from '../config/index.js';
+import type { AscendraStore } from '../store/inMemoryStore.js';
+
+interface QueueTicket {
+  userId: string;
+  socketId: string;
+  mode: 'ranked' | 'casual';
+  timeCategory: TimeCategory;
+  timeControlLabel: string;
+  initialSeconds: number;
+  incrementSeconds: number;
+  rating: number;
+  joinedAt: number;
+}
+
+export function attachSocketServer(httpServer: HttpServer, store: AscendraStore, config: AppConfig) {
+  const io = new Server(httpServer, {
+    cors: { origin: config.corsOrigin },
+  });
+
+  const queues = new Map<string, QueueTicket[]>();
+
+  io.use((socket, next) => {
+    const raw = socket.handshake.auth?.token;
+    if (typeof raw !== 'string' || !raw.trim()) {
+      return next(new Error('Authentication token required'));
+    }
+    try {
+      const payload = verifyAccessToken(raw, config.jwtSecret);
+      socket.data.userId = payload.sub;
+      socket.data.username = payload.username;
+      return next();
+    } catch {
+      return next(new Error('Invalid authentication token'));
+    }
+  });
+
+  io.on('connection', (socket) => {
+    const userId: string = socket.data.userId;
+    store.onlinePresence.add(userId);
+    io.emit('presence:update', { userId, online: true });
+
+    socket.on(
+      'matchmaking:join',
+      (payload: {
+        mode: 'ranked' | 'casual';
+        timeCategory: TimeCategory;
+        timeControlLabel: string;
+        initialSeconds: number;
+        incrementSeconds: number;
+      }) => {
+        const key = `${payload.mode}:${payload.timeCategory}:${payload.timeControlLabel}`;
+        const list = queues.get(key) ?? [];
+        const rating = store.ratings.get(userId)?.[payload.timeCategory]?.rating ?? 1200;
+
+        // Avoid duplicate self-enqueue
+        const filtered = list.filter((t) => t.userId !== userId);
+        // Find closest-rated opponent within expanding tolerance window
+        let matchIdx = -1;
+        let bestDiff = Number.POSITIVE_INFINITY;
+        const now = Date.now();
+        for (let i = 0; i < filtered.length; i++) {
+          const candidate = filtered[i];
+          const waitSec = (now - candidate.joinedAt) / 1000;
+          const tolerance = 150 + waitSec * 15;
+          const diff = Math.abs(candidate.rating - rating);
+          if (diff <= tolerance && diff < bestDiff) {
+            bestDiff = diff;
+            matchIdx = i;
+          }
+        }
+
+        if (matchIdx >= 0) {
+          const opponent = filtered.splice(matchIdx, 1)[0];
+          queues.set(key, filtered);
+          const swap = Math.random() < 0.5;
+          const whiteUserId = swap ? userId : opponent.userId;
+          const blackUserId = swap ? opponent.userId : userId;
+
+          const match = store.createOnlineMatch({
+            mode: payload.mode === 'ranked' ? 'ranked_online' : 'casual_online',
+            timeCategory: payload.timeCategory,
+            timeControlLabel: payload.timeControlLabel,
+            initialSeconds: payload.initialSeconds,
+            incrementSeconds: payload.incrementSeconds,
+            whiteUserId,
+            blackUserId,
+          });
+
+          const roomName = `match:${match.id}`;
+          socket.join(roomName);
+          io.sockets.sockets.get(opponent.socketId)?.join(roomName);
+
+          io.to(socket.id).emit('matchmaking:matched', {
+            matchId: match.id,
+            color: whiteUserId === userId ? 'white' : 'black',
+            timeControlLabel: match.timeControlLabel,
+            initialFen: match.initialFen,
+            match,
+          });
+          io.to(opponent.socketId).emit('matchmaking:matched', {
+            matchId: match.id,
+            color: whiteUserId === opponent.userId ? 'white' : 'black',
+            timeControlLabel: match.timeControlLabel,
+            initialFen: match.initialFen,
+            match,
+          });
+        } else {
+          filtered.push({
+            userId,
+            socketId: socket.id,
+            mode: payload.mode,
+            timeCategory: payload.timeCategory,
+            timeControlLabel: payload.timeControlLabel,
+            initialSeconds: payload.initialSeconds,
+            incrementSeconds: payload.incrementSeconds,
+            rating,
+            joinedAt: now,
+          });
+          queues.set(key, filtered);
+          socket.emit('matchmaking:queued', { key, position: filtered.length });
+        }
+      },
+    );
+
+    socket.on('matchmaking:leave', () => {
+      for (const [key, list] of queues.entries()) {
+        queues.set(
+          key,
+          list.filter((t) => t.userId !== userId),
+        );
+      }
+    });
+
+    socket.on('match:join', ({ matchId }: { matchId: string }) => {
+      const m = store.matches.get(matchId);
+      if (!m) return socket.emit('error', { message: 'Match not found' });
+      socket.join(`match:${matchId}`);
+      socket.emit('match:state', m);
+    });
+
+    socket.on('match:move', ({ matchId, uci }: { matchId: string; uci: string }) => {
+      try {
+        const res = store.applyOnlineMove(matchId, userId, uci);
+        io.to(`match:${matchId}`).emit('match:moved', res);
+        if (res.match.status !== 'active') {
+          io.to(`match:${matchId}`).emit('match:ended', res.match);
+        }
+      } catch (err) {
+        socket.emit('error', { message: err instanceof Error ? err.message : 'Move rejected' });
+      }
+    });
+
+    socket.on('match:resign', ({ matchId }: { matchId: string }) => {
+      try {
+        const match = store.resignOnlineMatch(matchId, userId);
+        io.to(`match:${matchId}`).emit('match:ended', match);
+      } catch (err) {
+        socket.emit('error', { message: err instanceof Error ? err.message : 'Resign failed' });
+      }
+    });
+
+    socket.on('disconnect', () => {
+      store.onlinePresence.delete(userId);
+      for (const [key, list] of queues.entries()) {
+        queues.set(
+          key,
+          list.filter((t) => t.socketId !== socket.id),
+        );
+      }
+      io.emit('presence:update', { userId, online: false });
+    });
+  });
+
+  return io;
+}
