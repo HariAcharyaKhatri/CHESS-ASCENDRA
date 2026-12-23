@@ -10,6 +10,7 @@ import '../../domain/models/bot_model.dart';
 import '../../domain/relics/relic_system.dart';
 import '../../shared/widgets/ascendra_logo.dart';
 import '../../shared/widgets/chess_board_widget.dart';
+import '../../shared/widgets/move_strip_widget.dart';
 import '../../state/app_state.dart';
 
 /// Real-time server-authoritative Online Chessboard powered by Socket.IO.
@@ -131,9 +132,24 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> {
     sock.on('match:state', (data) {
       if (!mounted || data is! Map) return;
       final fen = data['currentFen']?.toString();
+      final serverMoves = data['moves'];
       if (fen != null) {
+        final rebuilt = ChessGameController(
+          initialFen: data['initialFen']?.toString(),
+          allowUndo: false,
+          allowHints: false,
+        );
+        if (serverMoves is List && serverMoves.isNotEmpty) {
+          for (final item in serverMoves) {
+            final uci = item is Map ? item['uci']?.toString() : item?.toString();
+            if (uci != null) rebuilt.playUci(uci);
+          }
+        }
+        final synced = (serverMoves is List && serverMoves.isNotEmpty && rebuilt.fen == fen)
+            ? rebuilt
+            : ChessGameController(initialFen: fen, allowUndo: false, allowHints: false);
         setState(() {
-          _game = ChessGameController(initialFen: fen, allowUndo: false, allowHints: false);
+          _game = synced;
           _whiteMs = (data['whiteTimeMs'] as num?)?.toInt() ?? _whiteMs;
           _blackMs = (data['blackTimeMs'] as num?)?.toInt() ?? _blackMs;
           _timeoutClaimSent = false;
@@ -178,7 +194,12 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> {
         } catch (_) {}
       }
 
-      final nextGame = ChessGameController(initialFen: fen, allowUndo: false, allowHints: false);
+      ChessGameController nextGame;
+      if (uciStr != null && _game.playUci(uciStr)) {
+        nextGame = _game;
+      } else {
+        nextGame = ChessGameController(initialFen: fen, allowUndo: false, allowHints: false);
+      }
       setState(() {
         _game = nextGame;
         _whiteMs = (match['whiteTimeMs'] as num?)?.toInt() ?? _whiteMs;
@@ -377,8 +398,13 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> {
                 ),
               )
             else ...[
+              TopMoveStrip(
+                moves: _game.moves,
+                labelAt: _game.moveLabelAt,
+                activeIndex: _game.moves.length - 1,
+              ),
               Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 14),
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
@@ -392,7 +418,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> {
               Expanded(
                 child: Center(
                   child: Padding(
-                    padding: const EdgeInsets.all(8),
+                    padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
                     child: ChessBoardWidget(
                       board: _game.board,
                       sideToMove: _game.turn,
@@ -401,7 +427,12 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> {
                       blackArmyId: _mySide == Side.black ? myArmy : 'standard',
                       boardTheme: boardTheme,
                       showCoordinates: app.showCoordinates,
+                      externalCoordinates: true,
                       showLegalHighlights: app.showLegalHighlights,
+                      moveAnimationDuration: Duration(
+                        milliseconds: (240 / app.animationSpeed).round().clamp(90, 480),
+                      ),
+                      reducedMotion: app.reducedMotion,
                       flipped: _mySide == Side.black,
                       interactive: _endedBanner == null && _game.turn == _mySide,
                       lastFrom: _game.lastMove?.from,

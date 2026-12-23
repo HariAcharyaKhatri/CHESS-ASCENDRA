@@ -8,6 +8,7 @@ import '../../domain/analysis/game_review_service.dart';
 import '../../domain/chess/chess_game_controller.dart';
 import '../../domain/models/bot_model.dart';
 import '../../shared/widgets/chess_board_widget.dart';
+import '../../shared/widgets/move_strip_widget.dart';
 import '../../state/app_state.dart';
 
 typedef ReviewStreamFactory = Stream<GameReviewProgress> Function({
@@ -235,178 +236,342 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
           ),
         ],
       ),
-      body: ListView(
-        padding: const EdgeInsets.all(14),
-        children: [
-          Text(
-            report?.openingName ?? _openingPreview,
-            style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15, color: AscendraColors.gold),
-          ),
-          if (showProgress) ...[
-            const SizedBox(height: 6),
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Reviewing move ${_progressDone == 0 && _progressTotal > 0 ? 1 : _progressDone} / $_progressTotal',
-                      style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12.5),
+      body: SafeArea(
+        child: Column(
+          children: [
+            // Chess.com-style move strip at the TOP with per-move quality badges!
+            TopMoveStrip(
+              moves: rawMoves,
+              labelAt: _timeline.moveLabelAt,
+              activeIndex: _cursor,
+              analyzedMoves: report?.moves,
+              onTapMove: (idx) => setState(() => _cursor = idx),
+            ),
+            Expanded(
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(2, 6, 2, 12),
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    child: Text(
+                      report?.openingName ?? _openingPreview,
+                      style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5, color: AscendraColors.gold),
                     ),
-                    const SizedBox(height: 6),
-                    LinearProgressIndicator(
-                      value: _progressTotal > 0
-                          ? (_progressDone / _progressTotal).clamp(0.0, 1.0)
-                          : null,
-                      color: AscendraColors.gold,
+                  ),
+                  if (showProgress)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(10, 6, 10, 2),
+                      child: Card(
+                        margin: EdgeInsets.zero,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Reviewing move ${_progressDone == 0 && _progressTotal > 0 ? 1 : _progressDone} / $_progressTotal',
+                                style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12.5),
+                              ),
+                              const SizedBox(height: 6),
+                              LinearProgressIndicator(
+                                value: _progressTotal > 0
+                                    ? (_progressDone / _progressTotal).clamp(0.0, 1.0)
+                                    : null,
+                                color: AscendraColors.gold,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
                     ),
-                  ],
-                ),
+                  if (_error != null)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      child: Text(_error!, style: const TextStyle(color: AscendraColors.danger, fontSize: 12.5)),
+                    ),
+                  if (report != null)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(10, 6, 10, 4),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Card(
+                              margin: EdgeInsets.zero,
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                                child: Text(
+                                  'White Accuracy: ${report.whiteAccuracy}%',
+                                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Card(
+                              margin: EdgeInsets.zero,
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                                child: Text(
+                                  'Black Accuracy: ${report.blackAccuracy}%',
+                                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  // Compact win-probability evaluation graph (mates hit edges)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(10, 4, 10, 6),
+                    child: SizedBox(
+                      height: 48,
+                      child: Card(
+                        margin: EdgeInsets.zero,
+                        clipBehavior: Clip.antiAlias,
+                        child: CustomPaint(
+                          painter: _EvalGraphPainter(report?.evalGraphWinPercent ?? const []),
+                        ),
+                      ),
+                    ),
+                  ),
+                  // Maximum-width board with outside coordinates & floating quality badge!
+                  ChessBoardWidget(
+                    board: pos.board,
+                    sideToMove: pos.turn,
+                    resolver: boot.resolver,
+                    whiteArmyId: whiteArmyId,
+                    blackArmyId: blackArmyId,
+                    interactive: false,
+                    lastFrom: lastFrom,
+                    lastTo: lastTo,
+                    checkedKingSquare: pos.isCheck ? pos.board.kingOf(pos.turn) : null,
+                    showCoordinates: app.showCoordinates,
+                    externalCoordinates: true,
+                    showLegalHighlights: false,
+                    moveAnimationDuration: Duration(
+                      milliseconds: (240 / app.animationSpeed).round().clamp(90, 480),
+                    ),
+                    reducedMotion: app.reducedMotion,
+                    legalDestinationsFor: (_) => const {},
+                    isPromotionMove: (_, _) => false,
+                    arrows: arrows,
+                    squareBadgeBuilder: (sq, sqSize) {
+                      if (analyzedMove == null || sq != lastTo) return null;
+                      final badgeSize = (sqSize * 0.42).clamp(16.0, 22.0);
+                      return Container(
+                        width: badgeSize,
+                        height: badgeSize,
+                        decoration: BoxDecoration(
+                          color: analyzedMove.quality.badgeColor,
+                          shape: BoxShape.circle,
+                          border: Border.all(color: Colors.white, width: 1.4),
+                        ),
+                        child: Center(
+                          child: Text(
+                            analyzedMove.quality.badgeSymbol,
+                            style: TextStyle(
+                              fontSize: badgeSize * 0.48,
+                              fontWeight: FontWeight.w900,
+                              color: const Color(0xFF0A1218),
+                              height: 1.0,
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                  // Move classification coaching card
+                  if (analyzedMove != null)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(10, 8, 10, 0),
+                      child: Card(
+                        margin: EdgeInsets.zero,
+                        child: Padding(
+                          padding: const EdgeInsets.all(12),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                    decoration: BoxDecoration(
+                                      color: analyzedMove.quality.badgeColor,
+                                      borderRadius: BorderRadius.circular(6),
+                                    ),
+                                    child: Text(
+                                      '${analyzedMove.quality.badgeSymbol} ${analyzedMove.quality.displayLabel.toUpperCase()}',
+                                      style: const TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w900,
+                                        color: Color(0xFF0A1218),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      'Move ${analyzedMove.ply}: ${analyzedMove.san}'
+                                      '${analyzedMove.moveAccuracy != null ? " (${analyzedMove.moveAccuracy}%)" : ""}',
+                                      style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              Text(analyzedMove.explanation, style: const TextStyle(fontSize: 13)),
+                              if (analyzedMove.bestAlternativeSan != null && !isPlayedBest)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 6),
+                                  child: Text(
+                                    'Best move: ${analyzedMove.bestAlternativeSan}',
+                                    style: const TextStyle(fontSize: 12, color: AscendraColors.success, fontWeight: FontWeight.w700),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    )
+                  else if (rawMove != null)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(10, 8, 10, 0),
+                      child: Card(
+                        margin: EdgeInsets.zero,
+                        child: Padding(
+                          padding: const EdgeInsets.all(12),
+                          child: Text(
+                            'Move ${rawMove.ply}: ${_timeline.moveLabelAt(_cursor)}',
+                            style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                          ),
+                        ),
+                      ),
+                    ),
+                  // Chess.com-style Great / Best / Good / Book / Inaccuracy / Mistake / Blunder counts
+                  if (report != null)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(10, 8, 10, 0),
+                      child: _QualitySummaryCard(report: report),
+                    ),
+                ],
+              ),
+            ),
+            // Clean bottom navigation bar (First / Back / Cursor / Forward / Last)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(
+                color: Theme.of(context).colorScheme.surface,
+                border: Border(top: BorderSide(color: Theme.of(context).dividerColor)),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                children: [
+                  IconButton(
+                    tooltip: 'Start',
+                    icon: const Icon(Icons.first_page),
+                    onPressed: () => setState(() => _cursor = -1),
+                  ),
+                  IconButton(
+                    tooltip: 'Back',
+                    icon: const Icon(Icons.chevron_left),
+                    onPressed: _cursor >= 0 ? () => setState(() => _cursor--) : null,
+                  ),
+                  Text('${_cursor + 1} / $moveCount',
+                      style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
+                  IconButton(
+                    tooltip: 'Forward',
+                    icon: const Icon(Icons.chevron_right),
+                    onPressed: _cursor + 1 < moveCount ? () => setState(() => _cursor++) : null,
+                  ),
+                  IconButton(
+                    tooltip: 'End',
+                    icon: const Icon(Icons.last_page),
+                    onPressed: moveCount > 0 ? () => setState(() => _cursor = moveCount - 1) : null,
+                  ),
+                ],
               ),
             ),
           ],
-          if (_error != null)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 6),
-              child: Text(_error!, style: const TextStyle(color: AscendraColors.danger, fontSize: 12.5)),
-            ),
-          const SizedBox(height: 6),
-          if (report != null)
-            Row(
+        ),
+      ),
+    );
+  }
+}
+
+class _QualitySummaryCard extends StatelessWidget {
+  final GameReviewReport report;
+  const _QualitySummaryCard({required this.report});
+
+  static const _tiers = [
+    MoveQuality.great,
+    MoveQuality.excellent,
+    MoveQuality.good,
+    MoveQuality.book,
+    MoveQuality.inaccuracy,
+    MoveQuality.mistake,
+    MoveQuality.blunder,
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Row(
               children: [
-                Expanded(
-                  child: Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(10),
-                      child: Text(
-                        'White Accuracy: ${report.whiteAccuracy}%',
-                        style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12.5),
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(10),
-                      child: Text(
-                        'Black Accuracy: ${report.blackAccuracy}%',
-                        style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12.5),
-                      ),
-                    ),
-                  ),
-                ),
+                Expanded(child: Text('Move Classifications', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5))),
+                SizedBox(width: 44, child: Text('White', textAlign: TextAlign.center, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700))),
+                SizedBox(width: 44, child: Text('Black', textAlign: TextAlign.center, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700))),
               ],
             ),
-          const SizedBox(height: 10),
-          // Win-probability evaluation graph (matches accuracy formula; mates reach the edges)
-          SizedBox(
-            height: 70,
-            child: Card(
-              clipBehavior: Clip.antiAlias,
-              child: CustomPaint(
-                painter: _EvalGraphPainter(report?.evalGraphWinPercent ?? const []),
-              ),
-            ),
-          ),
-          const SizedBox(height: 10),
-          ChessBoardWidget(
-            board: pos.board,
-            sideToMove: pos.turn,
-            resolver: boot.resolver,
-            whiteArmyId: whiteArmyId,
-            blackArmyId: blackArmyId,
-            interactive: false,
-            lastFrom: lastFrom,
-            lastTo: lastTo,
-            checkedKingSquare: pos.isCheck ? pos.board.kingOf(pos.turn) : null,
-            showCoordinates: app.showCoordinates,
-            showLegalHighlights: false,
-            legalDestinationsFor: (_) => const {},
-            isPromotionMove: (_, _) => false,
-            arrows: arrows,
-          ),
-          const SizedBox(height: 8),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              IconButton(
-                icon: const Icon(Icons.first_page),
-                onPressed: () => setState(() => _cursor = -1),
-              ),
-              IconButton(
-                icon: const Icon(Icons.chevron_left),
-                onPressed: _cursor >= 0 ? () => setState(() => _cursor--) : null,
-              ),
-              Text('${_cursor + 1} / $moveCount',
-                  style: const TextStyle(fontWeight: FontWeight.w700)),
-              IconButton(
-                icon: const Icon(Icons.chevron_right),
-                onPressed: _cursor + 1 < moveCount ? () => setState(() => _cursor++) : null,
-              ),
-              IconButton(
-                icon: const Icon(Icons.last_page),
-                onPressed: moveCount > 0 ? () => setState(() => _cursor = moveCount - 1) : null,
-              ),
-            ],
-          ),
-          if (rawMoves.isNotEmpty)
-            SizedBox(
-              height: 36,
-              child: ListView.builder(
-                scrollDirection: Axis.horizontal,
-                itemCount: rawMoves.length,
-                itemBuilder: (_, idx) {
-                  final active = idx == _cursor;
-                  return Padding(
-                    padding: const EdgeInsets.only(right: 6),
-                    child: ChoiceChip(
-                      label: Text(_timeline.moveLabelAt(idx), style: const TextStyle(fontSize: 12)),
-                      selected: active,
-                      onSelected: (_) => setState(() => _cursor = idx),
-                    ),
-                  );
-                },
-              ),
-            ),
-          const SizedBox(height: 8),
-          if (analyzedMove != null)
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(14),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+            const SizedBox(height: 6),
+            for (final q in _tiers)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2.5),
+                child: Row(
                   children: [
-                    Text(
-                      'Move ${analyzedMove.ply}: ${analyzedMove.san} — ${analyzedMove.quality.name.toUpperCase()}'
-                      '${analyzedMove.moveAccuracy != null ? " (${analyzedMove.moveAccuracy}%)" : ""}',
-                      style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(analyzedMove.explanation, style: const TextStyle(fontSize: 13)),
-                    if (analyzedMove.bestAlternativeSan != null && !isPlayedBest)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 6),
-                        child: Text('Best move: ${analyzedMove.bestAlternativeSan}',
-                            style: const TextStyle(fontSize: 12, color: AscendraColors.success)),
+                    Container(
+                      width: 20,
+                      height: 20,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: q.badgeColor,
+                        borderRadius: BorderRadius.circular(5),
                       ),
+                      child: Text(
+                        q.badgeSymbol,
+                        style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w900, color: Color(0xFF0A1218)),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(child: Text(q.displayLabel, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600))),
+                    SizedBox(
+                      width: 44,
+                      child: Text(
+                        '${report.countFor(Side.white, q)}',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                    SizedBox(
+                      width: 44,
+                      child: Text(
+                        '${report.countFor(Side.black, q)}',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                      ),
+                    ),
                   ],
                 ),
               ),
-            )
-          else if (rawMove != null)
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(14),
-                child: Text(
-                  'Move ${rawMove.ply}: ${_timeline.moveLabelAt(_cursor)}',
-                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5),
-                ),
-              ),
-            ),
-        ],
+          ],
+        ),
       ),
     );
   }

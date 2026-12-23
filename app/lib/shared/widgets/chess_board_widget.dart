@@ -13,13 +13,13 @@ class BoardArrow {
 
 /// Interactive responsive chessboard supporting:
 /// - Touch tap-to-move AND drag-and-drop
-/// - Legal move dot/ring highlights
-/// - Last move highlighting
-/// - Check highlighting
-/// - Board flipping & coordinates
-/// - Promotion/underpromotion modal picker
-/// - Post-game review arrows
-/// - Unified `PieceAssetWidget` rendering with automatic fallback
+/// - Smooth interruptible sliding move animation (including castling rook glide)
+/// - Pulsing red check alarm around checked king square
+/// - Legal move dot/ring highlights (including en passant empty capture square)
+/// - Bigger pieces (96% of square box, never overflowing)
+/// - Outside rank/file coordinates when `externalCoordinates` is true
+/// - Floating square badge overlay (used for Game Review quality badges)
+/// - Last move highlighting, promotion picker, review arrows & fallback assets
 class ChessBoardWidget extends StatefulWidget {
   final Board board;
   final Side sideToMove;
@@ -37,7 +37,11 @@ class ChessBoardWidget extends StatefulWidget {
   final List<BoardArrow> arrows;
   final ArmyThemeManifest boardTheme;
   final bool showCoordinates;
+  final bool externalCoordinates;
   final bool showLegalHighlights;
+  final Duration moveAnimationDuration;
+  final bool reducedMotion;
+  final Widget? Function(Square sq, double sqSize)? squareBadgeBuilder;
 
   const ChessBoardWidget({
     super.key,
@@ -57,16 +61,67 @@ class ChessBoardWidget extends StatefulWidget {
     this.arrows = const [],
     this.boardTheme = ArmyThemeManifest.standard,
     this.showCoordinates = true,
+    this.externalCoordinates = false,
     this.showLegalHighlights = true,
+    this.moveAnimationDuration = const Duration(milliseconds: 220),
+    this.reducedMotion = false,
+    this.squareBadgeBuilder,
   });
 
   @override
   State<ChessBoardWidget> createState() => _ChessBoardWidgetState();
 }
 
-class _ChessBoardWidgetState extends State<ChessBoardWidget> {
+class _ChessBoardWidgetState extends State<ChessBoardWidget> with TickerProviderStateMixin {
+  static const double _pieceScale = 0.96;
+  static const double _coordGutter = 13.0;
+
   Square? _selectedSquare;
   Set<Square> _legalTargets = const {};
+
+  late final AnimationController _moveAnimCtrl;
+  late final AnimationController _checkPulseCtrl;
+
+  Square? _animFrom;
+  Square? _animTo;
+  Piece? _animPiece;
+  Square? _animRookFrom;
+  Square? _animRookTo;
+  Piece? _animRookPiece;
+
+  @override
+  void initState() {
+    super.initState();
+    _moveAnimCtrl = AnimationController(vsync: this, duration: widget.moveAnimationDuration)
+      ..addStatusListener((s) {
+        if (s == AnimationStatus.completed && mounted) {
+          setState(() {
+            _animFrom = null;
+            _animTo = null;
+            _animPiece = null;
+            _animRookFrom = null;
+            _animRookTo = null;
+            _animRookPiece = null;
+          });
+        }
+      });
+    _checkPulseCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 700),
+    );
+    _syncCheckPulse();
+  }
+
+  void _syncCheckPulse() {
+    if (widget.checkedKingSquare != null && !widget.reducedMotion) {
+      if (!_checkPulseCtrl.isAnimating) {
+        _checkPulseCtrl.repeat(reverse: true);
+      }
+    } else {
+      if (_checkPulseCtrl.isAnimating) _checkPulseCtrl.stop();
+      _checkPulseCtrl.value = 0.0;
+    }
+  }
 
   @override
   void didUpdateWidget(covariant ChessBoardWidget oldWidget) {
@@ -75,6 +130,58 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> {
       _selectedSquare = null;
       _legalTargets = const {};
     }
+
+    if (oldWidget.checkedKingSquare != widget.checkedKingSquare ||
+        oldWidget.reducedMotion != widget.reducedMotion) {
+      _syncCheckPulse();
+    }
+
+    final moveChanged = widget.lastFrom != null &&
+        widget.lastTo != null &&
+        (widget.lastFrom != oldWidget.lastFrom || widget.lastTo != oldWidget.lastTo);
+    if (moveChanged && !widget.reducedMotion && widget.moveAnimationDuration > Duration.zero) {
+      final movedPiece = widget.board.pieceAt(widget.lastTo!);
+      if (movedPiece != null) {
+        _animFrom = widget.lastFrom;
+        _animTo = widget.lastTo;
+        _animPiece = movedPiece;
+        _animRookFrom = null;
+        _animRookTo = null;
+        _animRookPiece = null;
+
+        // Also smoothly glide the rook when castling!
+        if (movedPiece.role == Role.king &&
+            widget.lastFrom!.rank == widget.lastTo!.rank &&
+            (widget.lastTo!.file.value - widget.lastFrom!.file.value).abs() == 2) {
+          final isKs = widget.lastTo!.file.value > widget.lastFrom!.file.value;
+          final rFrom = Square.fromCoords(isKs ? File.h : File.a, widget.lastFrom!.rank);
+          final rTo = Square.fromCoords(isKs ? File.f : File.d, widget.lastFrom!.rank);
+          final rPiece = widget.board.pieceAt(rTo);
+          if (rPiece != null && rPiece.role == Role.rook && rPiece.color == movedPiece.color) {
+            _animRookFrom = rFrom;
+            _animRookTo = rTo;
+            _animRookPiece = rPiece;
+          }
+        }
+        _moveAnimCtrl.duration = widget.moveAnimationDuration;
+        _moveAnimCtrl.forward(from: 0.0);
+      }
+    } else if (widget.lastFrom == null || widget.lastTo == null) {
+      _moveAnimCtrl.stop();
+      _animFrom = null;
+      _animTo = null;
+      _animPiece = null;
+      _animRookFrom = null;
+      _animRookTo = null;
+      _animRookPiece = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _moveAnimCtrl.dispose();
+    _checkPulseCtrl.dispose();
+    super.dispose();
   }
 
   void _selectOrMove(Square sq) {
@@ -170,232 +277,383 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> {
     return Offset((displayCol + 0.5) * sqSize, (displayRow + 0.5) * sqSize);
   }
 
-  @override
-  Widget build(BuildContext context) {
-    return AspectRatio(
-      aspectRatio: 1,
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final size = constraints.maxWidth;
-          final sqSize = size / 8.0;
+  Widget _buildBoardGrid(BuildContext context, double boardSide) {
+    final sqSize = boardSide / 8.0;
+    final animActive = _moveAnimCtrl.isAnimating && _animPiece != null && _animFrom != null && _animTo != null;
 
-          return Container(
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: widget.boardTheme.boardBorder, width: 2.5),
-            ),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(5.5),
-              child: Stack(
-                children: [
-                  Column(
-                    children: List.generate(8, (row) {
+    return Container(
+      width: boardSide,
+      height: boardSide,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: widget.boardTheme.boardBorder, width: 2.0),
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(4.0),
+        child: Stack(
+          children: [
+            Column(
+              children: List.generate(8, (row) {
+                return Expanded(
+                  child: Row(
+                    children: List.generate(8, (col) {
+                      final sq = _squareAt(row, col);
+                      final isLight = (sq.file.value + sq.rank.value) % 2 == 1;
+                      final isSelected = _selectedSquare == sq;
+                      final isLast = widget.lastFrom == sq || widget.lastTo == sq;
+                      final isCheck = widget.checkedKingSquare == sq;
+                      final isLegalTarget = widget.showLegalHighlights && _legalTargets.contains(sq);
+                      final piece = widget.board.pieceAt(sq);
+                      final hideForAnim = animActive && (sq == _animTo || sq == _animRookTo);
+
+                      Color bg = isLight
+                          ? widget.boardTheme.lightSquare
+                          : widget.boardTheme.darkSquare;
+                      if (isSelected) {
+                        bg = Color.lerp(bg, widget.boardTheme.selectedSquare, 0.72)!;
+                      } else if (isLast) {
+                        bg = Color.lerp(bg, widget.boardTheme.lastMoveHighlight, 0.50)!;
+                      }
+
                       return Expanded(
-                        child: Row(
-                          children: List.generate(8, (col) {
-                            final sq = _squareAt(row, col);
-                            final isLight = (sq.file.value + sq.rank.value) % 2 == 1;
-                            final isSelected = _selectedSquare == sq;
-                            final isLast = widget.lastFrom == sq || widget.lastTo == sq;
-                            final isCheck = widget.checkedKingSquare == sq;
-                            final isLegalTarget = widget.showLegalHighlights && _legalTargets.contains(sq);
-                            final piece = widget.board.pieceAt(sq);
+                        child: DragTarget<Square>(
+                          onWillAcceptWithDetails: (details) {
+                            return widget.interactive &&
+                                widget.legalDestinationsFor(details.data).contains(sq);
+                          },
+                          onAcceptWithDetails: (details) {
+                            _executeMove(details.data, sq);
+                          },
+                          builder: (context, candidateData, _) {
+                            final isDragHover = candidateData.isNotEmpty;
+                            final cellContent = Stack(
+                              children: [
+                                // Inside-square coordinates (only when externalCoordinates is false)
+                                if (widget.showCoordinates && !widget.externalCoordinates && col == 0)
+                                  Positioned(
+                                    left: 2,
+                                    top: 1,
+                                    child: Text(
+                                      '${sq.rank.value + 1}',
+                                      style: TextStyle(
+                                        fontSize: sqSize * 0.21,
+                                        fontWeight: FontWeight.w700,
+                                        color: isLight
+                                            ? widget.boardTheme.darkSquare
+                                            : widget.boardTheme.lightSquare,
+                                      ),
+                                    ),
+                                  ),
+                                if (widget.showCoordinates && !widget.externalCoordinates && row == 7)
+                                  Positioned(
+                                    right: 2,
+                                    bottom: 1,
+                                    child: Text(
+                                      String.fromCharCode(97 + sq.file.value),
+                                      style: TextStyle(
+                                        fontSize: sqSize * 0.21,
+                                        fontWeight: FontWeight.w700,
+                                        color: isLight
+                                            ? widget.boardTheme.darkSquare
+                                            : widget.boardTheme.lightSquare,
+                                      ),
+                                    ),
+                                  ),
+                                // Legal move dot or capture ring (incl. en passant empty destination)
+                                if (isLegalTarget)
+                                  Center(
+                                    child: () {
+                                      final moving = _selectedSquare != null
+                                          ? widget.board.pieceAt(_selectedSquare!)
+                                          : null;
+                                      final isEnPassant = moving?.role == Role.pawn &&
+                                          _selectedSquare != null &&
+                                          _selectedSquare!.file != sq.file &&
+                                          piece == null;
+                                      final isCaptureTarget =
+                                          (piece != null && moving != null && piece.color != moving.color) ||
+                                              isEnPassant;
+                                      return isCaptureTarget
+                                          ? Container(
+                                              width: sqSize * 0.88,
+                                              height: sqSize * 0.88,
+                                              decoration: BoxDecoration(
+                                                borderRadius: BorderRadius.circular(sqSize),
+                                                border: Border.all(
+                                                  color: Colors.black.withValues(alpha: 0.35),
+                                                  width: sqSize * 0.09,
+                                                ),
+                                              ),
+                                            )
+                                          : Container(
+                                              width: sqSize * 0.30,
+                                              height: sqSize * 0.30,
+                                              decoration: BoxDecoration(
+                                                color: Colors.black.withValues(alpha: 0.28),
+                                                shape: BoxShape.circle,
+                                              ),
+                                            );
+                                    }(),
+                                  ),
+                                // Piece widget (bigger 96% fill inside box, hidden during slide animation)
+                                if (piece != null && !hideForAnim)
+                                  Center(
+                                    child: widget.interactive && piece.color == widget.sideToMove
+                                        ? Draggable<Square>(
+                                            data: sq,
+                                            onDragStarted: () {
+                                              setState(() {
+                                                _selectedSquare = sq;
+                                                _legalTargets = widget.legalDestinationsFor(sq);
+                                              });
+                                            },
+                                            feedback: Material(
+                                              color: Colors.transparent,
+                                              child: PieceAssetWidget(
+                                                resolver: widget.resolver,
+                                                armyId: piece.color == Side.white
+                                                    ? widget.whiteArmyId
+                                                    : widget.blackArmyId,
+                                                color: piece.color,
+                                                role: piece.role,
+                                                size: sqSize * 1.15,
+                                              ),
+                                            ),
+                                            childWhenDragging: Opacity(
+                                              opacity: 0.25,
+                                              child: PieceAssetWidget(
+                                                resolver: widget.resolver,
+                                                armyId: piece.color == Side.white
+                                                    ? widget.whiteArmyId
+                                                    : widget.blackArmyId,
+                                                color: piece.color,
+                                                role: piece.role,
+                                                size: sqSize * _pieceScale,
+                                              ),
+                                            ),
+                                            child: PieceAssetWidget(
+                                              resolver: widget.resolver,
+                                              armyId: piece.color == Side.white
+                                                  ? widget.whiteArmyId
+                                                  : widget.blackArmyId,
+                                              color: piece.color,
+                                              role: piece.role,
+                                              size: sqSize * _pieceScale,
+                                            ),
+                                          )
+                                        : PieceAssetWidget(
+                                            resolver: widget.resolver,
+                                            armyId: piece.color == Side.white
+                                                ? widget.whiteArmyId
+                                                : widget.blackArmyId,
+                                            color: piece.color,
+                                            role: piece.role,
+                                            size: sqSize * _pieceScale,
+                                          ),
+                                  ),
+                                // Optional floating badge (Game Review quality indicator)
+                                if (widget.squareBadgeBuilder != null)
+                                  if (widget.squareBadgeBuilder!(sq, sqSize) case final badge?)
+                                    Positioned(right: 1, top: 1, child: IgnorePointer(child: badge)),
+                              ],
+                            );
 
-                            Color bg = isLight
-                                ? widget.boardTheme.lightSquare
-                                : widget.boardTheme.darkSquare;
-                            if (isSelected) {
-                              bg = Color.lerp(bg, widget.boardTheme.selectedSquare, 0.72)!;
-                            } else if (isLast) {
-                              bg = Color.lerp(bg, widget.boardTheme.lastMoveHighlight, 0.50)!;
-                            }
-
-                            return Expanded(
-                              child: DragTarget<Square>(
-                                onWillAcceptWithDetails: (details) {
-                                  return widget.interactive &&
-                                      widget.legalDestinationsFor(details.data).contains(sq);
-                                },
-                                onAcceptWithDetails: (details) {
-                                  _executeMove(details.data, sq);
-                                },
-                                builder: (context, candidateData, _) {
-                                  final isDragHover = candidateData.isNotEmpty;
-                                  return GestureDetector(
-                                    behavior: HitTestBehavior.opaque,
-                                    onTap: () => _selectOrMove(sq),
-                                    child: Container(
+                            return GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: () => _selectOrMove(sq),
+                              child: isCheck
+                                  ? AnimatedBuilder(
+                                      animation: _checkPulseCtrl,
+                                      builder: (_, child) {
+                                        final t = widget.reducedMotion ? 0.55 : _checkPulseCtrl.value;
+                                        final intensity = 0.65 + 0.30 * t;
+                                        return Container(
+                                          decoration: BoxDecoration(
+                                            color: bg,
+                                            gradient: RadialGradient(
+                                              colors: [
+                                                Color.fromRGBO(239, 55, 55, intensity),
+                                                Color.fromRGBO(220, 38, 38, 0.35 + 0.25 * t),
+                                                bg,
+                                              ],
+                                              stops: const [0.0, 0.62, 1.0],
+                                            ),
+                                            border: Border.all(
+                                              color: Color.fromRGBO(255, 70, 70, 0.6 + 0.35 * t),
+                                              width: 2.0,
+                                            ),
+                                          ),
+                                          child: child,
+                                        );
+                                      },
+                                      child: cellContent,
+                                    )
+                                  : Container(
                                       decoration: BoxDecoration(
                                         color: bg,
-                                        gradient: isCheck
-                                            ? RadialGradient(
-                                                colors: [
-                                                  widget.boardTheme.checkHighlight,
-                                                  widget.boardTheme.checkHighlight.withValues(alpha: 0.7),
-                                                  bg,
-                                                ],
-                                                stops: const [0.0, 0.55, 1.0],
-                                              )
-                                            : null,
                                         border: isDragHover
                                             ? Border.all(color: widget.boardTheme.accentColor, width: 2.5)
                                             : null,
                                       ),
-                                      child: Stack(
-                                        children: [
-                                          // Rank coordinate on left column
-                                          if (widget.showCoordinates && col == 0)
-                                            Positioned(
-                                              left: 2,
-                                              top: 1,
-                                              child: Text(
-                                                '${sq.rank.value + 1}',
-                                                style: TextStyle(
-                                                  fontSize: sqSize * 0.21,
-                                                  fontWeight: FontWeight.w700,
-                                                  color: isLight
-                                                      ? widget.boardTheme.darkSquare
-                                                      : widget.boardTheme.lightSquare,
-                                                ),
-                                              ),
-                                            ),
-                                          // File coordinate on bottom row
-                                          if (widget.showCoordinates && row == 7)
-                                            Positioned(
-                                              right: 2,
-                                              bottom: 1,
-                                              child: Text(
-                                                String.fromCharCode(97 + sq.file.value),
-                                                style: TextStyle(
-                                                  fontSize: sqSize * 0.21,
-                                                  fontWeight: FontWeight.w700,
-                                                  color: isLight
-                                                      ? widget.boardTheme.darkSquare
-                                                      : widget.boardTheme.lightSquare,
-                                                ),
-                                              ),
-                                            ),
-                                        // Legal move dot or capture ring (incl. en passant empty destination)
-                                        if (isLegalTarget)
-                                          Center(
-                                            child: () {
-                                              final moving = _selectedSquare != null
-                                                  ? widget.board.pieceAt(_selectedSquare!)
-                                                  : null;
-                                              final isEnPassant = moving?.role == Role.pawn &&
-                                                  _selectedSquare != null &&
-                                                  _selectedSquare!.file != sq.file &&
-                                                  piece == null;
-                                              final isCaptureTarget =
-                                                  (piece != null && moving != null && piece.color != moving.color) ||
-                                                      isEnPassant;
-                                              return isCaptureTarget
-                                                  ? Container(
-                                                      width: sqSize * 0.88,
-                                                      height: sqSize * 0.88,
-                                                      decoration: BoxDecoration(
-                                                        borderRadius: BorderRadius.circular(sqSize),
-                                                        border: Border.all(
-                                                          color: Colors.black.withValues(alpha: 0.35),
-                                                          width: sqSize * 0.09,
-                                                        ),
-                                                      ),
-                                                    )
-                                                  : Container(
-                                                      width: sqSize * 0.30,
-                                                      height: sqSize * 0.30,
-                                                      decoration: BoxDecoration(
-                                                        color: Colors.black.withValues(alpha: 0.28),
-                                                        shape: BoxShape.circle,
-                                                      ),
-                                                    );
-                                            }(),
-                                          ),
-                                        // Piece widget (supports both drag-and-drop & tap)
-                                        if (piece != null)
-                                          Center(
-                                            child: widget.interactive && piece.color == widget.sideToMove
-                                                ? Draggable<Square>(
-                                                    data: sq,
-                                                    onDragStarted: () {
-                                                      setState(() {
-                                                        _selectedSquare = sq;
-                                                        _legalTargets = widget.legalDestinationsFor(sq);
-                                                      });
-                                                    },
-                                                    feedback: Material(
-                                                      color: Colors.transparent,
-                                                      child: PieceAssetWidget(
-                                                        resolver: widget.resolver,
-                                                        armyId: piece.color == Side.white
-                                                            ? widget.whiteArmyId
-                                                            : widget.blackArmyId,
-                                                        color: piece.color,
-                                                        role: piece.role,
-                                                        size: sqSize * 1.15,
-                                                      ),
-                                                    ),
-                                                    childWhenDragging: Opacity(
-                                                      opacity: 0.25,
-                                                      child: PieceAssetWidget(
-                                                        resolver: widget.resolver,
-                                                        armyId: piece.color == Side.white
-                                                            ? widget.whiteArmyId
-                                                            : widget.blackArmyId,
-                                                        color: piece.color,
-                                                        role: piece.role,
-                                                        size: sqSize * 0.88,
-                                                      ),
-                                                    ),
-                                                    child: PieceAssetWidget(
-                                                      resolver: widget.resolver,
-                                                      armyId: piece.color == Side.white
-                                                          ? widget.whiteArmyId
-                                                          : widget.blackArmyId,
-                                                      color: piece.color,
-                                                      role: piece.role,
-                                                      size: sqSize * 0.88,
-                                                    ),
-                                                  )
-                                                : PieceAssetWidget(
-                                                    resolver: widget.resolver,
-                                                    armyId: piece.color == Side.white
-                                                        ? widget.whiteArmyId
-                                                        : widget.blackArmyId,
-                                                    color: piece.color,
-                                                    role: piece.role,
-                                                    size: sqSize * 0.88,
-                                                  ),
-                                          ),
-                                      ],
+                                      child: cellContent,
                                     ),
-                                  ),
-                                );
-                              },
-                            ),
-                          );
-                        }),
+                            );
+                          },
+                        ),
+                      );
+                    }),
+                  ),
+                );
+              }),
+            ),
+            // Smooth gliding overlay for the most recently moved piece (+ rook on castle)
+            if (animActive)
+              AnimatedBuilder(
+                animation: _moveAnimCtrl,
+                builder: (_, _) {
+                  final p = Curves.easeOutCubic.transform(_moveAnimCtrl.value);
+                  final fromCenter = _squareCenter(_animFrom!, sqSize);
+                  final toCenter = _squareCenter(_animTo!, sqSize);
+                  final cur = Offset.lerp(fromCenter, toCenter, p)!;
+                  final pieceSize = sqSize * _pieceScale;
+
+                  return IgnorePointer(
+                    child: Stack(
+                      children: [
+                        if (_animRookPiece != null && _animRookFrom != null && _animRookTo != null)
+                          () {
+                            final rCur = Offset.lerp(
+                              _squareCenter(_animRookFrom!, sqSize),
+                              _squareCenter(_animRookTo!, sqSize),
+                              p,
+                            )!;
+                            return Positioned(
+                              left: rCur.dx - pieceSize / 2,
+                              top: rCur.dy - pieceSize / 2,
+                              width: pieceSize,
+                              height: pieceSize,
+                              child: PieceAssetWidget(
+                                resolver: widget.resolver,
+                                armyId: _animRookPiece!.color == Side.white
+                                    ? widget.whiteArmyId
+                                    : widget.blackArmyId,
+                                color: _animRookPiece!.color,
+                                role: _animRookPiece!.role,
+                                size: pieceSize,
+                              ),
+                            );
+                          }(),
+                        Positioned(
+                          left: cur.dx - pieceSize / 2,
+                          top: cur.dy - pieceSize / 2,
+                          width: pieceSize,
+                          height: pieceSize,
+                          child: PieceAssetWidget(
+                            resolver: widget.resolver,
+                            armyId: _animPiece!.color == Side.white
+                                ? widget.whiteArmyId
+                                : widget.blackArmyId,
+                            color: _animPiece!.color,
+                            role: _animPiece!.role,
+                            size: pieceSize,
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            if (widget.arrows.isNotEmpty)
+              IgnorePointer(
+                child: CustomPaint(
+                  size: Size(boardSide, boardSide),
+                  painter: _ArrowsPainter(
+                    arrows: widget.arrows,
+                    sqSize: sqSize,
+                    centerOf: (sq) => _squareCenter(sq, sqSize),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final useExt = widget.externalCoordinates && widget.showCoordinates;
+    final labelColor = Theme.of(context).colorScheme.onSurfaceVariant.withValues(alpha: 0.78);
+
+    if (!useExt) {
+      return AspectRatio(
+        aspectRatio: 1,
+        child: LayoutBuilder(
+          builder: (context, constraints) => _buildBoardGrid(context, constraints.maxWidth),
+        ),
+      );
+    }
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final maxW = constraints.maxWidth;
+        final maxH = constraints.hasBoundedHeight ? constraints.maxHeight : maxW;
+        final boardSide = (maxW - _coordGutter < maxH - _coordGutter
+                ? maxW - _coordGutter
+                : maxH - _coordGutter)
+            .clamp(120.0, 900.0);
+
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                SizedBox(
+                  width: _coordGutter,
+                  height: boardSide,
+                  child: Column(
+                    children: List.generate(8, (row) {
+                      final rank = widget.flipped ? row + 1 : 8 - row;
+                      return Expanded(
+                        child: Center(
+                          child: Text(
+                            '$rank',
+                            style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w700, color: labelColor),
+                          ),
+                        ),
+                      );
+                    }),
+                  ),
+                ),
+                _buildBoardGrid(context, boardSide),
+              ],
+            ),
+            Padding(
+              padding: const EdgeInsets.only(left: _coordGutter),
+              child: SizedBox(
+                width: boardSide,
+                height: _coordGutter,
+                child: Row(
+                  children: List.generate(8, (col) {
+                    final fileIdx = widget.flipped ? 7 - col : col;
+                    return Expanded(
+                      child: Center(
+                        child: Text(
+                          String.fromCharCode(97 + fileIdx),
+                          style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w700, color: labelColor),
+                        ),
                       ),
                     );
                   }),
                 ),
-                if (widget.arrows.isNotEmpty)
-                  IgnorePointer(
-                    child: CustomPaint(
-                      size: Size(size, size),
-                      painter: _ArrowsPainter(
-                        arrows: widget.arrows,
-                        sqSize: sqSize,
-                        centerOf: (sq) => _squareCenter(sq, sqSize),
-                      ),
-                    ),
-                  ),
-              ],
               ),
             ),
-          );
-        },
-      ),
+          ],
+        );
+      },
     );
   }
 }

@@ -12,6 +12,7 @@ import '../../domain/progression/progression_engine.dart';
 import '../../domain/relics/relic_system.dart';
 import '../../shared/widgets/ascendra_logo.dart';
 import '../../shared/widgets/chess_board_widget.dart';
+import '../../shared/widgets/move_strip_widget.dart';
 import '../../shared/widgets/piece_asset_widget.dart';
 import '../../state/app_state.dart';
 import '../armies/army_screens.dart';
@@ -592,6 +593,12 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
       body: SafeArea(
         child: Column(
           children: [
+            // Chess.com-style compact move strip at the TOP directly under AppBar
+            TopMoveStrip(
+              moves: _game.moves,
+              labelAt: _game.moveLabelAt,
+              activeIndex: _game.moves.length - 1,
+            ),
             _PlayerBar(
               name: topSide == Side.white
                   ? (widget.config.bot != null && widget.config.playerSide == Side.black
@@ -636,7 +643,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
             Expanded(
               child: Center(
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                  padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
                   child: ChessBoardWidget(
                     board: _game.board,
                     sideToMove: _game.turn,
@@ -645,7 +652,12 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
                     blackArmyId: blackArmyId,
                     boardTheme: boardTheme,
                     showCoordinates: app.showCoordinates,
+                    externalCoordinates: true,
                     showLegalHighlights: app.showLegalHighlights,
+                    moveAnimationDuration: Duration(
+                      milliseconds: (240 / app.animationSpeed).round().clamp(90, 480),
+                    ),
+                    reducedMotion: app.reducedMotion,
                     flipped: _flipped,
                     interactive: !_game.isGameOver &&
                         !_aiThinking &&
@@ -724,31 +736,6 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> {
                   ],
                 ),
               ),
-            Container(
-              height: 34,
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              color: Theme.of(context).colorScheme.surface,
-              child: ListView.builder(
-                scrollDirection: Axis.horizontal,
-                itemCount: _game.moves.length,
-                itemBuilder: (ctx, i) {
-                  final label = _game.moveLabelAt(i);
-                  return Padding(
-                    padding: const EdgeInsets.only(right: 10),
-                    child: Center(
-                      child: Text(
-                        label,
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: i == _game.moves.length - 1 ? FontWeight.w700 : FontWeight.w400,
-                          color: i == _game.moves.length - 1 ? AscendraColors.gold : null,
-                        ),
-                      ),
-                    ),
-                  );
-                },
-              ),
-            ),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
               decoration: BoxDecoration(

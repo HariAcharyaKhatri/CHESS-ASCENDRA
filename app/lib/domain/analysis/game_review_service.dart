@@ -2,18 +2,58 @@ import 'dart:async';
 import 'dart:isolate';
 import 'dart:math' as math;
 import 'package:dartchess/dartchess.dart';
+import 'package:flutter/painting.dart' show Color;
 import '../ai/chess_ai_engine.dart';
 import '../chess/chess_game_controller.dart';
 
 enum MoveQuality {
   book,
   forced,
+  great,
   excellent,
   good,
   inaccuracy,
   mistake,
   blunder,
   checkmate,
+}
+
+extension MoveQualityMeta on MoveQuality {
+  String get displayLabel => switch (this) {
+        MoveQuality.book => 'Book',
+        MoveQuality.forced => 'Forced',
+        MoveQuality.great => 'Great',
+        MoveQuality.excellent => 'Best',
+        MoveQuality.good => 'Good',
+        MoveQuality.inaccuracy => 'Inaccuracy',
+        MoveQuality.mistake => 'Mistake',
+        MoveQuality.blunder => 'Blunder',
+        MoveQuality.checkmate => 'Checkmate',
+      };
+
+  String get badgeSymbol => switch (this) {
+        MoveQuality.book => 'B',
+        MoveQuality.forced => '→',
+        MoveQuality.great => '!',
+        MoveQuality.excellent => '★',
+        MoveQuality.good => '✓',
+        MoveQuality.inaccuracy => '?!',
+        MoveQuality.mistake => '?',
+        MoveQuality.blunder => '??',
+        MoveQuality.checkmate => '#',
+      };
+
+  Color get badgeColor => switch (this) {
+        MoveQuality.book => const Color(0xFFC29B6B),
+        MoveQuality.forced => const Color(0xFF8FA3B5),
+        MoveQuality.great => const Color(0xFF43B0F1),
+        MoveQuality.excellent => const Color(0xFF66C97D),
+        MoveQuality.good => const Color(0xFF93D19B),
+        MoveQuality.inaccuracy => const Color(0xFFF3C94A),
+        MoveQuality.mistake => const Color(0xFFF2994A),
+        MoveQuality.blunder => const Color(0xFFEF5350),
+        MoveQuality.checkmate => const Color(0xFFF7C971),
+      };
 }
 
 class AnalyzedMove {
@@ -68,6 +108,14 @@ class GameReviewReport {
     required this.whiteAccuracy,
     required this.blackAccuracy,
   });
+
+  int countFor(Side side, MoveQuality quality) {
+    int count = 0;
+    for (final m in moves) {
+      if (m.playedBy == side && m.quality == quality) count++;
+    }
+    return count;
+  }
 }
 
 class GameReviewProgress {
@@ -271,8 +319,10 @@ class GameReviewService {
       final isBook = initialFen == Chess.initial.fen && isOpeningBookMove(playedHistory, stdUci);
 
       final bestEntry = rootResults.isNotEmpty ? rootResults.first : null;
+      final secondEntry = rootResults.length >= 2 ? rootResults[1] : null;
       final playedEntry = rootResults.where((r) => r.uci == stdUci).firstOrNull;
       final bestForSideCp = bestEntry?.scoreCp ?? 0;
+      final secondForSideCp = secondEntry?.scoreCp ?? bestForSideCp;
       final playedForSideCp = playedEntry?.scoreCp ?? bestForSideCp;
       final cpLoss = math.max(0, bestForSideCp - playedForSideCp);
 
@@ -281,12 +331,14 @@ class GameReviewService {
           ? (side == Side.white ? 30000 : -30000)
           : (side == Side.white ? playedForSideCp : -playedForSideCp);
       final winBeforeSide = winPercentFromCp(bestForSideCp);
+      final winSecondSide = winPercentFromCp(secondForSideCp);
       final winAfterSide = nextPos.isCheckmate ? 100.0 : winPercentFromCp(playedForSideCp);
       final whiteWinAfter = nextPos.isCheckmate
           ? (side == Side.white ? 100.0 : 0.0)
           : winPercentFromCp(whiteEvalAfterCp);
 
       final winLoss = math.max(0.0, winBeforeSide - winAfterSide);
+      final onlyStrongMoveGap = math.max(0.0, winBeforeSide - winSecondSide);
       double? moveAcc;
       final MoveQuality quality;
       final String explanation;
@@ -305,21 +357,24 @@ class GameReviewService {
         explanation = 'Standard opening book theory move.';
       } else {
         moveAcc = moveAccuracyFromWinLoss(winBeforeSide, winAfterSide);
-        if (winLoss <= 2.0) {
+        if (winLoss <= 2.0 && onlyStrongMoveGap >= 12.0) {
+          quality = MoveQuality.great;
+          explanation = 'Great move! The only continuation keeping full advantage.';
+        } else if (winLoss <= 2.0) {
           quality = MoveQuality.excellent;
-          explanation = 'Top depth-3 engine choice maintaining position strength.';
+          explanation = 'Best move — maintains full position strength.';
         } else if (winLoss <= 5.0) {
           quality = MoveQuality.good;
-          explanation = 'Solid move with minimal win-probability drop.';
+          explanation = 'Good move with minimal win-probability drop.';
         } else if (winLoss <= 10.0) {
           quality = MoveQuality.inaccuracy;
-          explanation = 'Slightly weakens win chances (${winLoss.toStringAsFixed(1)}% drop vs ${bestEntry?.san}).';
+          explanation = 'Inaccuracy — slightly weakens win chances (${winLoss.toStringAsFixed(1)}% drop vs ${bestEntry?.san}).';
         } else if (winLoss <= 20.0) {
           quality = MoveQuality.mistake;
-          explanation = 'Significant mistake (${winLoss.toStringAsFixed(1)}% win% drop). Consider ${bestEntry?.san}.';
+          explanation = 'Mistake — significant ${winLoss.toStringAsFixed(1)}% win% drop. Consider ${bestEntry?.san}.';
         } else {
           quality = MoveQuality.blunder;
-          explanation = 'Major blunder (${winLoss.toStringAsFixed(1)}% win% drop). ${bestEntry?.san} was far stronger.';
+          explanation = 'Blunder — major ${winLoss.toStringAsFixed(1)}% win% drop. ${bestEntry?.san} was far stronger.';
         }
       }
 
