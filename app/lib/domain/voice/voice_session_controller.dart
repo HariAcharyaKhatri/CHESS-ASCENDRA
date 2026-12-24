@@ -396,11 +396,9 @@ class VoiceSessionController extends ChangeNotifier {
     _awaitingPromotion = false;
     _retryCount = 0;
     _quietRetryCount = 0;
-    // Allow re-speaking a move at the same ply after Undo or Restart.
-    final snap = callbacks.currentSnapshot();
-    if (_lastSubmittedMoveKey != '${snap.gameId}:${snap.ply}:${snap.fen}') {
-      _lastSubmittedMoveKey = null;
-    }
+    // Allow re-speaking a move cleanly on every turn change, Undo, or Restart.
+    // In-flight duplicates before `onTurnChanged()` remain blocked by `_lastSubmittedMoveKey`.
+    _lastSubmittedMoveKey = null;
     if (_paused || _manuallyStopped) return;
 
     if (callbacks.currentGame().isGameOver) {
