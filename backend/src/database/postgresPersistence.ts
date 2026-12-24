@@ -44,6 +44,7 @@ export class PostgresPersistence {
   private isFlushing = false;
   private dirty = false;
   private connected = false;
+  private lastFlushError: string | null = null;
   private flushDebounceMs = 2000;
   private readonly persistedCompletedMatchIds = new Set<string>();
 
@@ -61,6 +62,10 @@ export class PostgresPersistence {
 
   public get healthStatus(): 'postgresql_connected' | 'postgresql_disconnected' {
     return this.connected ? 'postgresql_connected' : 'postgresql_disconnected';
+  }
+
+  public get flushError(): string | null {
+    return this.lastFlushError;
   }
 
   public async initializeAndHydrate(store: AscendraStore): Promise<void> {
@@ -427,9 +432,11 @@ export class PostgresPersistence {
         await this.flush(store);
       }
       this.connected = true;
+      this.lastFlushError = null;
     } catch (err) {
       this.dirty = true;
-      console.error('[PostgresPersistence] flush error:', err);
+      this.lastFlushError = err instanceof Error ? err.message : String(err);
+      console.error('[PostgresPersistence] flush error:', this.lastFlushError);
     } finally {
       this.isFlushing = false;
     }

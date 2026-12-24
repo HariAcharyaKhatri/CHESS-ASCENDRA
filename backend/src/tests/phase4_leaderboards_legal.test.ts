@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import request from 'supertest';
 import { createApp } from '../app.js';
@@ -227,5 +230,13 @@ describe('Phase 4 — Shared Leaderboards, 5-Bot Pilot, Legal Versioning & Accou
       .set('Authorization', `Bearer ${p1.body.token}`)
       .send({});
     expect(revSub.status).toBe(409);
+  });
+
+  it('migration 005 permits deleted status in users_status_check (prevents flush rollback)', () => {
+    const dir = path.dirname(fileURLToPath(import.meta.url));
+    const sqlPath = path.resolve(dir, '../database/migrations/005_allow_deleted_user_status.sql');
+    const sql = fs.readFileSync(sqlPath, 'utf-8');
+    expect(sql).toContain('users_status_check');
+    expect(sql).toContain("'deleted'");
   });
 });
