@@ -20,6 +20,18 @@ export interface UserRecord {
   isGuest: boolean;
   role: UserRole;
   status: UserStatus;
+  tokenVersion?: number;
+  emailVerified?: boolean;
+  passwordChangedAt?: string | null;
+  createdAt: string;
+}
+
+export interface PasswordResetTokenRecord {
+  id: string;
+  userId: string;
+  tokenHash: string;
+  expiresAt: string;
+  usedAt: string | null;
   createdAt: string;
 }
 

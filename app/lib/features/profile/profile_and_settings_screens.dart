@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:dartchess/dartchess.dart';
 import 'package:flutter/foundation.dart';
@@ -6,9 +7,12 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/theme/app_theme.dart';
 import '../../domain/cosmetics/cosmetics_models.dart';
+import '../../domain/models/country_catalog.dart';
+import '../../domain/models/username_validator.dart';
 import '../../domain/relics/relic_system.dart';
 import '../../domain/updates/app_update_service.dart';
 import '../../shared/widgets/ascendra_logo.dart';
+import '../../shared/widgets/country_picker_sheet.dart';
 import '../../state/app_state.dart';
 import '../review/review_screen.dart';
 import '../social/social_screens.dart';
@@ -83,7 +87,7 @@ class ProfileScreen extends ConsumerWidget {
                         ],
                       ),
                       Text(
-                        '${app.playerCode} • ${app.isGuest ? "Guest" : "Online Account"} • ${equippedRelic.name}',
+                        '${CountryInfo.byCode(app.countryCode).flag} ${app.playerCode} • ${app.isGuest ? "Guest" : "Online Account"} • ${equippedRelic.name}',
                         style: const TextStyle(fontSize: 11.5, color: Color(0xFFDDE2EB)),
                       ),
                       const SizedBox(height: 5),
@@ -220,6 +224,26 @@ class ProfileScreen extends ConsumerWidget {
             ),
           ),
           const SizedBox(height: 10),
+          Card(
+            child: ListTile(
+              leading: Text(CountryInfo.byCode(app.countryCode).flag, style: const TextStyle(fontSize: 22)),
+              title: const Text('Country / Region Flag'),
+              subtitle: Text('${CountryInfo.byCode(app.countryCode).name} (${CountryInfo.byCode(app.countryCode).code})'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () async {
+                final picked = await showCountryPickerSheet(context, selectedCode: app.countryCode);
+                if (picked != null && context.mounted) {
+                  final err = await ref.read(appStateProvider.notifier).updateCountryCode(picked.code);
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text(err ?? 'Country updated to ${picked.flag} ${picked.name}')),
+                    );
+                  }
+                }
+              },
+            ),
+          ),
+          const SizedBox(height: 8),
           Card(
             child: ListTile(
               leading: const Icon(Icons.login, color: AscendraColors.gold),
@@ -1009,18 +1033,159 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
   final _emailCtrl = TextEditingController();
   final _passCtrl = TextEditingController();
   String? _error;
+  String? _usernameError;
+  String? _usernameStatus;
+  bool _checkingUsername = false;
   bool _loading = false;
+  Timer? _usernameDebounce;
 
   @override
   void dispose() {
+    _usernameDebounce?.cancel();
     _userCtrl.dispose();
     _emailCtrl.dispose();
     _passCtrl.dispose();
     super.dispose();
   }
 
+  void _onUsernameChanged(String raw) {
+    final check = UsernameValidator.validate(raw);
+    _usernameDebounce?.cancel();
+    setState(() {
+      _usernameError = check.valid ? null : check.error;
+      _usernameStatus = null;
+      _checkingUsername = check.valid;
+    });
+    if (!check.valid) return;
+    _usernameDebounce = Timer(const Duration(milliseconds: 450), () async {
+      final res = await ref.read(appStateProvider.notifier).checkUsernameAvailability(raw);
+      if (!mounted || _userCtrl.text.trim() != raw.trim()) return;
+      setState(() {
+        _checkingUsername = false;
+        if (!res.valid || !res.available) {
+          _usernameError = res.error ?? 'Username unavailable.';
+          _usernameStatus = null;
+        } else {
+          _usernameError = null;
+          _usernameStatus = 'Username is available!';
+        }
+      });
+    });
+  }
+
+  Future<void> _showForgotPasswordSheet() async {
+    final emailCtrl = TextEditingController(text: _emailCtrl.text.trim());
+    final tokenCtrl = TextEditingController();
+    final newPassCtrl = TextEditingController();
+    String? info;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) => SafeArea(
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(16, 0, 16, MediaQuery.of(ctx).viewInsets.bottom + 18),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Text('Password Recovery', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+                  const SizedBox(height: 6),
+                  Text(
+                    'Recovery uses single-use, 30-minute expiring SHA-256 hashed tokens. Automated email delivery is not configured on free hosting yet (no paid SMTP enabled).',
+                    style: TextStyle(fontSize: 12, color: Colors.grey.shade400),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(controller: emailCtrl, decoration: const InputDecoration(labelText: 'Account Email', isDense: true)),
+                  const SizedBox(height: 8),
+                  OutlinedButton(
+                    onPressed: () async {
+                      final msg = await ref.read(appStateProvider.notifier).requestPasswordReset(emailCtrl.text);
+                      setSheetState(() => info = msg);
+                    },
+                    child: const Text('Request Recovery Token'),
+                  ),
+                  const Divider(height: 22),
+                  TextField(controller: tokenCtrl, decoration: const InputDecoration(labelText: 'One-Time Reset Token (if issued)', isDense: true)),
+                  const SizedBox(height: 8),
+                  TextField(controller: newPassCtrl, obscureText: true, decoration: const InputDecoration(labelText: 'New Password (min 8 chars)', isDense: true)),
+                  const SizedBox(height: 8),
+                  ElevatedButton(
+                    onPressed: () async {
+                      final err = await ref.read(appStateProvider.notifier).resetPasswordWithToken(tokenCtrl.text, newPassCtrl.text);
+                      setSheetState(() => info = err ?? 'Password updated! Previous sessions invalidated.');
+                    },
+                    child: const Text('Reset Password'),
+                  ),
+                  if (info != null) ...[
+                    const SizedBox(height: 10),
+                    Text(info!, style: const TextStyle(fontSize: 12, color: AscendraColors.gold)),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    emailCtrl.dispose();
+    tokenCtrl.dispose();
+    newPassCtrl.dispose();
+  }
+
+  Future<void> _showChangePasswordDialog() async {
+    final curCtrl = TextEditingController();
+    final nextCtrl = TextEditingController();
+    String? msg;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) => AlertDialog(
+          title: const Text('Change Password'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(controller: curCtrl, obscureText: true, decoration: const InputDecoration(labelText: 'Current Password')),
+              const SizedBox(height: 8),
+              TextField(controller: nextCtrl, obscureText: true, decoration: const InputDecoration(labelText: 'New Password (min 8 chars)')),
+              if (msg != null) ...[
+                const SizedBox(height: 8),
+                Text(msg!, style: const TextStyle(color: AscendraColors.danger, fontSize: 12)),
+              ],
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+            ElevatedButton(
+              onPressed: () async {
+                final err = await ref.read(appStateProvider.notifier).changePassword(
+                      currentPassword: curCtrl.text,
+                      newPassword: nextCtrl.text,
+                    );
+                if (err == null && ctx.mounted) {
+                  Navigator.pop(ctx);
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Password changed. Other sessions invalidated.')),
+                  );
+                } else {
+                  setDlgState(() => msg = err);
+                }
+              },
+              child: const Text('Update'),
+            ),
+          ],
+        ),
+      ),
+    );
+    curCtrl.dispose();
+    nextCtrl.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
+    final app = ref.watch(appStateProvider);
     final notifier = ref.read(appStateProvider.notifier);
     return Scaffold(
       appBar: AppBar(title: Text(_isRegister ? 'Create Account' : 'Sign In')),
@@ -1032,22 +1197,87 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
           const Center(child: Text('Chess Ascendra', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800))),
           const Center(child: Text('Defeat. Unlock. Ascend.', style: TextStyle(color: AscendraColors.gold, fontSize: 12.5))),
           const SizedBox(height: 20),
+          if (!app.isGuest && app.sessionActive) ...[
+            Card(
+              child: ListTile(
+                leading: const Icon(Icons.verified_user_outlined, color: AscendraColors.mint),
+                title: Text('Signed in as ${app.username}'),
+                subtitle: Text(app.playerCode),
+                trailing: TextButton(
+                  onPressed: () async {
+                    await notifier.logout();
+                    if (context.mounted) Navigator.pop(context);
+                  },
+                  child: const Text('Sign Out'),
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              icon: const Icon(Icons.lock_reset),
+              label: const Text('Change Password'),
+              onPressed: _showChangePasswordDialog,
+            ),
+            const Divider(height: 28),
+          ],
           if (_isRegister) ...[
-            TextField(controller: _userCtrl, decoration: const InputDecoration(labelText: 'Username (3-24 chars)')),
+            Container(
+              padding: const EdgeInsets.all(10),
+              margin: const EdgeInsets.only(bottom: 10),
+              decoration: BoxDecoration(
+                color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.35),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Text(
+                'Username rules: ${UsernameValidator.minLength}–${UsernameValidator.maxLength} characters • '
+                '${UsernameValidator.allowedCharactersLabel} • No spaces • Case-insensitive unique '
+                '(independent of AI opponent names).',
+                style: TextStyle(fontSize: 11.5),
+              ),
+            ),
+            TextField(
+              controller: _userCtrl,
+              onChanged: _onUsernameChanged,
+              decoration: InputDecoration(
+                labelText: 'Username',
+                errorText: _usernameError,
+                helperText: _checkingUsername ? 'Checking availability...' : _usernameStatus,
+                helperStyle: const TextStyle(color: AscendraColors.success),
+              ),
+            ),
             const SizedBox(height: 10),
           ],
-          TextField(controller: _emailCtrl, decoration: const InputDecoration(labelText: 'Email')),
+          TextField(controller: _emailCtrl, keyboardType: TextInputType.emailAddress, decoration: const InputDecoration(labelText: 'Email')),
           const SizedBox(height: 10),
           TextField(controller: _passCtrl, obscureText: true, decoration: const InputDecoration(labelText: 'Password (min 8 chars)')),
+          if (!_isRegister)
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton(
+                onPressed: _showForgotPasswordSheet,
+                child: const Text('Forgot Password?', style: TextStyle(fontSize: 12)),
+              ),
+            ),
           if (_error != null) ...[
             const SizedBox(height: 10),
             Text(_error!, style: const TextStyle(color: AscendraColors.danger, fontSize: 12.5)),
           ],
-          const SizedBox(height: 16),
+          const SizedBox(height: 14),
           ElevatedButton(
             onPressed: _loading
                 ? null
                 : () async {
+                    if (_isRegister) {
+                      final check = UsernameValidator.validate(_userCtrl.text);
+                      if (!check.valid || _usernameError != null) {
+                        setState(() => _error = check.error ?? _usernameError ?? 'Please choose a valid username.');
+                        return;
+                      }
+                    }
+                    if (_passCtrl.text.length < (_isRegister ? 8 : 1)) {
+                      setState(() => _error = 'Password must be at least 8 characters.');
+                      return;
+                    }
                     setState(() {
                       _loading = true;
                       _error = null;
@@ -1067,7 +1297,10 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
             child: Text(_loading ? 'Connecting...' : (_isRegister ? 'Register' : 'Sign In')),
           ),
           TextButton(
-            onPressed: () => setState(() => _isRegister = !_isRegister),
+            onPressed: () => setState(() {
+              _isRegister = !_isRegister;
+              _error = null;
+            }),
             child: Text(_isRegister ? 'Already have an account? Sign In' : 'New player? Create Account'),
           ),
           const Divider(height: 28),

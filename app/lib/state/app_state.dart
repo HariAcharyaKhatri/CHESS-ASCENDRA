@@ -61,6 +61,7 @@ class AppState {
   final bool isGuest;
   final String username;
   final String playerCode;
+  final String countryCode;
   final String backendUrl;
   final bool backendOnline;
   final String backendStatusLabel;
@@ -112,6 +113,7 @@ class AppState {
     required this.isGuest,
     required this.username,
     required this.playerCode,
+    this.countryCode = 'UN',
     required this.backendUrl,
     required this.backendOnline,
     required this.backendStatusLabel,
@@ -218,6 +220,7 @@ class AppState {
     bool? isGuest,
     String? username,
     String? playerCode,
+    String? countryCode,
     String? backendUrl,
     bool? backendOnline,
     String? backendStatusLabel,
@@ -269,6 +272,7 @@ class AppState {
       isGuest: isGuest ?? this.isGuest,
       username: username ?? this.username,
       playerCode: playerCode ?? this.playerCode,
+      countryCode: countryCode ?? this.countryCode,
       backendUrl: backendUrl ?? this.backendUrl,
       backendOnline: backendOnline ?? this.backendOnline,
       backendStatusLabel: backendStatusLabel ?? this.backendStatusLabel,
@@ -414,6 +418,7 @@ class AppStateNotifier extends Notifier<AppState> {
           isGuest: saved['isGuest'] as bool? ?? true,
           username: saved['username'] as String? ?? state.username,
           playerCode: saved['playerCode'] as String? ?? state.playerCode,
+          countryCode: saved['countryCode'] as String? ?? 'UN',
           totalXp: saved['totalXp'] as int? ?? 0,
           apBalance: saved['apBalance'] as int? ?? 0,
           puzzleRating: saved['puzzleRating'] as int? ?? 1200,
@@ -471,6 +476,7 @@ class AppStateNotifier extends Notifier<AppState> {
         'isGuest': state.isGuest,
         'username': state.username,
         'playerCode': state.playerCode,
+        'countryCode': state.countryCode,
         'totalXp': state.totalXp,
         'apBalance': state.apBalance,
         'puzzleRating': state.puzzleRating,
@@ -782,10 +788,92 @@ class AppStateNotifier extends Notifier<AppState> {
     }
   }
 
+  Future<String?> updateCountryCode(String code) async {
+    final normalized = code.trim().toUpperCase();
+    state = state.copyWith(countryCode: normalized);
+    await _persistState();
+    try {
+      final token = await apiClient.loadToken();
+      if (token != null && token.isNotEmpty) {
+        await apiClient.putJson('/profiles/me', {'countryCode': normalized});
+      }
+      return null;
+    } on ApiException catch (e) {
+      return e.message;
+    } catch (_) {
+      return 'Saved locally — will sync when online.';
+    }
+  }
+
+  Future<({bool valid, bool available, String? error})> checkUsernameAvailability(String raw) async {
+    try {
+      final res = await apiClient.getJson(
+        '/auth/username-availability?username=${Uri.encodeComponent(raw.trim())}',
+        timeout: const Duration(seconds: 8),
+      );
+      return (
+        valid: res['valid'] == true,
+        available: res['available'] == true,
+        error: res['error']?.toString(),
+      );
+    } catch (_) {
+      return (valid: true, available: true, error: null);
+    }
+  }
+
+  Future<String?> changePassword({
+    required String currentPassword,
+    required String newPassword,
+  }) async {
+    try {
+      final res = await apiClient.postJson('/auth/change-password', {
+        'currentPassword': currentPassword,
+        'newPassword': newPassword,
+      });
+      await apiClient.saveToken(res['token'] as String?);
+      _applyServerUser(res['user'] as Map<String, dynamic>);
+      return null;
+    } on ApiException catch (e) {
+      return e.message;
+    } catch (_) {
+      return 'Could not reach server to update password.';
+    }
+  }
+
+  Future<String> requestPasswordReset(String email) async {
+    try {
+      final res = await apiClient.postJson('/auth/forgot-password', {'email': email.trim()});
+      return res['message']?.toString() ?? 'Request received.';
+    } on ApiException catch (e) {
+      return e.message;
+    } catch (_) {
+      return 'Could not reach server right now.';
+    }
+  }
+
+  Future<String?> resetPasswordWithToken(String token, String newPassword) async {
+    try {
+      await apiClient.postJson('/auth/reset-password', {
+        'token': token.trim(),
+        'newPassword': newPassword,
+      });
+      return null;
+    } on ApiException catch (e) {
+      return e.message;
+    } catch (_) {
+      return 'Could not reach server right now.';
+    }
+  }
+
   Future<void> logout() async {
     await apiClient.saveToken(null);
     apiClient.disconnectRealtime();
-    state = state.copyWith(sessionActive: false);
+    state = state.copyWith(
+      sessionActive: false,
+      isGuest: true,
+      username: 'Challenger',
+      countryCode: 'UN',
+    );
     await _persistState();
   }
 
@@ -801,6 +889,7 @@ class AppStateNotifier extends Notifier<AppState> {
       isGuest: user['isGuest'] as bool? ?? false,
       username: user['username'] as String,
       playerCode: user['playerCode'] as String,
+      countryCode: profile['countryCode'] as String? ?? state.countryCode,
       totalXp: (profile['totalXp'] as num).toInt(),
       apBalance: (profile['apBalance'] as num).toInt(),
       puzzleRating: (profile['puzzleRating'] as num).toInt(),

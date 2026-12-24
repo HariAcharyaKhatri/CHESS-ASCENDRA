@@ -6,6 +6,8 @@ import { z } from 'zod';
 import { type AppConfig, type TimeCategory } from './config/index.js';
 import {
   signAccessToken,
+  USERNAME_RULES,
+  validateUsername,
   verifyAccessToken,
   verifyPassword,
   type AuthTokenPayload,
@@ -86,6 +88,9 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       const payload = verifyAccessToken(token, config.jwtSecret);
       const user = store.users.get(payload.sub);
       if (!user) return res.status(401).json({ error: 'Account no longer exists' });
+      if ((payload.tv ?? 1) !== (user.tokenVersion ?? 1)) {
+        return res.status(401).json({ error: 'Session expired after password change. Please sign in again.' });
+      }
       req.auth = payload;
       return next();
     } catch {
@@ -135,8 +140,23 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
   app.get('/api/v1/config/progression-gates', (_req, res) => res.json(config.gates));
 
   // Auth
+  app.get('/api/v1/auth/username-availability', (req, res) => {
+    const raw = String(req.query.username ?? '');
+    const result = store.checkUsernameAvailability(raw);
+    res.json({
+      ...result,
+      rules: {
+        minLength: USERNAME_RULES.minLength,
+        maxLength: USERNAME_RULES.maxLength,
+        allowedCharacters: 'Letters (A-Z, a-z), numbers (0-9), and underscores (_)',
+        spacesAllowed: false,
+        caseSensitive: false,
+      },
+    });
+  });
+
   const registerSchema = z.object({
-    username: z.string().min(3).max(24).regex(/^[a-zA-Z0-9_]+$/),
+    username: z.string().min(USERNAME_RULES.minLength).max(USERNAME_RULES.maxLength).regex(USERNAME_RULES.pattern),
     email: z.string().email(),
     password: z.string().min(8).max(128),
   });
@@ -145,13 +165,17 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     '/api/v1/auth/register',
     asyncWrap((req, res) => {
       const body = registerSchema.parse(req.body);
+      const check = validateUsername(body.username);
+      if (!check.valid) {
+        throw new DomainError(400, check.error ?? 'Invalid username', 'INVALID_USERNAME');
+      }
       const user = store.createUser({
-        username: body.username,
+        username: check.normalized,
         email: body.email,
         password: body.password,
       });
       const token = signAccessToken(
-        { sub: user.id, username: user.username, role: user.role, isGuest: false },
+        { sub: user.id, username: user.username, role: user.role, isGuest: false, tv: user.tokenVersion ?? 1 },
         config.jwtSecret,
       );
       res.status(201).json({ token, user: store.getUserSummary(user.id) });
@@ -174,10 +198,65 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         throw new DomainError(401, 'Invalid email or password', 'INVALID_CREDENTIALS');
       }
       const token = signAccessToken(
-        { sub: user.id, username: user.username, role: user.role, isGuest: user.isGuest },
+        { sub: user.id, username: user.username, role: user.role, isGuest: user.isGuest, tv: user.tokenVersion ?? 1 },
         config.jwtSecret,
       );
       res.json({ token, user: store.getUserSummary(user.id) });
+    }),
+  );
+
+  const changePasswordLimiter = createRateLimiter(12, 15 * 60_000);
+  app.post(
+    '/api/v1/auth/change-password',
+    requireAuth,
+    changePasswordLimiter,
+    asyncWrap((req, res) => {
+      const schema = z.object({
+        currentPassword: z.string().min(1),
+        newPassword: z.string().min(8).max(128),
+      });
+      const body = schema.parse(req.body);
+      const user = store.changePassword(req.auth!.sub, body.currentPassword, body.newPassword);
+      const token = signAccessToken(
+        { sub: user.id, username: user.username, role: user.role, isGuest: user.isGuest, tv: user.tokenVersion ?? 1 },
+        config.jwtSecret,
+      );
+      res.json({ updated: true, token, user: store.getUserSummary(user.id) });
+    }),
+  );
+
+  const recoveryLimiter = createRateLimiter(6, 15 * 60_000);
+  app.post(
+    '/api/v1/auth/forgot-password',
+    recoveryLimiter,
+    asyncWrap((req, res) => {
+      const schema = z.object({ email: z.string().email() });
+      const body = schema.parse(req.body);
+      // Issue hashed single-use token if account exists, but NEVER reveal existence or return raw token!
+      store.createPasswordResetRequest(body.email);
+      res.json({
+        accepted: true,
+        emailDeliveryConfigured: false,
+        message:
+          'If an account exists for that email, a single-use reset token has been prepared. Note: automated email delivery is not configured on free hosting yet — no paid SMTP service is enabled.',
+      });
+    }),
+  );
+
+  app.post(
+    '/api/v1/auth/reset-password',
+    recoveryLimiter,
+    asyncWrap((req, res) => {
+      const schema = z.object({
+        token: z.string().min(20).max(256),
+        newPassword: z.string().min(8).max(128),
+      });
+      const body = schema.parse(req.body);
+      store.resetPasswordWithToken(body.token, body.newPassword);
+      res.json({
+        reset: true,
+        message: 'Password updated and previous sessions invalidated. Please sign in with your new password.',
+      });
     }),
   );
 
@@ -381,7 +460,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     asyncWrap((req, res) => {
       const m = store.matches.get(String(req.params.matchId));
       if (!m) throw new DomainError(404, 'Match not found');
-      res.json(m);
+      res.json({ ...m, participants: store.getMatchParticipantsMeta(m) });
     }),
   );
 
@@ -391,7 +470,8 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     asyncWrap((req, res) => {
       const schema = z.object({ uci: z.string().min(4).max(5) });
       const body = schema.parse(req.body);
-      res.json(store.applyOnlineMove(String(req.params.matchId), req.auth!.sub, body.uci));
+      const result = store.applyOnlineMove(String(req.params.matchId), req.auth!.sub, body.uci);
+      res.json({ ...result, participants: store.getMatchParticipantsMeta(result.match) });
     }),
   );
 
@@ -399,7 +479,11 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     '/api/v1/matches/:matchId/resign',
     requireAuth,
     asyncWrap((req, res) => {
-      res.json(store.resignOnlineMatch(String(req.params.matchId), req.auth!.sub));
+      const match = store.resignOnlineMatch(String(req.params.matchId), req.auth!.sub);
+      const enriched = { ...match, participants: store.getMatchParticipantsMeta(match) };
+      if (match.whiteUserId) store.emitToUser?.(match.whiteUserId, 'match:ended', enriched);
+      if (match.blackUserId) store.emitToUser?.(match.blackUserId, 'match:ended', enriched);
+      res.json(enriched);
     }),
   );
 
@@ -629,6 +713,15 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       const isParticipant = room.hostUserId === req.auth!.sub || room.guestUserId === req.auth!.sub;
       const match = isParticipant && room.matchId ? store.matches.get(room.matchId) ?? null : null;
       res.json({ room, match });
+    }),
+  );
+
+  app.delete(
+    '/api/v1/rooms/:code',
+    requireAuth,
+    asyncWrap((req, res) => {
+      const cancelled = store.cancelPrivateRoom(String(req.params.code), req.auth!.sub);
+      res.json({ cancelled });
     }),
   );
 
@@ -891,6 +984,31 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     asyncWrap((req, res) => {
       const limit = Number(req.query.limit ?? 10) || 10;
       res.json({ jobs: store.getPendingAnalysisJobsForUser(req.auth!.sub, limit) });
+    }),
+  );
+
+  app.post(
+    '/api/v1/reviews/jobs/:jobId/claim',
+    requireAuth,
+    asyncWrap((req, res) => {
+      const schema = z.object({
+        workerIdentity: z.string().min(2).max(64).default('on_device_worker'),
+        leaseMs: z.number().int().min(15000).max(600000).optional(),
+      });
+      const body = schema.parse(req.body ?? {});
+      const job = store.claimAnalysisJob(String(req.params.jobId), req.auth!.sub, body.workerIdentity, body.leaseMs);
+      res.json({ job });
+    }),
+  );
+
+  app.post(
+    '/api/v1/reviews/jobs/:jobId/fail',
+    requireAuth,
+    asyncWrap((req, res) => {
+      const schema = z.object({ reason: z.string().min(1).max(300).default('Interrupted') });
+      const body = schema.parse(req.body ?? {});
+      const job = store.failAnalysisJob(String(req.params.jobId), req.auth!.sub, body.reason);
+      res.json({ job });
     }),
   );
 

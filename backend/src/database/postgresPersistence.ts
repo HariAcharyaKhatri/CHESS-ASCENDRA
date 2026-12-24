@@ -122,6 +122,68 @@ export class PostgresPersistence {
           [bot.armyId, bot.id, bot.armyName, bot.kingName, bot.targetElo, bot.assets.pieceDirectory],
         );
       }
+      for (const tok of store.passwordResetTokens.values()) {
+        if (!store.users.has(tok.userId)) continue;
+        await client.query(
+          `INSERT INTO password_reset_tokens (id, user_id, token_hash, expires_at, used_at, created_at)
+           VALUES ($1,$2,$3,$4,$5,$6)
+           ON CONFLICT (id) DO UPDATE SET used_at = EXCLUDED.used_at`,
+          [tok.id, tok.userId, tok.tokenHash, tok.expiresAt, tok.usedAt, tok.createdAt],
+        );
+      }
+
+      for (const j of store.analysisJobs.values()) {
+        if (!store.matches.has(j.matchId)) continue;
+        await client.query(
+          `INSERT INTO analysis_jobs (
+            id, match_id, pgn_hash, analysis_level, priority, status, worker_identity,
+            lease_expires_at, attempt_count, max_attempts, progress_pct, completed_positions,
+            total_positions, last_checkpoint, failure_reason, retry_at, requested_by_user_id, created_at, updated_at
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+          ON CONFLICT (match_id, analysis_level, pgn_hash) DO UPDATE SET
+            priority = EXCLUDED.priority,
+            status = EXCLUDED.status,
+            worker_identity = EXCLUDED.worker_identity,
+            lease_expires_at = EXCLUDED.lease_expires_at,
+            attempt_count = EXCLUDED.attempt_count,
+            progress_pct = EXCLUDED.progress_pct,
+            completed_positions = EXCLUDED.completed_positions,
+            last_checkpoint = EXCLUDED.last_checkpoint,
+            failure_reason = EXCLUDED.failure_reason,
+            updated_at = EXCLUDED.updated_at`,
+          [
+            j.id, j.matchId, j.pgnHash, j.analysisLevel, j.priority, j.status, j.workerIdentity,
+            j.leaseExpiresAt, j.attemptCount, j.maxAttempts, j.progressPct, j.completedPositions,
+            j.totalPositions, j.lastCheckpoint, j.failureReason, j.retryAt, j.requestedByUserId, j.createdAt, j.updatedAt,
+          ],
+        );
+      }
+
+      for (const r of store.gameReviews.values()) {
+        if (!store.matches.has(r.matchId)) continue;
+        await client.query(
+          `INSERT INTO game_reviews (
+            id, match_id, pgn_hash, analysis_level, engine_name, engine_version, nnue_network_id,
+            requested_target_depth, actual_min_depth, actual_max_depth, actual_avg_depth, actual_median_depth,
+            total_nodes, total_duration_ms, threads, hash_mb, multipv,
+            accuracy_formula_version, classification_formula_version, wdl_model_version,
+            execution_env, provenance, verification_status, completion_status,
+            white_accuracy, black_accuracy, white_performance_estimate, black_performance_estimate,
+            opening_name, eco_code, summary_counts, positions_compact, submitted_by_user_id, created_at, completed_at
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27::jsonb,$28::jsonb,$29,$30,$31::jsonb,$32::jsonb,$33,$34,$35)
+          ON CONFLICT (id) DO NOTHING`,
+          [
+            r.id, r.matchId, r.pgnHash, r.analysisLevel, r.engineName, r.engineVersion, r.nnueNetworkId,
+            r.requestedTargetDepth, r.actualMinDepth, r.actualMaxDepth, r.actualAvgDepth, r.actualMedianDepth,
+            r.totalNodes, r.totalDurationMs, r.threads, r.hashMb, r.multipv,
+            r.accuracyFormulaVersion, r.classificationFormulaVersion, r.wdlModelVersion,
+            r.executionEnv, r.provenance, r.verificationStatus, r.completionStatus,
+            r.whiteAccuracy, r.blackAccuracy, JSON.stringify(r.whitePerformanceEstimate), JSON.stringify(r.blackPerformanceEstimate),
+            r.openingName, r.ecoCode, JSON.stringify(r.summaryCounts), JSON.stringify(r.positions), r.submittedByUserId, r.createdAt, r.completedAt,
+          ],
+        );
+      }
+
       await client.query('COMMIT');
     } catch (err) {
       await client.query('ROLLBACK');
@@ -287,23 +349,51 @@ export class PostgresPersistence {
 
       for (const user of store.users.values()) {
         await client.query(
-          `INSERT INTO users (id, player_code, username, email, password_hash, is_guest, role, status)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-           ON CONFLICT (id) DO UPDATE SET status = EXCLUDED.status, updated_at = NOW()`,
-          [user.id, user.playerCode, user.username, user.email, user.passwordHash, user.isGuest, user.role, user.status],
+          `INSERT INTO users (id, player_code, username, email, password_hash, is_guest, role, status, token_version, email_verified, password_changed_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+           ON CONFLICT (id) DO UPDATE SET
+             email = EXCLUDED.email,
+             password_hash = EXCLUDED.password_hash,
+             token_version = EXCLUDED.token_version,
+             email_verified = EXCLUDED.email_verified,
+             password_changed_at = EXCLUDED.password_changed_at,
+             status = EXCLUDED.status,
+             updated_at = NOW()`,
+          [
+            user.id,
+            user.playerCode,
+            user.username,
+            user.email,
+            user.passwordHash,
+            user.isGuest,
+            user.role,
+            user.status,
+            user.tokenVersion ?? 1,
+            user.emailVerified ?? false,
+            user.passwordChangedAt ?? null,
+          ],
         );
 
         const profile = store.profiles.get(user.id);
         if (profile) {
           await client.query(
-            `INSERT INTO profiles (user_id, display_name, total_xp, player_level, ap_balance, puzzle_rating, highest_defeated_bot_elo)
-             VALUES ($1,$2,$3,$4,$5,$6,$7)
+            `INSERT INTO profiles (
+              user_id, display_name, total_xp, player_level, ap_balance, puzzle_rating, highest_defeated_bot_elo,
+              country_code, favorite_opening, preferred_theme, privacy_settings, ai_practice_ratings
+            )
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12::jsonb)
              ON CONFLICT (user_id) DO UPDATE SET
+               display_name = EXCLUDED.display_name,
                total_xp = EXCLUDED.total_xp,
                player_level = EXCLUDED.player_level,
                ap_balance = EXCLUDED.ap_balance,
                puzzle_rating = EXCLUDED.puzzle_rating,
                highest_defeated_bot_elo = EXCLUDED.highest_defeated_bot_elo,
+               country_code = EXCLUDED.country_code,
+               favorite_opening = EXCLUDED.favorite_opening,
+               preferred_theme = EXCLUDED.preferred_theme,
+               privacy_settings = EXCLUDED.privacy_settings,
+               ai_practice_ratings = EXCLUDED.ai_practice_ratings,
                updated_at = NOW()`,
             [
               user.id,
@@ -313,6 +403,11 @@ export class PostgresPersistence {
               profile.apBalance,
               profile.puzzleRating,
               profile.highestDefeatedBotElo,
+              profile.countryCode ?? 'UN',
+              profile.favoriteOpening ?? '',
+              profile.preferredTheme ?? 'standard',
+              JSON.stringify(profile.privacySettings ?? { showCountry: true, showRecentGames: true, allowChallenges: true }),
+              JSON.stringify(profile.aiPracticeRatings ?? {}),
             ],
           );
           await client.query(
@@ -526,6 +621,68 @@ export class PostgresPersistence {
         }
       }
 
+      for (const tok of store.passwordResetTokens.values()) {
+        if (!store.users.has(tok.userId)) continue;
+        await client.query(
+          `INSERT INTO password_reset_tokens (id, user_id, token_hash, expires_at, used_at, created_at)
+           VALUES ($1,$2,$3,$4,$5,$6)
+           ON CONFLICT (id) DO UPDATE SET used_at = EXCLUDED.used_at`,
+          [tok.id, tok.userId, tok.tokenHash, tok.expiresAt, tok.usedAt, tok.createdAt],
+        );
+      }
+
+      for (const j of store.analysisJobs.values()) {
+        if (!store.matches.has(j.matchId)) continue;
+        await client.query(
+          `INSERT INTO analysis_jobs (
+            id, match_id, pgn_hash, analysis_level, priority, status, worker_identity,
+            lease_expires_at, attempt_count, max_attempts, progress_pct, completed_positions,
+            total_positions, last_checkpoint, failure_reason, retry_at, requested_by_user_id, created_at, updated_at
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+          ON CONFLICT (match_id, analysis_level, pgn_hash) DO UPDATE SET
+            priority = EXCLUDED.priority,
+            status = EXCLUDED.status,
+            worker_identity = EXCLUDED.worker_identity,
+            lease_expires_at = EXCLUDED.lease_expires_at,
+            attempt_count = EXCLUDED.attempt_count,
+            progress_pct = EXCLUDED.progress_pct,
+            completed_positions = EXCLUDED.completed_positions,
+            last_checkpoint = EXCLUDED.last_checkpoint,
+            failure_reason = EXCLUDED.failure_reason,
+            updated_at = EXCLUDED.updated_at`,
+          [
+            j.id, j.matchId, j.pgnHash, j.analysisLevel, j.priority, j.status, j.workerIdentity,
+            j.leaseExpiresAt, j.attemptCount, j.maxAttempts, j.progressPct, j.completedPositions,
+            j.totalPositions, j.lastCheckpoint, j.failureReason, j.retryAt, j.requestedByUserId, j.createdAt, j.updatedAt,
+          ],
+        );
+      }
+
+      for (const r of store.gameReviews.values()) {
+        if (!store.matches.has(r.matchId)) continue;
+        await client.query(
+          `INSERT INTO game_reviews (
+            id, match_id, pgn_hash, analysis_level, engine_name, engine_version, nnue_network_id,
+            requested_target_depth, actual_min_depth, actual_max_depth, actual_avg_depth, actual_median_depth,
+            total_nodes, total_duration_ms, threads, hash_mb, multipv,
+            accuracy_formula_version, classification_formula_version, wdl_model_version,
+            execution_env, provenance, verification_status, completion_status,
+            white_accuracy, black_accuracy, white_performance_estimate, black_performance_estimate,
+            opening_name, eco_code, summary_counts, positions_compact, submitted_by_user_id, created_at, completed_at
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27::jsonb,$28::jsonb,$29,$30,$31::jsonb,$32::jsonb,$33,$34,$35)
+          ON CONFLICT (id) DO NOTHING`,
+          [
+            r.id, r.matchId, r.pgnHash, r.analysisLevel, r.engineName, r.engineVersion, r.nnueNetworkId,
+            r.requestedTargetDepth, r.actualMinDepth, r.actualMaxDepth, r.actualAvgDepth, r.actualMedianDepth,
+            r.totalNodes, r.totalDurationMs, r.threads, r.hashMb, r.multipv,
+            r.accuracyFormulaVersion, r.classificationFormulaVersion, r.wdlModelVersion,
+            r.executionEnv, r.provenance, r.verificationStatus, r.completionStatus,
+            r.whiteAccuracy, r.blackAccuracy, JSON.stringify(r.whitePerformanceEstimate), JSON.stringify(r.blackPerformanceEstimate),
+            r.openingName, r.ecoCode, JSON.stringify(r.summaryCounts), JSON.stringify(r.positions), r.submittedByUserId, r.createdAt, r.completedAt,
+          ],
+        );
+      }
+
       await client.query('COMMIT');
       for (const id of newlyCompletedIds) {
         this.persistedCompletedMatchIds.add(id);
@@ -583,6 +740,7 @@ export interface PersistedStorePayload {
   gameReviews?: Array<[string, unknown]>;
   analysisJobs?: Array<[string, unknown]>;
   reviewEntitlements?: Array<[string, unknown]>;
+  passwordResetTokens?: Array<[string, unknown]>;
 }
 
 export function serializeStorePayload(store: AscendraStore): PersistedStorePayload {
@@ -629,6 +787,7 @@ export function serializeStorePayload(store: AscendraStore): PersistedStorePaylo
     gameReviews: [...store.gameReviews.entries()],
     analysisJobs: [...store.analysisJobs.entries()],
     reviewEntitlements: [...store.reviewEntitlements.entries()],
+    passwordResetTokens: [...store.passwordResetTokens.entries()],
   };
 }
 
@@ -715,4 +874,6 @@ export function hydrateStoreFromPayload(store: AscendraStore, data: PersistedSto
   for (const [k, v] of data.analysisJobs ?? []) store.analysisJobs.set(k, v as never);
   store.reviewEntitlements.clear();
   for (const [k, v] of data.reviewEntitlements ?? []) store.reviewEntitlements.set(k, v as never);
+  store.passwordResetTokens.clear();
+  for (const [k, v] of data.passwordResetTokens ?? []) store.passwordResetTokens.set(k, v as never);
 }

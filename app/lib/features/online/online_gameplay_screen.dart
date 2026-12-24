@@ -6,8 +6,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:socket_io_client/socket_io_client.dart' as io;
 import '../../core/audio/sound_haptics_service.dart';
 import '../../core/theme/app_theme.dart';
+import '../../domain/analysis/game_review_service.dart';
 import '../../domain/chess/chess_game_controller.dart';
 import '../../domain/models/bot_model.dart';
+import '../../domain/models/country_catalog.dart';
 import '../../domain/relics/relic_system.dart';
 import '../../domain/updates/app_update_service.dart';
 import '../../domain/voice/voice_preferences.dart';
@@ -15,13 +17,69 @@ import '../../domain/voice/voice_session_controller.dart';
 import '../../shared/widgets/ascendra_logo.dart';
 import '../../shared/widgets/chess_board_widget.dart';
 import '../../shared/widgets/move_strip_widget.dart';
+import '../../shared/widgets/piece_asset_widget.dart';
+import '../../shared/widgets/post_game_result_modal.dart';
 import '../../state/app_state.dart';
+import '../gameplay/gameplay_screen.dart';
+import '../profile/ai_profile_screen.dart';
+import '../profile/human_profile_screen.dart';
 import '../profile/profile_and_settings_screens.dart';
+import '../review/review_screen.dart';
 import '../voice/voice_bar_widget.dart';
 import '../voice/voice_settings_screen.dart';
 
+/// Public participant metadata returned by the authoritative server.
+class MatchParticipant {
+  final String? id;
+  final String username;
+  final String displayName;
+  final String countryCode;
+  final String countryFlag;
+  final int rating;
+  final bool isAi;
+  final bool online;
+
+  const MatchParticipant({
+    this.id,
+    required this.username,
+    required this.displayName,
+    this.countryCode = 'UN',
+    this.countryFlag = '🏳️',
+    this.rating = 1200,
+    this.isAi = false,
+    this.online = true,
+  });
+
+  factory MatchParticipant.fromJson(Map raw) {
+    final code = raw['countryCode']?.toString() ?? 'UN';
+    final info = CountryInfo.byCode(code);
+    final uname = raw['username']?.toString().trim();
+    final dname = raw['displayName']?.toString().trim();
+    final safeName = (dname != null && dname.isNotEmpty)
+        ? dname
+        : (uname != null && uname.isNotEmpty ? uname : 'Player');
+    return MatchParticipant(
+      id: raw['id']?.toString(),
+      username: (uname != null && uname.isNotEmpty) ? uname : safeName,
+      displayName: safeName,
+      countryCode: info.code,
+      countryFlag: raw['countryFlag']?.toString() ?? info.flag,
+      rating: (raw['rating'] as num?)?.round() ?? 1200,
+      isAi: raw['isAi'] == true,
+      online: raw['online'] != false,
+    );
+  }
+}
+
 /// Real-time server-authoritative Online Chessboard powered by Socket.IO.
 /// STRICT FAIR PLAY: Zero hints, zero undo, zero evaluation, zero coaching during active games.
+///
+/// Phase 2 P0 hardening:
+/// - Tracks and removes EVERY Socket.IO listener in `dispose()` so duplicate events never leak.
+/// - Guards handlers against mismatched `matchId`, duplicate plies, null payloads, and disposed state.
+/// - Displays real opponent & current player names, avatars, country flags, ratings, clocks & status.
+/// - Resignation uses confirmation + REST fallback so matches always terminate cleanly.
+/// - Opens dismissible & reopenable `PostGameResultModal` on match termination.
 class OnlineGameplayScreen extends ConsumerStatefulWidget {
   final String mode; // 'ranked' | 'casual'
   final TimeControlPreset timeControl;
@@ -29,6 +87,7 @@ class OnlineGameplayScreen extends ConsumerStatefulWidget {
   final String? assignedColor; // 'white' | 'black'
   final String? initialFen;
   final String? waitingRoomCode;
+  final Map<String, dynamic>? initialParticipants;
 
   const OnlineGameplayScreen({
     super.key,
@@ -38,6 +97,7 @@ class OnlineGameplayScreen extends ConsumerStatefulWidget {
     this.assignedColor,
     this.initialFen,
     this.waitingRoomCode,
+    this.initialParticipants,
   });
 
   @override
@@ -52,24 +112,39 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
   String _status = 'Connecting to server (free tier may take 30–50s to wake)...';
   bool _searching = false;
   bool _connected = false;
+  bool _flipped = false;
   int _whiteMs = 0;
   int _blackMs = 0;
+  int _lastProcessedPly = 0;
   Timer? _clockTimer;
   Timer? _roomPollTimer;
+  Timer? _searchTimer;
+  Timer? _resignFallbackTimer;
   DateTime? _lastClockTickAt;
+  DateTime? _matchStartedAt;
   bool _timeoutClaimSent = false;
   bool _drawOfferedByMe = false;
   bool _drawOfferedByOpponent = false;
+  bool _resignInFlight = false;
   String? _endedBanner;
+  PostGameResultData? _lastResultData;
+  StoredMatchSummary? _lastCompletedSummary;
+  MatchParticipant? _whiteParticipant;
+  MatchParticipant? _blackParticipant;
+  double? _ratingDeltaWhite;
+  double? _ratingDeltaBlack;
+  int _xpAwardedMe = 0;
+  int _apAwardedMe = 0;
+  String? _matchOpeningName;
   bool _humanOnly = false;
   int _searchSeconds = 0;
   int _searchRange = 150;
-  Timer? _searchTimer;
   Map<String, dynamic>? _aiFallbackOffer;
   VoiceSessionController? _voice;
   bool _creatingVoice = false;
   bool _listenWhenReady = false;
   bool _showVoicePanel = false;
+  final List<(String event, dynamic handler)> _socketListeners = [];
 
   @override
   void initState() {
@@ -77,14 +152,22 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     WidgetsBinding.instance.addObserver(this);
     AppUpdateService.setActiveGame(true);
     _matchId = widget.existingMatchId;
-    if (widget.assignedColor == 'black') _mySide = Side.black;
-    if (widget.initialFen != null && widget.initialFen!.isNotEmpty) {
-      _game = ChessGameController(
-        initialFen: widget.initialFen,
-        allowUndo: false,
-        allowHints: false,
-      );
+    if (widget.assignedColor == 'black') {
+      _mySide = Side.black;
+      _flipped = true;
     }
+    if (widget.initialFen != null && widget.initialFen!.isNotEmpty) {
+      try {
+        _game = ChessGameController(
+          initialFen: widget.initialFen,
+          allowUndo: false,
+          allowHints: false,
+        );
+      } catch (_) {
+        _game = ChessGameController(allowUndo: false, allowHints: false);
+      }
+    }
+    _applyParticipantsMap(widget.initialParticipants);
     _whiteMs = widget.timeControl.initialSeconds * 1000;
     _blackMs = widget.timeControl.initialSeconds * 1000;
     Future.microtask(_connect);
@@ -93,13 +176,56 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     }
   }
 
+  void _applyParticipantsMap(dynamic raw) {
+    if (raw is! Map) return;
+    if (raw['white'] is Map) {
+      _whiteParticipant = MatchParticipant.fromJson(raw['white'] as Map);
+    }
+    if (raw['black'] is Map) {
+      _blackParticipant = MatchParticipant.fromJson(raw['black'] as Map);
+    }
+  }
+
+  void _bind(io.Socket sock, String event, dynamic Function(dynamic) handler) {
+    _socketListeners.add((event, handler));
+    sock.on(event, handler);
+  }
+
+  void _unbindAll() {
+    final sock = _socket;
+    if (sock != null) {
+      for (final (event, handler) in _socketListeners) {
+        try {
+          sock.off(event, handler);
+        } catch (_) {}
+      }
+    }
+    _socketListeners.clear();
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused || state == AppLifecycleState.inactive) {
       _voice?.pauseForBackground();
     } else if (state == AppLifecycleState.resumed && ModalRoute.of(context)?.isCurrent == true) {
       _voice?.resumeFromBackground();
+      if (_matchId != null && _endedBanner == null) {
+        _socket?.emit('match:join', {'matchId': _matchId});
+      }
     }
+  }
+
+  Future<void> _fetchMatchParticipantsIfNeeded(String matchId) async {
+    try {
+      final res = await ref.read(appStateProvider.notifier).apiClient.getJson('/matches/$matchId');
+      if (!mounted || _matchId != matchId) return;
+      if (res['participants'] is Map) {
+        setState(() => _applyParticipantsMap(res['participants']));
+      }
+      if (res['status'] != 'active' && _endedBanner == null && res['outcome'] != null) {
+        _handleMatchEnded(res);
+      }
+    } catch (_) {}
   }
 
   Future<void> _ensureVoiceController({bool startListeningAfter = false}) async {
@@ -126,17 +252,11 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
           canUndo: () => false,
           canRestart: () => false,
           submitMove: _onMove,
-          onFlipBoard: () {},
-          onOfferDraw: () {
-            if (_matchId != null) _socket?.emit('match:offer_draw', {'matchId': _matchId});
-          },
-          onAcceptDraw: () {
-            if (_matchId != null) _socket?.emit('match:accept_draw', {'matchId': _matchId});
-          },
-          onDeclineDraw: () {
-            if (_matchId != null) _socket?.emit('match:decline_draw', {'matchId': _matchId});
-          },
-          onResign: _resign,
+          onFlipBoard: () => setState(() => _flipped = !_flipped),
+          onOfferDraw: _offerDraw,
+          onAcceptDraw: _acceptDraw,
+          onDeclineDraw: _declineDraw,
+          onResign: _confirmResign,
           onUndo: () {},
           onRestart: () {},
         ),
@@ -194,7 +314,6 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     final notifier = ref.read(appStateProvider.notifier);
     final prefs = ref.read(appStateProvider).voicePreferences;
     if (!prefs.isVoiceEnabled) {
-      // Turning voice on from the panel mic button defaults to Tap to Speak.
       final next = prefs.copyWith(mode: VoiceMode.tapToSpeak, autoListenOnMyTurn: false);
       notifier.updateVoicePreferences(next);
       if (_voice == null) {
@@ -230,16 +349,21 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
 
     final sock = await api.connectRealtime();
     if (!mounted || sock == null) return;
+    _unbindAll();
     _socket = sock;
 
-    sock.onConnect((_) {
+    if (_matchId != null) {
+      unawaited(_fetchMatchParticipantsIfNeeded(_matchId!));
+    }
+
+    _bind(sock, 'connect', (_) {
       if (!mounted) return;
-      setState(() {
-        _connected = true;
-      });
+      setState(() => _connected = true);
       if (_matchId != null) {
         sock.emit('match:join', {'matchId': _matchId});
-        setState(() => _status = 'Reconnected to match');
+        if (_endedBanner == null) {
+          setState(() => _status = 'Connected — match synced');
+        }
       } else if (widget.waitingRoomCode != null) {
         setState(() {
           _searching = true;
@@ -273,26 +397,22 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       }
     });
 
-    sock.onConnectError((err) {
+    _bind(sock, 'connect_error', (_) {
       if (!mounted) return;
       setState(() {
         _connected = false;
-        if (_endedBanner == null) {
-          _status = 'Waking up server or reconnecting...';
-        }
+        if (_endedBanner == null) _status = 'Waking up server or reconnecting...';
       });
     });
 
-    sock.onReconnectAttempt((attempt) {
+    _bind(sock, 'reconnect_attempt', (attempt) {
       if (!mounted) return;
       setState(() {
-        if (_endedBanner == null) {
-          _status = 'Reconnecting to server (attempt $attempt)...';
-        }
+        if (_endedBanner == null) _status = 'Reconnecting to server (attempt $attempt)...';
       });
     });
 
-    sock.onDisconnect((_) {
+    _bind(sock, 'disconnect', (_) {
       if (!mounted) return;
       setState(() {
         _connected = false;
@@ -301,7 +421,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       _voice?.onTurnChanged();
     });
 
-    sock.on('room:joined', (data) {
+    _bind(sock, 'room:joined', (data) {
       if (!mounted || data is! Map) return;
       if (widget.waitingRoomCode != null &&
           data['roomCode']?.toString().toUpperCase() != widget.waitingRoomCode!.toUpperCase()) {
@@ -310,159 +430,198 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       _enterMatchedState(data);
     });
 
-    sock.on('matchmaking:fallback_ready', (data) {
+    _bind(sock, 'matchmaking:fallback_ready', (data) {
       if (!mounted || data is! Map || _matchId != null) return;
       final ai = data['aiOpponent'];
       if (ai is Map) {
-        setState(() {
-          _aiFallbackOffer = Map<String, dynamic>.from(ai);
-        });
+        setState(() => _aiFallbackOffer = Map<String, dynamic>.from(ai));
       }
     });
 
-    sock.on('matchmaking:ai_matched', (data) {
+    _bind(sock, 'matchmaking:ai_matched', (data) {
       if (!mounted || data is! Map) return;
       _searchTimer?.cancel();
-      final ai = data['aiOpponent'] as Map?;
-      setState(() {
-        _searching = false;
-        _aiFallbackOffer = null;
-        _status = 'Matched with AI opponent: ${ai?['displayName'] ?? 'AI'} (AI Practice Rating)';
-      });
-      if (ai != null) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'AI Opponent ready: ${ai['countryFlag'] ?? ''} ${ai['displayName']} (${ai['personality']}).',
+      final ai = data['aiOpponent'] is Map ? Map<String, dynamic>.from(data['aiOpponent'] as Map) : null;
+      final botCatalog = ref.read(bootstrapProvider).config.bots;
+      final targetElo = (ai?['calibratedStrengthElo'] as num?)?.round() ?? 1200;
+      BotEntry closest = botCatalog.first;
+      int bestDiff = 999999;
+      for (final b in botCatalog) {
+        final d = (b.targetElo - targetElo).abs();
+        if (d < bestDiff) {
+          bestDiff = d;
+          closest = b;
+        }
+      }
+      final playerColor = data['color'] == 'black' ? Side.black : Side.white;
+      AppUpdateService.setActiveGame(false);
+      Navigator.pushReplacement(
+        context,
+        MaterialPageRoute(
+          builder: (_) => GameplayScreen(
+            config: GameplayConfig(
+              mode: GameModeType.botPractice,
+              bot: closest,
+              timeControl: widget.timeControl,
+              playerSide: playerColor,
+              forcePracticeOnly: true,
             ),
           ),
-        );
-      }
+        ),
+      );
     });
 
-    sock.on('matchmaking:matched', (data) {
+    _bind(sock, 'matchmaking:matched', (data) {
       if (!mounted || data is! Map) return;
       _searchTimer?.cancel();
       _aiFallbackOffer = null;
       _enterMatchedState(data);
     });
 
-    sock.on('match:state', (data) {
+    _bind(sock, 'match:state', (data) {
       if (!mounted || data is! Map) return;
-      final fen = data['currentFen']?.toString();
-      final serverMoves = data['moves'];
-      if (fen != null) {
-        final rebuilt = ChessGameController(
-          initialFen: data['initialFen']?.toString(),
-          allowUndo: false,
-          allowHints: false,
-        );
-        if (serverMoves is List && serverMoves.isNotEmpty) {
-          for (final item in serverMoves) {
-            final uci = item is Map ? item['uci']?.toString() : item?.toString();
-            if (uci != null) rebuilt.playUci(uci);
-          }
-        }
-        final synced = (serverMoves is List && serverMoves.isNotEmpty && rebuilt.fen == fen)
-            ? rebuilt
-            : ChessGameController(initialFen: fen, allowUndo: false, allowHints: false);
-        setState(() {
-          _game = synced;
-          _whiteMs = (data['whiteTimeMs'] as num?)?.toInt() ?? _whiteMs;
-          _blackMs = (data['blackTimeMs'] as num?)?.toInt() ?? _blackMs;
-          _timeoutClaimSent = false;
-          if (data['drawOfferedBy'] == null) {
-            _drawOfferedByMe = false;
-            _drawOfferedByOpponent = false;
-          }
-          _lastClockTickAt = DateTime.now();
-          _status = 'Match synced with server';
-        });
-        _startClock();
-        _voice?.onTurnChanged();
-      }
-    });
-
-    sock.on('match:moved', (data) {
-      if (!mounted || data is! Map) return;
-      final match = data['match'] as Map?;
-      if (match == null) return;
-      final fen = match['currentFen']?.toString();
-      if (fen == null) return;
-
-      final prevBoard = _game.board;
-      final prevSide = _game.turn;
-      final uciStr = (data['move'] is Map ? (data['move'] as Map)['uci'] : data['uci'])?.toString();
-      final serverPly = (match['ply'] as num?)?.toInt() ??
-          ((match['moves'] is List) ? (match['moves'] as List).length : 0);
-
-      Role movingRole = Role.pawn;
-      bool isCapture = false;
-      bool isCastle = false;
-      bool isPromotion = false;
-      if (uciStr != null && uciStr.length >= 4) {
-        try {
-          final parsed = NormalMove.fromUci(uciStr.toLowerCase());
-          final p = prevBoard.pieceAt(parsed.from);
-          if (p != null) {
-            movingRole = p.role;
-            final target = prevBoard.pieceAt(parsed.to);
-            isCastle = p.role == Role.king &&
-                ((target != null && target.color == p.color && target.role == Role.rook) ||
-                    (parsed.from.file.value - parsed.to.file.value).abs() > 1);
-            isCapture = (target != null && target.color != p.color) ||
-                (p.role == Role.pawn && parsed.from.file != parsed.to.file);
-          }
-          isPromotion = parsed.promotion != null;
-        } catch (_) {}
-      }
-
-      ChessGameController nextGame;
-      if (uciStr != null && _game.playUci(uciStr)) {
-        nextGame = _game;
-      } else {
-        nextGame = ChessGameController(initialFen: fen, allowUndo: false, allowHints: false);
-      }
-      setState(() {
-        _game = nextGame;
-        _whiteMs = (match['whiteTimeMs'] as num?)?.toInt() ?? _whiteMs;
-        _blackMs = (match['blackTimeMs'] as num?)?.toInt() ?? _blackMs;
-        _timeoutClaimSent = false;
-        _drawOfferedByMe = false;
-        _drawOfferedByOpponent = false;
-        _lastClockTickAt = DateTime.now();
-      });
-
-      if (_matchId != null && serverPly > 0) {
-        final app = ref.read(appStateProvider);
-        final moverArmy = prevSide == _mySide
-            ? app.cosmetics.soundPackId
-            : app.cosmetics.opponentPieceSetId;
-        ref.read(appStateProvider.notifier).playMoveCue(
-              matchId: _matchId!,
-              ply: serverPly,
-              armyId: moverArmy,
-              movingRoleBeforeMove: movingRole,
-              isCapture: isCapture,
-              isCastle: isCastle,
-              isPromotion: isPromotion,
-              isCheck: nextGame.isCheck,
-              isCheckmate: nextGame.termination == GameTermination.checkmate,
-            );
-        final rec = nextGame.lastMove;
-        if (rec != null) {
-          _voice?.announceMoveRecord(
-            rec,
-            isMyMove: prevSide == _mySide,
-            isCheck: nextGame.isCheck,
-            isCheckmate: nextGame.termination == GameTermination.checkmate,
+      try {
+        final stateMatchId = data['id']?.toString();
+        if (_matchId != null && stateMatchId != null && stateMatchId != _matchId) return;
+        _applyParticipantsMap(data['participants']);
+        final fen = data['currentFen']?.toString();
+        final serverMoves = data['moves'];
+        if (fen != null && fen.isNotEmpty) {
+          final rebuilt = _rebuildGameFromPayload(
+            initialFen: data['initialFen']?.toString(),
+            currentFen: fen,
+            rawMoves: serverMoves,
           );
+          setState(() {
+            _game = rebuilt;
+            _lastProcessedPly = rebuilt.moves.length;
+            _whiteMs = (data['whiteTimeMs'] as num?)?.toInt() ?? _whiteMs;
+            _blackMs = (data['blackTimeMs'] as num?)?.toInt() ?? _blackMs;
+            _timeoutClaimSent = false;
+            if (data['drawOfferedBy'] == null) {
+              _drawOfferedByMe = false;
+              _drawOfferedByOpponent = false;
+            }
+            _lastClockTickAt = DateTime.now();
+            _matchStartedAt ??= DateTime.now();
+            if (data['status'] == 'active') {
+              _status = 'Match live — ${_mySide == Side.white ? "White" : "Black"}';
+            }
+          });
+          if (data['status'] != null && data['status'] != 'active' && data['outcome'] != null) {
+            _handleMatchEnded(data);
+          } else {
+            _startClock();
+            _voice?.onTurnChanged();
+          }
         }
-        _voice?.onTurnChanged();
+      } catch (e) {
+        if (!mounted) return;
+        setState(() => _status = 'Sync recovered — tapping reconnect refreshes position.');
       }
     });
 
-    sock.on('match:draw_offered', (data) {
+    _bind(sock, 'match:moved', (data) {
+      if (!mounted || data is! Map) return;
+      try {
+        final match = data['match'];
+        if (match is! Map) return;
+        final moveMatchId = match['id']?.toString();
+        if (_matchId != null && moveMatchId != null && moveMatchId != _matchId) return;
+        final fen = match['currentFen']?.toString();
+        if (fen == null || fen.isEmpty) return;
+
+        final serverMoves = match['moves'];
+        final serverPly = (match['ply'] as num?)?.toInt() ??
+            (serverMoves is List ? serverMoves.length : _game.moves.length + 1);
+        // Deduplicate repeated socket events so clocks/sounds/board never double-fire.
+        if (serverPly > 0 && serverPly <= _lastProcessedPly && _game.fen == fen) {
+          return;
+        }
+
+        _applyParticipantsMap(data['participants'] ?? match['participants']);
+        final prevBoard = _game.board;
+        final prevSide = _game.turn;
+        final uciStr = (data['move'] is Map ? (data['move'] as Map)['uci'] : data['uci'])?.toString();
+
+        Role movingRole = Role.pawn;
+        bool isCapture = false;
+        bool isCastle = false;
+        bool isPromotion = false;
+        if (uciStr != null && uciStr.length >= 4) {
+          try {
+            final parsed = NormalMove.fromUci(uciStr.trim().toLowerCase());
+            final p = prevBoard.pieceAt(parsed.from);
+            if (p != null) {
+              movingRole = p.role;
+              final target = prevBoard.pieceAt(parsed.to);
+              isCastle = p.role == Role.king &&
+                  ((target != null && target.color == p.color && target.role == Role.rook) ||
+                      (parsed.from.file.value - parsed.to.file.value).abs() > 1);
+              isCapture = (target != null && target.color != p.color) ||
+                  (p.role == Role.pawn && parsed.from.file != parsed.to.file);
+            }
+            isPromotion = parsed.promotion != null;
+          } catch (_) {}
+        }
+
+        // Build next game state immutably so a rejected/desynced event never corrupts `_game`.
+        final candidate = _rebuildGameFromPayload(
+          initialFen: match['initialFen']?.toString() ?? _game.initialFen,
+          currentFen: fen,
+          rawMoves: serverMoves,
+        );
+
+        setState(() {
+          _game = candidate;
+          _lastProcessedPly = serverPly > 0 ? serverPly : candidate.moves.length;
+          _whiteMs = (match['whiteTimeMs'] as num?)?.toInt() ?? _whiteMs;
+          _blackMs = (match['blackTimeMs'] as num?)?.toInt() ?? _blackMs;
+          _timeoutClaimSent = false;
+          _drawOfferedByMe = false;
+          _drawOfferedByOpponent = false;
+          _lastClockTickAt = DateTime.now();
+          _matchStartedAt ??= DateTime.now();
+          if (match['openingName'] != null) {
+            _matchOpeningName = match['openingName']?.toString();
+          }
+        });
+
+        if (_matchId != null && _lastProcessedPly > 0) {
+          final app = ref.read(appStateProvider);
+          final moverArmy = prevSide == _mySide
+              ? app.cosmetics.soundPackId
+              : app.cosmetics.opponentPieceSetId;
+          unawaited(ref.read(appStateProvider.notifier).playMoveCue(
+                matchId: _matchId!,
+                ply: _lastProcessedPly,
+                armyId: moverArmy,
+                movingRoleBeforeMove: movingRole,
+                isCapture: isCapture,
+                isCastle: isCastle,
+                isPromotion: isPromotion,
+                isCheck: candidate.isCheck,
+                isCheckmate: candidate.termination == GameTermination.checkmate,
+              ));
+          final rec = candidate.lastMove;
+          if (rec != null) {
+            _voice?.announceMoveRecord(
+              rec,
+              isMyMove: prevSide == _mySide,
+              isCheck: candidate.isCheck,
+              isCheckmate: candidate.termination == GameTermination.checkmate,
+            );
+          }
+          _voice?.onTurnChanged();
+        }
+      } catch (_) {
+        if (!mounted) return;
+        setState(() => _status = 'Syncing board state from server...');
+        if (_matchId != null) _socket?.emit('match:join', {'matchId': _matchId});
+      }
+    });
+
+    _bind(sock, 'match:draw_offered', (data) {
       if (!mounted || data is! Map) return;
       if (_matchId != null && data['matchId']?.toString() != _matchId) return;
       if (!_drawOfferedByMe) {
@@ -470,7 +629,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       }
     });
 
-    sock.on('match:draw_declined', (data) {
+    _bind(sock, 'match:draw_declined', (data) {
       if (!mounted || data is! Map) return;
       if (_matchId != null && data['matchId']?.toString() != _matchId) return;
       final wasMine = _drawOfferedByMe;
@@ -485,37 +644,12 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       }
     });
 
-    sock.on('match:ended', (data) {
+    _bind(sock, 'match:ended', (data) {
       if (!mounted || data is! Map) return;
-      _clockTimer?.cancel();
-      _roomPollTimer?.cancel();
-      final outcome = data['outcome']?.toString() ?? 'completed';
-      final reason = data['terminationReason']?.toString() ?? '';
-      if (_matchId != null) {
-        final isDraw = outcome.contains('draw') || outcome == '1/2-1/2';
-        final myWin = (_mySide == Side.white && outcome == '1-0') ||
-            (_mySide == Side.black && outcome == '0-1');
-        ref.read(appStateProvider.notifier).playSound(
-              isDraw
-                  ? AscendraSoundEvent.draw
-                  : myWin
-                      ? AscendraSoundEvent.victory
-                      : AscendraSoundEvent.defeat,
-              dedupeKey: '$_matchId:end',
-            );
-      }
-      _voice?.announceGameOutcome(reason.isNotEmpty ? reason : outcome);
-      setState(() {
-        _drawOfferedByMe = false;
-        _drawOfferedByOpponent = false;
-        _endedBanner = 'Game Over: $outcome ($reason)';
-        _status = _endedBanner!;
-      });
-      // Immediately refresh verified ranked games, ratings, XP, AP & Relic tier from server.
-      unawaited(ref.read(appStateProvider.notifier).refreshServerProfile());
+      _handleMatchEnded(data);
     });
 
-    sock.on('error', (data) {
+    _bind(sock, 'error', (data) {
       if (!mounted) return;
       final msg = data is Map ? data['message']?.toString() : data?.toString();
       ScaffoldMessenger.of(context).showSnackBar(
@@ -524,9 +658,202 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     });
   }
 
+  ChessGameController _rebuildGameFromPayload({
+    String? initialFen,
+    required String currentFen,
+    dynamic rawMoves,
+  }) {
+    final safeInit = (initialFen != null && initialFen.trim().isNotEmpty) ? initialFen.trim() : null;
+    if (rawMoves is List && rawMoves.isNotEmpty) {
+      try {
+        final rebuilt = ChessGameController(initialFen: safeInit, allowUndo: false, allowHints: false);
+        bool allApplied = true;
+        for (final item in rawMoves) {
+          final uci = item is Map ? item['uci']?.toString() : item?.toString();
+          if (uci == null || !rebuilt.playUci(uci)) {
+            allApplied = false;
+            break;
+          }
+        }
+        if (allApplied && rebuilt.fen == currentFen) {
+          return rebuilt;
+        }
+      } catch (_) {}
+    }
+    try {
+      return ChessGameController(initialFen: currentFen, allowUndo: false, allowHints: false);
+    } catch (_) {
+      return _game;
+    }
+  }
+
+  void _handleMatchEnded(Map data) {
+    final endedMatchId = data['id']?.toString();
+    if (_matchId != null && endedMatchId != null && endedMatchId != _matchId) return;
+    if (_endedBanner != null) return; // Idempotent: prevent double modal / double sounds.
+
+    _resignFallbackTimer?.cancel();
+    _clockTimer?.cancel();
+    _roomPollTimer?.cancel();
+    _searchTimer?.cancel();
+    _resignInFlight = false;
+    _applyParticipantsMap(data['participants']);
+
+    final fen = data['currentFen']?.toString();
+    final serverMoves = data['moves'];
+    if (fen != null && fen.isNotEmpty) {
+      _game = _rebuildGameFromPayload(
+        initialFen: data['initialFen']?.toString() ?? _game.initialFen,
+        currentFen: fen,
+        rawMoves: serverMoves,
+      );
+    }
+
+    final outcome = data['outcome']?.toString() ?? 'draw';
+    final reason = data['terminationReason']?.toString() ?? 'completed';
+    final isDraw = outcome.contains('draw') || outcome == '1/2-1/2';
+    final whiteWon = outcome == 'white_win' || outcome == '1-0';
+    final myWin = (_mySide == Side.white && whiteWon) || (_mySide == Side.black && outcome == 'black_win');
+    final score = isDraw ? '1/2-1/2' : (whiteWon ? '1-0' : '0-1');
+
+    _ratingDeltaWhite = (data['ratingDeltaWhite'] as num?)?.toDouble();
+    _ratingDeltaBlack = (data['ratingDeltaBlack'] as num?)?.toDouble();
+    _xpAwardedMe = ((_mySide == Side.white ? data['xpAwardedWhite'] : data['xpAwardedBlack']) as num?)?.toInt() ?? 0;
+    _apAwardedMe = ((_mySide == Side.white ? data['apAwardedWhite'] : data['apAwardedBlack']) as num?)?.toInt() ?? 0;
+
+    if (_matchId != null) {
+      unawaited(ref.read(appStateProvider.notifier).playSound(
+            isDraw
+                ? AscendraSoundEvent.draw
+                : myWin
+                    ? AscendraSoundEvent.victory
+                    : AscendraSoundEvent.defeat,
+            dedupeKey: '$_matchId:end',
+          ));
+    }
+    _voice?.announceGameOutcome(reason);
+
+    final app = ref.read(appStateProvider);
+    final whiteName = _whiteParticipant?.displayName ?? (_mySide == Side.white ? app.username : 'White');
+    final blackName = _blackParticipant?.displayName ?? (_mySide == Side.black ? app.username : 'Black');
+    final whiteFlag = _whiteParticipant?.countryFlag ?? '🏳️';
+    final blackFlag = _blackParticipant?.countryFlag ?? '🏳️';
+    final myDelta = _mySide == Side.white ? _ratingDeltaWhite : _ratingDeltaBlack;
+    final ratingLabel = myDelta != null
+        ? 'Rating ${myDelta >= 0 ? "+" : ""}${myDelta.toStringAsFixed(1)}'
+        : (widget.mode == 'casual' ? 'Casual (unrated)' : null);
+    final rewardSummary = (_xpAwardedMe > 0 || _apAwardedMe > 0)
+        ? '+$_xpAwardedMe XP • +$_apAwardedMe AP'
+        : null;
+    final durationSec = (data['durationSeconds'] as num?)?.toInt() ??
+        (_matchStartedAt != null ? DateTime.now().difference(_matchStartedAt!).inSeconds : 0);
+    final durationText = durationSec > 0 ? '${durationSec ~/ 60}m ${durationSec % 60}s' : null;
+    final pgn = (data['pgn']?.toString().isNotEmpty == true)
+        ? data['pgn'].toString()
+        : _game.exportPgn(whiteName: whiteName, blackName: blackName);
+    final opening = _matchOpeningName ??
+        data['openingName']?.toString() ??
+        GameReviewService.identifyOpening(_game.uciMoves);
+
+    final resultData = PostGameResultData(
+      title: isDraw ? 'Draw' : (myWin ? 'Victory!' : 'Defeat'),
+      score: score,
+      terminationReason: reason.replaceAll('_', ' '),
+      matchClassification: widget.mode == 'ranked' ? 'Ranked Online' : 'Casual Online',
+      whiteName: whiteName,
+      blackName: blackName,
+      whiteFlag: whiteFlag,
+      blackFlag: blackFlag,
+      opponentIsAi: (_mySide == Side.white ? _blackParticipant?.isAi : _whiteParticipant?.isAi) ?? false,
+      ratingLabel: ratingLabel,
+      rewardSummary: rewardSummary,
+      openingName: opening,
+      totalMoves: (_game.moves.length / 2).ceil(),
+      durationText: durationText,
+      pgn: pgn,
+    );
+
+    final summary = StoredMatchSummary(
+      id: _matchId ?? endedMatchId ?? DateTime.now().millisecondsSinceEpoch.toString(),
+      mode: widget.mode == 'ranked' ? 'Ranked Online' : 'Casual Online',
+      whiteName: whiteName,
+      blackName: blackName,
+      result: score,
+      terminationReason: reason.replaceAll('_', ' '),
+      pgn: pgn,
+      initialFen: data['initialFen']?.toString() ?? _game.initialFen,
+      finalFen: _game.fen,
+      uciMoves: _game.uciMoves,
+      whiteArmyId: _mySide == Side.white ? app.cosmetics.equippedPieceSetId : app.cosmetics.opponentPieceSetId,
+      blackArmyId: _mySide == Side.black ? app.cosmetics.equippedPieceSetId : app.cosmetics.opponentPieceSetId,
+      xpDelta: _xpAwardedMe,
+      apDelta: _apAwardedMe,
+      playedAt: DateTime.now(),
+    );
+
+    setState(() {
+      _drawOfferedByMe = false;
+      _drawOfferedByOpponent = false;
+      _endedBanner = 'Game Over: $score (${reason.replaceAll('_', ' ')})';
+      _status = _endedBanner!;
+      _lastResultData = resultData;
+      _lastCompletedSummary = summary;
+    });
+
+    unawaited(ref.read(appStateProvider.notifier).refreshServerProfile());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _openResultModal();
+    });
+  }
+
+  void _openResultModal() {
+    final resData = _lastResultData;
+    final summary = _lastCompletedSummary;
+    if (resData == null || summary == null) return;
+    final opponent = _mySide == Side.white ? _blackParticipant : _whiteParticipant;
+    showPostGameResultModal(
+      context,
+      data: resData,
+      onGameReview: () {
+        Navigator.push(context, MaterialPageRoute(builder: (_) => GameReviewScreen(match: summary)));
+      },
+      onRematch: () {
+        Navigator.pushReplacement(
+          context,
+          MaterialPageRoute(
+            builder: (_) => OnlineGameplayScreen(mode: widget.mode, timeControl: widget.timeControl),
+          ),
+        );
+      },
+      onNewGame: () {
+        Navigator.pushReplacement(
+          context,
+          MaterialPageRoute(
+            builder: (_) => OnlineGameplayScreen(mode: widget.mode, timeControl: widget.timeControl),
+          ),
+        );
+      },
+      onReturnHome: () => Navigator.of(context).popUntil((r) => r.isFirst),
+      onViewOpponentProfile: opponent?.id == null
+          ? null
+          : () {
+              if (opponent!.isAi) {
+                Navigator.push(context, MaterialPageRoute(builder: (_) => AiProfileScreen(aiIdentityId: opponent.id!)));
+              } else {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => HumanProfileScreen(userId: opponent.id!, fallbackUsername: opponent.displayName),
+                  ),
+                );
+              }
+            },
+    );
+  }
+
   void _startClock() {
     _clockTimer?.cancel();
-    if (widget.timeControl.initialSeconds <= 0) return;
+    if (widget.timeControl.initialSeconds <= 0 || _endedBanner != null) return;
     _lastClockTickAt = DateTime.now();
     _clockTimer = Timer.periodic(const Duration(milliseconds: 200), (_) {
       if (!mounted || _endedBanner != null || _matchId == null) return;
@@ -556,10 +883,13 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     final id = _matchId;
     if (id == null || _endedBanner != null) return;
     try {
-      await ref.read(appStateProvider.notifier).apiClient.postJson(
+      final res = await ref.read(appStateProvider.notifier).apiClient.postJson(
         '/matches/$id/draw',
         {'action': 'claim_timeout'},
       );
+      if (mounted && res['match'] is Map) {
+        _handleMatchEnded(res['match'] as Map);
+      }
     } catch (_) {
       _socket?.emit('match:claim_timeout', {'matchId': id});
     }
@@ -581,15 +911,26 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       _searching = false;
       _matchId = id;
       _mySide = data['color'] == 'black' ? Side.black : Side.white;
+      _flipped = _mySide == Side.black;
       final fen = data['initialFen']?.toString() ?? match?['initialFen']?.toString();
-      _game = ChessGameController(initialFen: fen, allowUndo: false, allowHints: false);
+      _game = _rebuildGameFromPayload(
+        initialFen: fen,
+        currentFen: match?['currentFen']?.toString() ?? fen ?? Chess.initial.fen,
+        rawMoves: match?['moves'],
+      );
+      _lastProcessedPly = _game.moves.length;
+      _applyParticipantsMap(data['participants'] ?? match?['participants']);
       _whiteMs = (match?['whiteTimeMs'] as num?)?.toInt() ?? widget.timeControl.initialSeconds * 1000;
       _blackMs = (match?['blackTimeMs'] as num?)?.toInt() ?? widget.timeControl.initialSeconds * 1000;
       _drawOfferedByMe = false;
       _drawOfferedByOpponent = false;
+      _matchStartedAt = DateTime.now();
       _status = 'Match live — you play ${_mySide == Side.white ? "White" : "Black"}';
     });
     _socket?.emit('match:join', {'matchId': id});
+    if (_whiteParticipant == null || _blackParticipant == null) {
+      unawaited(_fetchMatchParticipantsIfNeeded(id));
+    }
     _startClock();
     _voice?.onTurnChanged();
   }
@@ -609,6 +950,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
             'matchId': match['id'],
             'color': 'white',
             'initialFen': match['initialFen'],
+            'participants': match['participants'],
             'match': match,
           });
         }
@@ -633,15 +975,63 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     _socket?.emit('match:decline_draw', {'matchId': _matchId});
   }
 
-  void _resign() {
-    if (_matchId == null || _endedBanner != null) return;
-    _socket?.emit('match:resign', {'matchId': _matchId});
+  Future<void> _confirmResign() async {
+    if (_matchId == null || _endedBanner != null || _resignInFlight) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Resign Match?'),
+        content: const Text('Are you sure you want to resign this online game?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: AscendraColors.danger),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Resign', style: TextStyle(color: Colors.white)),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted || _endedBanner != null) return;
+    final id = _matchId!;
+    setState(() => _resignInFlight = true);
+    _socket?.emit('match:resign', {'matchId': id});
+
+    // Reliable fallback: if Socket.IO doesn't deliver `match:ended` within 1.8s, resign over REST!
+    _resignFallbackTimer?.cancel();
+    _resignFallbackTimer = Timer(const Duration(milliseconds: 1800), () async {
+      if (!mounted || _endedBanner != null || _matchId != id) return;
+      try {
+        final res = await ref.read(appStateProvider.notifier).apiClient.postJson('/matches/$id/resign', {});
+        if (mounted && _endedBanner == null) _handleMatchEnded(res);
+      } catch (_) {
+        // Re-fetch match in case the server already ended it on the socket call.
+        await _fetchMatchParticipantsIfNeeded(id);
+        if (mounted && _endedBanner == null) setState(() => _resignInFlight = false);
+      }
+    });
   }
 
   String _fmt(int ms) {
     if (widget.timeControl.initialSeconds <= 0) return '∞';
     final s = (ms / 1000).ceil();
     return '${(s ~/ 60).toString().padLeft(2, '0')}:${(s % 60).toString().padLeft(2, '0')}';
+  }
+
+  int _materialScore(Side side) {
+    int sum = 0;
+    for (final sq in Square.values) {
+      final p = _game.board.pieceAt(sq);
+      if (p == null || p.color != side) continue;
+      sum += switch (p.role) {
+        Role.pawn => 1,
+        Role.knight || Role.bishop => 3,
+        Role.rook => 5,
+        Role.queen => 9,
+        Role.king => 0,
+      };
+    }
+    return sum;
   }
 
   @override
@@ -651,9 +1041,132 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     _clockTimer?.cancel();
     _roomPollTimer?.cancel();
     _searchTimer?.cancel();
+    _resignFallbackTimer?.cancel();
     _voice?.dispose();
     if (_searching && widget.waitingRoomCode == null) _socket?.emit('matchmaking:leave');
+    _unbindAll();
     super.dispose();
+  }
+
+  Widget _buildPlayerBar({
+    required Side side,
+    required bool isCurrentPlayer,
+    required MatchParticipant? participant,
+    required AppState app,
+    required dynamic resolver,
+    required dynamic boardTheme,
+    required RelicTier myRelic,
+    required String myArmy,
+    required String oppArmy,
+  }) {
+    final name = participant?.displayName ??
+        (isCurrentPlayer ? app.username : 'Loading player...');
+    final flag = participant?.countryFlag ?? (isCurrentPlayer ? CountryInfo.byCode(app.countryCode).flag : '🏳️');
+    final rating = participant?.rating ??
+        (isCurrentPlayer ? (app.ratings[widget.timeControl.category.name]?.round() ?? 1200) : null);
+    final isTurn = _game.turn == side && _endedBanner == null;
+    final matDiff = _materialScore(side) - _materialScore(side.opposite);
+    final captured = _game.capturedPiecesBy(side);
+    final capturedArmyId = side == _mySide ? oppArmy : myArmy;
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+      child: Row(
+        children: [
+          PlayerAvatarWidget(
+            resolver: resolver,
+            armyId: isCurrentPlayer ? app.cosmetics.avatarArmyId : 'standard',
+            pieceColor: isCurrentPlayer ? app.cosmetics.avatarPieceColor : side,
+            pieceRole: isCurrentPlayer ? app.cosmetics.avatarPieceRole : Role.king,
+            frameColor: isTurn ? AscendraColors.gold : boardTheme.accentColor.withValues(alpha: 0.45),
+            size: 36,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Text(flag, style: const TextStyle(fontSize: 13)),
+                    const SizedBox(width: 4),
+                    Flexible(
+                      child: Text(
+                        name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
+                      ),
+                    ),
+                    if (rating != null) ...[
+                      const SizedBox(width: 5),
+                      Text('($rating)', style: TextStyle(fontSize: 11.5, color: Colors.grey.shade400)),
+                    ],
+                    if (participant?.isAi == true) ...[
+                      const SizedBox(width: 5),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                        decoration: BoxDecoration(
+                          color: AscendraColors.mint.withValues(alpha: 0.16),
+                          borderRadius: BorderRadius.circular(5),
+                        ),
+                        child: const Text('AI', style: TextStyle(fontSize: 9, fontWeight: FontWeight.w900, color: AscendraColors.mint)),
+                      ),
+                    ],
+                    if (isCurrentPlayer) ...[
+                      const SizedBox(width: 5),
+                      RelicBadgeWidget(tier: myRelic, size: 16),
+                    ],
+                  ],
+                ),
+                Row(
+                  children: [
+                    Text(
+                      side == Side.white ? 'White' : 'Black',
+                      style: const TextStyle(fontSize: 10.5, color: Colors.grey),
+                    ),
+                    if (!isCurrentPlayer && participant != null && !participant.online) ...[
+                      const SizedBox(width: 5),
+                      const Text('• Reconnecting', style: TextStyle(fontSize: 10, color: AscendraColors.warning)),
+                    ],
+                    const SizedBox(width: 6),
+                    ...captured.take(6).map(
+                          (r) => PieceAssetWidget(
+                            resolver: resolver,
+                            armyId: capturedArmyId,
+                            color: side.opposite,
+                            role: r,
+                            size: 12,
+                          ),
+                        ),
+                    if (matDiff > 0) ...[
+                      const SizedBox(width: 4),
+                      Text('+$matDiff', style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, color: AscendraColors.gold)),
+                    ],
+                  ],
+                ),
+              ],
+            ),
+          ),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+            decoration: BoxDecoration(
+              color: isTurn ? AscendraColors.gold : Theme.of(context).colorScheme.surfaceContainerHighest,
+              borderRadius: BorderRadius.circular(AscendraRadii.sm),
+            ),
+            child: Text(
+              _fmt(side == Side.white ? _whiteMs : _blackMs),
+              style: TextStyle(
+                fontSize: 15.5,
+                fontFamily: 'monospace',
+                fontWeight: FontWeight.w800,
+                color: isTurn ? const Color(0xFF141006) : null,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -664,6 +1177,11 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     final oppArmy = app.cosmetics.opponentPieceSetId;
     final boardTheme = boot.config.themeFor(app.cosmetics.equippedBoardThemeId, highContrast: app.highContrast);
     final myRelic = RelicSystem.tierById(app.cosmetics.equippedRelicId, tiers: boot.config.relicTiers);
+
+    final topSide = _flipped ? Side.white : Side.black;
+    final bottomSide = _flipped ? Side.black : Side.white;
+    final topParticipant = topSide == Side.white ? _whiteParticipant : _blackParticipant;
+    final bottomParticipant = bottomSide == Side.white ? _whiteParticipant : _blackParticipant;
 
     return Scaffold(
       appBar: AppBar(
@@ -683,10 +1201,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
             icon: const Icon(Icons.more_vert, size: 20),
             onSelected: (v) {
               if (v == 'cosmetics') {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const ProfileCustomizationScreen()),
-                );
+                Navigator.push(context, MaterialPageRoute(builder: (_) => const ProfileCustomizationScreen()));
               } else if (v == 'voice') {
                 _openVoiceSettings();
               }
@@ -709,17 +1224,35 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       body: SafeArea(
         child: Column(
           children: [
-            Padding(
-              padding: const EdgeInsets.all(12),
-              child: Text(
-                _status,
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
-                  color: _endedBanner != null ? AscendraColors.gold : Colors.grey.shade300,
+            if (_matchId == null || _endedBanner != null || !_connected)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        _status,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: _endedBanner != null ? AscendraColors.gold : Colors.grey.shade300,
+                        ),
+                      ),
+                    ),
+                    if (_endedBanner != null && _lastResultData != null) ...[
+                      const SizedBox(width: 8),
+                      TextButton(
+                        onPressed: _openResultModal,
+                        child: const Text('View Result'),
+                      ),
+                    ],
+                  ],
                 ),
               ),
-            ),
             if (_matchId == null)
               Expanded(
                 child: Center(
@@ -842,17 +1375,16 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                 labelAt: _game.moveLabelAt,
                 activeIndex: _game.moves.length - 1,
               ),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(_mySide == Side.white ? 'Opponent (Black)' : 'Opponent (White)',
-                        style: const TextStyle(fontWeight: FontWeight.w700)),
-                    Text(_fmt(_mySide == Side.white ? _blackMs : _whiteMs),
-                        style: const TextStyle(fontFamily: 'monospace', fontWeight: FontWeight.w800)),
-                  ],
-                ),
+              _buildPlayerBar(
+                side: topSide,
+                isCurrentPlayer: topSide == _mySide,
+                participant: topParticipant,
+                app: app,
+                resolver: boot.resolver,
+                boardTheme: boardTheme,
+                myRelic: myRelic,
+                myArmy: myArmy,
+                oppArmy: oppArmy,
               ),
               Expanded(
                 child: Center(
@@ -886,7 +1418,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                             speedMultiplier: app.animationSpeed,
                           ),
                           reducedMotion: app.reducedMotion,
-                          flipped: _mySide == Side.black,
+                          flipped: _flipped,
                           blindfoldHidePieces: app.voicePreferences.isBlindfold &&
                               app.voicePreferences.blindfoldHideMode == BlindfoldHideMode.hidePieces,
                           blindfoldHideBoard: app.voicePreferences.isBlindfold &&
@@ -919,32 +1451,16 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                   ),
                 ),
               ),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Row(
-                      children: [
-                        PlayerAvatarWidget(
-                          resolver: boot.resolver,
-                          armyId: app.cosmetics.avatarArmyId,
-                          pieceColor: app.cosmetics.avatarPieceColor,
-                          pieceRole: app.cosmetics.avatarPieceRole,
-                          frameColor: boardTheme.accentColor,
-                          size: 32,
-                        ),
-                        const SizedBox(width: 8),
-                        Text('${app.username} (${_mySide == Side.white ? "White" : "Black"})',
-                            style: const TextStyle(fontWeight: FontWeight.w700)),
-                        const SizedBox(width: 6),
-                        RelicBadgeWidget(tier: myRelic, size: 18),
-                      ],
-                    ),
-                    Text(_fmt(_mySide == Side.white ? _whiteMs : _blackMs),
-                        style: const TextStyle(fontSize: 16, fontFamily: 'monospace', fontWeight: FontWeight.w800)),
-                  ],
-                ),
+              _buildPlayerBar(
+                side: bottomSide,
+                isCurrentPlayer: bottomSide == _mySide,
+                participant: bottomParticipant,
+                app: app,
+                resolver: boot.resolver,
+                boardTheme: boardTheme,
+                myRelic: myRelic,
+                myArmy: myArmy,
+                oppArmy: oppArmy,
               ),
               if (_showVoicePanel)
                 VoiceControlPanel(
@@ -982,13 +1498,26 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                   ),
                 ),
               Padding(
-                padding: const EdgeInsets.fromLTRB(14, 4, 14, 12),
+                padding: const EdgeInsets.fromLTRB(14, 4, 14, 10),
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    const Text(
-                      'No Hints / Undo',
-                      style: TextStyle(fontSize: 11.5, color: Colors.grey),
+                    Row(
+                      children: [
+                        IconButton(
+                          tooltip: 'Flip board',
+                          icon: const Icon(Icons.flip, size: 20),
+                          onPressed: () => setState(() => _flipped = !_flipped),
+                        ),
+                        if (_endedBanner != null && _lastResultData != null)
+                          TextButton.icon(
+                            icon: const Icon(Icons.emoji_events_outlined, size: 17),
+                            label: const Text('Result'),
+                            onPressed: _openResultModal,
+                          )
+                        else
+                          const Text('No Hints / Undo', style: TextStyle(fontSize: 11, color: Colors.grey)),
+                      ],
                     ),
                     Row(
                       children: [
@@ -1002,8 +1531,11 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                         const SizedBox(width: 8),
                         OutlinedButton.icon(
                           icon: const Icon(Icons.flag_outlined, color: AscendraColors.danger, size: 18),
-                          label: const Text('Resign', style: TextStyle(color: AscendraColors.danger)),
-                          onPressed: _endedBanner == null ? _resign : null,
+                          label: Text(
+                            _resignInFlight ? 'Ending...' : 'Resign',
+                            style: const TextStyle(color: AscendraColors.danger),
+                          ),
+                          onPressed: _endedBanner == null && !_resignInFlight ? _confirmResign : null,
                         ),
                       ],
                     ),

@@ -1,6 +1,14 @@
 import crypto from 'node:crypto';
 import type { AppConfig, TimeCategory } from '../config/index.js';
-import { generatePlayerCode, generateRoomCode, hashPassword } from '../auth/authService.js';
+import {
+  generatePasswordResetToken,
+  generatePlayerCode,
+  generateRoomCode,
+  hashPassword,
+  hashResetToken,
+  validateUsername,
+  verifyPassword,
+} from '../auth/authService.js';
 import { calculatePlayerLevel, computeBotReward, computeOnlineReward } from '../modules/economy/economyService.js';
 import { createInitialRating, updateGlicko2 } from '../modules/ratings/glicko2.js';
 import { evaluateArmyUnlock, evaluateOnlineGate, resolveAetherionTitles } from '../modules/armies/unlockEvaluator.js';
@@ -33,6 +41,7 @@ import type {
   MatchRecord,
   NotificationRecord,
   OnlineProgressionRecord,
+  PasswordResetTokenRecord,
   PrivateRoomRecord,
   ProfileRecord,
   ReportRecord,
@@ -79,6 +88,7 @@ export class AscendraStore {
   public readonly friendships = new Map<string, Set<string>>();
   public readonly blocks = new Map<string, Set<string>>();
   public readonly privateRooms = new Map<string, PrivateRoomRecord>();
+  public readonly passwordResetTokens = new Map<string, PasswordResetTokenRecord>();
   public readonly reports = new Map<string, ReportRecord>();
   public readonly investigations = new Map<string, InvestigationRecord>();
   public readonly sanctions = new Map<string, SanctionRecord>();
@@ -139,6 +149,10 @@ export class AscendraStore {
     isGuest?: boolean;
     role?: UserRole;
   }): UserRecord {
+    const check = validateUsername(params.username);
+    if (!check.valid && !params.isGuest) {
+      throw new DomainError(400, check.error ?? 'Invalid username', 'INVALID_USERNAME');
+    }
     const normalizedUsername = params.username.trim();
     for (const u of this.users.values()) {
       if (u.username.toLowerCase() === normalizedUsername.toLowerCase()) {
@@ -159,6 +173,9 @@ export class AscendraStore {
       isGuest: Boolean(params.isGuest),
       role: params.role ?? 'player',
       status: 'active',
+      tokenVersion: 1,
+      emailVerified: false,
+      passwordChangedAt: null,
       createdAt: new Date().toISOString(),
     };
     this.users.set(id, user);
@@ -1469,6 +1486,7 @@ export class AscendraStore {
     });
     ch.status = 'accepted';
     ch.matchId = match.id;
+    const participants = this.getMatchParticipantsMeta(match);
     this.emitToUser?.(ch.challengerId, 'friend:challenge_accepted', {
       challengeId: ch.id,
       matchId: match.id,
@@ -1477,12 +1495,187 @@ export class AscendraStore {
       initialSeconds: match.initialSeconds,
       incrementSeconds: match.incrementSeconds,
       initialFen: match.initialFen,
+      participants,
       match,
     });
-    return { challenge: ch, match, color: 'black' as const };
+    return { challenge: ch, match, participants, color: 'black' as const };
+  }
+
+  public checkUsernameAvailability(rawUsername: string) {
+    const check = validateUsername(rawUsername);
+    if (!check.valid) {
+      return {
+        valid: false,
+        available: false,
+        error: check.error,
+      };
+    }
+    const taken = [...this.users.values()].some(
+      (u) => u.username.toLowerCase() === check.normalized.toLowerCase(),
+    );
+    return {
+      valid: true,
+      available: !taken,
+      error: taken ? 'Username is already taken.' : null,
+    };
+  }
+
+  public changePassword(userId: string, currentPassword: string, newPassword: string): UserRecord {
+    const user = this.users.get(userId);
+    if (!user || !user.passwordHash) {
+      throw new DomainError(400, 'Password change is only available for email/password accounts.');
+    }
+    if (!verifyPassword(currentPassword, user.passwordHash)) {
+      throw new DomainError(401, 'Current password is incorrect.', 'INVALID_CREDENTIALS');
+    }
+    if (newPassword.length < 8 || newPassword.length > 128) {
+      throw new DomainError(400, 'New password must be 8–128 characters.');
+    }
+    user.passwordHash = hashPassword(newPassword);
+    user.tokenVersion = (user.tokenVersion ?? 1) + 1;
+    user.passwordChangedAt = new Date().toISOString();
+    // Invalidate any pending password reset tokens for this user.
+    for (const tok of this.passwordResetTokens.values()) {
+      if (tok.userId === userId && !tok.usedAt) {
+        tok.usedAt = user.passwordChangedAt;
+      }
+    }
+    return user;
+  }
+
+  /**
+   * Generates a cryptographically random, single-use, 30-min expiring recovery token.
+   * Only the SHA-256 hash is stored. Returns raw token strictly for internal email transport;
+   * HTTP endpoints MUST NOT leak whether an account exists or return the token in production.
+   */
+  public createPasswordResetRequest(email: string): { issued: boolean; userId?: string; rawToken?: string; expiresAt?: string } {
+    const norm = email.trim().toLowerCase();
+    const user = [...this.users.values()].find((u) => u.email?.toLowerCase() === norm && !u.isGuest);
+    if (!user || !user.passwordHash) {
+      return { issued: false };
+    }
+    const { rawToken, tokenHash, expiresAt } = generatePasswordResetToken();
+    const id = crypto.randomUUID();
+    this.passwordResetTokens.set(tokenHash, {
+      id,
+      userId: user.id,
+      tokenHash,
+      expiresAt,
+      usedAt: null,
+      createdAt: new Date().toISOString(),
+    });
+    return { issued: true, userId: user.id, rawToken, expiresAt };
+  }
+
+  public resetPasswordWithToken(rawToken: string, newPassword: string): UserRecord {
+    if (newPassword.length < 8 || newPassword.length > 128) {
+      throw new DomainError(400, 'New password must be 8–128 characters.');
+    }
+    const tokenHash = hashResetToken(rawToken);
+    const record = this.passwordResetTokens.get(tokenHash);
+    if (!record) {
+      throw new DomainError(400, 'Invalid or expired reset token.', 'INVALID_RESET_TOKEN');
+    }
+    if (record.usedAt) {
+      throw new DomainError(400, 'This reset token has already been used.', 'RESET_TOKEN_USED');
+    }
+    if (Date.parse(record.expiresAt) < Date.now()) {
+      throw new DomainError(400, 'This reset token has expired.', 'RESET_TOKEN_EXPIRED');
+    }
+    const user = this.users.get(record.userId);
+    if (!user) {
+      throw new DomainError(404, 'Account no longer exists.');
+    }
+    const nowIso = new Date().toISOString();
+    record.usedAt = nowIso;
+    user.passwordHash = hashPassword(newPassword);
+    user.tokenVersion = (user.tokenVersion ?? 1) + 1;
+    user.passwordChangedAt = nowIso;
+    // Invalidate all other unused reset tokens for this user.
+    for (const tok of this.passwordResetTokens.values()) {
+      if (tok.userId === user.id && !tok.usedAt) {
+        tok.usedAt = nowIso;
+      }
+    }
+    return user;
+  }
+
+  public getMatchParticipantsMeta(match: MatchRecord) {
+    const cat: TimeCategory =
+      match.timeCategory === 'untimed' ? 'blitz' : (match.timeCategory as TimeCategory);
+    const describeUser = (uid: string | null, isAiSlot = false) => {
+      if (isAiSlot && match.aiIdentityId) {
+        const ai = this.aiIdentities.get(match.aiIdentityId);
+        if (ai) {
+          return {
+            id: ai.id,
+            username: ai.handle,
+            displayName: ai.displayName,
+            countryCode: ai.countryCode,
+            countryFlag: ai.countryFlag,
+            rating: Math.round(ai.ratings[cat]?.rating ?? ai.calibratedStrengthElo),
+            isAi: true,
+            online: true,
+          };
+        }
+      }
+      if (!uid) {
+        return {
+          id: null,
+          username: 'Opponent',
+          displayName: 'Opponent',
+          countryCode: 'UN',
+          countryFlag: getCountryByCode('UN').flag,
+          rating: 1200,
+          isAi: Boolean(match.botId),
+          online: false,
+        };
+      }
+      const u = this.users.get(uid);
+      const p = this.profiles.get(uid);
+      const r = this.ratings.get(uid);
+      if (!u || !p) {
+        return {
+          id: uid,
+          username: 'Player',
+          displayName: 'Player',
+          countryCode: 'UN',
+          countryFlag: getCountryByCode('UN').flag,
+          rating: 1200,
+          isAi: false,
+          online: this.onlinePresence.has(uid),
+        };
+      }
+      const showCountry = p.privacySettings?.showCountry !== false;
+      const countryCode = showCountry ? (p.countryCode ?? 'UN') : 'UN';
+      return {
+        id: u.id,
+        username: u.username,
+        displayName: p.displayName || u.username,
+        countryCode,
+        countryFlag: getCountryByCode(countryCode).flag,
+        rating: Math.round(r?.[cat]?.rating ?? 1200),
+        isAi: false,
+        online: this.onlinePresence.has(uid),
+      };
+    };
+
+    const whiteIsAi = Boolean(match.aiIdentityId && match.playerColor === 'black');
+    const blackIsAi = Boolean(match.aiIdentityId && match.playerColor === 'white');
+    return {
+      white: describeUser(match.whiteUserId, whiteIsAi),
+      black: describeUser(match.blackUserId, blackIsAi),
+    };
   }
 
   public createPrivateRoom(hostUserId: string, timeControlLabel: string, initialSeconds: number, incrementSeconds: number) {
+    // Expire unused open rooms older than 30 minutes without touching active matches.
+    const cutoff = Date.now() - 30 * 60 * 1000;
+    for (const [k, r] of this.privateRooms.entries()) {
+      if (r.status === 'open' && Date.parse(r.createdAt) < cutoff) {
+        this.privateRooms.delete(k);
+      }
+    }
     const code = generateRoomCode();
     const room: PrivateRoomRecord = {
       id: crypto.randomUUID(),
@@ -1498,6 +1691,21 @@ export class AscendraStore {
     };
     this.privateRooms.set(code, room);
     return room;
+  }
+
+  public cancelPrivateRoom(roomCode: string, userId: string): boolean {
+    const code = roomCode.trim().toUpperCase();
+    const room = this.privateRooms.get(code);
+    if (!room) return false;
+    if (room.hostUserId !== userId) {
+      throw new DomainError(403, 'Only the host can cancel this room');
+    }
+    if (room.status !== 'open' || room.matchId) {
+      // Never invalidate an active match!
+      return false;
+    }
+    this.privateRooms.delete(code);
+    return true;
   }
 
   public joinPrivateRoom(roomCode: string, guestUserId: string) {
@@ -1519,6 +1727,7 @@ export class AscendraStore {
     room.guestUserId = guestUserId;
     room.matchId = match.id;
     room.status = 'started';
+    const participants = this.getMatchParticipantsMeta(match);
     this.emitToUser?.(room.hostUserId, 'room:joined', {
       roomCode: room.roomCode,
       matchId: match.id,
@@ -1527,9 +1736,10 @@ export class AscendraStore {
       initialSeconds: match.initialSeconds,
       incrementSeconds: match.incrementSeconds,
       initialFen: match.initialFen,
+      participants,
       match,
     });
-    return { room, match };
+    return { room, match, participants };
   }
 
   // ---- Profile Extensions & Paginated Match History ----
@@ -2022,5 +2232,43 @@ export class AscendraStore {
       })
       .sort((a, b) => a.priority - b.priority || a.createdAt.localeCompare(b.createdAt))
       .slice(0, limit);
+  }
+
+  public claimAnalysisJob(jobId: string, userId: string, workerIdentity: string, leaseMs = 120_000): AnalysisJobRecord {
+    const job = [...this.analysisJobs.values()].find((j) => j.id === jobId);
+    if (!job) throw new DomainError(404, 'Analysis job not found');
+    const match = this.matches.get(job.matchId);
+    if (!match) throw new DomainError(404, 'Match not found');
+    if (match.whiteUserId !== userId && match.blackUserId !== userId) {
+      throw new DomainError(403, 'Not authorized to claim this job');
+    }
+    if (job.status === 'COMPLETED') return job;
+    const now = Date.now();
+    if (job.status === 'PROCESSING' && job.leaseExpiresAt && Date.parse(job.leaseExpiresAt) > now) {
+      throw new DomainError(409, 'Analysis job is currently leased by another worker');
+    }
+    job.status = 'PROCESSING';
+    job.workerIdentity = workerIdentity.slice(0, 64);
+    job.leaseExpiresAt = new Date(now + Math.max(15_000, Math.min(leaseMs, 600_000))).toISOString();
+    job.attemptCount += 1;
+    job.updatedAt = new Date(now).toISOString();
+    return job;
+  }
+
+  public failAnalysisJob(jobId: string, userId: string, reason: string): AnalysisJobRecord {
+    const job = [...this.analysisJobs.values()].find((j) => j.id === jobId);
+    if (!job) throw new DomainError(404, 'Analysis job not found');
+    const match = this.matches.get(job.matchId);
+    if (!match) throw new DomainError(404, 'Match not found');
+    if (match.whiteUserId !== userId && match.blackUserId !== userId) {
+      throw new DomainError(403, 'Not authorized to update this job');
+    }
+    if (job.status === 'COMPLETED') return job;
+    job.status = job.attemptCount >= job.maxAttempts ? 'FAILED' : 'PENDING';
+    job.failureReason = reason.slice(0, 300);
+    job.workerIdentity = null;
+    job.leaseExpiresAt = null;
+    job.updatedAt = new Date().toISOString();
+    return job;
   }
 }

@@ -6,6 +6,7 @@ import '../../core/theme/app_theme.dart';
 import '../../domain/models/bot_model.dart';
 import '../../state/app_state.dart';
 import '../online/online_gameplay_screen.dart';
+import '../online/private_room_screen.dart';
 
 TimeCategory _timeCategoryFromSeconds(int initialSeconds) {
   if (initialSeconds <= 120) return TimeCategory.bullet;
@@ -197,34 +198,23 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
     }
   }
 
+  bool _creatingRoomNav = false;
+
   Future<void> _createPrivateRoom(TimeControlPreset tc) async {
+    if (_creatingRoomNav) return;
+    _creatingRoomNav = true;
     try {
-      final res = await ref.read(appStateProvider.notifier).apiClient.postJson('/rooms', {
-        'timeControlLabel': tc.label,
-        'initialSeconds': tc.initialSeconds,
-        'incrementSeconds': tc.incrementSeconds,
-      });
-      final code = res['roomCode']?.toString() ?? '';
-      if (!mounted) return;
-      setState(() {
-        _lastCreatedRoomCode = code;
-        _socialStatusNote = 'Created casual Private Room ($code • ${tc.label})';
-      });
-      if (code.isNotEmpty) {
-        Navigator.push(
-          context,
-          MaterialPageRoute(
-            builder: (_) => OnlineGameplayScreen(
-              mode: 'casual',
-              timeControl: tc,
-              waitingRoomCode: code,
-            ),
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => PrivateRoomScreen(
+            initialTimeControl: tc,
+            initialRoomCode: _lastCreatedRoomCode,
           ),
-        );
-      }
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _socialStatusNote = 'Sign in and connect to backend first: $e');
+        ),
+      );
+    } finally {
+      _creatingRoomNav = false;
     }
   }
 

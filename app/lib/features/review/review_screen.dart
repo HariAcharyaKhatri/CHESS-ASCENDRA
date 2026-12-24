@@ -155,6 +155,7 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
                     brilliant: evt.report!.totalBrilliant,
                     great: evt.report!.totalGreat,
                   );
+              unawaited(_syncReviewToServer(evt.report!));
             }
           });
         },
@@ -165,6 +166,67 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
       );
     } catch (e) {
       _error = e.toString();
+    }
+  }
+
+  /// Best-effort sync of completed on-device review into PostgreSQL shared cache.
+  /// Strictly skipped for offline/local-only matches; never marks client data as verified.
+  Future<void> _syncReviewToServer(GameReviewReport report) async {
+    final mode = widget.match.mode.toLowerCase();
+    if (!mode.contains('online')) return;
+    final api = ref.read(appStateProvider.notifier).apiClient;
+    try {
+      final token = await api.loadToken();
+      if (token == null || token.isEmpty) return;
+      final existing = await api.getJson('/matches/${widget.match.id}/review');
+      final jobs = existing['jobs'] as List<dynamic>? ?? const [];
+      String? pgnHash;
+      if (jobs.isNotEmpty && jobs.first is Map) {
+        pgnHash = (jobs.first as Map)['pgnHash']?.toString();
+      }
+      if (pgnHash == null || pgnHash.length < 32) return;
+      if (existing['full'] != null) return; // Never overwrite an existing completed full review.
+
+      final positions = report.moves.map((m) {
+        final wdl = GameReviewService.computeWdlPercentages(m.evalAfterCp);
+        return {
+          'ply': m.ply,
+          'moveNumber': ((m.ply - 1) ~/ 2) + 1,
+          'side': m.playedBy == Side.white ? 'w' : 'b',
+          'playedUci': m.uci,
+          'playedSan': m.san,
+          if (m.bestAlternativeUci != null) 'bestUci': m.bestAlternativeUci,
+          if (m.bestAlternativeSan != null) 'bestSan': m.bestAlternativeSan,
+          'evalBeforeCp': m.evalBeforeCp.clamp(-30000, 30000),
+          'evalAfterCp': m.evalAfterCp.clamp(-30000, 30000),
+          'pvSan': m.principalVariationSan.take(12).toList(),
+          'wdl': {'white': wdl.white, 'draw': wdl.draw, 'black': wdl.black},
+          'classification': m.quality.name,
+          if (m.moveAccuracy != null) 'accuracy': m.moveAccuracy,
+          'isCritical': m.quality == MoveQuality.brilliant ||
+              m.quality == MoveQuality.blunder ||
+              m.quality == MoveQuality.missedOpportunity,
+        };
+      }).toList();
+
+      final isStockfish = report.analysisSource.toLowerCase().contains('stockfish');
+      await api.postJson('/matches/${widget.match.id}/review/submit', {
+        'pgnHash': pgnHash,
+        'analysisLevel': 'normal',
+        'engineName': isStockfish ? 'Stockfish Light' : 'Hybrid Local Dart',
+        'engineVersion': isStockfish ? 'multistockfish-light' : 'depth3-qsearch',
+        'accuracyFormulaVersion': GameReviewService.accuracyFormulaVersion,
+        'classificationFormulaVersion': GameReviewService.classificationFormulaVersion,
+        'wdlModelVersion': GameReviewService.wdlModelVersion,
+        'executionEnv': 'android_on_device',
+        'whiteAccuracy': report.whiteAccuracy,
+        'blackAccuracy': report.blackAccuracy,
+        'openingName': report.openingName,
+        'ecoCode': GameReviewService.identifyEcoCode(widget.match.uciMoves),
+        'positions': positions,
+      });
+    } catch (_) {
+      // Offline/unreachable cache sync must never disrupt reading the completed local review.
     }
   }
 

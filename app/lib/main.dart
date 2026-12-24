@@ -1,3 +1,4 @@
+import 'dart:ui';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -16,6 +17,33 @@ import 'state/app_state.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  FlutterError.onError = (details) {
+    FlutterError.presentError(details);
+  };
+  PlatformDispatcher.instance.onError = (error, stack) {
+    debugPrint('[AscendraUncaught] $error');
+    return true;
+  };
+  ErrorWidget.builder = (details) => Material(
+        color: const Color(0xFF0E1B28),
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: const [
+                Icon(Icons.error_outline, color: Color(0xFFF5B700), size: 36),
+                SizedBox(height: 10),
+                Text(
+                  'Display recovered from an unexpected error',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
   final config = await AppRegistryConfig.loadFromAssets();
   final resolver = await PieceAssetResolver.fromFlutterAssetManifest(
     kingdomsPack: config.kingdomsPack,

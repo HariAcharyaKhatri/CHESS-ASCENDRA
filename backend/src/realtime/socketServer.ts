@@ -59,7 +59,10 @@ export function attachSocketServer(
       if (m.status !== 'active' || m.initialSeconds <= 0 || !m.whiteUserId || !m.blackUserId) continue;
       const check = store.claimOnlineTimeout(m.id);
       if (check.timedOut) {
-        io.to(`match:${m.id}`).emit('match:ended', check.match);
+        io.to(`match:${m.id}`).emit('match:ended', {
+          ...check.match,
+          participants: store.getMatchParticipantsMeta(check.match),
+        });
         deps.onPersist?.(true);
       }
     }
@@ -185,12 +188,14 @@ export function attachSocketServer(
           socket.join(roomName);
           io.sockets.sockets.get(opponent.socketId)?.join(roomName);
 
+          const participants = store.getMatchParticipantsMeta(match);
           io.to(socket.id).emit('matchmaking:matched', {
             matchId: match.id,
             color: whiteUserId === userId ? 'white' : 'black',
             timeControlLabel: match.timeControlLabel,
             initialFen: match.initialFen,
             isAi: false,
+            participants,
             match,
           });
           io.to(opponent.socketId).emit('matchmaking:matched', {
@@ -199,6 +204,7 @@ export function attachSocketServer(
             timeControlLabel: match.timeControlLabel,
             initialFen: match.initialFen,
             isAi: false,
+            participants,
             match,
           });
           deps.onPersist?.(false);
@@ -277,11 +283,15 @@ export function attachSocketServer(
       }
       socket.join(`match:${matchId}`);
       const check = store.claimOnlineTimeout(matchId);
+      const enriched = {
+        ...check.match,
+        participants: store.getMatchParticipantsMeta(check.match),
+      };
       if (check.timedOut) {
-        io.to(`match:${matchId}`).emit('match:ended', check.match);
+        io.to(`match:${matchId}`).emit('match:ended', enriched);
         deps.onPersist?.(true);
       } else {
-        socket.emit('match:state', check.match);
+        socket.emit('match:state', enriched);
       }
     });
 
@@ -289,7 +299,10 @@ export function attachSocketServer(
       try {
         const check = store.claimOnlineTimeout(matchId);
         if (check.timedOut) {
-          io.to(`match:${matchId}`).emit('match:ended', check.match);
+          io.to(`match:${matchId}`).emit('match:ended', {
+            ...check.match,
+            participants: store.getMatchParticipantsMeta(check.match),
+          });
           deps.onPersist?.(true);
         } else {
           socket.emit('error', { message: 'Opponent still has time on clock' });
@@ -302,9 +315,10 @@ export function attachSocketServer(
     socket.on('match:move', ({ matchId, uci }: { matchId: string; uci: string }) => {
       try {
         const res = store.applyOnlineMove(matchId, userId, uci);
-        io.to(`match:${matchId}`).emit('match:moved', res);
+        const participants = store.getMatchParticipantsMeta(res.match);
+        io.to(`match:${matchId}`).emit('match:moved', { ...res, participants });
         if (res.match.status !== 'active') {
-          io.to(`match:${matchId}`).emit('match:ended', res.match);
+          io.to(`match:${matchId}`).emit('match:ended', { ...res.match, participants });
           deps.onPersist?.(true);
         } else {
           deps.onPersist?.(false);
@@ -316,8 +330,20 @@ export function attachSocketServer(
 
     socket.on('match:resign', ({ matchId }: { matchId: string }) => {
       try {
+        const existing = store.matches.get(matchId);
+        if (existing && existing.status !== 'active') {
+          // Idempotent: re-emit ended state so client can never stay stuck in active state!
+          socket.emit('match:ended', {
+            ...existing,
+            participants: store.getMatchParticipantsMeta(existing),
+          });
+          return;
+        }
         const match = store.resignOnlineMatch(matchId, userId);
-        io.to(`match:${matchId}`).emit('match:ended', match);
+        io.to(`match:${matchId}`).emit('match:ended', {
+          ...match,
+          participants: store.getMatchParticipantsMeta(match),
+        });
         deps.onPersist?.(true);
       } catch (err) {
         socket.emit('error', { message: err instanceof Error ? err.message : 'Resign failed' });
@@ -345,7 +371,10 @@ export function attachSocketServer(
         return socket.emit('error', { message: 'No draw offer to accept' });
       }
       store.finalizeOnlineMatch(m, 'draw', 'agreement');
-      io.to(`match:${matchId}`).emit('match:ended', m);
+      io.to(`match:${matchId}`).emit('match:ended', {
+        ...m,
+        participants: store.getMatchParticipantsMeta(m),
+      });
       deps.onPersist?.(true);
     });
 

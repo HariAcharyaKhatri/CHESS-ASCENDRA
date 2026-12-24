@@ -6,8 +6,10 @@ import 'package:uuid/uuid.dart';
 import '../../core/audio/sound_haptics_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../domain/ai/chess_ai_engine.dart';
+import '../../domain/analysis/game_review_service.dart';
 import '../../domain/chess/chess_game_controller.dart';
 import '../../domain/models/bot_model.dart';
+import '../../domain/models/country_catalog.dart';
 import '../../domain/progression/progression_engine.dart';
 import '../../domain/relics/relic_system.dart';
 import '../../domain/updates/app_update_service.dart';
@@ -17,6 +19,7 @@ import '../../shared/widgets/ascendra_logo.dart';
 import '../../shared/widgets/chess_board_widget.dart';
 import '../../shared/widgets/move_strip_widget.dart';
 import '../../shared/widgets/piece_asset_widget.dart';
+import '../../shared/widgets/post_game_result_modal.dart';
 import '../../state/app_state.dart';
 import '../armies/army_screens.dart';
 import '../review/review_screen.dart';
@@ -78,6 +81,9 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
   bool _flipped = false;
   bool _aiThinking = false;
   bool _resultShown = false;
+  PostGameResultData? _lastResultData;
+  StoredMatchSummary? _lastCompletedSummary;
+  bool _lastHasNewJump = false;
   String? _hintText;
   Timer? _clockTimer;
   DateTime? _lastClockTickAt;
@@ -240,6 +246,9 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     AppUpdateService.setActiveGame(true);
     _matchId = _uuid.v4();
     _resultShown = false;
+    _lastResultData = null;
+    _lastCompletedSummary = null;
+    _lastHasNewJump = false;
     _hintText = null;
     _aiThinking = false;
     _game = ChessGameController(
@@ -660,90 +669,72 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       playedAt: DateTime.now(),
     );
 
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(title, style: AscendraTheme.serifStyle(ctx, fontSize: 24)),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(_game.terminationLabel(), style: const TextStyle(fontWeight: FontWeight.w700)),
-            const SizedBox(height: 8),
-            Text(rewardSummary, style: TextStyle(color: Theme.of(ctx).colorScheme.onSurfaceVariant, fontSize: 13)),
-            if (unlockedBotBanner != null) ...[
-              const SizedBox(height: 10),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: AscendraColors.mint.withValues(alpha: 0.14),
-                  borderRadius: BorderRadius.circular(AscendraRadii.md),
-                  border: Border.all(color: AscendraColors.mint.withValues(alpha: 0.45)),
-                ),
-                child: Text(
-                  'Next King reached: $unlockedBotBanner',
-                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
-                ),
-              ),
-            ],
-            if (unlockedArmyBanner != null) ...[
-              const SizedBox(height: 8),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: AscendraColors.amber.withValues(alpha: 0.16),
-                  borderRadius: BorderRadius.circular(AscendraRadii.md),
-                  border: Border.all(color: AscendraColors.amber.withValues(alpha: 0.55)),
-                ),
-                child: Text(
-                  'Collection reward: $unlockedArmyBanner unlocked!',
-                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: AscendraColors.amber),
-                ),
-              ),
-            ],
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () {
-              Navigator.pop(ctx);
-              Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => GameReviewScreen(match: matchForReview)),
-              );
-            },
-            child: const Text('Review'),
-          ),
-          TextButton(
-            onPressed: () {
-              Navigator.pop(ctx);
-              setState(_initMatch);
-            },
-            child: const Text('Rematch'),
-          ),
-          if (hasNewJump)
-            ElevatedButton(
-              onPressed: () {
-                Navigator.pop(ctx);
-                Navigator.pushReplacement(
-                  context,
-                  MaterialPageRoute(builder: (_) => const KingdomsScreen(initialView: 1)),
-                );
-              },
-              child: const Text('Continue'),
-            )
-          else
-            ElevatedButton(
-              onPressed: () {
-                Navigator.pop(ctx);
-                Navigator.pop(context);
-              },
-              child: const Text('Done'),
-            ),
-        ],
-      ),
+    final pgn = _game.exportPgn(whiteName: whiteName, blackName: blackName);
+    final myFlag = CountryInfo.byCode(app.countryCode).flag;
+    final whiteFlag = widget.config.bot != null
+        ? (widget.config.playerSide == Side.white ? myFlag : '🤖')
+        : '🏳️';
+    final blackFlag = widget.config.bot != null
+        ? (widget.config.playerSide == Side.black ? myFlag : '🤖')
+        : '🏳️';
+    final resultData = PostGameResultData(
+      title: title,
+      score: _game.resultString(),
+      terminationReason: _game.terminationLabel(),
+      matchClassification: widget.config.isPassAndPlay
+          ? 'Pass & Play'
+          : widget.config.isPractice
+              ? 'Practice (No Rewards)'
+              : 'Campaign Conquest',
+      whiteName: whiteName,
+      blackName: blackName,
+      whiteFlag: whiteFlag,
+      blackFlag: blackFlag,
+      opponentIsAi: widget.config.bot != null,
+      ratingLabel: widget.config.bot != null ? 'Target: ${widget.config.bot!.targetElo} Elo' : null,
+      rewardSummary: rewardSummary,
+      openingName: GameReviewService.identifyOpening(_game.uciMoves),
+      totalMoves: (_game.moves.length / 2).ceil(),
+      pgn: pgn,
+      extraUnlockedBanner: [
+        if (unlockedBotBanner != null) 'Next King reached: $unlockedBotBanner',
+        if (unlockedArmyBanner != null) 'Collection reward: $unlockedArmyBanner unlocked!',
+      ].join('\n'),
+    );
+
+    setState(() {
+      _lastResultData = resultData;
+      _lastCompletedSummary = matchForReview;
+      _lastHasNewJump = hasNewJump;
+    });
+    _openResultModal();
+  }
+
+  void _openResultModal() {
+    final resultData = _lastResultData;
+    final matchForReview = _lastCompletedSummary;
+    if (resultData == null || matchForReview == null) return;
+    showPostGameResultModal(
+      context,
+      data: resultData,
+      onGameReview: () {
+        Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => GameReviewScreen(match: matchForReview)),
+        );
+      },
+      onRematch: () => setState(_initMatch),
+      onNewGame: () => setState(_initMatch),
+      onReturnHome: () {
+        if (_lastHasNewJump) {
+          Navigator.pushReplacement(
+            context,
+            MaterialPageRoute(builder: (_) => const KingdomsScreen(initialView: 1)),
+          );
+        } else {
+          Navigator.of(context).popUntil((r) => r.isFirst);
+        }
+      },
     );
   }
 
@@ -1035,6 +1026,8 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
                     ),
                   if (widget.config.isPractice || widget.config.isPassAndPlay)
                     _ActionIconButton(icon: Icons.refresh, label: 'Restart', onTap: () => setState(_initMatch)),
+                  if (_game.isGameOver && _lastResultData != null)
+                    _ActionIconButton(icon: Icons.emoji_events_outlined, label: 'Result', color: AscendraColors.gold, onTap: _openResultModal),
                   _ActionIconButton(icon: Icons.flag_outlined, label: 'Resign', color: AscendraColors.danger, onTap: _confirmResign),
                 ],
               ),
