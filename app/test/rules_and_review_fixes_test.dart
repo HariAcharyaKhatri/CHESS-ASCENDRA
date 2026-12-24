@@ -548,10 +548,13 @@ void main() {
       await tester.pump();
       expect(find.text('White offered a draw'), findsOneWidget);
       final boardRect = tester.getRect(find.byType(ChessBoardWidget));
-      final sq = boardRect.width / 8.0;
-      await tester.tapAt(Offset(boardRect.left + 4.5 * sq, boardRect.top + 6.5 * sq));
+      // Account for ChessBoardWidget's 13px external coordinate gutter on left & bottom.
+      const gutter = 13.0;
+      final sq = (boardRect.width - gutter) / 8.0;
+      final gridLeft = boardRect.left + gutter;
+      await tester.tapAt(Offset(gridLeft + 4.5 * sq, boardRect.top + 6.5 * sq));
       await tester.pump();
-      await tester.tapAt(Offset(boardRect.left + 4.5 * sq, boardRect.top + 4.5 * sq));
+      await tester.tapAt(Offset(gridLeft + 4.5 * sq, boardRect.top + 4.5 * sq));
       await tester.pump();
       expect(find.text('White offered a draw'), findsNothing);
 
