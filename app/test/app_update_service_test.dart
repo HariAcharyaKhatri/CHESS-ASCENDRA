@@ -1,0 +1,109 @@
+import 'package:chess_ascendra/domain/updates/app_update_service.dart';
+import 'package:chess_ascendra/features/updates/update_dialog.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+void main() {
+  const sampleManifestJson = {
+    'versionName': '1.0.50',
+    'versionCode': 2050,
+    'universalVersionCode': 2050,
+    'arm64VersionCode': 4050,
+    'tag': 'v1.0.50',
+    'releaseDate': '2026-12-24T12:00:00Z',
+    'productionSigned': true,
+    'changelog': [
+      'Connected production Render HTTPS backend',
+      'Added in-app SHA-256 verified updater',
+    ],
+    'assets': {
+      'universal': {
+        'filename': 'CHESS-ASCENDRA.apk',
+        'url': 'https://github.com/HariAcharyaKhatri/CHESS-ASCENDRA/releases/latest/download/CHESS-ASCENDRA.apk',
+        'sizeBytes': 137656055,
+        'sha256': 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      },
+      'arm64': {
+        'filename': 'CHESS-ASCENDRA-arm64.apk',
+        'url': 'https://github.com/HariAcharyaKhatri/CHESS-ASCENDRA/releases/latest/download/CHESS-ASCENDRA-arm64.apk',
+        'sizeBytes': 63077123,
+        'sha256': 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+      },
+    },
+  };
+
+  test('ReleaseManifest compares ARM64 & universal codes accurately without false ABI updates', () {
+    final m = ReleaseManifest.fromJson(sampleManifestJson);
+    expect(m.arm64VersionCode, 4050);
+    expect(m.universalVersionCode, 2050);
+
+    // Older ARM64 build -> update available, selects smaller ARM64 APK
+    const oldArm64 = InstalledAppVersion(
+      versionName: '1.0.0',
+      versionCode: 2001,
+      updatesDir: '/tmp/updates',
+      supportedAbis: ['arm64-v8a', 'armeabi-v7a'],
+    );
+    expect(AppUpdateService.evaluateHasUpdate(installed: oldArm64, latest: m), true);
+    expect(m.pickBestAsset(oldArm64.supportedAbis).filename, 'CHESS-ASCENDRA-arm64.apk');
+
+    // Already on exact ARM64 release -> NO update prompt!
+    const currentArm64 = InstalledAppVersion(
+      versionName: '1.0.50',
+      versionCode: 4050,
+      updatesDir: '/tmp/updates',
+      supportedAbis: ['arm64-v8a'],
+    );
+    expect(AppUpdateService.evaluateHasUpdate(installed: currentArm64, latest: m), false);
+
+    // Already on exact universal release -> NO update prompt!
+    const currentUniv = InstalledAppVersion(
+      versionName: '1.0.50',
+      versionCode: 2050,
+      updatesDir: '/tmp/updates',
+      supportedAbis: ['armeabi-v7a'],
+    );
+    expect(AppUpdateService.evaluateHasUpdate(installed: currentUniv, latest: m), false);
+    expect(m.pickBestAsset(currentUniv.supportedAbis).filename, 'CHESS-ASCENDRA.apk');
+  });
+
+  test('isVersionNameNewer compares semantic versions properly', () {
+    expect(AppUpdateService.isVersionNameNewer('1.0.10', '1.0.2'), true);
+    expect(AppUpdateService.isVersionNameNewer('1.1.0', '1.0.99'), true);
+    expect(AppUpdateService.isVersionNameNewer('1.0.5', '1.0.5'), false);
+    expect(AppUpdateService.isVersionNameNewer('1.0.4', '1.0.5'), false);
+  });
+
+  testWidgets('UpdateAvailableDialog displays versions, size, changelog, Update Now & Later', (tester) async {
+    final m = ReleaseManifest.fromJson(sampleManifestJson);
+    const installed = InstalledAppVersion(
+      versionName: '1.0.0',
+      versionCode: 2001,
+      updatesDir: '/tmp/updates',
+      supportedAbis: ['arm64-v8a'],
+    );
+    final result = UpdateCheckResult(
+      installed: installed,
+      latest: m,
+      recommendedAsset: m.pickBestAsset(installed.supportedAbis),
+      hasUpdate: true,
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: UpdateAvailableDialog(update: result, service: AppUpdateService()),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Update Available'), findsOneWidget);
+    expect(find.textContaining('Current version: v1.0.0 (2001)'), findsOneWidget);
+    expect(find.textContaining('Latest version: v1.0.50'), findsOneWidget);
+    expect(find.textContaining('60.2 MB'), findsOneWidget);
+    expect(find.textContaining('Connected production Render HTTPS backend'), findsOneWidget);
+    expect(find.text('Update Now'), findsOneWidget);
+    expect(find.text('Later'), findsOneWidget);
+  });
+}

@@ -8,6 +8,7 @@ import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -15,6 +16,7 @@ import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -22,16 +24,21 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
+import java.io.FileInputStream
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
 
 class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
     private val methodChannelName = "com.haryx.chessascendra/voice"
     private val eventChannelName = "com.haryx.chessascendra/voice_events"
+    private val updaterChannelName = "com.haryx.chessascendra/updater"
     private val audioPermReqCode = 7401
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -134,6 +141,123 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
                     else -> result.notImplemented()
                 }
             }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, updaterChannelName)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "getAppVersion" -> result.success(getInstalledAppVersion())
+                    "canRequestPackageInstalls" -> {
+                        val canInstall = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            packageManager.canRequestPackageInstalls()
+                        } else {
+                            true
+                        }
+                        result.success(canInstall)
+                    }
+                    "openInstallPermissionSettings" -> {
+                        try {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                val intent = Intent(
+                                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    Uri.parse("package:$packageName"),
+                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                startActivity(intent)
+                            }
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.error("SETTINGS_ERROR", e.message, null)
+                        }
+                    }
+                    "sha256File" -> {
+                        val filePath = call.argument<String>("path")
+                        if (filePath.isNullOrBlank()) {
+                            result.error("INVALID_PATH", "APK path is required", null)
+                        } else {
+                            Thread {
+                                try {
+                                    val digest = computeFileSha256(filePath)
+                                    mainHandler.post { result.success(digest) }
+                                } catch (e: Exception) {
+                                    mainHandler.post { result.error("HASH_ERROR", e.message, null) }
+                                }
+                            }.start()
+                        }
+                    }
+                    "installApk" -> {
+                        val filePath = call.argument<String>("path")
+                        if (filePath.isNullOrBlank()) {
+                            result.error("INVALID_PATH", "APK path is required", null)
+                        } else {
+                            try {
+                                launchApkInstaller(filePath)
+                                result.success(true)
+                            } catch (e: Exception) {
+                                result.error("INSTALL_ERROR", e.message, null)
+                            }
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    private fun getInstalledAppVersion(): Map<String, Any> {
+        val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
+        } else {
+            @Suppress("DEPRECATION")
+            packageManager.getPackageInfo(packageName, 0)
+        }
+        val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            pkgInfo.longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            pkgInfo.versionCode.toLong()
+        }
+        val updatesDir = File(cacheDir, "updates").apply { mkdirs() }
+        return mapOf(
+            "versionName" to (pkgInfo.versionName ?: "1.0.0"),
+            "versionCode" to code,
+            "updatesDir" to updatesDir.absolutePath,
+            "supportedAbis" to Build.SUPPORTED_ABIS.toList(),
+        )
+    }
+
+    private fun computeFileSha256(filePath: String): String {
+        val allowedRoot = File(cacheDir, "updates").canonicalPath
+        val target = File(filePath).canonicalFile
+        if (!target.path.startsWith(allowedRoot)) {
+            throw SecurityException("APK path must reside inside updates cache directory")
+        }
+        val md = MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(64 * 1024)
+        FileInputStream(target).use { input ->
+            var read = input.read(buf)
+            while (read > 0) {
+                md.update(buf, 0, read)
+                read = input.read(buf)
+            }
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun launchApkInstaller(filePath: String) {
+        val allowedRoot = File(cacheDir, "updates").canonicalPath
+        val apkFile = File(filePath).canonicalFile
+        if (!apkFile.path.startsWith(allowedRoot) || !apkFile.exists()) {
+            throw SecurityException("Invalid or missing update APK file")
+        }
+        val apkUri = FileProvider.getUriForFile(
+            this,
+            "$packageName.fileprovider",
+            apkFile,
+        )
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(apkUri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        startActivity(intent)
     }
 
     private fun hasAudioPermission(): Boolean =

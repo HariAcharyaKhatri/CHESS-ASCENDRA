@@ -5,10 +5,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/theme/app_theme.dart';
 import '../../domain/cosmetics/cosmetics_models.dart';
 import '../../domain/relics/relic_system.dart';
+import '../../domain/updates/app_update_service.dart';
 import '../../shared/widgets/ascendra_logo.dart';
 import '../../state/app_state.dart';
 import '../review/review_screen.dart';
 import '../social/social_screens.dart';
+import '../updates/update_dialog.dart';
 import '../voice/voice_settings_screen.dart';
 
 class ProfileScreen extends ConsumerWidget {
@@ -934,6 +936,29 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     context,
                     MaterialPageRoute(builder: (_) => const VoiceChessSettingsScreen()),
                   ),
+                ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.system_update_rounded, color: AscendraColors.mint),
+                  title: const Text('Check for App Updates', style: TextStyle(fontWeight: FontWeight.w700)),
+                  subtitle: const Text('Download verified release APK from GitHub Releases'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () async {
+                    final updater = AppUpdateService();
+                    final res = await updater.checkForUpdates();
+                    if (!context.mounted) return;
+                    if (res == null) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('Could not reach update server right now.')),
+                      );
+                    } else if (!res.hasUpdate) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text('You are up to date (v${res.installed.versionName}).')),
+                      );
+                    } else {
+                      await showUpdateDialog(context, update: res, service: updater);
+                    }
+                  },
                 ),
                 ListTile(
                   contentPadding: EdgeInsets.zero,

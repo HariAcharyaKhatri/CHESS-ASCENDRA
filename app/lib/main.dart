@@ -5,11 +5,13 @@ import 'core/config/app_config.dart';
 import 'core/theme/app_theme.dart';
 import 'data/local/app_database.dart';
 import 'domain/services/asset_resolver.dart';
+import 'domain/updates/app_update_service.dart';
 import 'features/armies/army_screens.dart';
 import 'features/home/home_and_play_screens.dart';
 import 'features/onboarding/onboarding_screens.dart';
 import 'features/profile/profile_and_settings_screens.dart';
 import 'features/social/social_screens.dart';
+import 'features/updates/update_dialog.dart';
 import 'state/app_state.dart';
 
 Future<void> main() async {
@@ -97,11 +99,22 @@ class MainShell extends StatefulWidget {
 
 class _MainShellState extends MainShellControllerMixin<MainShell> with WidgetsBindingObserver {
   int _index = 0;
+  bool _updateCheckStarted = false;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _checkForAppUpdate());
+  }
+
+  Future<void> _checkForAppUpdate() async {
+    if (_updateCheckStarted || !mounted) return;
+    _updateCheckStarted = true;
+    final res = await AppUpdateService().checkForUpdates();
+    if (!mounted || res == null || !res.hasUpdate) return;
+    if (AppUpdateService.isDismissedThisSession(res.latest.tag)) return;
+    await showUpdateDialog(context, update: res);
   }
 
   @override

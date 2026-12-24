@@ -8,11 +8,75 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "release-${{ github.ref }}"
+  cancel-in-progress: false
 
 jobs:
+  changes:
+    name: Detect Changed Areas
+    runs-on: ubuntu-latest
+    outputs:
+      backend: ${{ steps.filter.outputs.backend }}
+      android: ${{ steps.filter.outputs.android }}
+      site: ${{ steps.filter.outputs.site }}
+    steps:
+      - name: Checkout SHA-256 repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
+          git fetch --depth=2 origin "${{ github.sha }}"
+          git checkout FETCH_HEAD
+      - id: filter
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "${{ github.event_name }}" = "pull_request" ]; then
+            echo "backend=true" >> "$GITHUB_OUTPUT"
+            echo "android=true" >> "$GITHUB_OUTPUT"
+            echo "site=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Compare HEAD with HEAD^1 (works reliably on SHA-256 repos without extra actions).
+          if git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
+            CHANGED=$(git diff --name-only HEAD^1 HEAD)
+          else
+            echo "backend=true" >> "$GITHUB_OUTPUT"
+            echo "android=true" >> "$GITHUB_OUTPUT"
+            echo "site=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "Changed files:"
+          echo "$CHANGED"
+
+          BACKEND=false
+          ANDROID=false
+          SITE=false
+
+          if echo "$CHANGED" | grep -qE '^(backend/|config/|\.github/workflows/ci-android\.yml$)'; then
+            BACKEND=true
+          fi
+          if echo "$CHANGED" | grep -qE '^(app/|config/|tools/verify_kingdoms\.py$|\.github/workflows/ci-android\.yml$)'; then
+            ANDROID=true
+          fi
+          if echo "$CHANGED" | grep -qE '^(site/|\.github/workflows/ci-android\.yml$)'; then
+            SITE=true
+          fi
+
+          echo "backend=$BACKEND" >> "$GITHUB_OUTPUT"
+          echo "android=$ANDROID" >> "$GITHUB_OUTPUT"
+          echo "site=$SITE" >> "$GITHUB_OUTPUT"
+          echo "Flags => backend=$BACKEND android=$ANDROID site=$SITE"
+
   backend-tests:
     name: Backend Lint, Build & Tests (incl. Socket.IO E2E)
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -38,8 +102,15 @@ jobs:
       - run: npm test
 
   flutter-android-release:
-    name: Flutter Analyze, Test & Release APK/AAB Build
+    name: Flutter Analyze, Test & Signed Release Build
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
     runs-on: ubuntu-latest
+    outputs:
+      version_name: ${{ steps.version.outputs.version_name }}
+      version_code: ${{ steps.version.outputs.version_code }}
+      arm64_version_code: ${{ steps.version.outputs.arm64_version_code }}
+      is_release_signed: ${{ steps.signing.outputs.is_release_signed }}
     defaults:
       run:
         working-directory: app
@@ -51,7 +122,7 @@ jobs:
         run: |
           git init --object-format=sha256 .
           git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
-          git fetch --depth=1 origin "${{ github.sha }}"
+          git fetch --depth=50 origin "${{ github.sha }}"
           git checkout FETCH_HEAD
       - uses: actions/setup-java@v4
         with:
@@ -82,50 +153,351 @@ jobs:
       - run: flutter pub get
       - run: flutter analyze
       - run: flutter test
-      - name: Note signing mode
+
+      - name: Compute strictly increasing versionName and versionCode
+        id: version
+        working-directory: .
         run: |
-          echo "NOTE: Release artifacts built in CI use debug/development signing unless" >> "$GITHUB_STEP_SUMMARY"
-          echo "production keystore secrets are explicitly configured by the owner." >> "$GITHUB_STEP_SUMMARY"
-          echo "Never commit keystores or passwords to Git." >> "$GITHUB_STEP_SUMMARY"
-      - name: Build ARM64 release APK
-        run: flutter build apk --release --target-platform android-arm64 --split-per-abi
-      - name: Copy ARM64 APK to distinct artifact name
-        run: cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk build/app/outputs/flutter-apk/chess-ascendra-arm64-v8a-release.apk
+          python3 - <<'PY'
+          import json, os, re, urllib.request
+
+          with open("app/pubspec.yaml", "r", encoding="utf-8") as f:
+              text = f.read()
+          m = re.search(r"^version:\s*(\d+)\.(\d+)\.(\d+)", text, re.M)
+          major, minor = (m.group(1), m.group(2)) if m else ("1", "0")
+          run_num = int(os.environ.get("GITHUB_RUN_NUMBER", "1"))
+
+          latest_code = 2001  # Strictly above existing debug-signed device build (2001)
+          try:
+              url = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/latest/download/version.json"
+              req = urllib.request.Request(url, headers={"User-Agent": "chess-ascendra-ci"})
+              with urllib.request.urlopen(req, timeout=10) as resp:
+                  data = json.loads(resp.read().decode("utf-8"))
+                  latest_code = max(latest_code, int(data.get("universalVersionCode", data.get("versionCode", 2001))))
+          except Exception:
+              pass
+
+          version_code = max(2000 + run_num, latest_code + 1)
+          version_name = f"{major}.{minor}.{run_num}"
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"version_name={version_name}\n")
+              out.write(f"version_code={version_code}\n")
+              out.write(f"arm64_version_code={version_code + 2000}\n")
+          print(f"Resolved release version: {version_name} (universal={version_code}, arm64={version_code + 2000})")
+          PY
+
+      - name: Configure permanent production signing keystore
+        id: signing
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PW: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PW: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PW" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PW" ]; then
+            KS_PATH="$RUNNER_TEMP/chess-ascendra-release.jks"
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$KS_PATH"
+            echo "ANDROID_KEYSTORE_PATH=$KS_PATH" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PW" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=$KEY_PW" >> "$GITHUB_ENV"
+            echo "is_release_signed=true" >> "$GITHUB_OUTPUT"
+            echo "Production signing keystore configured from GitHub Secrets."
+          else
+            echo "is_release_signed=false" >> "$GITHUB_OUTPUT"
+            if [ "${{ github.event_name }}" != "pull_request" ]; then
+              echo "::error::Missing ANDROID_KEYSTORE_* secrets required for production release signing!"
+              exit 1
+            fi
+            echo "PR build: using development signing (no release published)."
+          fi
+
+      - name: Build ARM64 optimized release APK
+        run: |
+          flutter build apk --release --target-platform android-arm64 --split-per-abi \
+            --build-name="${{ steps.version.outputs.version_name }}" \
+            --build-number="${{ steps.version.outputs.version_code }}"
+
       - name: Build Universal release APK
-        run: flutter build apk --release
-      - name: Build Release App Bundle (AAB)
-        run: flutter build appbundle --release
-      - name: Report exact artifact sizes
         run: |
-          echo "### Chess Ascendra Android Release Artifacts" >> "$GITHUB_STEP_SUMMARY"
-          echo "| Artifact | Size |" >> "$GITHUB_STEP_SUMMARY"
-          echo "|---|---|" >> "$GITHUB_STEP_SUMMARY"
-          for f in \
-            build/app/outputs/flutter-apk/chess-ascendra-arm64-v8a-release.apk \
-            build/app/outputs/flutter-apk/app-release.apk \
-            build/app/outputs/bundle/release/app-release.aab; do
-            if [ -f "$f" ]; then
-              SZ=$(du -h "$f" | cut -f1)
-              BYTES=$(wc -c < "$f")
-              echo "| \`$(basename "$f")\` | **$SZ** (\`$BYTES\` bytes) |" >> "$GITHUB_STEP_SUMMARY"
-              echo "$(basename "$f"): $SZ ($BYTES bytes)"
+          flutter build apk --release \
+            --build-name="${{ steps.version.outputs.version_name }}" \
+            --build-number="${{ steps.version.outputs.version_code }}"
+
+      - name: Build Release App Bundle (AAB)
+        run: |
+          flutter build appbundle --release \
+            --build-name="${{ steps.version.outputs.version_name }}" \
+            --build-number="${{ steps.version.outputs.version_code }}"
+
+      - name: Package release assets, verify signatures, generate version.json & SHA256SUMS.txt
+        working-directory: .
+        env:
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          IS_RELEASE_SIGNED: ${{ steps.signing.outputs.is_release_signed }}
+        run: |
+          mkdir -p release_out
+          cp app/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk release_out/CHESS-ASCENDRA-arm64.apk
+          cp app/build/app/outputs/flutter-apk/app-release.apk release_out/CHESS-ASCENDRA.apk
+          cp app/build/app/outputs/bundle/release/app-release.aab release_out/CHESS-ASCENDRA.aab
+
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          AAPT2=$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort -V | tail -n 1)
+
+          for apk in release_out/CHESS-ASCENDRA.apk release_out/CHESS-ASCENDRA-arm64.apk; do
+            CERTS=$("$APKSIGNER" verify --print-certs "$apk")
+            echo "=== Verified signature: $apk ==="
+            echo "$CERTS" | grep -E "DN:|SHA-256" || true
+            if [ "$IS_RELEASE_SIGNED" = "true" ] && echo "$CERTS" | grep -qi "CN=Android Debug"; then
+              echo "::error::$apk is signed with Android Debug key instead of production keystore!"
+              exit 1
             fi
           done
-      - name: Upload ARM64 release APK
+
+          UNIV_CODE=$("$AAPT2" dump badging release_out/CHESS-ASCENDRA.apk | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | head -n1)
+          ARM64_CODE=$("$AAPT2" dump badging release_out/CHESS-ASCENDRA-arm64.apk | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | head -n1)
+          UNIV_CODE=${UNIV_CODE:-$VERSION_CODE}
+          ARM64_CODE=${ARM64_CODE:-$((VERSION_CODE + 2000))}
+
+          (cd release_out && sha256sum CHESS-ASCENDRA.apk CHESS-ASCENDRA-arm64.apk CHESS-ASCENDRA.aab > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+
+          export UNIV_CODE ARM64_CODE
+          python3 - <<'PY'
+          import datetime, hashlib, json, os, subprocess
+
+          def sha256(path):
+              h = hashlib.sha256()
+              with open(path, "rb") as f:
+                  for chunk in iter(lambda: f.read(1 << 20), b""):
+                      h.update(chunk)
+              return h.hexdigest()
+
+          # Gather clean changelog lines from commits since previous release tag.
+          changelog = []
+          try:
+              prev_tag = subprocess.check_output(
+                  ["git", "describe", "--tags", "--abbrev=0", "HEAD~1"],
+                  stderr=subprocess.DEVNULL, text=True
+              ).strip()
+              log = subprocess.check_output(
+                  ["git", "log", f"{prev_tag}..HEAD", "--no-merges", "--pretty=format:%s"],
+                  text=True
+              ).splitlines()
+              changelog = [line.strip() for line in log if line.strip()][:12]
+          except Exception:
+              log = subprocess.check_output(
+                  ["git", "log", "-n", "6", "--no-merges", "--pretty=format:%s"],
+                  text=True
+              ).splitlines()
+              changelog = [line.strip() for line in log if line.strip()]
+
+          if not changelog:
+              changelog = ["Stability improvements and latest updates."]
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          vname = os.environ["VERSION_NAME"]
+          univ_code = int(os.environ["UNIV_CODE"])
+          arm64_code = int(os.environ["ARM64_CODE"])
+          base_url = f"https://github.com/{repo}/releases/latest/download"
+
+          manifest = {
+              "appName": "Chess Ascendra",
+              "packageId": "com.haryx.chessascendra",
+              "versionName": vname,
+              "versionCode": univ_code,
+              "universalVersionCode": univ_code,
+              "arm64VersionCode": arm64_code,
+              "tag": f"v{vname}",
+              "releaseDate": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "productionSigned": os.environ["IS_RELEASE_SIGNED"] == "true",
+              "minAndroidSdk": 24,
+              "changelog": changelog,
+              "assets": {
+                  "universal": {
+                      "filename": "CHESS-ASCENDRA.apk",
+                      "url": f"{base_url}/CHESS-ASCENDRA.apk",
+                      "sizeBytes": os.path.getsize("release_out/CHESS-ASCENDRA.apk"),
+                      "sha256": sha256("release_out/CHESS-ASCENDRA.apk"),
+                  },
+                  "arm64": {
+                      "filename": "CHESS-ASCENDRA-arm64.apk",
+                      "url": f"{base_url}/CHESS-ASCENDRA-arm64.apk",
+                      "sizeBytes": os.path.getsize("release_out/CHESS-ASCENDRA-arm64.apk"),
+                      "sha256": sha256("release_out/CHESS-ASCENDRA-arm64.apk"),
+                  },
+                  "aab": {
+                      "filename": "CHESS-ASCENDRA.aab",
+                      "url": f"{base_url}/CHESS-ASCENDRA.aab",
+                      "sizeBytes": os.path.getsize("release_out/CHESS-ASCENDRA.aab"),
+                      "sha256": sha256("release_out/CHESS-ASCENDRA.aab"),
+                  },
+                  "checksums": {
+                      "filename": "SHA256SUMS.txt",
+                      "url": f"{base_url}/SHA256SUMS.txt",
+                  },
+              },
+          }
+
+          with open("release_out/version.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2)
+          print(json.dumps(manifest, indent=2))
+          PY
+
+          echo "### Chess Ascendra Release v$VERSION_NAME" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Asset | Size |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|---|---|" >> "$GITHUB_STEP_SUMMARY"
+          for f in release_out/CHESS-ASCENDRA.apk release_out/CHESS-ASCENDRA-arm64.apk release_out/CHESS-ASCENDRA.aab release_out/version.json release_out/SHA256SUMS.txt; do
+            echo "| \`$(basename "$f")\` | $(du -h "$f" | cut -f1) (\`$(wc -c < "$f")\` bytes) |" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+      - name: Upload verified release bundle artifact
         uses: actions/upload-artifact@v4
         with:
-          name: chess-ascendra-arm64-release-apk
-          path: app/build/app/outputs/flutter-apk/chess-ascendra-arm64-v8a-release.apk
+          name: release-bundle
+          path: release_out/*
           retention-days: 14
-      - name: Upload Universal release APK
-        uses: actions/upload-artifact@v4
+
+      - name: Remove temporary signing keystore
+        if: always()
+        working-directory: .
+        run: rm -f "$RUNNER_TEMP/chess-ascendra-release.jks"
+
+  publish-release:
+    name: Publish Atomic GitHub Release
+    needs: [changes, backend-tests, flutter-android-release]
+    if: >-
+      always() &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      needs.changes.outputs.android == 'true' &&
+      (needs.backend-tests.result == 'success' || needs.backend-tests.result == 'skipped') &&
+      needs.flutter-android-release.result == 'success' &&
+      needs.flutter-android-release.outputs.is_release_signed == 'true'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION_NAME: ${{ needs.flutter-android-release.outputs.version_name }}
+    steps:
+      - uses: actions/download-artifact@v4
         with:
-          name: chess-ascendra-universal-release-apk
-          path: app/build/app/outputs/flutter-apk/app-release.apk
-          retention-days: 14
-      - name: Upload Release AAB
-        uses: actions/upload-artifact@v4
+          name: release-bundle
+          path: release_out
+
+      - name: Verify all 5 release assets and checksums before publishing
+        working-directory: release_out
+        run: |
+          for f in CHESS-ASCENDRA.apk CHESS-ASCENDRA-arm64.apk CHESS-ASCENDRA.aab version.json SHA256SUMS.txt; do
+            test -s "$f" || { echo "::error::Missing or empty asset: $f"; exit 1; }
+          done
+          sha256sum -c SHA256SUMS.txt
+
+      - name: Generate release notes from version.json
+        run: |
+          python3 - <<'PY'
+          import json
+          with open("release_out/version.json", "r", encoding="utf-8") as f:
+              m = json.load(f)
+          u = m["assets"]["universal"]
+          a = m["assets"]["arm64"]
+          aab = m["assets"]["aab"]
+          lines = [
+              f"## Chess Ascendra {m['tag']}",
+              "",
+              f"**Release Date:** {m['releaseDate']}",
+              f"**Universal versionCode:** `{m['universalVersionCode']}` | **ARM64 versionCode:** `{m['arm64VersionCode']}`",
+              f"**Permanent Download URL:** {u['url']}",
+              "",
+              "### Downloads",
+              f"- **Universal APK (`CHESS-ASCENDRA.apk`):** {u['sizeBytes'] / (1024*1024):.1f} MB — SHA-256: `{u['sha256']}`",
+              f"- **ARM64 Optimized APK (`CHESS-ASCENDRA-arm64.apk`):** {a['sizeBytes'] / (1024*1024):.1f} MB — SHA-256: `{a['sha256']}`",
+              f"- **Android App Bundle (`CHESS-ASCENDRA.aab`):** {aab['sizeBytes'] / (1024*1024):.1f} MB — SHA-256: `{aab['sha256']}`",
+              "",
+              "### Changelog",
+          ]
+          for item in m["changelog"]:
+              lines.append(f"- {item}")
+          lines.extend([
+              "",
+              "> **Note:** First install of the permanently signed production release requires uninstalling any older debug-signed build once. All future updates install cleanly in place and preserve local data.",
+          ])
+          with open("release_notes.md", "w", encoding="utf-8") as f:
+              f.write("\n".join(lines))
+          PY
+
+      - name: Create draft release, upload all 5 assets, verify, then promote to Latest
+        run: |
+          TAG="v${VERSION_NAME}"
+          gh release create "$TAG" \
+            --repo "${{ github.repository }}" \
+            --target "${{ github.sha }}" \
+            --title "Chess Ascendra $TAG" \
+            --notes-file release_notes.md \
+            --draft
+
+          gh release upload "$TAG" \
+            --repo "${{ github.repository }}" \
+            --clobber \
+            release_out/CHESS-ASCENDRA.apk \
+            release_out/CHESS-ASCENDRA-arm64.apk \
+            release_out/CHESS-ASCENDRA.aab \
+            release_out/version.json \
+            release_out/SHA256SUMS.txt
+
+          COUNT=$(gh release view "$TAG" --repo "${{ github.repository }}" --json assets --jq '.assets | length')
+          echo "Uploaded assets count: $COUNT"
+          test "$COUNT" -eq 5
+
+          gh release edit "$TAG" \
+            --repo "${{ github.repository }}" \
+            --draft=false \
+            --latest
+
+  deploy-pages:
+    name: Deploy GitHub Pages Download Website
+    needs: [changes, publish-release]
+    if: >-
+      always() &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      (
+        needs.publish-release.result == 'success' ||
+        (needs.changes.outputs.site == 'true' && (needs.publish-release.result == 'skipped' || needs.publish-release.result == 'success'))
+      )
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout SHA-256 repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
+          git fetch --depth=1 origin "${{ github.sha }}"
+          git checkout FETCH_HEAD
+
+      - name: Download release version.json (if new release was published)
+        if: needs.publish-release.result == 'success'
+        uses: actions/download-artifact@v4
         with:
-          name: chess-ascendra-release-aab
-          path: app/build/app/outputs/bundle/release/app-release.aab
-          retention-days: 14
+          name: release-bundle
+          path: release_out
+
+      - name: Assemble _site directory with latest release metadata
+        run: |
+          mkdir -p _site
+          cp -r site/* _site/
+          if [ -f release_out/version.json ]; then
+            cp release_out/version.json _site/version.json
+          else
+            curl -fsSL "https://github.com/${{ github.repository }}/releases/latest/download/version.json" -o _site/version.json || echo '{}' > _site/version.json
+          fi
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

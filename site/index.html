@@ -1,0 +1,329 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Chess Ascendra — Official Android Download</title>
+  <meta name="description" content="Download the official Chess Ascendra Android APK. Defeat 27 Kings, unlock fantasy armies, play ranked online multiplayer, and use Hands-Free Voice Chess." />
+  <style>
+    :root {
+      --bg: #0c1622;
+      --surface: #122132;
+      --surface-2: #172b40;
+      --border: rgba(255, 255, 255, 0.10);
+      --text: #eef3f8;
+      --muted: #9eb0c4;
+      --gold: #e4b85f;
+      --mint: #38e2be;
+      --mint-dark: #07221d;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: radial-gradient(circle at 80% 0%, #173448 0%, var(--bg) 52%);
+      color: var(--text);
+      line-height: 1.55;
+    }
+    .wrap {
+      max-width: 980px;
+      margin: 0 auto;
+      padding: 28px 18px 64px;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 36px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-weight: 800;
+      letter-spacing: 0.3px;
+      font-size: 1.15rem;
+    }
+    .crest {
+      width: 40px;
+      height: 40px;
+      border-radius: 12px;
+      background: linear-gradient(135deg, var(--gold), #a97b25);
+      display: grid;
+      place-items: center;
+      color: #161108;
+      font-size: 22px;
+      font-weight: 900;
+      box-shadow: 0 6px 20px rgba(228, 184, 95, 0.25);
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: rgba(56, 226, 190, 0.12);
+      border: 1px solid rgba(56, 226, 190, 0.35);
+      color: var(--mint);
+      font-size: 0.82rem;
+      font-weight: 700;
+    }
+    .hero {
+      background: linear-gradient(160deg, rgba(23, 43, 64, 0.9), rgba(14, 27, 40, 0.95));
+      border: 1px solid var(--border);
+      border-radius: 24px;
+      padding: 36px 28px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
+    }
+    h1 {
+      margin: 10px 0 8px;
+      font-size: clamp(2rem, 5vw, 3.2rem);
+      line-height: 1.08;
+      letter-spacing: -0.02em;
+    }
+    .tagline {
+      color: var(--gold);
+      font-weight: 700;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      font-size: 0.82rem;
+    }
+    .lead {
+      color: var(--muted);
+      font-size: 1.05rem;
+      max-width: 640px;
+      margin: 0 0 24px;
+    }
+    .cta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      min-height: 50px;
+      padding: 0 22px;
+      border-radius: 14px;
+      font-weight: 800;
+      text-decoration: none;
+      transition: transform 140ms ease, opacity 140ms ease;
+      cursor: pointer;
+    }
+    .btn:hover { transform: translateY(-1px); opacity: 0.95; }
+    .btn-primary {
+      background: var(--mint);
+      color: var(--mint-dark);
+    }
+    .btn-secondary {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+    .meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 16px;
+      color: var(--muted);
+      font-size: 0.9rem;
+      margin-top: 8px;
+    }
+    .meta strong { color: var(--text); }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 16px;
+      margin-top: 24px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 20px;
+    }
+    .card h2 {
+      margin: 0 0 10px;
+      font-size: 1.15rem;
+      color: var(--gold);
+    }
+    .card h3 {
+      margin: 0 0 6px;
+      font-size: 1rem;
+    }
+    .card p, .card li {
+      color: var(--muted);
+      font-size: 0.94rem;
+    }
+    ul, ol {
+      margin: 8px 0 0;
+      padding-left: 18px;
+    }
+    .hash-box {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.78rem;
+      background: #09111b;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px;
+      word-break: break-all;
+      color: #cfe0f2;
+      margin-top: 6px;
+    }
+    .notice {
+      margin-top: 14px;
+      padding: 12px 14px;
+      border-radius: 12px;
+      background: rgba(228, 184, 95, 0.10);
+      border: 1px solid rgba(228, 184, 95, 0.35);
+      color: #f4dca6;
+      font-size: 0.88rem;
+    }
+    footer {
+      margin-top: 40px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.85rem;
+    }
+    footer a { color: var(--mint); text-decoration: none; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="brand">
+        <div class="crest">♔</div>
+        <span>Chess Ascendra</span>
+      </div>
+      <span class="pill" id="versionPill">Latest Stable</span>
+    </header>
+
+    <section class="hero">
+      <div class="tagline">Defeat. Unlock. Ascend.</div>
+      <h1>Official Android Download</h1>
+      <p class="lead">
+        Competitive chess meets a 27-King fantasy campaign, collectible armies, Glicko-2 online multiplayer,
+        post-game Brilliant Move review, and Hands-Free Voice Chess — completely free.
+      </p>
+
+      <div class="cta-row">
+        <a class="btn btn-primary" id="downloadUniversal" href="https://github.com/HariAcharyaKhatri/CHESS-ASCENDRA/releases/latest/download/CHESS-ASCENDRA.apk">
+          Download Latest APK (Universal)
+        </a>
+        <a class="btn btn-secondary" id="downloadArm64" href="https://github.com/HariAcharyaKhatri/CHESS-ASCENDRA/releases/latest/download/CHESS-ASCENDRA-arm64.apk">
+          Download ARM64 APK (Smaller)
+        </a>
+      </div>
+
+      <div class="meta">
+        <span>Version: <strong id="verName">Loading...</strong></span>
+        <span>Release Date: <strong id="verDate">—</strong></span>
+        <span>Universal: <strong id="univSize">—</strong></span>
+        <span>ARM64: <strong id="arm64Size">—</strong></span>
+        <span>Requires: <strong>Android 7.0+ (API 24+)</strong></span>
+      </div>
+
+      <div class="notice">
+        Built-in SHA-256 verification and automatic in-app updates keep you on the latest release while preserving your
+        account, ratings, unlocked kingdoms, match history, and settings.
+        <em>(If upgrading once from an older debug-signed test build, uninstall it first before installing the permanently signed production APK.)</em>
+      </div>
+    </section>
+
+    <div class="grid">
+      <div class="card">
+        <h2>Latest Changelog</h2>
+        <ul id="changelogList">
+          <li>Loading latest release notes...</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <h2>How to Install</h2>
+        <ol>
+          <li>Tap <strong>Download ARM64 APK</strong> (recommended for modern phones) or <strong>Download Latest APK (Universal)</strong>.</li>
+          <li>Open the downloaded <code>.apk</code> file from your notifications or Downloads folder.</li>
+          <li>If Android prompts, allow <strong>Install unknown apps</strong> for your browser or Files app.</li>
+          <li>Tap <strong>Install</strong> and launch <strong>Chess Ascendra</strong>.</li>
+        </ol>
+      </div>
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <h3>27 Kings &amp; Collectible Armies</h3>
+        <p>Battle from Mochi (100 ELO) to Aetherion (3200 ELO) with Stockfish + human-like AI, custom piece sets, avatars, and individual sound effects.</p>
+      </div>
+      <div class="card">
+        <h3>Online Multiplayer &amp; Friends</h3>
+        <p>Ranked Bullet, Blitz, Rapid, and Classical matchmaking with Glicko-2 ratings, server clocks, direct 1v1 friend challenges, and custom private rooms.</p>
+      </div>
+      <div class="card">
+        <h3>Voice Chess &amp; Move Review</h3>
+        <p>Play hands-free with English, Hindi, and chess-only offline Vosk recognition, plus Stockfish MultiPV 2 Brilliant Move game reviews and 10 Relic tiers.</p>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top: 16px;">
+      <h2>Verify Your Download (SHA-256)</h2>
+      <p style="margin:0 0 6px;">Universal APK (<code>CHESS-ASCENDRA.apk</code>)</p>
+      <div class="hash-box" id="univHash">—</div>
+      <p style="margin:12px 0 6px;">ARM64 APK (<code>CHESS-ASCENDRA-arm64.apk</code>)</p>
+      <div class="hash-box" id="arm64Hash">—</div>
+      <p style="margin:12px 0 0;">
+        <a style="color:var(--mint);font-weight:700;text-decoration:none;" href="https://github.com/HariAcharyaKhatri/CHESS-ASCENDRA/releases/latest/download/SHA256SUMS.txt">Download SHA256SUMS.txt</a>
+        &nbsp;•&nbsp;
+        <a style="color:var(--muted);text-decoration:none;" href="https://github.com/HariAcharyaKhatri/CHESS-ASCENDRA/releases/latest">All Release Assets (.aab, checksums)</a>
+      </p>
+    </div>
+
+    <footer>
+      Chess Ascendra • Hosted free on GitHub Releases &amp; GitHub Pages •
+      <a href="https://github.com/HariAcharyaKhatri/CHESS-ASCENDRA">Source Repository</a>
+    </footer>
+  </div>
+
+  <script>
+    function fmtMb(bytes) {
+      if (!bytes || isNaN(bytes)) return "—";
+      return (bytes / (1024 * 1024)).toFixed(1) + " MB";
+    }
+    async function loadManifest() {
+      const urls = ["./version.json", "https://github.com/HariAcharyaKhatri/CHESS-ASCENDRA/releases/latest/download/version.json"];
+      for (const u of urls) {
+        try {
+          const res = await fetch(u, { cache: "no-store" });
+          if (!res.ok) continue;
+          const m = await res.json();
+          if (!m || !m.versionName) continue;
+          document.getElementById("versionPill").textContent = "v" + m.versionName;
+          document.getElementById("verName").textContent = "v" + m.versionName + " (code " + (m.universalVersionCode || m.versionCode) + ")";
+          document.getElementById("verDate").textContent = (m.releaseDate || "").slice(0, 10) || "—";
+          if (m.assets && m.assets.universal) {
+            document.getElementById("univSize").textContent = fmtMb(m.assets.universal.sizeBytes);
+            document.getElementById("univHash").textContent = m.assets.universal.sha256 || "—";
+          }
+          if (m.assets && m.assets.arm64) {
+            document.getElementById("arm64Size").textContent = fmtMb(m.assets.arm64.sizeBytes);
+            document.getElementById("arm64Hash").textContent = m.assets.arm64.sha256 || "—";
+          }
+          const list = document.getElementById("changelogList");
+          list.innerHTML = "";
+          (m.changelog || ["Latest stable release."]).forEach((item) => {
+            const li = document.createElement("li");
+            li.textContent = item;
+            list.appendChild(li);
+          });
+          return;
+        } catch (_) {}
+      }
+      document.getElementById("verName").textContent = "See GitHub Releases";
+      document.getElementById("changelogList").innerHTML = "<li>Visit the latest release on GitHub for full release notes.</li>";
+    }
+    loadManifest();
+  </script>
+</body>
+</html>

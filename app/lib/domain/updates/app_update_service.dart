@@ -1,0 +1,354 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
+
+class ReleaseAssetInfo {
+  final String filename;
+  final String url;
+  final int sizeBytes;
+  final String sha256;
+
+  const ReleaseAssetInfo({
+    required this.filename,
+    required this.url,
+    required this.sizeBytes,
+    required this.sha256,
+  });
+
+  factory ReleaseAssetInfo.fromJson(Map<String, dynamic> json) {
+    return ReleaseAssetInfo(
+      filename: json['filename']?.toString() ?? '',
+      url: json['url']?.toString() ?? '',
+      sizeBytes: (json['sizeBytes'] as num?)?.toInt() ?? 0,
+      sha256: (json['sha256']?.toString() ?? '').toLowerCase(),
+    );
+  }
+}
+
+class ReleaseManifest {
+  final String versionName;
+  final int universalVersionCode;
+  final int arm64VersionCode;
+  final String tag;
+  final String releaseDate;
+  final bool productionSigned;
+  final List<String> changelog;
+  final ReleaseAssetInfo universal;
+  final ReleaseAssetInfo? arm64;
+
+  const ReleaseManifest({
+    required this.versionName,
+    required this.universalVersionCode,
+    required this.arm64VersionCode,
+    required this.tag,
+    required this.releaseDate,
+    required this.productionSigned,
+    required this.changelog,
+    required this.universal,
+    this.arm64,
+  });
+
+  factory ReleaseManifest.fromJson(Map<String, dynamic> json) {
+    final assets = (json['assets'] as Map<String, dynamic>?) ?? const {};
+    final baseCode = (json['versionCode'] as num?)?.toInt() ?? 0;
+    final univCode = (json['universalVersionCode'] as num?)?.toInt() ?? baseCode;
+    final armCode = (json['arm64VersionCode'] as num?)?.toInt() ?? (univCode + 2000);
+    return ReleaseManifest(
+      versionName: json['versionName']?.toString() ?? '0.0.0',
+      universalVersionCode: univCode,
+      arm64VersionCode: armCode,
+      tag: json['tag']?.toString() ?? '',
+      releaseDate: json['releaseDate']?.toString() ?? '',
+      productionSigned: json['productionSigned'] as bool? ?? false,
+      changelog: ((json['changelog'] as List<dynamic>?) ?? const [])
+          .map((e) => e.toString())
+          .toList(),
+      universal: ReleaseAssetInfo.fromJson((assets['universal'] as Map<String, dynamic>?) ?? const {}),
+      arm64: assets['arm64'] is Map<String, dynamic>
+          ? ReleaseAssetInfo.fromJson(assets['arm64'] as Map<String, dynamic>)
+          : null,
+    );
+  }
+
+  ReleaseAssetInfo pickBestAsset(List<String> supportedAbis) {
+    final prefersArm64 = supportedAbis.any((a) => a.toLowerCase().contains('arm64'));
+    if (prefersArm64 && arm64 != null && arm64!.url.isNotEmpty) {
+      return arm64!;
+    }
+    return universal;
+  }
+
+  int latestCodeForInstalled(InstalledAppVersion installed) {
+    final isArm64 = installed.supportedAbis.any((a) => a.toLowerCase().contains('arm64'));
+    if (isArm64 && arm64 != null && installed.versionCode >= 4000) {
+      return arm64VersionCode;
+    }
+    return universalVersionCode;
+  }
+}
+
+class InstalledAppVersion {
+  final String versionName;
+  final int versionCode;
+  final String updatesDir;
+  final List<String> supportedAbis;
+
+  const InstalledAppVersion({
+    required this.versionName,
+    required this.versionCode,
+    required this.updatesDir,
+    required this.supportedAbis,
+  });
+}
+
+class UpdateCheckResult {
+  final InstalledAppVersion installed;
+  final ReleaseManifest latest;
+  final ReleaseAssetInfo recommendedAsset;
+  final bool hasUpdate;
+
+  const UpdateCheckResult({
+    required this.installed,
+    required this.latest,
+    required this.recommendedAsset,
+    required this.hasUpdate,
+  });
+}
+
+/// Checks GitHub Releases (`version.json`), streams APK downloads with progress,
+/// verifies SHA-256 natively in Kotlin, and launches Android's user-consent installer.
+class AppUpdateService {
+  static const String latestVersionJsonUrl =
+      'https://github.com/HariAcharyaKhatri/CHESS-ASCENDRA/releases/latest/download/version.json';
+  static const String latestReleaseApiUrl =
+      'https://api.github.com/repos/HariAcharyaKhatri/CHESS-ASCENDRA/releases/latest';
+  static const String permanentApkUrl =
+      'https://github.com/HariAcharyaKhatri/CHESS-ASCENDRA/releases/latest/download/CHESS-ASCENDRA.apk';
+
+  static const MethodChannel _channel = MethodChannel('com.haryx.chessascendra/updater');
+  static String? _dismissedTagThisSession;
+
+  static void dismissForSession(String tag) {
+    _dismissedTagThisSession = tag;
+  }
+
+  static bool isDismissedThisSession(String tag) => _dismissedTagThisSession == tag;
+
+  static String formatBytes(int bytes) {
+    if (bytes <= 0) return '—';
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+  }
+
+  static bool isVersionNameNewer(String latest, String current) {
+    List<int> parse(String v) => v
+        .split('+')
+        .first
+        .split('-')
+        .first
+        .split('.')
+        .map((p) => int.tryParse(p) ?? 0)
+        .toList();
+    final a = parse(latest);
+    final b = parse(current);
+    final len = a.length > b.length ? a.length : b.length;
+    for (int i = 0; i < len; i++) {
+      final av = i < a.length ? a[i] : 0;
+      final bv = i < b.length ? b[i] : 0;
+      if (av != bv) return av > bv;
+    }
+    return false;
+  }
+
+  static bool evaluateHasUpdate({
+    required InstalledAppVersion installed,
+    required ReleaseManifest latest,
+  }) {
+    if (isVersionNameNewer(latest.versionName, installed.versionName)) {
+      return true;
+    }
+    final latestCode = latest.latestCodeForInstalled(installed);
+    return latestCode > installed.versionCode;
+  }
+
+  Future<InstalledAppVersion?> getInstalledVersion() async {
+    try {
+      final raw = await _channel.invokeMapMethod<String, dynamic>('getAppVersion');
+      if (raw == null) return null;
+      return InstalledAppVersion(
+        versionName: raw['versionName']?.toString() ?? '1.0.0',
+        versionCode: (raw['versionCode'] as num?)?.toInt() ?? 1,
+        updatesDir: raw['updatesDir']?.toString() ?? '',
+        supportedAbis: ((raw['supportedAbis'] as List<dynamic>?) ?? const [])
+            .map((e) => e.toString())
+            .toList(),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<ReleaseManifest?> fetchLatestManifest({http.Client? client}) async {
+    final httpClient = client ?? http.Client();
+    final shouldClose = client == null;
+    try {
+      final res = await httpClient
+          .get(Uri.parse(latestVersionJsonUrl), headers: const {'Accept': 'application/json'})
+          .timeout(const Duration(seconds: 12));
+      if (res.statusCode == 200 && res.body.isNotEmpty) {
+        final decoded = jsonDecode(res.body) as Map<String, dynamic>;
+        return ReleaseManifest.fromJson(decoded);
+      }
+
+      // Fallback: inspect GitHub Releases latest API if version.json mirror is unavailable.
+      final apiRes = await httpClient
+          .get(
+            Uri.parse(latestReleaseApiUrl),
+            headers: const {'Accept': 'application/vnd.github+json'},
+          )
+          .timeout(const Duration(seconds: 12));
+      if (apiRes.statusCode == 200 && apiRes.body.isNotEmpty) {
+        final data = jsonDecode(apiRes.body) as Map<String, dynamic>;
+        final tag = data['tag_name']?.toString() ?? '';
+        final assets = (data['assets'] as List<dynamic>? ?? const [])
+            .cast<Map<String, dynamic>>();
+        final versionAsset = assets.where((a) => a['name'] == 'version.json').firstOrNull;
+        final vUrl = versionAsset?['browser_download_url']?.toString();
+        if (vUrl != null) {
+          final vRes = await httpClient.get(Uri.parse(vUrl)).timeout(const Duration(seconds: 12));
+          if (vRes.statusCode == 200) {
+            return ReleaseManifest.fromJson(jsonDecode(vRes.body) as Map<String, dynamic>);
+          }
+        }
+        final apkAsset = assets.where((a) => a['name'] == 'CHESS-ASCENDRA.apk').firstOrNull;
+        final armAsset = assets.where((a) => a['name'] == 'CHESS-ASCENDRA-arm64.apk').firstOrNull;
+        if (apkAsset != null) {
+          final vName = tag.startsWith('v') ? tag.substring(1) : tag;
+          return ReleaseManifest(
+            versionName: vName,
+            universalVersionCode: 0,
+            arm64VersionCode: 0,
+            tag: tag,
+            releaseDate: data['published_at']?.toString() ?? '',
+            productionSigned: true,
+            changelog: (data['body']?.toString() ?? '')
+                .split('\n')
+                .map((l) => l.trim())
+                .where((l) => l.startsWith('- '))
+                .map((l) => l.substring(2))
+                .toList(),
+            universal: ReleaseAssetInfo(
+              filename: 'CHESS-ASCENDRA.apk',
+              url: apkAsset['browser_download_url']?.toString() ?? permanentApkUrl,
+              sizeBytes: (apkAsset['size'] as num?)?.toInt() ?? 0,
+              sha256: '',
+            ),
+            arm64: armAsset != null
+                ? ReleaseAssetInfo(
+                    filename: 'CHESS-ASCENDRA-arm64.apk',
+                    url: armAsset['browser_download_url']?.toString() ?? '',
+                    sizeBytes: (armAsset['size'] as num?)?.toInt() ?? 0,
+                    sha256: '',
+                  )
+                : null,
+          );
+        }
+      }
+      return null;
+    } catch (_) {
+      return null;
+    } finally {
+      if (shouldClose) httpClient.close();
+    }
+  }
+
+  Future<UpdateCheckResult?> checkForUpdates() async {
+    final installed = await getInstalledVersion();
+    if (installed == null) return null;
+    final latest = await fetchLatestManifest();
+    if (latest == null) return null;
+    return UpdateCheckResult(
+      installed: installed,
+      latest: latest,
+      recommendedAsset: latest.pickBestAsset(installed.supportedAbis),
+      hasUpdate: evaluateHasUpdate(installed: installed, latest: latest),
+    );
+  }
+
+  Future<bool> canRequestPackageInstalls() async {
+    try {
+      return await _channel.invokeMethod<bool>('canRequestPackageInstalls') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> openInstallPermissionSettings() async {
+    try {
+      await _channel.invokeMethod<void>('openInstallPermissionSettings');
+    } catch (_) {}
+  }
+
+  Future<String> computeFileSha256(String path) async {
+    final digest = await _channel.invokeMethod<String>('sha256File', {'path': path});
+    if (digest == null || digest.isEmpty) {
+      throw StateError('Failed to verify APK checksum');
+    }
+    return digest.toLowerCase();
+  }
+
+  Future<File> downloadAndVerifyApk({
+    required InstalledAppVersion installed,
+    required ReleaseAssetInfo asset,
+    required void Function(double progress, int received, int total) onProgress,
+  }) async {
+    if (installed.updatesDir.isEmpty) {
+      throw StateError('Update cache directory unavailable');
+    }
+    final dir = Directory(installed.updatesDir);
+    if (!dir.existsSync()) dir.createSync(recursive: true);
+    final dest = File('${dir.path}/chess-ascendra-update.apk');
+    if (dest.existsSync()) dest.deleteSync();
+
+    final client = http.Client();
+    IOSink? sink;
+    try {
+      final request = http.Request('GET', Uri.parse(asset.url));
+      final streamed = await client.send(request).timeout(const Duration(seconds: 30));
+      if (streamed.statusCode != 200) {
+        throw HttpException('Download failed (HTTP ${streamed.statusCode})');
+      }
+      final total = streamed.contentLength ?? asset.sizeBytes;
+      int received = 0;
+      sink = dest.openWrite();
+      await for (final chunk in streamed.stream) {
+        sink.add(chunk);
+        received += chunk.length;
+        onProgress(total > 0 ? (received / total).clamp(0.0, 1.0) : 0.0, received, total);
+      }
+      await sink.flush();
+      await sink.close();
+      sink = null;
+
+      if (asset.sha256.isNotEmpty) {
+        final actual = await computeFileSha256(dest.path);
+        if (actual != asset.sha256.toLowerCase()) {
+          if (dest.existsSync()) dest.deleteSync();
+          throw StateError('SHA-256 verification failed. The download was deleted for safety.');
+        }
+      }
+      return dest;
+    } catch (_) {
+      await sink?.close();
+      if (dest.existsSync()) dest.deleteSync();
+      rethrow;
+    } finally {
+      client.close();
+    }
+  }
+
+  Future<void> installApk(String filePath) async {
+    await _channel.invokeMethod<void>('installApk', {'path': filePath});
+  }
+}
