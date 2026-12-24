@@ -1001,4 +1001,105 @@ void main() {
     expect(game.uciMoves, ['d2d4']);
     ctrl.dispose();
   });
+
+  testWidgets('Never guesses pawn on unknown words, ranks clear alternatives first, and confirms fuzzy aliases', (tester) async {
+    // 1. "it g4" does NOT move; asks "Knight g4?" when Knight is the only legal move to g4
+    final kBridge = _FakeVoiceBridge();
+    final kGame = ChessGameController(initialFen: '4k3/8/8/8/8/4N3/8/4K3 w - - 0 1');
+    final kCtrl = session(kBridge, kGame, mode: VoiceMode.tapToSpeak);
+    await kCtrl.processTranscript('it g4');
+    expect(kGame.moves, isEmpty);
+    expect(kCtrl.hasPendingConfirmation, isTrue);
+    expect(kCtrl.pendingConfirmMove?.uci, 'e3g4');
+    expect(kBridge.spoken.last, 'Knight g4?');
+    kBridge.emit(const VoicePlatformEvent(type: 'tts_done'));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(kBridge.startListenCalls, 1);
+    kCtrl.dispose();
+
+    // 2. "knight g4" moves the knight even when pawn g2->g4 is also legal
+    final kgBridge = _FakeVoiceBridge();
+    final kgGame = ChessGameController(initialFen: '4k3/8/8/8/8/4N3/6P1/4K3 w - - 0 1');
+    final kgCtrl = session(kgBridge, kgGame, mode: VoiceMode.tapToSpeak);
+    await kgCtrl.processTranscript('knight g4');
+    expect(kgGame.uciMoves, ['e3g4']);
+    kgCtrl.dispose();
+
+    // 3. "it g4" when BOTH pawn and knight can reach g4 asks clarification and does NOT move
+    final bothBridge = _FakeVoiceBridge();
+    final bothGame = ChessGameController(initialFen: '4k3/8/8/8/8/4N3/6P1/4K3 w - - 0 1');
+    final bothCtrl = session(bothBridge, bothGame, mode: VoiceMode.tapToSpeak);
+    await bothCtrl.processTranscript('it g4');
+    expect(bothGame.moves, isEmpty);
+    expect(bothCtrl.pendingClarificationMoves.map((m) => m.uci).toSet(), {'e3g4', 'g2g4'});
+    bothCtrl.dispose();
+
+    // 4. "look d1" asks for confirmation even in instant mode
+    final rBridge = _FakeVoiceBridge();
+    final rGame = ChessGameController(initialFen: '4k3/8/8/8/8/8/4K3/R7 w - - 0 1');
+    final rCtrl = session(rBridge, rGame, mode: VoiceMode.tapToSpeak);
+    await rCtrl.processTranscript('look d1');
+    expect(rGame.moves, isEmpty);
+    expect(rCtrl.hasPendingConfirmation, isTrue);
+    expect(rCtrl.pendingConfirmMove?.uci, 'a1d1');
+    await rCtrl.confirmPending();
+    expect(rGame.uciMoves, ['a1d1']);
+    rCtrl.dispose();
+
+    // 5. All fuzzy aliases set usedUncertainAlias and require confirmation
+    final fuzzyCases = <(String, Role, String)>[
+      ('nite f3', Role.knight, 'f3'),
+      ('knife f3', Role.knight, 'f3'),
+      ('knit f3', Role.knight, 'f3'),
+      ('look d1', Role.rook, 'd1'),
+      ('rock d1', Role.rook, 'd1'),
+      ('brook d1', Role.rook, 'd1'),
+      ('rukh d1', Role.rook, 'd1'),
+      ('bishup f4', Role.bishop, 'f4'),
+      ('be shop f4', Role.bishop, 'f4'),
+      ('jee four', Role.pawn, 'g4'),
+      ('ji four', Role.pawn, 'g4'),
+    ];
+    for (final (phrase, role, target) in fuzzyCases) {
+      final parsed = parser.parse(phrase) as ParsedMoveCommand;
+      final interp = parsed.interpretations.single;
+      expect(interp.role, role, reason: phrase);
+      expect(interp.targetSquare?.name, target, reason: phrase);
+      expect(interp.usedUncertainAlias, isTrue, reason: phrase);
+    }
+
+    // 6. Clear piece word beats bare square across alternatives
+    final altBridge = _FakeVoiceBridge();
+    final altGame = ChessGameController(initialFen: '4k3/8/8/8/8/4N3/6P1/4K3 w - - 0 1');
+    final altCtrl = session(altBridge, altGame, mode: VoiceMode.tapToSpeak);
+    await altCtrl.processTranscript('g4', alternatives: const ['g4', 'knight g4']);
+    expect(altGame.uciMoves, ['e3g4']);
+    altCtrl.dispose();
+
+    // 7. Conflicting legal bare-square alternatives ask which one instead of guessing
+    final clashBridge = _FakeVoiceBridge();
+    final clashGame = ChessGameController();
+    final clashCtrl = session(clashBridge, clashGame, mode: VoiceMode.tapToSpeak);
+    await clashCtrl.processTranscript('e4', alternatives: const ['e4', 'd4']);
+    expect(clashGame.moves, isEmpty);
+    expect(clashCtrl.pendingClarificationMoves.map((m) => m.uci).toSet(), {'e2e4', 'd2d4'});
+    clashCtrl.dispose();
+
+    // 8. Bare square secondary alternative does NOT override primary unknown-word phrase
+    final mixBridge = _FakeVoiceBridge();
+    final mixGame = ChessGameController(initialFen: '4k3/8/8/8/8/4N3/6P1/4K3 w - - 0 1');
+    final mixCtrl = session(mixBridge, mixGame, mode: VoiceMode.tapToSpeak);
+    await mixCtrl.processTranscript('it g4', alternatives: const ['it g4', 'g4']);
+    expect(mixGame.moves, isEmpty);
+    expect(mixCtrl.pendingClarificationMoves.map((m) => m.uci).toSet(), {'e3g4', 'g2g4'});
+    mixCtrl.dispose();
+
+    // 9. Known filler words still default cleanly to pawn
+    final fillBridge = _FakeVoiceBridge();
+    final fillGame = ChessGameController();
+    final fillCtrl = session(fillBridge, fillGame, mode: VoiceMode.tapToSpeak);
+    await fillCtrl.processTranscript('please move to e4');
+    expect(fillGame.uciMoves, ['e2e4']);
+    fillCtrl.dispose();
+  });
 }

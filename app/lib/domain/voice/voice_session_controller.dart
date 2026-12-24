@@ -625,7 +625,21 @@ class VoiceSessionController extends ChangeNotifier {
     _setState(VoiceSessionState.resolving, message: 'Resolving "$primary"...');
 
     // Check Android n-best hypotheses strictly against the parser + legal move list (zero engine eval!).
-    // Pick the highest-ranked hypothesis that matches a valid utility command, clarification, or legal move.
+    // Compare ALL speech alternatives before moving:
+    //  tier 3 = clear piece word / explicit coordinates / capture / castling
+    //  tier 2 = uncertain fuzzy alias (always confirms)
+    //  tier 1 = bare square (implicit pawn, only known fillers)
+    //  tier 0 = unknown word + clear square (never auto-plays; asks using legal moves to that square)
+    final moveMatches = <({
+      String candidate,
+      VoiceMoveResolution res,
+      int tier,
+      bool forceConfirm,
+      bool hasUnknownWord,
+      bool allowPromoSplit,
+      double confidence,
+    })>[];
+
     for (int i = 0; i < allCandidates.length; i++) {
       final candidate = allCandidates[i];
       final parsed = parser.parse(
@@ -668,22 +682,80 @@ class VoiceSessionController extends ChangeNotifier {
         }
         final res = resolver.resolve(pos: callbacks.currentGame().position, command: parsed);
         if (res.status != VoiceMoveResolutionStatus.notFound) {
-          _lastRecognizedText = candidate;
-          await _applyResolution(res, confidence: i == 0 ? confidence : 0.65, wasClarified: false);
-          return;
+          final hasUnknown = parsed.interpretations.any((it) => it.hasUnknownWord);
+          final usedUncertain = parsed.interpretations.any((it) => it.usedUncertainAlias);
+          final hasExplicit = parsed.interpretations.any((it) => it.hasExplicitPieceWord);
+          final int tier;
+          if (hasUnknown) {
+            tier = 0;
+          } else if (usedUncertain) {
+            tier = 2;
+          } else if (hasExplicit) {
+            tier = 3;
+          } else {
+            tier = 1;
+          }
+          moveMatches.add((
+            candidate: candidate,
+            res: res,
+            tier: tier,
+            forceConfirm: hasUnknown || usedUncertain,
+            hasUnknownWord: hasUnknown,
+            allowPromoSplit: parsed.interpretations.any((it) => it.promotion == null),
+            confidence: i == 0 ? confidence : 0.65,
+          ));
         }
       }
     }
 
-    _lastError = 'Could not match a legal move from "$primary".';
-    _setState(VoiceSessionState.idle, message: _lastError);
-    await _speakInternal('Move not understood. Please repeat.');
+    if (moveMatches.isEmpty) {
+      _lastError = 'Could not match a legal move from "$primary".';
+      _setState(VoiceSessionState.idle, message: _lastError);
+      await _speakInternal('Move not understood. Please repeat.');
+      return;
+    }
+
+    final maxTier = moveMatches.map((m) => m.tier).reduce((a, b) => a > b ? a : b);
+    final hasUnknownAlt = moveMatches.any((m) => m.hasUnknownWord);
+    // Clear piece word (tier 3) beats bare square (tier 1) and unknown+square (tier 0).
+    // Never let a bare square silently override an unknown-word phrase ("it g4" + "g4").
+    final selected = maxTier == 3
+        ? moveMatches.where((m) => m.tier == 3).toList()
+        : (maxTier == 2
+            ? moveMatches.where((m) => m.tier == 2).toList()
+            : (hasUnknownAlt
+                ? moveMatches.where((m) => m.tier == 0 || m.tier == 1).toList()
+                : moveMatches.where((m) => m.tier == maxTier).toList()));
+
+    final merged = <ResolvedVoiceMove>[];
+    final seenIds = <String>{};
+    for (final m in selected) {
+      for (final mv in m.res.candidates) {
+        if (seenIds.add(mv.identityKey)) merged.add(mv);
+      }
+    }
+    final combinedRes = resolver.finalizeCandidates(
+      merged,
+      allowMissingPromotionSplit: selected.any((m) => m.allowPromoSplit),
+    );
+    final forceConfirm = selected.any((m) => m.forceConfirm);
+    final unknownPromptOnly = selected.any((m) => m.hasUnknownWord) && maxTier < 3;
+    _lastRecognizedText = selected.first.candidate;
+    await _applyResolution(
+      combinedRes,
+      confidence: selected.first.confidence,
+      wasClarified: false,
+      forceConfirm: forceConfirm,
+      shortQuestionPrompt: unknownPromptOnly,
+    );
   }
 
   Future<void> _applyResolution(
     VoiceMoveResolution res, {
     required double confidence,
     required bool wasClarified,
+    bool forceConfirm = false,
+    bool shortQuestionPrompt = false,
   }) async {
     switch (res.status) {
       case VoiceMoveResolutionStatus.notFound:
@@ -706,36 +778,52 @@ class VoiceSessionController extends ChangeNotifier {
         final mv = res.singleMove!;
         _pendingClarificationMoves = const [];
         _awaitingPromotion = false;
-        final needsConfirm = switch (_prefs.confirmPolicy) {
-          VoiceConfirmPolicy.always => true,
-          VoiceConfirmPolicy.uncertainOnly =>
-            confidence < uncertainConfidenceThreshold || mv.fromMultiInterpretation || wasClarified,
-          VoiceConfirmPolicy.instant => false,
-        };
+        final needsConfirm = forceConfirm ||
+            switch (_prefs.confirmPolicy) {
+              VoiceConfirmPolicy.always => true,
+              VoiceConfirmPolicy.uncertainOnly =>
+                confidence < uncertainConfidenceThreshold || mv.fromMultiInterpretation || wasClarified,
+              VoiceConfirmPolicy.instant => false,
+            };
         if (needsConfirm) {
           _pendingConfirmMove = mv;
           _pendingConfirmUtility = null;
-          final phrase = VoiceAnnouncementService.formatMove(
-            style: _prefs.announcementStyle,
-            movedBy: mv.movedBy,
-            movedRole: mv.movedRole,
-            from: mv.from,
-            to: mv.to,
-            capturedRole: mv.capturedRole,
-            isEnPassant: mv.isEnPassant,
-            isCastle: mv.isCastle,
-            isCastleQueenside: mv.isCastleQueenside,
-            promotion: mv.promotion,
-            isCheck: mv.isCheck,
-            isCheckmate: mv.isCheckmate,
-          );
-          _setState(VoiceSessionState.awaitingConfirmation, message: 'Confirm $phrase?');
-          await _speakInternal('Confirm $phrase? Say confirm or cancel.', reopenMicOnce: true);
+          if (shortQuestionPrompt) {
+            final shortName = '${_capitalizedRoleName(mv.movedRole)} ${mv.to.name}?';
+            _setState(VoiceSessionState.awaitingConfirmation, message: shortName);
+            await _speakInternal(shortName, reopenMicOnce: true);
+          } else {
+            final phrase = VoiceAnnouncementService.formatMove(
+              style: _prefs.announcementStyle,
+              movedBy: mv.movedBy,
+              movedRole: mv.movedRole,
+              from: mv.from,
+              to: mv.to,
+              capturedRole: mv.capturedRole,
+              isEnPassant: mv.isEnPassant,
+              isCastle: mv.isCastle,
+              isCastleQueenside: mv.isCastleQueenside,
+              promotion: mv.promotion,
+              isCheck: mv.isCheck,
+              isCheckmate: mv.isCheckmate,
+            );
+            _setState(VoiceSessionState.awaitingConfirmation, message: 'Confirm $phrase?');
+            await _speakInternal('Confirm $phrase? Say confirm or cancel.', reopenMicOnce: true);
+          }
         } else {
           await _submitResolvedMove(mv);
         }
     }
   }
+
+  static String _capitalizedRoleName(Role role) => switch (role) {
+        Role.king => 'King',
+        Role.queen => 'Queen',
+        Role.rook => 'Rook',
+        Role.bishop => 'Bishop',
+        Role.knight => 'Knight',
+        Role.pawn => 'Pawn',
+      };
 
   Future<void> confirmPending() async {
     _reopenMicOnce = false;

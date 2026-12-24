@@ -68,6 +68,10 @@ class MoveCommandInterpretation {
   final Role? promotion;
   final bool isCastleKingside;
   final bool isCastleQueenside;
+  final bool hasExplicitPieceWord;
+  final bool hasUnknownWord;
+  final List<String> unknownWords;
+  final bool usedUncertainAlias;
 
   const MoveCommandInterpretation({
     this.voiceKey,
@@ -80,6 +84,10 @@ class MoveCommandInterpretation {
     this.promotion,
     this.isCastleKingside = false,
     this.isCastleQueenside = false,
+    this.hasExplicitPieceWord = false,
+    this.hasUnknownWord = false,
+    this.unknownWords = const [],
+    this.usedUncertainAlias = false,
   });
 }
 
@@ -99,6 +107,57 @@ class ParsedUnrecognized extends ParsedVoiceInput {
 /// explicit coordinates, source disambiguation, castling, and promotions.
 class ChessVoiceCommandParser {
   final VoiceDictionary dictionary;
+
+  static const Map<String, Role> _uncertainRoleAliases = {
+    'nite': Role.knight,
+    'knife': Role.knight,
+    'knit': Role.knight,
+    'look': Role.rook,
+    'rock': Role.rook,
+    'brook': Role.rook,
+    'rukh': Role.rook,
+    'bishup': Role.bishop,
+    '__bishop_fuzzy__': Role.bishop,
+  };
+
+  static const Map<String, String> _uncertainFileAliases = {
+    'jee': 'g',
+    'ji': 'g',
+  };
+
+  static const Set<String> _knownFillerWords = {
+    'move',
+    'play',
+    'please',
+    'pls',
+    'go',
+    'put',
+    'place',
+    'an',
+    'the',
+    'my',
+    'your',
+    'in',
+    'into',
+    'onto',
+    'at',
+    'on',
+    'to',
+    'step',
+    'chal',
+    'chalo',
+    'khel',
+    'khelo',
+    'karo',
+    'pe',
+    'par',
+    'bhai',
+    'yaar',
+    'कृपया',
+    'चलो',
+    'चाल',
+    'खेलो',
+  };
 
   late final Map<String, Role> _roleLookup;
   late final Map<String, String> _fileLookup;
@@ -318,6 +377,7 @@ class ChessVoiceCommandParser {
           voiceKey: 'O-O',
           role: Role.king,
           isCastleKingside: true,
+          hasExplicitPieceWord: true,
         ),
       ]);
     }
@@ -327,6 +387,7 @@ class ChessVoiceCommandParser {
           voiceKey: 'O-O-O',
           role: Role.king,
           isCastleQueenside: true,
+          hasExplicitPieceWord: true,
         ),
       ]);
     }
@@ -363,12 +424,22 @@ class ChessVoiceCommandParser {
     // Castling
     if (compact == 'O-O' || compact == '0-0' || compact == 'o-o') {
       return ParsedMoveCommand(input, const [
-        MoveCommandInterpretation(voiceKey: 'O-O', role: Role.king, isCastleKingside: true),
+        MoveCommandInterpretation(
+          voiceKey: 'O-O',
+          role: Role.king,
+          isCastleKingside: true,
+          hasExplicitPieceWord: true,
+        ),
       ]);
     }
     if (compact == 'O-O-O' || compact == '0-0-0' || compact == 'o-o-o') {
       return ParsedMoveCommand(input, const [
-        MoveCommandInterpretation(voiceKey: 'O-O-O', role: Role.king, isCastleQueenside: true),
+        MoveCommandInterpretation(
+          voiceKey: 'O-O-O',
+          role: Role.king,
+          isCastleQueenside: true,
+          hasExplicitPieceWord: true,
+        ),
       ]);
     }
 
@@ -383,6 +454,7 @@ class ChessVoiceCommandParser {
           sourceSquare: from,
           targetSquare: to,
           promotion: promo,
+          hasExplicitPieceWord: true,
         ),
       ]);
     }
@@ -404,6 +476,7 @@ class ChessVoiceCommandParser {
           targetSquare: dst,
           requiresCapture: true,
           promotion: promo,
+          hasExplicitPieceWord: true,
         ),
       ]);
     }
@@ -441,6 +514,7 @@ class ChessVoiceCommandParser {
           targetSquare: dst,
           requiresCapture: isCap,
           promotion: promo,
+          hasExplicitPieceWord: roleChar != null || isCap || srcFile != null || srcRank != null,
         ),
       ]);
     }
@@ -504,6 +578,7 @@ class ChessVoiceCommandParser {
     // Note: Dart RegExp `\b` does not match Devanagari word boundaries, so replace Hindi phrases directly.
     s = s
         .replaceAll(RegExp(r'\b(takes on|take on|captures on|capture on)\b', caseSensitive: false), ' __CAP__ ')
+        .replaceAll(RegExp(r'\bbe\s+shop\b', caseSensitive: false), ' __BISHOP_FUZZY__ ')
         .replaceAll('ले लो', ' __CAP__ ')
         .replaceAll(RegExp(r'\b(promote to|promotes to|promoted to|make a|equals)\b', caseSensitive: false), ' __PROMO__ ')
         .replaceAll('बनाओ', ' __PROMO__ ')
@@ -560,9 +635,9 @@ class ChessVoiceCommandParser {
     return Square.parse('${m.group(1)!}$rank');
   }
 
-  /// Extracts squares from tokens (handling `"e4"`, `"e four"`, `"ई फोर"`, `"echo four"`).
-  List<({Square square, int startIdx, int endIdx})> _extractSquares(List<String> tokens) {
-    final out = <({Square square, int startIdx, int endIdx})>[];
+  /// Extracts squares from tokens (handling `"e4"`, `"e four"`, `"ई फोर"`, `"echo four"`, `"jee four"`).
+  List<({Square square, int startIdx, int endIdx, bool usedUncertainAlias})> _extractSquares(List<String> tokens) {
+    final out = <({Square square, int startIdx, int endIdx, bool usedUncertainAlias})>[];
     int i = 0;
     while (i < tokens.length) {
       final t = tokens[i];
@@ -572,18 +647,24 @@ class ChessVoiceCommandParser {
       }
       final compact = _parseCompactSquare(t);
       if (compact != null) {
-        out.add((square: compact, startIdx: i, endIdx: i));
+        out.add((square: compact, startIdx: i, endIdx: i, usedUncertainAlias: false));
         i++;
         continue;
       }
       final low = t.toLowerCase();
-      final f = _fileLookup[low];
+      final uncertainFile = _uncertainFileAliases[low];
+      final f = uncertainFile ?? _fileLookup[low];
       if (f != null && i + 1 < tokens.length) {
         final r = _rankLookup[tokens[i + 1].toLowerCase()];
         if (r != null) {
           final sq = Square.parse('$f$r');
           if (sq != null) {
-            out.add((square: sq, startIdx: i, endIdx: i + 1));
+            out.add((
+              square: sq,
+              startIdx: i,
+              endIdx: i + 1,
+              usedUncertainAlias: uncertainFile != null,
+            ));
             i += 2;
             continue;
           }
@@ -601,7 +682,7 @@ class ChessVoiceCommandParser {
     }
     if (tokens.length == 1) {
       final low = tokens.first.toLowerCase();
-      final f = _fileLookup[low];
+      final f = _uncertainFileAliases[low] ?? _fileLookup[low];
       if (f != null) return ParsedClarificationSource(raw, sourceFile: f);
       final r = _rankLookup[low];
       if (r != null) return ParsedClarificationSource(raw, sourceRank: r);
@@ -617,7 +698,7 @@ class ChessVoiceCommandParser {
     List<String> mainTokens = tokens;
     if (promoIdx >= 0 && promoIdx + 1 < tokens.length) {
       final pTok = tokens[promoIdx + 1].toLowerCase();
-      final pRole = _roleLookup[pTok];
+      final pRole = _uncertainRoleAliases[pTok] ?? _roleLookup[pTok];
       if (pRole == Role.queen || pRole == Role.rook || pRole == Role.bishop || pRole == Role.knight) {
         promotion = pRole;
         mainTokens = tokens.sublist(0, promoIdx);
@@ -626,15 +707,20 @@ class ChessVoiceCommandParser {
 
     // Check trailing "queen"/"knight" promotion word when preceded by a pawn target on rank 1 or 8.
     final squares = _extractSquares(mainTokens);
+    int? trailingPromoIdx;
+    bool usedUncertainAlias = squares.any((s) => s.usedUncertainAlias);
     if (promotion == null && squares.isNotEmpty) {
       final afterLastSq = squares.last.endIdx + 1;
       if (afterLastSq < mainTokens.length) {
         final trailing = mainTokens[afterLastSq].toLowerCase();
-        final pRole = _roleLookup[trailing];
+        final ur = _uncertainRoleAliases[trailing];
+        final pRole = ur ?? _roleLookup[trailing];
         if (pRole == Role.queen || pRole == Role.rook || pRole == Role.bishop || pRole == Role.knight) {
           final rank = squares.last.square.rank.value + 1;
           if (rank == 1 || rank == 8) {
             promotion = pRole;
+            trailingPromoIdx = afterLastSq;
+            if (ur != null) usedUncertainAlias = true;
           }
         }
       }
@@ -649,13 +735,16 @@ class ChessVoiceCommandParser {
     // Collect non-square prefix tokens before the first square (or before __CAP__).
     final prefix = mainTokens
         .sublist(0, firstSq.startIdx)
-        .where((t) => !t.startsWith('__'))
+        .where((t) => !t.startsWith('__') || t.toLowerCase() == '__bishop_fuzzy__')
         .toList();
 
     // Also inspect tokens immediately before the first square to preserve `'B takes C4'` ambiguity!
     final capIdx = mainTokens.indexOf('__CAP__');
     final preCapNonMarker = capIdx >= 0
-        ? mainTokens.sublist(0, capIdx).where((t) => !t.startsWith('__')).toList()
+        ? mainTokens
+            .sublist(0, capIdx)
+            .where((t) => !t.startsWith('__') || t.toLowerCase() == '__bishop_fuzzy__')
+            .toList()
         : const <String>[];
 
     // Special ambiguity check: "B takes C4" / "b captures c4" (single letter 'b' followed by capture keyword!)
@@ -671,6 +760,8 @@ class ChessVoiceCommandParser {
           role: Role.bishop,
           targetSquare: target,
           requiresCapture: true,
+          hasExplicitPieceWord: true,
+          usedUncertainAlias: usedUncertainAlias,
         ),
         MoveCommandInterpretation(
           voiceKey: _buildVoiceKey(Role.pawn, target, isCapture: true, promotion: promotion),
@@ -679,18 +770,41 @@ class ChessVoiceCommandParser {
           targetSquare: target,
           requiresCapture: true,
           promotion: promotion,
+          hasExplicitPieceWord: true,
+          usedUncertainAlias: usedUncertainAlias,
         ),
       ];
     }
 
+    // Check any unknown tokens between source square and target square (when >= 2 squares spoken).
+    final unknownWords = <String>[];
+    if (squares.length >= 2) {
+      for (int i = firstSq.endIdx + 1; i < squares.last.startIdx; i++) {
+        final t = mainTokens[i];
+        if (t.startsWith('__')) continue;
+        final low = t.toLowerCase();
+        if (_knownFillerWords.contains(low)) continue;
+        if (_uncertainRoleAliases.containsKey(low) ||
+            _roleLookup.containsKey(low) ||
+            _uncertainFileAliases.containsKey(low) ||
+            _fileLookup.containsKey(low) ||
+            _rankLookup.containsKey(low)) {
+          continue;
+        }
+        unknownWords.add(low);
+      }
+    }
+
     // Explicit source + target coordinates without role word (e.g., "e2 to e4", "e two e four").
-    if (sourceSq != null && prefix.isEmpty) {
+    if (sourceSq != null && prefix.isEmpty && unknownWords.isEmpty) {
       return [
         MoveCommandInterpretation(
           sourceSquare: sourceSq,
           targetSquare: targetSq,
           requiresCapture: hasCapture,
           promotion: promotion,
+          hasExplicitPieceWord: true,
+          usedUncertainAlias: usedUncertainAlias,
         ),
       ];
     }
@@ -699,37 +813,63 @@ class ChessVoiceCommandParser {
     Role? role;
     String? srcFile;
     int? srcRank;
+    bool hasExplicitPieceWord = sourceSq != null;
 
     for (int i = 0; i < prefix.length; i++) {
       final low = prefix[i].toLowerCase();
-      final r = _roleLookup[low];
-      final f = _fileLookup[low];
+      if (_knownFillerWords.contains(low)) continue;
+
+      final ur = _uncertainRoleAliases[low];
+      final r = ur ?? _roleLookup[low];
+      final uf = _uncertainFileAliases[low];
+      final f = uf ?? _fileLookup[low];
       final rk = _rankLookup[low];
 
       // IMPORTANT: `"B F four"` -> `prefix = ['B']`, `target = f4` => Bishop, NOT b-file pawn!
       if (role == null && r != null) {
         role = r;
+        hasExplicitPieceWord = true;
+        if (ur != null) usedUncertainAlias = true;
         continue;
       }
       if (srcFile == null && f != null) {
         srcFile = f;
+        if (uf != null) usedUncertainAlias = true;
         continue;
       }
       if (srcRank == null && rk != null) {
         srcRank = rk;
         continue;
       }
+      if (r == null && f == null && rk == null) {
+        unknownWords.add(low);
+      }
     }
 
-    // Check trailing role word in Hindi order (e.g., `"ई फोर प्यादा"` or `"एफ फोर ऊँट"`).
-    if (role == null && squares.last.endIdx + 1 < mainTokens.length) {
-      final tail = mainTokens.sublist(squares.last.endIdx + 1).where((t) => !t.startsWith('__'));
-      for (final t in tail) {
-        final r = _roleLookup[t.toLowerCase()];
+    // Check trailing tokens after the last square (Hindi order or fillers or unknown words).
+    if (squares.last.endIdx + 1 < mainTokens.length) {
+      for (int i = squares.last.endIdx + 1; i < mainTokens.length; i++) {
+        if (trailingPromoIdx != null && i == trailingPromoIdx) continue;
+        final t = mainTokens[i];
+        if (t.startsWith('__') && t.toLowerCase() != '__bishop_fuzzy__') continue;
+        final low = t.toLowerCase();
+        if (_knownFillerWords.contains(low)) continue;
+        final ur = _uncertainRoleAliases[low];
+        final r = ur ?? _roleLookup[low];
         if (r != null) {
-          role = r;
-          break;
+          if (role == null) {
+            role = r;
+            hasExplicitPieceWord = true;
+            if (ur != null) usedUncertainAlias = true;
+          }
+          continue;
         }
+        if (_uncertainFileAliases.containsKey(low) ||
+            _fileLookup.containsKey(low) ||
+            _rankLookup.containsKey(low)) {
+          continue;
+        }
+        unknownWords.add(low);
       }
     }
 
@@ -737,10 +877,16 @@ class ChessVoiceCommandParser {
     // treat as a pawn capture from that file!
     if (role == null && srcFile != null) {
       role = Role.pawn;
+      if (hasCapture) hasExplicitPieceWord = true;
     }
 
-    // Single square with no role word -> pawn by default (ANTIGRAVITY.md §2).
-    role ??= sourceSq == null ? Role.pawn : null;
+    final hasUnknownWord = unknownWords.isNotEmpty;
+    // Only default to pawn when ALL other words are known (pawn, to, move, please, filler).
+    // An unknown word + clear square (e.g. "it g4") must keep role == null so the resolver
+    // asks using the legal moves to that square instead of silently guessing a pawn!
+    if (!hasUnknownWord) {
+      role ??= sourceSq == null ? Role.pawn : null;
+    }
 
     // Handle spoken `"B4"` vs `"B F four"`: if prefix was literally single `'B'` (file 'b')
     // and there is a square `f4`, `role` is already `Role.bishop` above!
@@ -748,7 +894,9 @@ class ChessVoiceCommandParser {
     // -> considers BOTH e-file and g-file pawns and asks clarification if both are legal!
     final results = <MoveCommandInterpretation>[
       MoveCommandInterpretation(
-        voiceKey: role != null ? _buildVoiceKey(role, targetSq, isCapture: hasCapture, promotion: promotion) : null,
+        voiceKey: (!hasUnknownWord && role != null)
+            ? _buildVoiceKey(role, targetSq, isCapture: hasCapture, promotion: promotion)
+            : null,
         role: role,
         sourceSquare: sourceSq,
         sourceFile: sourceSq == null ? srcFile : null,
@@ -756,11 +904,13 @@ class ChessVoiceCommandParser {
         targetSquare: targetSq,
         requiresCapture: hasCapture,
         promotion: promotion,
+        hasExplicitPieceWord: hasExplicitPieceWord,
+        hasUnknownWord: hasUnknownWord,
+        unknownWords: unknownWords,
+        usedUncertainAlias: usedUncertainAlias,
       ),
     ];
 
-    // If lowercase single letter `'b'` came from speech-to-text before a target (no capture),
-    // e.g. `"b d3"` wouldn't be pawn; `"b 4"` was already extracted as compact square `b4`!
     return results;
   }
 }

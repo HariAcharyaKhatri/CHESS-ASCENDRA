@@ -344,6 +344,13 @@ class VoiceMoveResolver {
     return null;
   }
 
+  /// Formats a merged candidate set into a resolved/ambiguous/promotion decision.
+  VoiceMoveResolution finalizeCandidates(
+    List<ResolvedVoiceMove> matched, {
+    required bool allowMissingPromotionSplit,
+  }) =>
+      _finalize(matched, allowMissingPromotionSplit: allowMissingPromotionSplit);
+
   VoiceMoveResolution _finalize(
     List<ResolvedVoiceMove> matched, {
     required bool allowMissingPromotionSplit,
