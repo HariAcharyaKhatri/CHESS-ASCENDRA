@@ -71,7 +71,11 @@ Future<void> showPostGameResultModal(
                       children: [
                         Text(data.title, style: AscendraTheme.serifStyle(ctx, fontSize: 24)),
                         Text(
-                          '${data.score} • ${data.terminationReason} • ${data.matchClassification}',
+                          data.terminationReason,
+                          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                        ),
+                        Text(
+                          '${data.score} • ${data.matchClassification}',
                           style: TextStyle(fontSize: 12, color: Theme.of(ctx).colorScheme.onSurfaceVariant),
                         ),
                       ],
