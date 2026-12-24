@@ -22,6 +22,7 @@ class _FakeVoiceBridge implements VoicePlatformBridge {
   bool onDeviceAvail = true;
   bool headset = false;
   bool lastPreferOffline = true;
+  List<String> lastBiasingStrings = const [];
   int startListenCalls = 0;
   int cancelListenCalls = 0;
   final List<String> spoken = [];
@@ -53,8 +54,13 @@ class _FakeVoiceBridge implements VoicePlatformBridge {
   Future<bool> isHeadsetConnected() async => headset;
 
   @override
-  Future<bool> startListening({required String locale, required bool preferOffline}) async {
+  Future<bool> startListening({
+    required String locale,
+    required bool preferOffline,
+    List<String> biasingStrings = const [],
+  }) async {
     lastPreferOffline = preferOffline;
+    lastBiasingStrings = biasingStrings;
     startListenCalls++;
     return permGranted && speechAvail;
   }
@@ -1102,5 +1108,27 @@ void main() {
     await fillCtrl.processTranscript('please move to e4');
     expect(fillGame.uciMoves, ['e2e4']);
     fillCtrl.dispose();
+  });
+
+  test('Builds and forwards spoken legal move biasing strings (incl. knight g4 & rook a d1)', () async {
+    final pos = Chess.fromSetup(Setup.parseFen('4k3/8/8/8/8/4N3/4K3/R6R w - - 0 1'));
+    final hints = VoiceMoveResolver.buildBiasingStrings(pos);
+    expect(hints, contains('knight g4'));
+    expect(hints, contains('rook a d1'));
+    expect(hints, contains('rook h d1'));
+    expect(hints.length, lessThanOrEqualTo(100));
+
+    final castlePos = Chess.fromSetup(Setup.parseFen('r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1'));
+    final castleHints = VoiceMoveResolver.buildBiasingStrings(castlePos);
+    expect(castleHints, contains('castle kingside'));
+    expect(castleHints, contains('castle queenside'));
+
+    final bridge = _FakeVoiceBridge();
+    final game = ChessGameController(initialFen: '4k3/8/8/8/8/4N3/4K3/R6R w - - 0 1');
+    final ctrl = session(bridge, game, mode: VoiceMode.tapToSpeak);
+    await ctrl.startListeningTurn(userInitiated: true);
+    expect(bridge.lastBiasingStrings, contains('knight g4'));
+    expect(bridge.lastBiasingStrings, contains('rook a d1'));
+    ctrl.dispose();
   });
 }

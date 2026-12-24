@@ -80,7 +80,13 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
                         val locale = call.argument<String>("locale") ?: "en-IN"
                         val preferOffline = call.argument<Boolean>("preferOffline") ?: true
                         val id = call.argument<Number>("requestId")?.toLong()
-                        result.success(id != null && startListening(id, locale, preferOffline))
+                        val biasingStrings = call.argument<List<String>>("biasingStrings")
+                            ?.filter { it.isNotBlank() }
+                            ?.take(100)
+                            .orEmpty()
+                        result.success(
+                            id != null && startListening(id, locale, preferOffline, biasingStrings),
+                        )
                     }
                     "stopListening" -> {
                         stopListening()
@@ -219,7 +225,12 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
         }
     }
 
-    private fun startListening(id: Long, localeTag: String, preferOffline: Boolean): Boolean {
+    private fun startListening(
+        id: Long,
+        localeTag: String,
+        preferOffline: Boolean,
+        biasingStrings: List<String> = emptyList(),
+    ): Boolean {
         if (activeRequest != null) cancelListening()
         stopSpeaking()
         activeRequest = id
@@ -256,6 +267,12 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
                             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
                             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
                             if (preferOffline) putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && biasingStrings.isNotEmpty()) {
+                                putStringArrayListExtra(
+                                    RecognizerIntent.EXTRA_BIASING_STRINGS,
+                                    ArrayList(biasingStrings),
+                                )
+                            }
                         }
                         engine.startListening(intent)
                     }

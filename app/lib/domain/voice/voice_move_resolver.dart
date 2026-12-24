@@ -153,6 +153,63 @@ class VoiceMoveResolver {
     return out;
   }
 
+  /// Builds concise spoken forms of legal moves for Android 13+
+  /// `RecognizerIntent.EXTRA_BIASING_STRINGS` (deduplicated and capped).
+  static List<String> buildBiasingStrings(Position pos, {int maxEntries = 100}) {
+    if (maxEntries <= 0) return const [];
+    final legal = legalMovesFromPosition(pos);
+    final byRoleTarget = <String, List<ResolvedVoiceMove>>{};
+    for (final mv in legal) {
+      if (mv.isCastle || mv.movedRole == Role.pawn) continue;
+      final key = '${_roleCode(mv.movedRole)}:${mv.to.name}';
+      byRoleTarget.putIfAbsent(key, () => []).add(mv);
+    }
+
+    final phrases = <String>{};
+    void addPhrase(String phrase) {
+      if (phrases.length < maxEntries && phrase.isNotEmpty) {
+        phrases.add(phrase);
+      }
+    }
+
+    for (final mv in legal) {
+      if (phrases.length >= maxEntries) break;
+      if (mv.isCastle) {
+        addPhrase(mv.isCastleQueenside ? 'castle queenside' : 'castle kingside');
+        continue;
+      }
+      if (mv.movedRole == Role.pawn) {
+        if (mv.promotion != null) {
+          addPhrase('${mv.to.name} ${_roleWord(mv.promotion!)}');
+        } else if (mv.capturedRole != null) {
+          addPhrase('${mv.from.name[0]} takes ${mv.to.name}');
+          addPhrase(mv.to.name);
+        } else {
+          addPhrase(mv.to.name);
+        }
+        continue;
+      }
+
+      final roleName = _roleWord(mv.movedRole);
+      final peers = byRoleTarget['${_roleCode(mv.movedRole)}:${mv.to.name}'] ?? const [];
+      if (peers.length > 1) {
+        final sameFile = peers.where((p) => p.from.file == mv.from.file).length > 1;
+        if (sameFile) {
+          addPhrase('$roleName ${mv.from.rank.value + 1} ${mv.to.name}');
+        } else {
+          addPhrase('$roleName ${mv.from.name[0]} ${mv.to.name}');
+        }
+      } else {
+        addPhrase('$roleName ${mv.to.name}');
+      }
+      if (mv.capturedRole != null) {
+        addPhrase('$roleName takes ${mv.to.name}');
+      }
+    }
+
+    return phrases.toList(growable: false);
+  }
+
   /// Directly resolves a raw dictionary voiceKey (`"e4"`, `"Bf4"`, `"Nd2"`, `"O-O"`, `"b8=Q"`)
   /// against a FEN — used by `positions.json` parity tests and exact-SAN voice keys.
   VoiceMoveResolution resolveByVoiceKey({

@@ -299,9 +299,15 @@ class VoiceSessionController extends ChangeNotifier {
       // A successful platform call queues the request. Only a recognizer
       // callback means that Android is ready to capture speech.
       _armListenDeadline(const Duration(seconds: 5), 'ready_timeout');
+      final biasingStrings = _awaitingPromotion
+          ? const ['queen', 'rook', 'bishop', 'knight', 'cancel']
+          : (hasPendingConfirmation
+              ? const ['confirm', 'cancel', 'yes', 'no']
+              : VoiceMoveResolver.buildBiasingStrings(callbacks.currentGame().position));
       final ok = await speech.startListening(
         locale: _prefs.language,
         preferOffline: _usingOffline,
+        biasingStrings: biasingStrings,
       );
       if (epoch == _listenEpoch && !ok) _listenFailed('start_failed');
     } catch (_) {
