@@ -167,19 +167,49 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     final notifier = ref.read(appStateProvider.notifier);
     final prefs = ref.read(appStateProvider).voicePreferences;
     if (!prefs.isVoiceEnabled) {
-      notifier.updateVoicePreferences(prefs.copyWith(mode: VoiceMode.tapToSpeak));
-      await _ensureVoiceController(startListeningAfter: true);
+      // One tap enables Hands-Free (auto-listen every turn) immediately and reveals
+      // the inline voice bar controls — no pre-setup in settings required.
+      final next = prefs.copyWith(mode: VoiceMode.handsFree, autoListenOnMyTurn: true);
+      notifier.updateVoicePreferences(next);
+      if (_voice == null) {
+        await _ensureVoiceController(startListeningAfter: true);
+      } else {
+        _voice!.updatePreferences(next, autoStart: false);
+        await _voice!.startListeningTurn(userInitiated: true);
+      }
       return;
     }
-    if (_voice == null) {
-      await _ensureVoiceController(startListeningAfter: true);
-      return;
-    }
-    _voice!.updatePreferences(prefs, autoStart: false);
-    if (_voice!.micActive || _voice!.state == VoiceSessionState.recovering) {
-      await _voice!.stopSession();
+    // Second tap on the top-bar mic button turns Voice Chess off cleanly.
+    await _voice?.stopSession();
+    final off = prefs.copyWith(mode: VoiceMode.off, autoListenOnMyTurn: false);
+    notifier.updateVoicePreferences(off);
+    _voice?.updatePreferences(off, autoStart: false);
+  }
+
+  Future<void> _toggleVoiceBarListen() async {
+    final voice = _voice;
+    if (voice == null) return;
+    final prefs = ref.read(appStateProvider).voicePreferences;
+    voice.updatePreferences(prefs, autoStart: false);
+    if (voice.micActive || voice.state == VoiceSessionState.recovering) {
+      await voice.stopSession();
     } else {
-      await _voice!.startListeningTurn(userInitiated: true);
+      await voice.startListeningTurn(userInitiated: true);
+    }
+  }
+
+  Future<void> _selectVoiceMode(VoiceMode mode) async {
+    final notifier = ref.read(appStateProvider.notifier);
+    final prefs = ref.read(appStateProvider).voicePreferences;
+    final next = prefs.copyWith(
+      mode: mode,
+      autoListenOnMyTurn: mode == VoiceMode.handsFree || mode == VoiceMode.blindfold,
+    );
+    notifier.updateVoicePreferences(next);
+    if (_voice == null) {
+      await _ensureVoiceController(startListeningAfter: next.autoListenOnMyTurn);
+    } else {
+      _voice!.updatePreferences(next, autoStart: true);
     }
   }
 
@@ -471,7 +501,9 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
         title: Text('${widget.mode.toUpperCase()} • ${widget.timeControl.label}'),
         actions: [
           IconButton(
-            tooltip: 'Voice Chess Mic',
+            tooltip: app.voicePreferences.isVoiceEnabled
+                ? 'Turn Off Voice Chess'
+                : 'Start Hands-Free Voice Chess',
             icon: Icon(
               app.voicePreferences.isVoiceEnabled ? Icons.mic : Icons.mic_none,
               color: app.voicePreferences.isVoiceEnabled ? AscendraColors.mint : null,
@@ -555,7 +587,8 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                 VoiceStatusBar(
                   controller: _voice!,
                   prefs: app.voicePreferences,
-                  onToggleListen: _toggleMic,
+                  onToggleListen: _toggleVoiceBarListen,
+                  onSelectMode: _selectVoiceMode,
                   onToggleRevealBoard: () => ref.read(appStateProvider.notifier).updateVoicePreferences(
                         app.voicePreferences.copyWith(
                           boardRevealedTemporarily: !app.voicePreferences.boardRevealedTemporarily,

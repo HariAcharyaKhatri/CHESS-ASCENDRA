@@ -10,8 +10,10 @@ import 'package:chess_ascendra/domain/voice/voice_move_resolver.dart';
 import 'package:chess_ascendra/domain/voice/voice_permission_manager.dart';
 import 'package:chess_ascendra/domain/voice/voice_preferences.dart';
 import 'package:chess_ascendra/domain/voice/voice_session_controller.dart';
+import 'package:chess_ascendra/features/voice/voice_bar_widget.dart';
 import 'package:dartchess/dartchess.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 
 class _FakeVoiceBridge implements VoicePlatformBridge {
   final _ctrl = StreamController<VoicePlatformEvent>.broadcast();
@@ -1129,6 +1131,33 @@ void main() {
     await ctrl.startListeningTurn(userInitiated: true);
     expect(bridge.lastBiasingStrings, contains('knight g4'));
     expect(bridge.lastBiasingStrings, contains('rook a d1'));
+    ctrl.dispose();
+  });
+
+  testWidgets('VoiceStatusBar shows inline Hands-Free / Tap / Blindfold mode chips after mic tap', (tester) async {
+    final bridge = _FakeVoiceBridge();
+    final ctrl = session(bridge, ChessGameController(), mode: VoiceMode.handsFree, autoListenOnMyTurn: true);
+    VoiceMode? selected;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: VoiceStatusBar(
+            controller: ctrl,
+            prefs: ctrl.preferences,
+            onToggleListen: () {},
+            onSelectMode: (mode) => selected = mode,
+            onOpenSettings: () {},
+          ),
+        ),
+      ),
+    );
+    expect(find.text('Hands-Free'), findsOneWidget);
+    expect(find.text('Tap'), findsOneWidget);
+    expect(find.text('Blindfold'), findsOneWidget);
+    await tester.tap(find.text('Tap'));
+    expect(selected, VoiceMode.tapToSpeak);
+    await tester.tap(find.text('Blindfold'));
+    expect(selected, VoiceMode.blindfold);
     ctrl.dispose();
   });
 }
