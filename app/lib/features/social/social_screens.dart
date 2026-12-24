@@ -417,12 +417,13 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
         appBar: AppBar(
           title: const Text('Social'),
           bottom: const TabBar(
-            isScrollable: true,
+            isScrollable: false,
+            labelPadding: EdgeInsets.symmetric(horizontal: 4),
             tabs: [
-              Tab(text: 'Friends & Rooms'),
-              Tab(text: 'Leaderboards'),
-              Tab(text: 'Challenges'),
-              Tab(text: 'Alerts'),
+              Tab(child: FittedBox(fit: BoxFit.scaleDown, child: Text('Friends', maxLines: 1))),
+              Tab(child: FittedBox(fit: BoxFit.scaleDown, child: Text('Ranks', maxLines: 1))),
+              Tab(child: FittedBox(fit: BoxFit.scaleDown, child: Text('Challenges', maxLines: 1))),
+              Tab(child: FittedBox(fit: BoxFit.scaleDown, child: Text('Alerts', maxLines: 1))),
             ],
           ),
         ),

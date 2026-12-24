@@ -46,6 +46,13 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    final tabBar = tester.widget<TabBar>(find.byType(TabBar));
+    expect(tabBar.isScrollable, false);
+    expect(find.text('Friends'), findsOneWidget);
+    expect(find.text('Ranks'), findsOneWidget);
+    expect(find.text('Challenges'), findsOneWidget);
+    expect(find.text('Alerts'), findsOneWidget);
+
     expect(find.text('Your Friends (1v1 Challenge)'), findsOneWidget);
     expect(find.text('Play with a Friend (Private 1v1 Room)'), findsOneWidget);
     expect(find.text('Create Private Room (5+0)'), findsOneWidget);
