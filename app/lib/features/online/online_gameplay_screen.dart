@@ -180,6 +180,12 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       return;
     }
     // Second tap on the top-bar mic button turns Voice Chess off cleanly.
+    await _closeVoice();
+  }
+
+  Future<void> _closeVoice() async {
+    final notifier = ref.read(appStateProvider.notifier);
+    final prefs = ref.read(appStateProvider).voicePreferences;
     await _voice?.stopSession();
     final off = prefs.copyWith(mode: VoiceMode.off, autoListenOnMyTurn: false);
     notifier.updateVoicePreferences(off);
@@ -578,11 +584,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                 ),
               )
             else ...[
-              TopMoveStrip(
-                moves: _game.moves,
-                labelAt: _game.moveLabelAt,
-                activeIndex: _game.moves.length - 1,
-              ),
+              // Opens right beneath the mic button after tapping it.
               if (_voice != null && app.voicePreferences.isVoiceEnabled)
                 VoiceStatusBar(
                   controller: _voice!,
@@ -595,7 +597,13 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                         ),
                       ),
                   onOpenSettings: _openVoiceSettings,
+                  onClose: _closeVoice,
                 ),
+              TopMoveStrip(
+                moves: _game.moves,
+                labelAt: _game.moveLabelAt,
+                activeIndex: _game.moves.length - 1,
+              ),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
                 child: Row(

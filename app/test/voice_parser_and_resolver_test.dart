@@ -1134,10 +1134,11 @@ void main() {
     ctrl.dispose();
   });
 
-  testWidgets('VoiceStatusBar shows inline Hands-Free / Tap / Blindfold mode chips after mic tap', (tester) async {
+  testWidgets('VoiceStatusBar shows inline Hands-Free / Tap / Blindfold mode chips and Close button after mic tap', (tester) async {
     final bridge = _FakeVoiceBridge();
     final ctrl = session(bridge, ChessGameController(), mode: VoiceMode.handsFree, autoListenOnMyTurn: true);
     VoiceMode? selected;
+    bool closed = false;
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -1147,6 +1148,7 @@ void main() {
             onToggleListen: () {},
             onSelectMode: (mode) => selected = mode,
             onOpenSettings: () {},
+            onClose: () => closed = true,
           ),
         ),
       ),
@@ -1154,10 +1156,13 @@ void main() {
     expect(find.text('Hands-Free'), findsOneWidget);
     expect(find.text('Tap'), findsOneWidget);
     expect(find.text('Blindfold'), findsOneWidget);
+    expect(find.byTooltip('Close Voice Chess'), findsOneWidget);
     await tester.tap(find.text('Tap'));
     expect(selected, VoiceMode.tapToSpeak);
     await tester.tap(find.text('Blindfold'));
     expect(selected, VoiceMode.blindfold);
+    await tester.tap(find.byTooltip('Close Voice Chess'));
+    expect(closed, isTrue);
     ctrl.dispose();
   });
 }

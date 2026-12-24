@@ -211,6 +211,12 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       return;
     }
     // Second tap on the top-bar mic button turns Voice Chess off cleanly.
+    await _closeVoice();
+  }
+
+  Future<void> _closeVoice() async {
+    final notifier = ref.read(appStateProvider.notifier);
+    final prefs = ref.read(appStateProvider).voicePreferences;
     await _voice?.stopSession();
     final off = prefs.copyWith(mode: VoiceMode.off, autoListenOnMyTurn: false);
     notifier.updateVoicePreferences(off);
@@ -818,12 +824,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       body: SafeArea(
         child: Column(
           children: [
-            // Chess.com-style compact move strip at the TOP directly under AppBar
-            TopMoveStrip(
-              moves: _game.moves,
-              labelAt: _game.moveLabelAt,
-              activeIndex: _game.moves.length - 1,
-            ),
+            // Opens right beneath the mic / CONQUEST badge after tapping the mic button.
             if (_voice != null && app.voicePreferences.isVoiceEnabled)
               VoiceStatusBar(
                 controller: _voice!,
@@ -836,7 +837,14 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
                       ),
                     ),
                 onOpenSettings: _openVoiceSettings,
+                onClose: _closeVoice,
               ),
+            // Chess.com-style compact move strip at the TOP directly under AppBar
+            TopMoveStrip(
+              moves: _game.moves,
+              labelAt: _game.moveLabelAt,
+              activeIndex: _game.moves.length - 1,
+            ),
             _PlayerBar(
               name: topSide == Side.white
                   ? (widget.config.bot != null && widget.config.playerSide == Side.black

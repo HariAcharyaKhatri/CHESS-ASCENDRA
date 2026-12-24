@@ -12,6 +12,7 @@ class VoiceStatusBar extends StatelessWidget {
   final VoidCallback? onToggleRevealBoard;
   final ValueChanged<VoiceMode>? onSelectMode;
   final VoidCallback onOpenSettings;
+  final VoidCallback? onClose;
 
   const VoiceStatusBar({
     super.key,
@@ -21,6 +22,7 @@ class VoiceStatusBar extends StatelessWidget {
     this.onToggleRevealBoard,
     this.onSelectMode,
     required this.onOpenSettings,
+    this.onClose,
   });
 
   @override
@@ -147,9 +149,21 @@ class VoiceStatusBar extends StatelessWidget {
                       tooltip: 'Voice Settings',
                       iconSize: 18,
                       visualDensity: VisualDensity.compact,
+                      constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                      padding: EdgeInsets.zero,
                       icon: const Icon(Icons.tune, color: Color(0xFFB5C4D8)),
                       onPressed: onOpenSettings,
                     ),
+                    if (onClose != null)
+                      IconButton(
+                        tooltip: 'Close Voice Chess',
+                        iconSize: 18,
+                        visualDensity: VisualDensity.compact,
+                        constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                        padding: EdgeInsets.zero,
+                        icon: const Icon(Icons.close, color: Color(0xFFB5C4D8)),
+                        onPressed: onClose,
+                      ),
                   ],
                 ],
               ),
