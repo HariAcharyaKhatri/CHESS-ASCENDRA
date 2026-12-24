@@ -129,8 +129,8 @@ class SharedStockfishService {
   int _createCount = 0;
 
   SharedStockfishService({
-    Future<StockfishSessionRunner> Function()? runnerFactory,
-  }) : _runnerFactory = runnerFactory;
+    this._runnerFactory,
+  });
 
   @visibleForTesting
   int get createCount => _createCount;
@@ -509,9 +509,9 @@ class HybridChessAiOrchestrator {
 
   const HybridChessAiOrchestrator({
     this.maiaAdapter = const MaiaHumanPolicyAdapter(),
-    StockfishUciAdapter? stockfishAdapter,
+    this._stockfishAdapter,
     this.localFallback = const HybridLocalChessEngine(),
-  }) : _stockfishAdapter = stockfishAdapter;
+  });
 
   StockfishUciAdapter get stockfishAdapter => _stockfishAdapter ?? StockfishUciAdapter();
 
