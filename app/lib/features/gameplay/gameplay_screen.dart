@@ -268,6 +268,8 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
 
     if (widget.config.bot != null && _game.turn != widget.config.playerSide && !_game.isGameOver) {
       Future.microtask(_triggerBotMove);
+    } else {
+      _voice?.onTurnChanged();
     }
   }
 
@@ -447,6 +449,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       _hintText = null;
       _resultShown = false;
     });
+    _voice?.onTurnChanged();
   }
 
   Future<void> _handleOfferDraw() async {

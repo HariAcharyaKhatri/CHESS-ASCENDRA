@@ -358,7 +358,8 @@ class ChessVoiceCommandParser {
   }
 
   ParsedMoveCommand? _tryParseCaseSensitiveSan(String input) {
-    final compact = input.replaceAll(RegExp(r'[+#!?]+$'), '').trim();
+    // Strip trailing sentence punctuation added by Android SpeechRecognizer (e.g. "Nf3.", "Cxd4.")
+    final compact = input.replaceAll(RegExp(r'[.,;:+#!?]+$'), '').trim();
     // Castling
     if (compact == 'O-O' || compact == '0-0' || compact == 'o-o') {
       return ParsedMoveCommand(input, const [
@@ -386,15 +387,36 @@ class ChessVoiceCommandParser {
       ]);
     }
 
-    // Standard SAN: optional piece [KQRBN], optional source file [a-h], optional source rank [1-8],
-    // optional 'x', target [a-h][1-8], optional =[QRBN]
-    final sanMatch = RegExp(r'^([KQRBN])?([a-h])?([1-8])?(x)?([a-h][1-8])(?:=([QRBNqrbn]))?$').firstMatch(compact);
+    // Android STT auto-capitalized pawn captures ("Cxd4", "Exd5", "Dxc5", "Axb4", "Fxe5", "Gxf6", "Hxg5").
+    // Deliberately excludes 'B' so written "Bxc4" (Bishop) vs "bxc4" (pawn) stays case-sensitive!
+    final capPawnMatch = RegExp(r'^([ACDEFGH])x([a-hA-H][1-8])(?:=([QRBNqrbn]))?$').firstMatch(compact);
+    if (capPawnMatch != null) {
+      final srcFile = capPawnMatch.group(1)!.toLowerCase();
+      final dst = Square.parse(capPawnMatch.group(2)!.toLowerCase())!;
+      final promoChar = capPawnMatch.group(3);
+      final promo = promoChar != null ? _roleFromCode(promoChar) : null;
+      final key = _buildVoiceKey(Role.pawn, dst, isCapture: true, promotion: promo);
+      return ParsedMoveCommand(input, [
+        MoveCommandInterpretation(
+          voiceKey: key,
+          role: Role.pawn,
+          sourceFile: srcFile,
+          targetSquare: dst,
+          requiresCapture: true,
+          promotion: promo,
+        ),
+      ]);
+    }
+
+    // Standard SAN: optional piece [KQRBN] (plus lowercase [nqrk], which are never file letters),
+    // optional source file [a-h], optional source rank [1-8], optional 'x', target [a-h][1-8], optional =[QRBN]
+    final sanMatch = RegExp(r'^([KQRBNnqrk])?([a-h])?([1-8])?(x)?([a-hA-H][1-8])(?:=([QRBNqrbn]))?$').firstMatch(compact);
     if (sanMatch != null) {
       final roleChar = sanMatch.group(1);
       final srcFile = sanMatch.group(2);
       final srcRankStr = sanMatch.group(3);
       final isCap = sanMatch.group(4) == 'x';
-      final dstStr = sanMatch.group(5)!;
+      final dstStr = sanMatch.group(5)!.toLowerCase();
       final promoChar = sanMatch.group(6);
 
       final role = roleChar != null ? _roleFromCode(roleChar)! : Role.pawn;
@@ -498,12 +520,15 @@ class ChessVoiceCommandParser {
           low == 'captures' ||
           low == 'kills' ||
           low == 'kill' ||
+          low == 'cross' ||
+          low == 'cuts' ||
           low == 'x' ||
           low == 'एक्स' ||
           low == 'टेक्स' ||
           low == 'कैप्चर' ||
           low == 'मारो' ||
           low == 'मारना' ||
+          low == 'काटो' ||
           tok == '__CAP__') {
         out.add('__CAP__');
       } else if (tok == '__PROMO__') {

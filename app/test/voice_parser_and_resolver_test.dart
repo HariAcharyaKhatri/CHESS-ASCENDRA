@@ -627,7 +627,7 @@ void main() {
   testWidgets('Only native readiness reports listening and only the final plays a move', (tester) async {
     final bridge = _FakeVoiceBridge()..onDeviceAvail = false;
     final game = ChessGameController();
-    final ctrl = session(bridge, game);
+    final ctrl = session(bridge, game, mode: VoiceMode.tapToSpeak);
     await ctrl.startListeningTurn();
     expect(ctrl.state, VoiceSessionState.starting);
     expect(bridge.lastPreferOffline, isFalse);
@@ -677,7 +677,7 @@ void main() {
   testWidgets('Missing speech model falls back and recovers after TTS', (tester) async {
     final bridge = _FakeVoiceBridge();
     final game = ChessGameController();
-    final ctrl = session(bridge, game);
+    final ctrl = session(bridge, game, mode: VoiceMode.tapToSpeak);
     ctrl.onTurnChanged();
     await tester.pump();
     expect(bridge.startListenCalls, 1);
@@ -722,7 +722,7 @@ void main() {
   testWidgets('Background and stop suppress stale results, errors and retries', (tester) async {
     final bridge = _FakeVoiceBridge();
     final game = ChessGameController();
-    final ctrl = session(bridge, game);
+    final ctrl = session(bridge, game, mode: VoiceMode.tapToSpeak);
     await ctrl.startListeningTurn();
     await ctrl.pauseForBackground();
     bridge.emit(const VoicePlatformEvent(type: 'final', text: 'd4'));
@@ -876,6 +876,50 @@ void main() {
       expect(ctrl.state, VoiceSessionState.recovering);
     }
 
+    ctrl.dispose();
+  });
+
+  test('Android STT capitalized/lowercased/punctuated SAN and post-undo replay work cleanly', () async {
+    final samples = <(String, Role, String, bool)>[
+      ('Nf3.', Role.knight, 'f3', false),
+      ('nf3', Role.knight, 'f3', false),
+      ('nxd4', Role.knight, 'd4', true),
+      ('Cxd4', Role.pawn, 'd4', true),
+      ('Cxd4.', Role.pawn, 'd4', true),
+      ('Exd5', Role.pawn, 'd5', true),
+      ('Dxc5', Role.pawn, 'c5', true),
+      ('Fxe5', Role.pawn, 'e5', true),
+      ('Gxf6', Role.pawn, 'f6', true),
+      ('Hxg5', Role.pawn, 'g5', true),
+      ('Axb4', Role.pawn, 'b4', true),
+      ('qf7', Role.queen, 'f7', false),
+      ('rd1', Role.rook, 'd1', false),
+      ('ke2', Role.king, 'e2', false),
+      ('c cross d4', Role.pawn, 'd4', true),
+      ('knight cuts d4', Role.knight, 'd4', true),
+    ];
+    for (final (raw, role, sq, cap) in samples) {
+      final parsed = parser.parse(raw);
+      expect(parsed, isA<ParsedMoveCommand>(), reason: 'Failed to parse "$raw"');
+      final mv = (parsed as ParsedMoveCommand).interpretations.first;
+      expect(mv.role, role, reason: raw);
+      expect(mv.targetSquare?.name, sq, reason: raw);
+      expect(mv.requiresCapture, cap, reason: raw);
+    }
+    // Written case-sensitive B vs b still stays strictly distinct!
+    expect((parser.parse('Bxc4') as ParsedMoveCommand).interpretations.first.role, Role.bishop);
+    expect((parser.parse('bxc4') as ParsedMoveCommand).interpretations.first.role, Role.pawn);
+
+    // Undo back to ply 0 must allow re-speaking a move at ply 0 (never dropped by duplicate guard)!
+    final game = ChessGameController(allowUndo: true);
+    final bridge = _FakeVoiceBridge();
+    final ctrl = session(bridge, game, mode: VoiceMode.tapToSpeak);
+    await ctrl.processTranscript('e4');
+    expect(game.uciMoves, ['e2e4']);
+    game.undoLastMove();
+    ctrl.onTurnChanged();
+    await ctrl.processTranscript('d4');
+    expect(game.uciMoves, ['d2d4']);
     ctrl.dispose();
   });
 }

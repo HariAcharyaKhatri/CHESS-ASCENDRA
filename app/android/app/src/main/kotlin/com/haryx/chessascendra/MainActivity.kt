@@ -231,21 +231,31 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
                 emit(mapOf("type" to "error", "requestId" to id, "message" to reason))
             }
             try {
-                val offline = preferOffline && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                // Prefer the device's default SpeechRecognizer (e.g., GoogleTTSRecognitionService,
+                // which supports hybrid SODA offline + online S3 reliably). Only fall back to
+                // createOnDeviceSpeechRecognizer (AiAi) if no system recognition service exists,
+                // because Android 16 AiAi drops audio pipes silently on this device class.
+                val hasSystemService = SpeechRecognizer.isRecognitionAvailable(this)
+                val useDedicatedOnDevice = !hasSystemService &&
+                    preferOffline &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                     SpeechRecognizer.isOnDeviceRecognitionAvailable(this)
                 when {
                     !hasAudioPermission() -> fail("permission_denied")
                     audioManager?.isMicrophoneMute == true -> fail("mic_muted")
-                    !offline && !SpeechRecognizer.isRecognitionAvailable(this) -> fail("speech_unavailable")
+                    !useDedicatedOnDevice && !hasSystemService -> fail("speech_unavailable")
                     else -> {
-                        val engine = ensureRecognizer(offline)
+                        val engine = ensureRecognizer(useDedicatedOnDevice)
                         engine.setRecognitionListener(listenerFor(id))
                         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                             putExtra(RecognizerIntent.EXTRA_LANGUAGE, localeTag)
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, localeTag)
                             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
-                            if (offline) putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
+                            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
+                            if (preferOffline) putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
                         }
                         engine.startListening(intent)
                     }

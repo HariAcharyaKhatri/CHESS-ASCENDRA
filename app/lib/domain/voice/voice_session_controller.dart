@@ -127,7 +127,7 @@ class VoiceSessionController extends ChangeNotifier {
   VoiceTurnSnapshot? _listenSnapshot;
   String? _lastFinalSignature;
   DateTime? _lastFinalAt;
-  int? _lastSubmittedPly;
+  String? _lastSubmittedMoveKey;
 
   ResolvedVoiceMove? _pendingConfirmMove;
   VoiceUtilityCommand? _pendingConfirmUtility;
@@ -396,6 +396,11 @@ class VoiceSessionController extends ChangeNotifier {
     _awaitingPromotion = false;
     _retryCount = 0;
     _quietRetryCount = 0;
+    // Allow re-speaking a move at the same ply after Undo or Restart.
+    final snap = callbacks.currentSnapshot();
+    if (_lastSubmittedMoveKey != '${snap.gameId}:${snap.ply}:${snap.fen}') {
+      _lastSubmittedMoveKey = null;
+    }
     if (_paused || _manuallyStopped) return;
 
     if (callbacks.currentGame().isGameOver) {
@@ -738,6 +743,7 @@ class VoiceSessionController extends ChangeNotifier {
         case VoiceUtilityCommand.acceptDraw:
           callbacks.onAcceptDraw();
         case VoiceUtilityCommand.restart:
+          _lastSubmittedMoveKey = null;
           callbacks.onRestart();
         default:
           break;
@@ -767,11 +773,12 @@ class VoiceSessionController extends ChangeNotifier {
       _setState(VoiceSessionState.idle, message: _lastError);
       return;
     }
-    if (_lastSubmittedPly == snap.ply) {
-      // Duplicate move submission guard.
+    final moveKey = '${snap.gameId}:${snap.ply}:${snap.fen}';
+    if (_lastSubmittedMoveKey == moveKey) {
+      // Duplicate move submission guard scoped to exact gameId + ply + FEN.
       return;
     }
-    _lastSubmittedPly = snap.ply;
+    _lastSubmittedMoveKey = moveKey;
     _setState(VoiceSessionState.submittingMove, message: 'Playing ${mv.san}...');
     callbacks.submitMove(mv.from, mv.to, mv.promotion);
     _listenSnapshot = null;
@@ -840,6 +847,7 @@ class VoiceSessionController extends ChangeNotifier {
         if (!callbacks.canUndo()) {
           await _speakInternal('Undo is disabled in this mode.');
         } else {
+          _lastSubmittedMoveKey = null;
           callbacks.onUndo();
           await _speakInternal('Undid last move.');
         }
