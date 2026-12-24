@@ -396,6 +396,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       fen: _game.fen,
       uciHistory: _game.uciMoves,
       bot: bot,
+      initialFen: _game.initialFen,
       depthCapOverride: bot.targetElo >= 2200 ? depthCap.clamp(2, 3) : null,
       simulateHumanDelay: true,
     );
@@ -434,6 +435,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       fen: _game.fen,
       uciHistory: _game.uciMoves,
       bot: helperBot,
+      initialFen: _game.initialFen,
       depthCapOverride: 2,
       simulateHumanDelay: false,
     );

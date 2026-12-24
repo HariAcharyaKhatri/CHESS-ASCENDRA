@@ -1,6 +1,9 @@
+import 'dart:async';
 import 'dart:isolate';
 import 'dart:math' as math;
 import 'package:dartchess/dartchess.dart';
+import 'package:flutter/foundation.dart';
+import 'package:multistockfish/multistockfish.dart';
 import '../chess/chess_game_controller.dart';
 import '../models/bot_model.dart';
 
@@ -9,7 +12,7 @@ class EngineMoveSuggestion {
   final String san;
   final int evalCentipawns;
   final int simulatedThinkMs;
-  final String source; // 'opening_book' | 'hybrid_local' | 'stockfish_uci' | 'maia_onnx'
+  final String source; // 'opening_book' | 'hybrid_local' | 'stockfish_light' | 'maia_onnx'
 
   const EngineMoveSuggestion({
     required this.uci,
@@ -21,7 +24,7 @@ class EngineMoveSuggestion {
 }
 
 /// Abstract modular AI interface allowing seamless hot-swap between
-/// the pure-Dart Isolate engine, Stockfish UCI native binary, and Maia ONNX weights.
+/// the pure-Dart Isolate engine, Stockfish Light, and Maia ONNX weights.
 abstract class ChessAiEngine {
   String get engineName;
   bool get isAvailable;
@@ -29,6 +32,7 @@ abstract class ChessAiEngine {
     required String fen,
     required List<String> uciHistory,
     required BotEntry bot,
+    String? initialFen,
     int? depthCapOverride,
   });
 }
@@ -50,50 +54,330 @@ class MaiaHumanPolicyAdapter implements ChessAiEngine {
     required String fen,
     required List<String> uciHistory,
     required BotEntry bot,
+    String? initialFen,
     int? depthCapOverride,
   }) async {
     return null;
   }
 }
 
-/// Full UCI protocol framing adapter for native Stockfish (GPL-3.0).
-/// NOTE: Review LICENSES.md GPL-3.0 copyleft obligations before bundling a native binary.
+/// One parsed UCI `info` MultiPV line returned by Stockfish.
+class StockfishPvLine {
+  final int multipv;
+  final int scoreCp; // side-to-move perspective
+  final bool isMate;
+  final int? mateIn;
+  final List<String> pvUci;
+
+  const StockfishPvLine({
+    required this.multipv,
+    required this.scoreCp,
+    this.isMate = false,
+    this.mateIn,
+    this.pvUci = const [],
+  });
+}
+
+class StockfishSearchResult {
+  final String bestMoveUci;
+  final List<StockfishPvLine> lines;
+
+  const StockfishSearchResult({
+    required this.bestMoveUci,
+    required this.lines,
+  });
+}
+
+/// Minimal session interface wrapping a live Stockfish UCI engine for testability.
+abstract interface class StockfishSessionRunner {
+  Stream<String> get stdout;
+  bool get isReady;
+  void send(String command);
+  Future<void> dispose();
+}
+
+class _MultistockfishLightRunner implements StockfishSessionRunner {
+  final Stockfish _stockfish;
+  _MultistockfishLightRunner(this._stockfish);
+
+  @override
+  Stream<String> get stdout => _stockfish.stdout;
+
+  @override
+  bool get isReady => _stockfish.state.value == StockfishState.ready;
+
+  @override
+  void send(String command) {
+    _stockfish.stdin = command;
+  }
+
+  @override
+  Future<void> dispose() => _stockfish.dispose();
+}
+
+/// Process-wide singleton managing ONE `StockfishFlavor.light` instance and
+/// serializing all bot and game-review requests through a FIFO queue.
+class SharedStockfishService {
+  static final SharedStockfishService instance = SharedStockfishService();
+
+  static const int mateScoreSentinelCp = 100000;
+
+  final Future<StockfishSessionRunner> Function()? _runnerFactory;
+  StockfishSessionRunner? _engine;
+  bool _initFailed = false;
+  Future<void> _queueTail = Future<void>.value();
+  int _createCount = 0;
+
+  SharedStockfishService({
+    Future<StockfishSessionRunner> Function()? runnerFactory,
+  }) : _runnerFactory = runnerFactory;
+
+  @visibleForTesting
+  int get createCount => _createCount;
+
+  @visibleForTesting
+  bool get hasLiveEngine => _engine != null;
+
+  @visibleForTesting
+  void resetFailureFlag() {
+    _initFailed = false;
+  }
+
+  Future<StockfishSessionRunner?> _ensureStarted() async {
+    final live = _engine;
+    if (live != null && live.isReady) return live;
+    if (live != null) {
+      await _disposeEngine();
+    }
+    if (_initFailed) return null;
+    try {
+      _createCount++;
+      final runner = _runnerFactory != null
+          ? await _runnerFactory()
+          : _MultistockfishLightRunner(
+              await Stockfish.create(flavor: StockfishFlavor.light),
+            );
+      _engine = runner;
+      return runner;
+    } catch (e) {
+      _initFailed = true;
+      debugPrint('[Stockfish] Failed to initialize StockfishFlavor.light: $e');
+      return null;
+    }
+  }
+
+  Future<void> _disposeEngine() async {
+    final current = _engine;
+    _engine = null;
+    if (current != null) {
+      try {
+        await current.dispose();
+      } catch (e) {
+        debugPrint('[Stockfish] Error disposing engine: $e');
+      }
+    }
+  }
+
+  Future<void> dispose() {
+    final next = _queueTail.then((_) async {
+      await _disposeEngine();
+      _initFailed = false;
+    });
+    _queueTail = next;
+    return next;
+  }
+
+  /// Runs one exclusive UCI operation on the shared singleton engine.
+  /// Returns `null` if Stockfish is unavailable or fails (logging the error).
+  Future<T?> runExclusive<T>(
+    Future<T?> Function(StockfishSessionRunner engine) action,
+  ) {
+    final completer = Completer<T?>();
+    _queueTail = _queueTail.then((_) async {
+      try {
+        final engine = await _ensureStarted();
+        if (engine == null) {
+          completer.complete(null);
+          return;
+        }
+        final value = await action(engine);
+        completer.complete(value);
+      } catch (e) {
+        debugPrint('[Stockfish] Search error; resetting engine and falling back: $e');
+        await _disposeEngine();
+        completer.complete(null);
+      }
+    });
+    return completer.future;
+  }
+
+  /// Sends UCI options, waits for `readyok`, sends `positionCmd` + `goCmd`,
+  /// collects MultiPV `info` lines, and finishes on `bestmove`.
+  Future<StockfishSearchResult?> searchUci({
+    required List<String> setOptions,
+    required String positionCommand,
+    required String goCommand,
+    Duration timeout = const Duration(seconds: 15),
+  }) {
+    return runExclusive<StockfishSearchResult>((engine) async {
+      for (final opt in setOptions) {
+        if (opt == 'uci') continue;
+        engine.send(opt);
+      }
+
+      await _sendAndWaitLine(
+        engine,
+        command: 'isready',
+        match: (line) => line.trim() == 'readyok',
+        timeout: const Duration(seconds: 5),
+      );
+
+      final bestCompleter = Completer<String?>();
+      final linesByPv = <int, StockfishPvLine>{};
+      final sub = engine.stdout.listen((raw) {
+        final line = raw.trim();
+        if (line.startsWith('info ')) {
+          final parsed = parseInfoLine(line);
+          if (parsed != null) {
+            linesByPv[parsed.multipv] = parsed;
+          }
+        } else if (line.startsWith('bestmove')) {
+          final mv = StockfishUciAdapter.parseBestMove(line);
+          if (!bestCompleter.isCompleted) bestCompleter.complete(mv);
+        }
+      });
+
+      try {
+        engine.send(positionCommand);
+        engine.send(goCommand);
+        final best = await bestCompleter.future.timeout(timeout);
+        if (best == null || best.isEmpty) return null;
+        final sorted = linesByPv.values.toList()
+          ..sort((a, b) => a.multipv.compareTo(b.multipv));
+        return StockfishSearchResult(bestMoveUci: best, lines: sorted);
+      } on TimeoutException {
+        try {
+          engine.send('stop');
+        } catch (_) {}
+        debugPrint('[Stockfish] Timed out waiting for bestmove ($goCommand)');
+        return null;
+      } finally {
+        await sub.cancel();
+      }
+    });
+  }
+
+  static Future<void> _sendAndWaitLine(
+    StockfishSessionRunner engine, {
+    required String command,
+    required bool Function(String line) match,
+    required Duration timeout,
+  }) async {
+    final completer = Completer<void>();
+    final sub = engine.stdout.listen((line) {
+      if (!completer.isCompleted && match(line)) completer.complete();
+    });
+    try {
+      engine.send(command);
+      await completer.future.timeout(timeout);
+    } finally {
+      await sub.cancel();
+    }
+  }
+
+  static StockfishPvLine? parseInfoLine(String line) {
+    final cpMatch = RegExp(r'\bscore\s+cp\s+(-?\d+)').firstMatch(line);
+    final mateMatch = RegExp(r'\bscore\s+mate\s+(-?\d+)').firstMatch(line);
+    if (cpMatch == null && mateMatch == null) return null;
+
+    final pvIdxMatch = RegExp(r'\bmultipv\s+(\d+)').firstMatch(line);
+    final multipv = pvIdxMatch != null ? (int.tryParse(pvIdxMatch.group(1)!) ?? 1) : 1;
+
+    final bool isMate = mateMatch != null;
+    final int? mateIn = isMate ? int.tryParse(mateMatch.group(1)!) : null;
+    final int scoreCp;
+    if (isMate && mateIn != null) {
+      scoreCp = mateIn >= 0 ? mateScoreSentinelCp : -mateScoreSentinelCp;
+    } else {
+      scoreCp = int.tryParse(cpMatch!.group(1)!) ?? 0;
+    }
+
+    final pvMatch = RegExp(r'\bpv\s+(.+)$').firstMatch(line);
+    final pvUci = pvMatch == null
+        ? const <String>[]
+        : pvMatch
+            .group(1)!
+            .trim()
+            .split(RegExp(r'\s+'))
+            .where((t) => RegExp(r'^[a-h][1-8][a-h][1-8][qrbn]?$').hasMatch(t))
+            .toList(growable: false);
+
+    return StockfishPvLine(
+      multipv: multipv,
+      scoreCp: scoreCp,
+      isMate: isMate,
+      mateIn: mateIn,
+      pvUci: pvUci,
+    );
+  }
+}
+
+/// Real Stockfish Light UCI adapter powered by `SharedStockfishService` (GPL-3.0).
+/// Uses `UCI_LimitStrength` + `UCI_Elo` (no `Skill Level`) for bots >= 1320 Elo,
+/// and unlimited `go movetime 1000` for the top bot (Aetherion 3200).
 class StockfishUciAdapter implements ChessAiEngine {
-  final String? binaryPath;
-  const StockfishUciAdapter({this.binaryPath});
+  static const int minStockfishElo = 1320;
+  static const int topBotElo = 3200;
+
+  final SharedStockfishService service;
+
+  StockfishUciAdapter({SharedStockfishService? service})
+      : service = service ?? SharedStockfishService.instance;
 
   @override
-  String get engineName => 'Stockfish UCI Adapter';
+  String get engineName => 'Stockfish Light (multistockfish)';
 
   @override
-  bool get isAvailable => binaryPath != null && binaryPath!.isNotEmpty;
+  bool get isAvailable => true;
 
-  /// Generates exact UCI configuration commands for a bot's official target ELO & skill tier.
+  /// Generates exact UCI configuration commands for a bot's official target ELO.
+  /// Never sends `Skill Level` and always uses `position fen <starting fen> moves ...`.
   static List<String> buildUciCommands({
     required String fen,
     required List<String> uciHistory,
     required BotEntry bot,
+    String? initialFen,
   }) {
     final profile = bot.engineProfile;
-    final clampedElo = bot.targetElo.clamp(1320, 3190);
+    final isTopBot = bot.targetElo >= topBotElo;
     final cmds = <String>[
       'uci',
       'setoption name Threads value 1',
       'setoption name Hash value 32',
-      'setoption name Skill Level value ${profile.skillLevel.clamp(0, 20)}',
+      'setoption name MultiPV value 1',
     ];
-    if (bot.targetElo >= 1320 && bot.targetElo < 3000) {
+    if (isTopBot) {
+      cmds.add('setoption name UCI_LimitStrength value false');
+    } else {
+      final clampedElo = bot.targetElo.clamp(1320, 3190);
       cmds.add('setoption name UCI_LimitStrength value true');
       cmds.add('setoption name UCI_Elo value $clampedElo');
-    } else {
-      cmds.add('setoption name UCI_LimitStrength value false');
     }
+
+    final startFen = (initialFen != null && initialFen.trim().isNotEmpty)
+        ? initialFen.trim()
+        : Chess.initial.fen;
     if (uciHistory.isEmpty) {
       cmds.add('position fen $fen');
     } else {
-      cmds.add('position startpos moves ${uciHistory.join(' ')}');
+      cmds.add('position fen $startFen moves ${uciHistory.join(' ')}');
     }
-    cmds.add('go movetime ${profile.movetimeMs.clamp(100, 5000)} depth ${profile.searchDepth.clamp(1, 22)}');
+
+    if (isTopBot) {
+      cmds.add('go movetime 1000');
+    } else {
+      cmds.add('go movetime ${profile.movetimeMs.clamp(100, 5000)}');
+    }
     return cmds;
   }
 
@@ -108,10 +392,50 @@ class StockfishUciAdapter implements ChessAiEngine {
     required String fen,
     required List<String> uciHistory,
     required BotEntry bot,
+    String? initialFen,
     int? depthCapOverride,
   }) async {
-    // Native process/FFI execution plugs in here once a licensed Stockfish binary is supplied.
-    return null;
+    final cmds = buildUciCommands(
+      fen: fen,
+      uciHistory: uciHistory,
+      bot: bot,
+      initialFen: initialFen,
+    );
+    final positionCmd = cmds.firstWhere((c) => c.startsWith('position '));
+    final goCmd = cmds.firstWhere((c) => c.startsWith('go '));
+    final setOpts = cmds.where((c) => c.startsWith('setoption ')).toList(growable: false);
+
+    final res = await service.searchUci(
+      setOptions: setOpts,
+      positionCommand: positionCmd,
+      goCommand: goCmd,
+    );
+    if (res == null) return null;
+
+    final pos = Chess.fromSetup(Setup.parseFen(fen));
+    final raw = NormalMove.fromUci(res.bestMoveUci);
+    final normalized = pos.normalizeMove(raw);
+    if (normalized is! NormalMove || !pos.isLegal(normalized)) {
+      debugPrint('[Stockfish] Returned illegal move "${res.bestMoveUci}" for $fen; falling back.');
+      return null;
+    }
+    final (_, san) = pos.makeSan(normalized);
+    final stdUci = ChessGameController.toStandardUci(pos, normalized);
+    final sideScore = res.lines.isNotEmpty ? res.lines.first.scoreCp : 0;
+    final whiteEval = pos.turn == Side.white ? sideScore : -sideScore;
+
+    final profile = bot.engineProfile;
+    final rng = math.Random(fen.hashCode ^ uciHistory.length ^ bot.targetElo);
+    final thinkMs = profile.thinkTimeMinMs +
+        rng.nextInt(math.max(1, profile.thinkTimeMaxMs - profile.thinkTimeMinMs));
+
+    return EngineMoveSuggestion(
+      uci: stdUci,
+      san: san,
+      evalCentipawns: whiteEval,
+      simulatedThinkMs: thinkMs,
+      source: 'stockfish_light',
+    );
   }
 }
 
@@ -137,6 +461,7 @@ class HybridLocalChessEngine implements ChessAiEngine {
     required String fen,
     required List<String> uciHistory,
     required BotEntry bot,
+    String? initialFen,
     int? depthCapOverride,
   }) async {
     final profile = bot.engineProfile;
@@ -176,34 +501,43 @@ class HybridLocalChessEngine implements ChessAiEngine {
   }
 }
 
-/// Orchestrates Stockfish -> Maia -> Hybrid Local Isolate fallback cleanly.
+/// Orchestrates Stockfish Light (>= 1320 Elo) -> Maia -> Hybrid Local Isolate fallback cleanly.
 class HybridChessAiOrchestrator {
   final MaiaHumanPolicyAdapter maiaAdapter;
-  final StockfishUciAdapter stockfishAdapter;
+  final StockfishUciAdapter? _stockfishAdapter;
   final HybridLocalChessEngine localFallback;
 
   const HybridChessAiOrchestrator({
     this.maiaAdapter = const MaiaHumanPolicyAdapter(),
-    this.stockfishAdapter = const StockfishUciAdapter(),
+    StockfishUciAdapter? stockfishAdapter,
     this.localFallback = const HybridLocalChessEngine(),
-  });
+  }) : _stockfishAdapter = stockfishAdapter;
+
+  StockfishUciAdapter get stockfishAdapter => _stockfishAdapter ?? StockfishUciAdapter();
 
   Future<EngineMoveSuggestion?> pickMove({
     required String fen,
     required List<String> uciHistory,
     required BotEntry bot,
+    String? initialFen,
     int? depthCapOverride,
     bool simulateHumanDelay = true,
   }) async {
     EngineMoveSuggestion? suggestion;
 
-    if (bot.targetElo >= 2400 && stockfishAdapter.isAvailable) {
+    if (bot.targetElo >= StockfishUciAdapter.minStockfishElo) {
       suggestion = await stockfishAdapter.chooseMove(
         fen: fen,
         uciHistory: uciHistory,
         bot: bot,
+        initialFen: initialFen,
         depthCapOverride: depthCapOverride,
       );
+      if (suggestion == null) {
+        debugPrint(
+          '[AI] Stockfish unavailable for ${bot.kingName} (${bot.targetElo}); falling back to HybridLocalChessEngine.',
+        );
+      }
     }
 
     if (suggestion == null && bot.engineProfile.maiaTargetRating != null && maiaAdapter.isAvailable) {
@@ -211,6 +545,7 @@ class HybridChessAiOrchestrator {
         fen: fen,
         uciHistory: uciHistory,
         bot: bot,
+        initialFen: initialFen,
         depthCapOverride: depthCapOverride,
       );
     }
@@ -219,6 +554,7 @@ class HybridChessAiOrchestrator {
       fen: fen,
       uciHistory: uciHistory,
       bot: bot,
+      initialFen: initialFen,
       depthCapOverride: depthCapOverride,
     );
 
