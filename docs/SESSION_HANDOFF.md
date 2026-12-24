@@ -1,23 +1,25 @@
-# CHESS ASCENDRA — Session Handoff (Post Phase 4)
+# CHESS ASCENDRA — Session Handoff (Post Phase 5)
 
 ## Live Production State
-- **Android Release:** `v1.0.47` (`universal=2047` / 138.6 MB, `arm64=4047` / 63.4 MB, AAB 114.6 MB) — CI `51619926492` (`bd0561a`).
-- **Website:** `https://hariacharyakhatri.github.io/CHESS-ASCENDRA/` (React + TS + Vite + Stockfish 18 Lite single-thread WASM + MIT Chess-Review modules + shared legal policies + APK download portal).
-- **Backend:** `https://chess-ascendra.onrender.com` (Render Free, Neon PostgreSQL migrations `001`–`004`, Upstash Redis TLS).
-- **Database:** `11,952,128` B (11.40 MB), `220` active AI identities, `880` initialized AI rating slots, exact 5-bot pilot verified.
+- **Android Release:** **`v1.0.49`** (`universal=2049` / 132.7 MB, `arm64=4049` / 61.0 MB, AAB 109.7 MB) — CI `51626628677` (`8ada347`), installed in-place on POCO X6 5G (`26d538bd`).
+- **Website:** `https://hariacharyakhatri.github.io/CHESS-ASCENDRA/` — **Midnight Slate & Emerald** redesign + official owner logo + 220-AI pagination + Stockfish 18 Lite WASM worker + `v1.0.49` download portal.
+- **Backend:** `https://chess-ascendra.onrender.com` — running `dda85bc` (migrations `001`–`005`, SEC-1..SEC-5 hardening, `postgresql_connected`, `redis_connected`, `botsCount: 27`).
+- **Database:** Neon PostgreSQL verified with real relational `game_reviews` (`1` row), `analysis_jobs` (`ec032732 COMPLETED`, `10289d91 PENDING`, `327df174 PENDING`), `matches` (`9`), `aiRatingHistory` (`1`), `accountDeletionRequests` (`3`).
+
+## Critical P0 Defect Caught & Resolved in Phase 5
+- `001_initial_schema.sql` omitted `'deleted'` from `users_status_check`, causing `PostgresPersistence.flush()` to silently roll back after any account deletion. Fixed via additive migration `005_allow_deleted_user_status.sql` (`dda85bc`) and verified live in Neon.
 
 ## Pending Owner Decisions Before Publishing Final Legal Policies
 1. Legal operator name
 2. Official support email & privacy contact email
 3. Governing jurisdiction
 4. Effective date
-5. Minimum age & parental consent text confirmation
-6. Exact retention period days for anonymized competitive records & security logs
+5. Retention period days for anonymized competitive records & security logs
 
-Once provided, update `config/legal_documents.v1.json`, change `publicationStatus` from `draft` to `published`, push, and versioned acceptance will enforce cleanly on Android & Web without interrupting active games.
+(All-ages offline / jurisdiction-based online parental-consent wording is already deployed in `draft` status.)
 
 ## Suggested Next Steps
-1. Perform live spoken-audio Voice Chess clarification tests on POCO X6 5G (say `"Bishop D2"`, then escape with `"Knight F3"` or `"cancel"`).
-2. Play a live Android ↔ Website ranked match and verify cross-platform rating/PGN/review-cache sync.
-3. Capture & visually inspect screenshots of the new web pages (desktop + mobile) and Android `v1.0.47` Legal/Settings/Graphite & Sage screens.
-4. Optional future upgrades: move website to Cloudflare Pages/Vercel free tier if COOP/COEP multithread Stockfish WASM is desired; evaluate optional downloadable Maia model; connect free-tier transactional SMTP for password reset delivery.
+1. Run the short live Voice Chess microphone script on POCO X6 5G `v1.0.49` (tap mic in `15+10` or untimed → say `"Bishop D2"` → escape with `"Knight F3"` or `"cancel"`).
+2. Play a quick manual Android ↔ Website match on `v1.0.49` and verify cross-platform rating/PGN sync.
+3. Optional scaling task before `10,000` games: migrate away from single `runtime_state_sync` JSONB blob to relational-only incremental writes (see `TEST_RESULTS.md` storage projections).
+4. Optional future upgrades: Cloudflare Pages/Vercel free tier if COOP/COEP multithread Stockfish WASM is wanted; optional downloadable Maia-3 (`22.86 MB`, MIT); free transactional SMTP for password-reset emails.
