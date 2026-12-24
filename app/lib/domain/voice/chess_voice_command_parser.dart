@@ -116,6 +116,7 @@ class ChessVoiceCommandParser {
     'rock': Role.rook,
     'brook': Role.rook,
     'rukh': Role.rook,
+    'ruk': Role.rook,
     'bishup': Role.bishop,
     '__bishop_fuzzy__': Role.bishop,
   };
@@ -123,6 +124,10 @@ class ChessVoiceCommandParser {
   static const Map<String, String> _uncertainFileAliases = {
     'jee': 'g',
     'ji': 'g',
+  };
+
+  static const Map<String, Square> _uncertainSquareAliases = {
+    'even': Square.e1,
   };
 
   static const Set<String> _knownFillerWords = {
@@ -652,6 +657,17 @@ class ChessVoiceCommandParser {
         continue;
       }
       final low = t.toLowerCase();
+      final uncertainSquare = _uncertainSquareAliases[low];
+      if (uncertainSquare != null) {
+        out.add((
+          square: uncertainSquare,
+          startIdx: i,
+          endIdx: i,
+          usedUncertainAlias: true,
+        ));
+        i++;
+        continue;
+      }
       final uncertainFile = _uncertainFileAliases[low];
       final f = uncertainFile ?? _fileLookup[low];
       if (f != null && i + 1 < tokens.length) {
