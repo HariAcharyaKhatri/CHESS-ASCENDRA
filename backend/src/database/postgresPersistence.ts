@@ -8,28 +8,72 @@ import type { UserRatingsMap } from '../store/types.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+function resolveMigrationPath(): string {
+  const candidates = [
+    path.join(__dirname, 'migrations', '001_initial_schema.sql'),
+    path.resolve(__dirname, '../../src/database/migrations/001_initial_schema.sql'),
+    path.resolve(process.cwd(), 'src/database/migrations/001_initial_schema.sql'),
+  ];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p;
+  }
+  throw new Error('Could not locate 001_initial_schema.sql migration file');
+}
+
+function buildPoolConfig(databaseUrl: string): pg.PoolConfig {
+  const isLocal =
+    databaseUrl.includes('localhost') ||
+    databaseUrl.includes('127.0.0.1') ||
+    databaseUrl.includes('@postgres:');
+  const wantsSsl = databaseUrl.includes('sslmode=') || !isLocal;
+  return {
+    connectionString: databaseUrl,
+    max: 10,
+    idleTimeoutMillis: 30_000,
+    connectionTimeoutMillis: 15_000,
+    ssl: wantsSsl ? { rejectUnauthorized: true } : undefined,
+  };
+}
+
 /**
- * Authoritative PostgreSQL runtime persistence layer.
+ * Authoritative PostgreSQL runtime persistence layer (works directly with Neon Postgres).
  * - Applies `001_initial_schema.sql` idempotently on startup
- * - Hydrates all users, profiles, ratings, online/bot progression, ownership,
- *   matches, XP/AP ledgers, reward claims, friendships, and sanctions into memory
- * - Persists transactional writes (`BEGIN` ... `COMMIT`) so state survives backend restarts
+ * - Hydrates all accounts, profiles, ratings, online/bot progression, ownership,
+ *   titles, matches (with PGNs), XP/AP ledgers, claims, friendships, rooms, challenges,
+ *   and Fair Play records
+ * - Mirrors authoritative records into normalized relational tables inside the same
+ *   atomic transaction as `runtime_state_sync`
+ * - Zero idle writes (allows Neon Free compute to scale to zero cleanly)
  */
 export class PostgresPersistence {
   private pool: pg.Pool;
   private flushTimer: NodeJS.Timeout | null = null;
+  private isFlushing = false;
   private dirty = false;
+  private connected = false;
+  private flushDebounceMs = 2000;
 
   constructor(private readonly databaseUrl: string) {
-    this.pool = new pg.Pool({ connectionString: databaseUrl, max: 10 });
+    this.pool = new pg.Pool(buildPoolConfig(databaseUrl));
+    this.pool.on('error', (err) => {
+      this.connected = false;
+      console.error('[PostgresPersistence] idle pool error:', err.message);
+    });
+  }
+
+  public get isConnected(): boolean {
+    return this.connected;
+  }
+
+  public get healthStatus(): 'postgresql_connected' | 'postgresql_disconnected' {
+    return this.connected ? 'postgresql_connected' : 'postgresql_disconnected';
   }
 
   public async initializeAndHydrate(store: AscendraStore): Promise<void> {
-    const migrationPath = path.join(__dirname, 'migrations', '001_initial_schema.sql');
+    const migrationPath = resolveMigrationPath();
     const sql = fs.readFileSync(migrationPath, 'utf-8');
     await this.pool.query(sql);
 
-    // Ensure durable snapshot table exists alongside normalized tables for fast atomic restart recovery
     await this.pool.query(`
       CREATE TABLE IF NOT EXISTS runtime_state_sync (
         state_key TEXT PRIMARY KEY,
@@ -38,7 +82,6 @@ export class PostgresPersistence {
       )
     `);
 
-    // Seed official 27 bots & armies into normalized PostgreSQL tables
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
@@ -51,7 +94,9 @@ export class PostgresPersistence {
             veteran_wins_required, is_final_boss, engine_profile,
             portrait_asset, army_artwork_asset, sound_pack_asset, registry_version
           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,$17,$18,$19,$20)
-          ON CONFLICT (id) DO NOTHING`,
+          ON CONFLICT (id) DO UPDATE SET
+            required_online_games_gate = EXCLUDED.required_online_games_gate,
+            registry_version = EXCLUDED.registry_version`,
           [
             bot.id,
             bot.order,
@@ -90,7 +135,6 @@ export class PostgresPersistence {
       client.release();
     }
 
-    // Hydrate persisted accounts, ratings, ownership, ledgers & matches
     const res = await this.pool.query<{ payload: PersistedStorePayload }>(
       `SELECT payload FROM runtime_state_sync WHERE state_key = 'primary' LIMIT 1`,
     );
@@ -98,20 +142,45 @@ export class PostgresPersistence {
       hydrateStoreFromPayload(store, res.rows[0].payload);
     }
 
-    // Background durability sync every 5s when dirty (plus explicit flush on shutdown)
-    this.flushTimer = setInterval(() => {
-      if (this.dirty) {
-        this.dirty = false;
-        void this.flush(store).catch((err) => {
-          console.error('[PostgresPersistence] background flush error:', err);
-          this.dirty = true;
-        });
-      }
-    }, 5000);
+    this.connected = true;
   }
 
-  public markDirty(): void {
+  /**
+   * Schedules a durable flush.
+   * - `immediate = true` (completed matches, resignations, draws, account registration, purchases)
+   *   flushes quickly without waiting for a slow interval.
+   * - Idle servers do zero background writes so Neon Free compute scales to zero cleanly.
+   */
+  public markDirty(store: AscendraStore, immediate = false): void {
     this.dirty = true;
+    const delay = immediate ? 150 : this.flushDebounceMs;
+    if (this.flushTimer && !immediate) return;
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = null;
+    }
+    this.flushTimer = setTimeout(() => {
+      this.flushTimer = null;
+      void this.drainDirty(store);
+    }, delay);
+    this.flushTimer.unref?.();
+  }
+
+  private async drainDirty(store: AscendraStore): Promise<void> {
+    if (this.isFlushing) return;
+    this.isFlushing = true;
+    try {
+      while (this.dirty) {
+        this.dirty = false;
+        await this.flush(store);
+      }
+      this.connected = true;
+    } catch (err) {
+      this.dirty = true;
+      console.error('[PostgresPersistence] flush error:', err);
+    } finally {
+      this.isFlushing = false;
+    }
   }
 
   public async flush(store: AscendraStore): Promise<void> {
@@ -126,7 +195,6 @@ export class PostgresPersistence {
         [JSON.stringify(payload)],
       );
 
-      // Mirror authoritative records into normalized relational tables inside the same transaction
       for (const user of store.users.values()) {
         await client.query(
           `INSERT INTO users (id, player_code, username, email, password_hash, is_guest, role, status)
@@ -156,6 +224,15 @@ export class PostgresPersistence {
               profile.puzzleRating,
               profile.highestDefeatedBotElo,
             ],
+          );
+          await client.query(
+            `INSERT INTO equipped_armies (user_id, army_id, online_visual_mode, updated_at)
+             VALUES ($1,$2,$3,NOW())
+             ON CONFLICT (user_id) DO UPDATE SET
+               army_id = EXCLUDED.army_id,
+               online_visual_mode = EXCLUDED.online_visual_mode,
+               updated_at = NOW()`,
+            [user.id, profile.equippedArmyId, profile.onlineVisualMode],
           );
         }
 
@@ -189,9 +266,175 @@ export class PostgresPersistence {
             ],
           );
         }
+
+        const userRatings = store.ratings.get(user.id);
+        if (userRatings) {
+          for (const cat of ['bullet', 'blitz', 'rapid', 'classical'] as const) {
+            const r = userRatings[cat];
+            await client.query(
+              `INSERT INTO ratings (user_id, time_category, rating, rating_deviation, volatility, games_played, provisional, peak_rating, updated_at)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NOW())
+               ON CONFLICT (user_id, time_category) DO UPDATE SET
+                 rating = EXCLUDED.rating,
+                 rating_deviation = EXCLUDED.rating_deviation,
+                 volatility = EXCLUDED.volatility,
+                 games_played = EXCLUDED.games_played,
+                 provisional = EXCLUDED.provisional,
+                 peak_rating = GREATEST(ratings.peak_rating, EXCLUDED.rating),
+                 updated_at = NOW()`,
+              [user.id, cat, r.rating, r.rd, r.volatility, r.gamesPlayed, r.provisional, r.rating],
+            );
+          }
+        }
+
+        const bpMap = store.botProgress.get(user.id);
+        if (bpMap) {
+          for (const bp of bpMap.values()) {
+            if (!bp.unlocked && !bp.defeatedOnce && bp.conquestWins === 0 && bp.practiceGames === 0 && bp.drawCount === 0 && bp.lossCount === 0) {
+              continue;
+            }
+            await client.query(
+              `INSERT INTO bot_progression (
+                user_id, bot_id, unlocked, defeated_once, conquest_wins,
+                reward_eligible_wins_post_ownership, draw_count, loss_count, practice_games, best_performance, updated_at
+              ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NOW())
+              ON CONFLICT (user_id, bot_id) DO UPDATE SET
+                unlocked = EXCLUDED.unlocked,
+                defeated_once = EXCLUDED.defeated_once,
+                conquest_wins = EXCLUDED.conquest_wins,
+                reward_eligible_wins_post_ownership = EXCLUDED.reward_eligible_wins_post_ownership,
+                draw_count = EXCLUDED.draw_count,
+                loss_count = EXCLUDED.loss_count,
+                practice_games = EXCLUDED.practice_games,
+                best_performance = EXCLUDED.best_performance,
+                updated_at = NOW()`,
+              [
+                user.id,
+                bp.botId,
+                bp.unlocked,
+                bp.defeatedOnce,
+                bp.conquestWins,
+                bp.rewardEligibleWinsPostOwnership,
+                bp.drawCount,
+                bp.lossCount,
+                bp.practiceGames,
+                bp.bestPerformance,
+              ],
+            );
+          }
+        }
+
+        const owned = store.armyOwnership.get(user.id);
+        if (owned) {
+          for (const rec of owned.values()) {
+            await client.query(
+              `INSERT INTO user_army_ownership (user_id, army_id, unlock_path, acquired_at, revoked, revoked_reason)
+               VALUES ($1,$2,$3,$4,$5,$6)
+               ON CONFLICT (user_id, army_id) DO UPDATE SET
+                 revoked = EXCLUDED.revoked,
+                 revoked_reason = EXCLUDED.revoked_reason`,
+              [user.id, rec.armyId, rec.unlockPath, rec.acquiredAt, rec.revoked, rec.revokedReason],
+            );
+          }
+        }
+
+        const titles = store.userTitles.get(user.id);
+        if (titles) {
+          for (const t of titles) {
+            await client.query(
+              `INSERT INTO user_titles (user_id, title_code, title_label, source, revoked)
+               VALUES ($1,$2,$3,'progression',$4)
+               ON CONFLICT (user_id, title_code) DO UPDATE SET
+                 revoked = EXCLUDED.revoked`,
+              [user.id, t.code, t.label, t.revoked],
+            );
+          }
+        }
+      }
+
+      // Mirror matches (incl. PGNs) and completed match results into normalized tables
+      for (const m of store.matches.values()) {
+        await client.query(
+          `INSERT INTO matches (
+            id, mode, time_category, time_control_label, initial_seconds, increment_seconds,
+            white_user_id, black_user_id, bot_id, player_color, initial_fen, current_fen,
+            pgn, white_time_ms, black_time_ms, last_move_at, status, outcome,
+            termination_reason, is_reward_eligible, fair_play_status, created_at, completed_at
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)
+          ON CONFLICT (id) DO UPDATE SET
+            current_fen = EXCLUDED.current_fen,
+            pgn = EXCLUDED.pgn,
+            white_time_ms = EXCLUDED.white_time_ms,
+            black_time_ms = EXCLUDED.black_time_ms,
+            last_move_at = EXCLUDED.last_move_at,
+            status = EXCLUDED.status,
+            outcome = EXCLUDED.outcome,
+            termination_reason = EXCLUDED.termination_reason,
+            fair_play_status = EXCLUDED.fair_play_status,
+            completed_at = EXCLUDED.completed_at`,
+          [
+            m.id,
+            m.mode,
+            m.timeCategory,
+            m.timeControlLabel,
+            m.initialSeconds,
+            m.incrementSeconds,
+            m.whiteUserId,
+            m.blackUserId,
+            m.botId,
+            m.playerColor,
+            m.initialFen,
+            m.currentFen,
+            m.pgn,
+            Math.max(0, Math.round(m.whiteTimeMs)),
+            Math.max(0, Math.round(m.blackTimeMs)),
+            m.lastMoveAtMs ? new Date(m.lastMoveAtMs).toISOString() : null,
+            m.status,
+            m.outcome,
+            m.terminationReason,
+            m.isRewardEligible,
+            m.fairPlayStatus,
+            m.createdAt,
+            m.completedAt,
+          ],
+        );
+
+        if (m.status === 'completed') {
+          await client.query(
+            `INSERT INTO match_results (
+              match_id, white_rating_delta, black_rating_delta,
+              white_xp_awarded, black_xp_awarded, white_ap_awarded, black_ap_awarded
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7)
+            ON CONFLICT (match_id) DO UPDATE SET
+              white_rating_delta = EXCLUDED.white_rating_delta,
+              black_rating_delta = EXCLUDED.black_rating_delta,
+              white_xp_awarded = EXCLUDED.white_xp_awarded,
+              black_xp_awarded = EXCLUDED.black_xp_awarded,
+              white_ap_awarded = EXCLUDED.white_ap_awarded,
+              black_ap_awarded = EXCLUDED.black_ap_awarded`,
+            [
+              m.id,
+              m.ratingDeltaWhite,
+              m.ratingDeltaBlack,
+              m.xpAwardedWhite,
+              m.xpAwardedBlack,
+              m.apAwardedWhite,
+              m.apAwardedBlack,
+            ],
+          );
+          for (const mv of m.moves) {
+            await client.query(
+              `INSERT INTO match_moves (match_id, ply, san, uci, fen_after, elapsed_ms, server_timestamp)
+               VALUES ($1,$2,$3,$4,$5,$6,$7)
+               ON CONFLICT (match_id, ply) DO NOTHING`,
+              [m.id, mv.ply, mv.san, mv.uci, mv.fenAfter, Math.max(0, Math.round(mv.elapsedMs)), mv.serverTimestamp],
+            );
+          }
+        }
       }
 
       await client.query('COMMIT');
+      this.connected = true;
     } catch (err) {
       await client.query('ROLLBACK');
       throw err;
@@ -202,12 +445,15 @@ export class PostgresPersistence {
 
   public async close(store: AscendraStore): Promise<void> {
     if (this.flushTimer) {
-      clearInterval(this.flushTimer);
+      clearTimeout(this.flushTimer);
       this.flushTimer = null;
     }
     try {
-      await this.flush(store);
+      if (this.dirty || store.users.size > 0) {
+        await this.flush(store);
+      }
     } finally {
+      this.connected = false;
       await this.pool.end();
     }
   }
@@ -227,8 +473,10 @@ export interface PersistedStorePayload {
   rewardClaims: Array<[string, unknown]>;
   matches: Array<[string, unknown]>;
   friendRequests: Array<[string, unknown]>;
+  friendChallenges?: Array<[string, unknown]>;
   friendships: Array<[string, string[]]>;
   blocks: Array<[string, string[]]>;
+  privateRooms?: Array<[string, unknown]>;
   notifications: Array<[string, unknown[]]>;
   sanctions: Array<[string, unknown]>;
   investigations: Array<[string, unknown]>;
@@ -266,8 +514,10 @@ export function serializeStorePayload(store: AscendraStore): PersistedStorePaylo
     rewardClaims: [...store.rewardClaims.entries()],
     matches: [...store.matches.entries()],
     friendRequests: [...store.friendRequests.entries()],
+    friendChallenges: [...store.friendChallenges.entries()],
     friendships: [...store.friendships.entries()].map(([uid, set]) => [uid, [...set]]),
     blocks: [...store.blocks.entries()].map(([uid, set]) => [uid, [...set]]),
+    privateRooms: [...store.privateRooms.entries()],
     notifications: [...store.notifications.entries()],
     sanctions: [...store.sanctions.entries()],
     investigations: [...store.investigations.entries()],
@@ -323,11 +573,17 @@ export function hydrateStoreFromPayload(store: AscendraStore, data: PersistedSto
   store.friendRequests.clear();
   for (const [k, v] of data.friendRequests) store.friendRequests.set(k, v as never);
 
+  store.friendChallenges.clear();
+  for (const [k, v] of data.friendChallenges ?? []) store.friendChallenges.set(k, v as never);
+
   store.friendships.clear();
   for (const [uid, list] of data.friendships) store.friendships.set(uid, new Set(list));
 
   store.blocks.clear();
   for (const [uid, list] of data.blocks) store.blocks.set(uid, new Set(list));
+
+  store.privateRooms.clear();
+  for (const [k, v] of data.privateRooms ?? []) store.privateRooms.set(k, v as never);
 
   store.notifications.clear();
   for (const [uid, list] of data.notifications) store.notifications.set(uid, list as never[]);

@@ -1,31 +1,97 @@
 import { Redis } from 'ioredis';
 
 /**
- * Redis-backed presence, matchmaking queue, and distributed lock coordinator.
- * Falls back cleanly to an in-memory coordinator when `REDIS_URL` is not configured.
+ * Redis-backed presence and distributed lock coordinator using `ioredis`.
+ * - Supports native TLS (`rediss://`, e.g., Upstash Redis) and plain TCP (`redis://`)
+ * - Free-tier friendly: zero background polling, zero per-second clock writes,
+ *   and zero PINGs inside health check probes (only reads connection status).
+ * - In development/test (when `REDIS_URL` is unset), falls back to in-memory maps.
+ * - In production, callers enforce `REDIS_URL` and fail fast if `connect()` fails.
  */
 export class RedisCoordinator {
   private redis: Redis | null = null;
   private localPresence = new Set<string>();
   private localLocks = new Map<string, number>();
+  private ready = false;
 
   constructor(private readonly redisUrl: string | null) {}
 
   public async connect(): Promise<void> {
     if (!this.redisUrl) return;
-    this.redis = new Redis(this.redisUrl, {
-      maxRetriesPerRequest: 3,
+    const useTls = this.redisUrl.startsWith('rediss://');
+    const client = new Redis(this.redisUrl, {
+      lazyConnect: true,
+      connectTimeout: 10_000,
+      keepAlive: 30_000,
+      maxRetriesPerRequest: 2,
       enableOfflineQueue: false,
+      tls: useTls ? {} : undefined,
+      retryStrategy: (times) => Math.min(times * 500, 10_000),
     });
-    await this.redis.ping();
+
+    // Attach listeners before connecting so transient network/TLS errors never crash Node.
+    client.on('ready', () => {
+      this.ready = true;
+    });
+    client.on('close', () => {
+      this.ready = false;
+    });
+    client.on('end', () => {
+      this.ready = false;
+    });
+    client.on('error', (err) => {
+      this.ready = false;
+      console.error('[RedisCoordinator] connection error:', err.message);
+    });
+
+    this.redis = client;
+    try {
+      await client.connect();
+      await new Promise<void>((resolve, reject) => {
+        if (client.status === 'ready') return resolve();
+        const timer = setTimeout(() => {
+          reject(new Error('Redis ready timeout after 10000ms'));
+        }, 10_000);
+        client.once('ready', () => {
+          clearTimeout(timer);
+          resolve();
+        });
+        client.once('error', (err) => {
+          clearTimeout(timer);
+          reject(err);
+        });
+      });
+      await client.ping();
+      this.ready = true;
+    } catch (err) {
+      this.ready = false;
+      this.redis = null;
+      client.disconnect();
+      throw err;
+    }
+  }
+
+  public get isConfigured(): boolean {
+    return Boolean(this.redisUrl);
   }
 
   public get isDistributed(): boolean {
-    return this.redis !== null && this.redis.status === 'ready';
+    return this.redis !== null && this.ready && this.redis.status === 'ready';
+  }
+
+  public get healthStatus(): 'redis_connected' | 'redis_disconnected' | 'in_memory_dev_mode' {
+    if (!this.redisUrl) return 'in_memory_dev_mode';
+    return this.isDistributed ? 'redis_connected' : 'redis_disconnected';
+  }
+
+  /** Explicit connectivity probe (for tests/CLI checks only — never call in hot loops). */
+  public async ping(): Promise<boolean> {
+    if (!this.redis) return false;
+    return (await this.redis.ping()) === 'PONG';
   }
 
   public async setOnline(userId: string): Promise<void> {
-    if (this.redis) {
+    if (this.redis && this.ready) {
       await this.redis.sadd('ascendra:presence:online', userId);
     } else {
       this.localPresence.add(userId);
@@ -33,7 +99,7 @@ export class RedisCoordinator {
   }
 
   public async setOffline(userId: string): Promise<void> {
-    if (this.redis) {
+    if (this.redis && this.ready) {
       await this.redis.srem('ascendra:presence:online', userId);
     } else {
       this.localPresence.delete(userId);
@@ -41,7 +107,7 @@ export class RedisCoordinator {
   }
 
   public async isOnline(userId: string): Promise<boolean> {
-    if (this.redis) {
+    if (this.redis && this.ready) {
       return (await this.redis.sismember('ascendra:presence:online', userId)) === 1;
     }
     return this.localPresence.has(userId);
@@ -49,7 +115,7 @@ export class RedisCoordinator {
 
   public async acquireLock(key: string, ttlMs = 5000): Promise<boolean> {
     const namespaced = `ascendra:lock:${key}`;
-    if (this.redis) {
+    if (this.redis && this.ready) {
       const ok = await this.redis.set(namespaced, '1', 'PX', ttlMs, 'NX');
       return ok === 'OK';
     }
@@ -62,7 +128,7 @@ export class RedisCoordinator {
 
   public async releaseLock(key: string): Promise<void> {
     const namespaced = `ascendra:lock:${key}`;
-    if (this.redis) {
+    if (this.redis && this.ready) {
       await this.redis.del(namespaced);
     } else {
       this.localLocks.delete(namespaced);
@@ -70,9 +136,15 @@ export class RedisCoordinator {
   }
 
   public async close(): Promise<void> {
+    this.ready = false;
     if (this.redis) {
-      await this.redis.quit();
+      const client = this.redis;
       this.redis = null;
+      try {
+        await client.quit();
+      } catch {
+        client.disconnect();
+      }
     }
   }
 }

@@ -42,3 +42,5 @@ Thumbs.db
 Chess-Ascendra-Assets.zip
 _assets_staging/
 testing/screenshots/03_latest_live_device.png
+.neon
+node_modules/

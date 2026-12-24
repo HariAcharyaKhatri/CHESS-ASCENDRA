@@ -2,6 +2,7 @@ import type { Server as HttpServer } from 'node:http';
 import { Server } from 'socket.io';
 import { verifyAccessToken } from '../auth/authService.js';
 import type { AppConfig, TimeCategory } from '../config/index.js';
+import type { RedisCoordinator } from '../database/redisCoordinator.js';
 import type { AscendraStore } from '../store/inMemoryStore.js';
 
 interface QueueTicket {
@@ -16,7 +17,17 @@ interface QueueTicket {
   joinedAt: number;
 }
 
-export function attachSocketServer(httpServer: HttpServer, store: AscendraStore, config: AppConfig) {
+export interface SocketServerDeps {
+  redis?: RedisCoordinator;
+  onPersist?: (immediate?: boolean) => void;
+}
+
+export function attachSocketServer(
+  httpServer: HttpServer,
+  store: AscendraStore,
+  config: AppConfig,
+  deps: SocketServerDeps = {},
+) {
   const io = new Server(httpServer, {
     cors: { origin: config.corsOrigin },
   });
@@ -27,13 +38,14 @@ export function attachSocketServer(httpServer: HttpServer, store: AscendraStore,
 
   const queues = new Map<string, QueueTicket[]>();
 
-  // Proactively flag expired clocks without waiting for the next move.
+  // Proactively flag expired clocks strictly in-memory (ZERO Redis commands per tick!).
   const timeoutSweep = setInterval(() => {
     for (const m of store.matches.values()) {
       if (m.status !== 'active' || m.initialSeconds <= 0 || !m.whiteUserId || !m.blackUserId) continue;
       const check = store.claimOnlineTimeout(m.id);
       if (check.timedOut) {
         io.to(`match:${m.id}`).emit('match:ended', check.match);
+        deps.onPersist?.(true);
       }
     }
   }, 1000);
@@ -59,6 +71,10 @@ export function attachSocketServer(httpServer: HttpServer, store: AscendraStore,
     const userId: string = socket.data.userId;
     socket.join(`user:${userId}`);
     store.onlinePresence.add(userId);
+    // Low-frequency presence write: 1 Redis SADD per connection session (never polled).
+    void deps.redis?.setOnline(userId).catch((err) => {
+      console.error('[Redis] setOnline error:', err instanceof Error ? err.message : err);
+    });
     io.emit('presence:update', { userId, online: true });
 
     socket.on(
@@ -126,6 +142,7 @@ export function attachSocketServer(httpServer: HttpServer, store: AscendraStore,
             initialFen: match.initialFen,
             match,
           });
+          deps.onPersist?.(false);
         } else {
           filtered.push({
             userId,
@@ -163,6 +180,7 @@ export function attachSocketServer(httpServer: HttpServer, store: AscendraStore,
       const check = store.claimOnlineTimeout(matchId);
       if (check.timedOut) {
         io.to(`match:${matchId}`).emit('match:ended', check.match);
+        deps.onPersist?.(true);
       } else {
         socket.emit('match:state', check.match);
       }
@@ -173,6 +191,7 @@ export function attachSocketServer(httpServer: HttpServer, store: AscendraStore,
         const check = store.claimOnlineTimeout(matchId);
         if (check.timedOut) {
           io.to(`match:${matchId}`).emit('match:ended', check.match);
+          deps.onPersist?.(true);
         } else {
           socket.emit('error', { message: 'Opponent still has time on clock' });
         }
@@ -187,6 +206,9 @@ export function attachSocketServer(httpServer: HttpServer, store: AscendraStore,
         io.to(`match:${matchId}`).emit('match:moved', res);
         if (res.match.status !== 'active') {
           io.to(`match:${matchId}`).emit('match:ended', res.match);
+          deps.onPersist?.(true);
+        } else {
+          deps.onPersist?.(false);
         }
       } catch (err) {
         socket.emit('error', { message: err instanceof Error ? err.message : 'Move rejected' });
@@ -197,6 +219,7 @@ export function attachSocketServer(httpServer: HttpServer, store: AscendraStore,
       try {
         const match = store.resignOnlineMatch(matchId, userId);
         io.to(`match:${matchId}`).emit('match:ended', match);
+        deps.onPersist?.(true);
       } catch (err) {
         socket.emit('error', { message: err instanceof Error ? err.message : 'Resign failed' });
       }
@@ -210,6 +233,7 @@ export function attachSocketServer(httpServer: HttpServer, store: AscendraStore,
       }
       m.drawOfferedBy = userId;
       io.to(`match:${matchId}`).emit('match:draw_offered', { matchId, by: userId });
+      deps.onPersist?.(false);
     });
 
     socket.on('match:accept_draw', ({ matchId }: { matchId: string }) => {
@@ -223,6 +247,7 @@ export function attachSocketServer(httpServer: HttpServer, store: AscendraStore,
       }
       store.finalizeOnlineMatch(m, 'draw', 'agreement');
       io.to(`match:${matchId}`).emit('match:ended', m);
+      deps.onPersist?.(true);
     });
 
     socket.on('match:decline_draw', ({ matchId }: { matchId: string }) => {
@@ -233,10 +258,15 @@ export function attachSocketServer(httpServer: HttpServer, store: AscendraStore,
       }
       m.drawOfferedBy = null;
       io.to(`match:${matchId}`).emit('match:draw_declined', { matchId, by: userId });
+      deps.onPersist?.(false);
     });
 
     socket.on('disconnect', () => {
       store.onlinePresence.delete(userId);
+      // Low-frequency presence cleanup: 1 Redis SREM per disconnect.
+      void deps.redis?.setOffline(userId).catch((err) => {
+        console.error('[Redis] setOffline error:', err instanceof Error ? err.message : err);
+      });
       for (const [key, list] of queues.entries()) {
         queues.set(
           key,

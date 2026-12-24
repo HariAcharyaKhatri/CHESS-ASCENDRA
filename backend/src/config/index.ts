@@ -188,8 +188,57 @@ function readJson<T>(filePath: string): T {
 
 let cachedConfig: AppConfig | null = null;
 
+function parseEnvLine(line: string): [string, string] | null {
+  const trimmed = line.trim();
+  if (!trimmed || trimmed.startsWith('#')) return null;
+  const eq = trimmed.indexOf('=');
+  if (eq <= 0) return null;
+  const key = trimmed.slice(0, eq).trim();
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) return null;
+  let value = trimmed.slice(eq + 1).trim();
+  if (
+    (value.startsWith('"') && value.endsWith('"')) ||
+    (value.startsWith("'") && value.endsWith("'"))
+  ) {
+    value = value.slice(1, -1);
+  }
+  return [key, value];
+}
+
+/**
+ * Loads local `.env` / `.env.local` files without overriding OS environment variables
+ * (zero external dependency). Skipped automatically under Vitest/test mode so unit
+ * tests never touch live developer databases unless env vars are passed explicitly.
+ */
+function loadLocalEnvFiles(): void {
+  if (process.env.VITEST === 'true' || process.env.NODE_ENV === 'test') return;
+  const candidates = [
+    path.resolve(process.cwd(), '.env'),
+    path.resolve(process.cwd(), '.env.local'),
+    path.resolve(__dirname, '../../.env'),
+    path.resolve(__dirname, '../../../.env'),
+    path.resolve(__dirname, '../../../.env.local'),
+  ];
+  const seen = new Set<string>();
+  for (const filePath of candidates) {
+    if (seen.has(filePath) || !fs.existsSync(filePath)) continue;
+    seen.add(filePath);
+    const content = fs.readFileSync(filePath, 'utf-8');
+    for (const line of content.split(/\r?\n/)) {
+      const parsed = parseEnvLine(line);
+      if (!parsed) continue;
+      const [key, value] = parsed;
+      if (process.env[key] === undefined || process.env[key] === '') {
+        process.env[key] = value;
+      }
+    }
+  }
+}
+
 export function loadConfig(): AppConfig {
   if (cachedConfig) return cachedConfig;
+
+  loadLocalEnvFiles();
 
   const nodeEnv = process.env.NODE_ENV ?? 'development';
   const jwtSecret = process.env.JWT_SECRET ?? 'dev-only-change-before-production-secret-key';

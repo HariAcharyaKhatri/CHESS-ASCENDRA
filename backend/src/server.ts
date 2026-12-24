@@ -8,8 +8,17 @@ import { RedisCoordinator } from './database/redisCoordinator.js';
 
 async function bootstrap() {
   const config = loadConfig();
-  const store = new AscendraStore(config);
+  const isProd = config.nodeEnv === 'production';
 
+  // Fail fast in production: NEVER silently fall back to in-memory storage.
+  if (isProd && !config.databaseUrl) {
+    throw new Error('FATAL: DATABASE_URL is required in production (Neon PostgreSQL).');
+  }
+  if (isProd && !config.redisUrl) {
+    throw new Error('FATAL: REDIS_URL is required in production (Upstash Redis rediss://).');
+  }
+
+  const store = new AscendraStore(config);
   const postgres = config.databaseUrl ? new PostgresPersistence(config.databaseUrl) : null;
   const redis = new RedisCoordinator(config.redisUrl);
 
@@ -18,39 +27,54 @@ async function bootstrap() {
   }
   await redis.connect();
 
-  const app = createApp(store, config);
-  // Mark persistence dirty on mutating API calls for durable write-through
-  if (postgres) {
-    app.use((req, res, next) => {
-      res.on('finish', () => {
-        if (req.method !== 'GET' && res.statusCode < 400) {
-          postgres.markDirty();
-        }
-      });
-      next();
-    });
+  if (isProd && (!postgres?.isConnected || !redis.isDistributed)) {
+    throw new Error(
+      `FATAL: Production dependencies not ready (postgres=${postgres?.healthStatus ?? 'missing'}, redis=${redis.healthStatus}).`,
+    );
   }
 
-  const server = http.createServer(app);
-  attachSocketServer(server, store, config);
+  const onPersist = (immediate = false) => {
+    postgres?.markDirty(store, immediate);
+  };
 
+  const app = createApp(store, config, {
+    onMutate: onPersist,
+    getHealthStatus: () => {
+      const persistence = postgres ? postgres.healthStatus : 'in_memory_dev_mode';
+      const realtime = redis.healthStatus;
+      const healthy = isProd
+        ? persistence === 'postgresql_connected' && realtime === 'redis_connected'
+        : true;
+      return { persistence, realtime, healthy };
+    },
+  });
+
+  const server = http.createServer(app);
+  attachSocketServer(server, store, config, { redis, onPersist });
+
+  let shuttingDown = false;
   const shutdown = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     server.close();
-    if (postgres) await postgres.close(store);
-    await redis.close();
+    try {
+      if (postgres) await postgres.close(store);
+    } finally {
+      await redis.close();
+    }
     process.exit(0);
   };
   process.on('SIGINT', () => void shutdown());
   process.on('SIGTERM', () => void shutdown());
 
-  server.listen(config.port, () => {
+  server.listen(config.port, '0.0.0.0', () => {
     console.log(
-      `Chess Ascendra backend listening on http://localhost:${config.port} (${config.registry.bots.length} bots loaded, db=${postgres ? 'postgresql' : 'in-memory-dev'}, redis=${redis.isDistributed ? 'redis' : 'in-memory-dev'})`,
+      `Chess Ascendra backend listening on http://0.0.0.0:${config.port} (${config.registry.bots.length} bots loaded, db=${postgres ? postgres.healthStatus : 'in-memory-dev'}, redis=${redis.healthStatus})`,
     );
   });
 }
 
 bootstrap().catch((err) => {
-  console.error('Fatal server startup error:', err);
+  console.error('Fatal server startup error:', err instanceof Error ? err.message : err);
   process.exit(1);
 });

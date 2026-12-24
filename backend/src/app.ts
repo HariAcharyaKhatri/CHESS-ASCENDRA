@@ -34,12 +34,40 @@ function createRateLimiter(maxRequests: number, windowMs: number) {
   };
 }
 
-export function createApp(store: AscendraStore, config: AppConfig) {
+export interface AppDependencies {
+  onMutate?: (immediate?: boolean) => void;
+  getHealthStatus?: () => {
+    persistence: string;
+    realtime: string;
+    healthy: boolean;
+  };
+}
+
+export function createApp(store: AscendraStore, config: AppConfig, deps: AppDependencies = {}) {
   const app = express();
+  app.set('trust proxy', 1);
   app.use(helmet());
   app.use(cors({ origin: config.corsOrigin }));
   app.use(express.json({ limit: '512kb' }));
   app.use(createRateLimiter(240, 60_000));
+
+  // Register persistence dirty tracking BEFORE routes so mutations are actually flushed!
+  if (deps.onMutate) {
+    app.use((req, res, next) => {
+      res.on('finish', () => {
+        if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS' && res.statusCode < 400) {
+          const immediate =
+            req.path.includes('/auth/') ||
+            req.path.includes('/armies/') ||
+            req.path.includes('/resign') ||
+            req.path.includes('/draw') ||
+            req.path.includes('/complete');
+          deps.onMutate?.(immediate);
+        }
+      });
+      next();
+    });
+  }
 
   const requireAuth = (req: AuthedRequest, res: Response, next: NextFunction) => {
     const header = req.headers.authorization;
@@ -75,15 +103,23 @@ export function createApp(store: AscendraStore, config: AppConfig) {
       }
     };
 
-  // Health & versioned config
+  // Health & versioned config (zero Redis PINGs per probe to protect free-tier quota)
   app.get('/api/v1/health', (_req, res) => {
-    res.json({
-      status: 'ok',
+    const status = deps.getHealthStatus
+      ? deps.getHealthStatus()
+      : {
+          persistence: config.databaseUrl ? 'postgresql_configured' : 'in_memory_dev_mode',
+          realtime: config.redisUrl ? 'redis_configured' : 'in_memory_dev_mode',
+          healthy: true,
+        };
+    res.status(status.healthy ? 200 : 503).json({
+      status: status.healthy ? 'ok' : 'degraded',
       service: 'chess-ascendra-backend',
       version: '0.1.0',
-      persistence: config.databaseUrl ? 'postgresql_configured' : 'in_memory_dev_mode',
-      realtime: config.redisUrl ? 'redis_configured' : 'in_memory_dev_mode',
+      persistence: status.persistence,
+      realtime: status.realtime,
       botsCount: config.registry.bots.length,
+      uptimeSec: Math.round(process.uptime()),
     });
   });
 

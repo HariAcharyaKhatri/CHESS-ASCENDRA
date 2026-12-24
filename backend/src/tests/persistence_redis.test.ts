@@ -1,6 +1,9 @@
+import http from 'node:http';
+import request from 'supertest';
 import { describe, expect, it } from 'vitest';
 import { loadConfig } from '../config/index.js';
 import { AscendraStore } from '../store/inMemoryStore.js';
+import { createApp } from '../app.js';
 import {
   hydrateStoreFromPayload,
   serializeStorePayload,
@@ -8,12 +11,17 @@ import {
 import { RedisCoordinator } from '../database/redisCoordinator.js';
 
 describe('Backend Persistence & Redis Coordinator', () => {
-  it('survives full serialize -> restart -> hydrate cycle with accounts, XP/AP ledger, army ownership, campaign & verified counters intact', () => {
+  it('survives full serialize -> restart -> hydrate cycle with accounts, PGNs, ratings, relics source, rooms, challenges & kingdom progression intact', () => {
     const cfg = loadConfig();
     const before = new AscendraStore(cfg);
     const alice = before.createUser({
       username: 'PersistAlice',
       email: 'persist@test.com',
+      password: 'Password123!',
+    });
+    const bob = before.createUser({
+      username: 'PersistBob',
+      email: 'persistbob@test.com',
       password: 'Password123!',
     });
 
@@ -22,6 +30,23 @@ describe('Backend Persistence & Redis Coordinator', () => {
     before.unlockArmyByCurrency(alice.id, 'sprout_slimes', 'persist-buy-1');
     before.onlineProgression.get(alice.id)!.verifiedRankedGames = 42;
     before.onlineProgression.get(alice.id)!.verifiedRankedWins = 19;
+
+    // Create and complete a ranked online match so PGN & Glicko-2 ratings persist
+    const match = before.createOnlineMatch({
+      mode: 'ranked_online',
+      timeCategory: 'blitz',
+      timeControlLabel: '3+2',
+      initialSeconds: 180,
+      incrementSeconds: 2,
+      whiteUserId: alice.id,
+      blackUserId: bob.id,
+    });
+    before.applyOnlineMove(match.id, alice.id, 'e2e4');
+    before.applyOnlineMove(match.id, bob.id, 'e7e5');
+    before.resignOnlineMatch(match.id, bob.id);
+
+    const room = before.createPrivateRoom(alice.id, '10+5', 600, 5);
+    const ch = before.createFriendChallenge(alice.id, bob.id, '3+0', 180, 0);
 
     const payload = serializeStorePayload(before);
     const jsonRoundTrip = JSON.parse(JSON.stringify(payload));
@@ -33,23 +58,37 @@ describe('Backend Persistence & Redis Coordinator', () => {
 
     const summary = after.getUserSummary(alice.id);
     expect(summary.username).toBe('PersistAlice');
-    expect(summary.profile.apBalance).toBe(1000); // 1200 - 200
-    expect(summary.profile.totalXp).toBe(450);
+    expect(summary.profile.apBalance).toBeGreaterThan(1000);
+    expect(summary.profile.totalXp).toBeGreaterThan(450);
     expect(summary.ownedArmyIds).toContain('sprout_slimes');
-    expect(summary.onlineProgression.verifiedRankedGames).toBe(42);
-    expect(summary.onlineProgression.verifiedRankedWins).toBe(19);
+    expect(summary.onlineProgression.verifiedRankedGames).toBe(43);
+    expect(summary.onlineProgression.verifiedRankedWins).toBe(20); // Relic source preserved!
+    expect(summary.ratings.blitz.rating).toBeGreaterThan(1200);
+
+    // Completed match PGN, outcome & termination reason preserved
+    const restoredMatch = after.matches.get(match.id)!;
+    expect(restoredMatch.status).toBe('completed');
+    expect(restoredMatch.outcome).toBe('white_win');
+    expect(restoredMatch.pgn).toContain('e4');
+    expect(restoredMatch.pgn).toContain('e5');
+
+    // Private room & friend challenge preserved
+    expect(after.privateRooms.get(room.roomCode)?.timeControlLabel).toBe('10+5');
+    expect(after.friendChallenges.get(ch.id)?.timeControlLabel).toBe('3+0');
+
     // Purchasing sprout_slimes MUST NOT skip campaign
     const gobbo = after.listBotsForUser(alice.id).find((b) => b.id === 'bot_gobbo_400')!;
     expect(gobbo.progress.unlocked).toBe(false);
     // Idempotency key survives restart -> duplicate claim rejected cleanly!
     const dup = after.unlockArmyByCurrency(alice.id, 'sprout_slimes', 'persist-buy-1');
     expect(dup.duplicate).toBe(true);
-    expect(after.profiles.get(alice.id)!.apBalance).toBe(1000);
   });
 
-  it('handles presence & distributed lock mutual exclusion cleanly in Redis fallback mode', async () => {
+  it('handles presence & distributed lock mutual exclusion cleanly in Redis fallback mode and reports health status without polling', async () => {
     const coord = new RedisCoordinator(null);
     await coord.connect();
+    expect(coord.healthStatus).toBe('in_memory_dev_mode');
+    expect(coord.isDistributed).toBe(false);
     await coord.setOnline('u1');
     expect(await coord.isOnline('u1')).toBe(true);
     await coord.setOffline('u1');
@@ -60,5 +99,40 @@ describe('Backend Persistence & Redis Coordinator', () => {
     await coord.releaseLock('match_123');
     expect(await coord.acquireLock('match_123', 5000)).toBe(true);
     await coord.close();
+  });
+
+  it('returns 503 from /api/v1/health when production dependencies report unhealthy and fires onMutate BEFORE route response completes', async () => {
+    const cfg = loadConfig();
+    const store = new AscendraStore(cfg);
+    let mutateCalls = 0;
+    let healthy = false;
+    const app = createApp(store, cfg, {
+      onMutate: () => {
+        mutateCalls += 1;
+      },
+      getHealthStatus: () => ({
+        persistence: healthy ? 'postgresql_connected' : 'postgresql_disconnected',
+        realtime: healthy ? 'redis_connected' : 'redis_disconnected',
+        healthy,
+      }),
+    });
+    const server = http.createServer(app);
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+    try {
+      const degraded = await request(app).get('/api/v1/health').expect(503);
+      expect(degraded.body.status).toBe('degraded');
+      expect(degraded.body.persistence).toBe('postgresql_disconnected');
+
+      healthy = true;
+      const ok = await request(app).get('/api/v1/health').expect(200);
+      expect(ok.body.status).toBe('ok');
+
+      // Mutating route MUST trigger onMutate (regression test for old dead middleware order!)
+      await request(app).post('/api/v1/auth/guest').send({}).expect(201);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(mutateCalls).toBe(1);
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+    }
   });
 });

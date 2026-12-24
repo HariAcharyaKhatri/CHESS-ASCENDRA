@@ -7,17 +7,42 @@ import { loadConfig } from '../config/index.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+function resolveMigrationPath(): string {
+  const candidates = [
+    path.join(__dirname, 'migrations', '001_initial_schema.sql'),
+    path.resolve(__dirname, '../../src/database/migrations/001_initial_schema.sql'),
+    path.resolve(process.cwd(), 'src/database/migrations/001_initial_schema.sql'),
+  ];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p;
+  }
+  throw new Error('Could not locate 001_initial_schema.sql migration file');
+}
+
 async function main() {
   const cfg = loadConfig();
   if (!cfg.databaseUrl) {
+    if (cfg.nodeEnv === 'production') {
+      throw new Error('FATAL: DATABASE_URL is required in production to run migrations.');
+    }
     console.log('DATABASE_URL not set; skipping PostgreSQL migration (in-memory mode enabled).');
     return;
   }
 
-  const client = new pg.Client({ connectionString: cfg.databaseUrl });
+  const isLocal =
+    cfg.databaseUrl.includes('localhost') ||
+    cfg.databaseUrl.includes('127.0.0.1') ||
+    cfg.databaseUrl.includes('@postgres:');
+  const wantsSsl = cfg.databaseUrl.includes('sslmode=') || !isLocal;
+
+  const client = new pg.Client({
+    connectionString: cfg.databaseUrl,
+    ssl: wantsSsl ? { rejectUnauthorized: true } : undefined,
+    connectionTimeoutMillis: 15_000,
+  });
   await client.connect();
   try {
-    const migrationPath = path.join(__dirname, 'migrations', '001_initial_schema.sql');
+    const migrationPath = resolveMigrationPath();
     const sql = fs.readFileSync(migrationPath, 'utf-8');
     await client.query('BEGIN');
     await client.query(sql);

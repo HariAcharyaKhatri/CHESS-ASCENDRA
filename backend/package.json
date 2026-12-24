@@ -5,7 +5,7 @@
   "description": "Authoritative multiplayer, progression, economy, and Fair Play backend for Chess Ascendra",
   "type": "module",
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && node -e \"const fs=require('node:fs');fs.mkdirSync('dist/database/migrations',{recursive:true});fs.cpSync('src/database/migrations','dist/database/migrations',{recursive:true});\"",
     "start": "node dist/server.js",
     "dev": "tsx watch src/server.ts",
     "test": "vitest run",
