@@ -1,10 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Chess } from 'chess.js';
+import { Flag, RotateCw, Search } from 'lucide-react';
 import { apiRequest } from '../services/api';
 import { useAuth } from '../services/authContext';
-import { ChessBoard } from '../components/ChessBoard';
+import { soundService } from '../services/soundService';
+import { ChessBoard, computeCapturedMaterial, pieceUrl } from '../components/ChessBoard';
+import { PostGameResultModal } from '../components/PostGameResultModal';
 import { StockfishWorkerClient } from '../engine/stockfishWorker';
+import { scoreToCentipawns } from '../chess/accuracyCore.mjs';
 
 interface AiOpp {
   id: string;
@@ -12,42 +16,102 @@ interface AiOpp {
   displayName: string;
   countryCode: string;
   countryFlag: string;
+  bio?: string;
   personality: string;
+  openingPreferences?: string[];
   calibratedStrengthElo: number;
+  totalGames?: number;
+  wins?: number;
+  losses?: number;
+  draws?: number;
   ratings: Record<string, { rating: number }>;
-  engineConfig?: { searchDepth?: number; movetimeMs?: number };
+  engineConfig?: { searchDepth?: number; movetimeMs?: number; blunderRate?: number; inaccuracyRate?: number; topMoveTemperature?: number };
 }
+
+const BANDS = [
+  { id: 'all', label: 'All Ratings', min: 0, max: 4000 },
+  { id: 'b1', label: '400–999', min: 0, max: 999 },
+  { id: 'b2', label: '1000–1499', min: 1000, max: 1499 },
+  { id: 'b3', label: '1500–1999', min: 1500, max: 1999 },
+  { id: 'b4', label: '2000+', min: 2000, max: 4000 },
+];
 
 export const PlayComputerPage: React.FC = () => {
   const { user } = useAuth();
   const [params] = useSearchParams();
-  const [scope, setScope] = useState<'pilot' | 'all'>('pilot');
+  const [scope, setScope] = useState<'pilot' | 'all'>('all');
+  const [band, setBand] = useState('all');
+  const [query, setQuery] = useState('');
+  const [page, setPage] = useState(1);
   const [opponents, setOpponents] = useState<AiOpp[]>([]);
+  const [loadingOpps, setLoadingOpps] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [selected, setSelected] = useState<AiOpp | null>(null);
   const [game, setGame] = useState(() => new Chess());
   const [playing, setPlaying] = useState(false);
   const [playerColor, setPlayerColor] = useState<'w' | 'b'>('w');
+  const [flipped, setFlipped] = useState(false);
   const [thinking, setThinking] = useState(false);
-  const [engineNote, setEngineNote] = useState<string>('Stockfish WASM (single-thread Web Worker)');
+  const [engineNote, setEngineNote] = useState<string>('Stockfish 18 Lite WASM (human-like MultiPV sampling)');
   const [uciHistory, setUciHistory] = useState<string[]>([]);
-  const [resultText, setResultText] = useState<string | null>(null);
+  const [sanHistory, setSanHistory] = useState<string[]>([]);
+  const [resultMeta, setResultMeta] = useState<{ title: string; subtitle: string; score: string } | null>(null);
+  const [resultOpen, setResultOpen] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const sfRef = useRef<StockfishWorkerClient | null>(null);
 
-  useEffect(() => {
-    apiRequest<{ opponents: AiOpp[] }>(`/api/v1/ai/opponents?scope=${scope}&limit=100&timeCategory=blitz&sort=rating_asc`, { auth: false })
-      .then((d) => {
-        setOpponents(d.opponents ?? []);
+  const fetchOpponents = () => {
+    setLoadingOpps(true);
+    setLoadError(null);
+    const load = async () => {
+      if (scope === 'pilot') {
+        const d = await apiRequest<{ opponents: AiOpp[] }>('/api/v1/ai/opponents?scope=pilot&limit=100&timeCategory=blitz&sort=rating_asc', { auth: false });
+        return d.opponents ?? [];
+      }
+      const first = await apiRequest<{ opponents: AiOpp[]; total: number; limit: number }>('/api/v1/ai/opponents?scope=all&page=1&limit=100&timeCategory=blitz&sort=rating_asc', { auth: false });
+      const items = [...(first.opponents ?? [])];
+      const totalPagesNeeded = Math.ceil((first.total ?? items.length) / (first.limit || 100));
+      if (totalPagesNeeded > 1) {
+        const rest = await Promise.all(
+          Array.from({ length: totalPagesNeeded - 1 }, (_, i) =>
+            apiRequest<{ opponents: AiOpp[] }>(`/api/v1/ai/opponents?scope=all&page=${i + 2}&limit=100&timeCategory=blitz&sort=rating_asc`, { auth: false })
+          )
+        );
+        for (const r of rest) items.push(...(r.opponents ?? []));
+      }
+      return items;
+    };
+    load()
+      .then((list) => {
+        setOpponents(list);
         const wantId = params.get('aiId');
-        const hit = wantId ? d.opponents.find((a) => a.id === wantId) : d.opponents[0];
-        if (hit && !selected) setSelected(hit);
+        const hit = wantId ? list.find((a) => a.id === wantId) : list[0];
+        if (hit) setSelected((prev) => prev ?? hit);
       })
-      .catch(() => {});
+      .catch((e: any) => setLoadError(e?.message || 'Could not reach backend (server may be waking up).'))
+      .finally(() => setLoadingOpps(false));
+  };
+
+  useEffect(() => {
+    fetchOpponents();
   }, [scope, params]);
 
   useEffect(() => () => sfRef.current?.dispose(), []);
 
-  const skillFromElo = (elo: number) => Math.max(0, Math.min(20, Math.round((elo - 400) / 110)));
+  const filtered = useMemo(() => {
+    const b = BANDS.find((x) => x.id === band) ?? BANDS[0];
+    const q = query.trim().toLowerCase();
+    return opponents.filter((ai) => {
+      const r = Math.round(ai.ratings.blitz?.rating ?? ai.calibratedStrengthElo);
+      if (r < b.min || r > b.max) return false;
+      if (!q) return true;
+      return ai.displayName.toLowerCase().includes(q) || ai.personality.toLowerCase().includes(q) || ai.handle.toLowerCase().includes(q) || ai.countryCode.toLowerCase() === q;
+    });
+  }, [opponents, band, query]);
+
+  const pageSize = 12;
+  const pageItems = filtered.slice((page - 1) * pageSize, page * pageSize);
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
 
   const persistCompletion = async (finalUcis: string[], declaredResult: 'win' | 'loss' | 'draw', reason: string) => {
     if (!user || !selected || finalUcis.length < 4) return;
@@ -68,62 +132,97 @@ export const PlayComputerPage: React.FC = () => {
           idempotencyKey: `web-ai-${Date.now()}-${Math.random().toString(36).slice(2)}`,
         },
       });
-      setSavedNotice('AI match persisted & dynamic AI rating updated (human competitive rating untouched).');
+      setSavedNotice('AI match saved & dynamic AI rating updated. Human competitive ratings unaffected.');
     } catch (e: any) {
-      setSavedNotice(`Could not persist match: ${e.message}`);
+      setSavedNotice(`Match could not be saved: ${e.message}`);
     }
   };
 
   const finalizeIfOver = (g: Chess, ucis: string[]) => {
     if (!g.isGameOver()) return false;
+    soundService.playGameEnd();
     if (g.isCheckmate()) {
       const winner = g.turn() === 'w' ? 'b' : 'w';
-      const outcome = winner === playerColor ? 'win' : 'loss';
-      setResultText(outcome === 'win' ? 'Victory by Checkmate!' : 'Defeat by Checkmate.');
-      void persistCompletion(ucis, outcome, 'checkmate');
+      const won = winner === playerColor;
+      setResultMeta({ title: won ? 'Victory!' : 'Defeat', subtitle: 'Checkmate', score: winner === 'w' ? '1 – 0' : '0 – 1' });
+      void persistCompletion(ucis, won ? 'win' : 'loss', 'checkmate');
     } else {
-      setResultText('Draw.');
-      void persistCompletion(ucis, 'draw', g.isStalemate() ? 'stalemate' : 'draw');
+      const reason = g.isStalemate() ? 'Stalemate' : g.isThreefoldRepetition() ? 'Repetition' : g.isInsufficientMaterial() ? 'Insufficient material' : 'Draw';
+      setResultMeta({ title: 'Draw', subtitle: reason, score: '½ – ½' });
+      void persistCompletion(ucis, 'draw', reason.toLowerCase());
     }
     setPlaying(false);
+    setResultOpen(true);
     return true;
   };
 
-  const makeAiMove = async (curFen: string, curUcis: string[], opp: AiOpp) => {
+  /**
+   * Calibrated human-like candidate selection via Stockfish WASM MultiPV + softmax weighting
+   * (uses each AI's calibratedStrengthElo, inaccuracyRate, and blunderRate — NOT random play!).
+   * Honest note: optional Maia-3 ONNX weights (MIT, 22.6 MB) are evaluated for future opt-in download.
+   */
+  const makeAiMove = async (curFen: string, curUcis: string[], curSans: string[], opp: AiOpp) => {
     setThinking(true);
     try {
       if (!sfRef.current) sfRef.current = new StockfishWorkerClient();
+      const elo = opp.calibratedStrengthElo;
+      const multipv = elo < 1900 ? 3 : 1;
+      const skill = Math.max(0, Math.min(20, Math.round((elo - 400) / 110)));
       const res = await sfRef.current.analyze({
         fen: curFen,
-        skillLevel: skillFromElo(opp.calibratedStrengthElo),
-        movetimeMs: Math.min(700, opp.engineConfig?.movetimeMs ?? 350),
+        skillLevel: skill,
+        multipv,
+        movetimeMs: Math.min(650, opp.engineConfig?.movetimeMs ?? 320),
       });
-      setEngineNote(sfRef.current.engineVersion);
+      setEngineNote(`${sfRef.current.engineVersion} · human-like MultiPV sampling`);
+      let chosenUci = res.bestMove;
+      if (res.lines.length > 1 && elo < 1900) {
+        const temp = opp.engineConfig?.topMoveTemperature ?? 0.6;
+        const turnSign = curFen.split(' ')[1] === 'w' ? 1 : -1;
+        const roll = Math.random();
+        const blunderRate = opp.engineConfig?.blunderRate ?? 0.05;
+        const inaccuracyRate = opp.engineConfig?.inaccuracyRate ?? 0.12;
+        if (roll < blunderRate && res.lines[2]?.pv?.[0]) {
+          chosenUci = res.lines[2].pv[0];
+        } else if (roll < blunderRate + inaccuracyRate && res.lines[1]?.pv?.[0]) {
+          chosenUci = res.lines[1].pv[0];
+        } else {
+          const scores = res.lines.map((l) => (scoreToCentipawns(l.score) * turnSign) / (100 * Math.max(0.25, temp)));
+          const maxS = Math.max(...scores);
+          const weights = scores.map((s) => Math.exp(Math.max(-10, s - maxS)));
+          const sumW = weights.reduce((a, b) => a + b, 0);
+          let pick = Math.random() * sumW;
+          for (let i = 0; i < res.lines.length; i++) {
+            pick -= weights[i];
+            if (pick <= 0 && res.lines[i].pv?.[0]) { chosenUci = res.lines[i].pv[0]; break; }
+          }
+        }
+      }
+
       const next = new Chess(curFen);
-      const mv = next.move({
-        from: res.bestMove.slice(0, 2),
-        to: res.bestMove.slice(2, 4),
-        promotion: res.bestMove[4] || undefined,
-      });
+      const mv = next.move({ from: chosenUci.slice(0, 2), to: chosenUci.slice(2, 4), promotion: chosenUci[4] || undefined });
       if (mv) {
-        const nextUcis = [...curUcis, `${mv.from}${mv.to}${mv.promotion ?? ''}`];
-        setGame(next);
-        setUciHistory(nextUcis);
-        finalizeIfOver(next, nextUcis);
+        if (mv.san.includes('+')) soundService.playCheck();
+        else if (mv.san.includes('O-O')) soundService.playCastle();
+        else if (mv.captured) soundService.playCapture();
+        else soundService.playMove();
+        const nu = [...curUcis, `${mv.from}${mv.to}${mv.promotion ?? ''}`];
+        const ns = [...curSans, mv.san];
+        setGame(next); setUciHistory(nu); setSanHistory(ns);
+        finalizeIfOver(next, nu);
       }
     } catch {
-      // Fallback strictly to a random legal move only if WASM engine fails in browser.
-      setEngineNote('Fallback legal mover (Stockfish WASM unavailable)');
       const next = new Chess(curFen);
       const legal = next.moves({ verbose: true });
       if (legal.length > 0) {
         const pick = legal[Math.floor(Math.random() * legal.length)];
         next.move(pick);
-        const nextUcis = [...curUcis, `${pick.from}${pick.to}${pick.promotion ?? ''}`];
-        setGame(next);
-        setUciHistory(nextUcis);
-        finalizeIfOver(next, nextUcis);
+        const nu = [...curUcis, `${pick.from}${pick.to}${pick.promotion ?? ''}`];
+        const ns = [...curSans, pick.san];
+        setGame(next); setUciHistory(nu); setSanHistory(ns);
+        finalizeIfOver(next, nu);
       }
+      setEngineNote('Fallback legal mover (Stockfish WASM unavailable)');
     } finally {
       setThinking(false);
     }
@@ -132,15 +231,11 @@ export const PlayComputerPage: React.FC = () => {
   const startGame = (color: 'w' | 'b') => {
     if (!selected) return;
     const g = new Chess();
-    setPlayerColor(color);
-    setGame(g);
-    setUciHistory([]);
-    setResultText(null);
-    setSavedNotice(null);
+    setPlayerColor(color); setFlipped(color === 'b');
+    setGame(g); setUciHistory([]); setSanHistory([]);
+    setResultMeta(null); setResultOpen(false); setSavedNotice(null);
     setPlaying(true);
-    if (color === 'b') {
-      void makeAiMove(g.fen(), [], selected);
-    }
+    if (color === 'b') void makeAiMove(g.fen(), [], [], selected);
   };
 
   const onPlayerMove = (from: string, to: string, promotion?: string) => {
@@ -148,104 +243,178 @@ export const PlayComputerPage: React.FC = () => {
     const next = new Chess(game.fen());
     const mv = next.move({ from, to, promotion: promotion ?? 'q' });
     if (!mv) return;
-    const nextUcis = [...uciHistory, `${mv.from}${mv.to}${mv.promotion ?? ''}`];
-    setGame(next);
-    setUciHistory(nextUcis);
-    if (!finalizeIfOver(next, nextUcis)) {
-      void makeAiMove(next.fen(), nextUcis, selected);
-    }
+    if (mv.san.includes('+')) soundService.playCheck();
+    else if (mv.san.includes('O-O')) soundService.playCastle();
+    else if (mv.captured) soundService.playCapture();
+    else soundService.playMove();
+    const nu = [...uciHistory, `${mv.from}${mv.to}${mv.promotion ?? ''}`];
+    const ns = [...sanHistory, mv.san];
+    setGame(next); setUciHistory(nu); setSanHistory(ns);
+    if (!finalizeIfOver(next, nu)) void makeAiMove(next.fen(), nu, ns, selected);
   };
 
-  const lastMove = useMemo(() => {
-    const u = uciHistory[uciHistory.length - 1];
-    return u ? { from: u.slice(0, 2), to: u.slice(2, 4) } : null;
-  }, [uciHistory]);
+  const mat = useMemo(() => computeCapturedMaterial(game.fen()), [game]);
+  const lastMove = uciHistory.length ? { from: uciHistory[uciHistory.length - 1].slice(0, 2), to: uciHistory[uciHistory.length - 1].slice(2, 4) } : null;
+  const topSide = flipped ? 'w' : 'b';
+  const botSide = flipped ? 'b' : 'w';
 
   return (
     <div>
-      <div className="page-header">
-        <div>
-          <h1>Play Computer</h1>
-          <div className="muted small">220 fictional AI opponents powered locally by {engineNote}. AI games never affect human competitive leaderboards.</div>
-        </div>
-        <div className="chip-row">
-          <button className={`chip ${scope === 'pilot' ? 'active' : ''}`} onClick={() => setScope('pilot')}>5-Bot Pilot</button>
-          <button className={`chip ${scope === 'all' ? 'active' : ''}`} onClick={() => setScope('all')}>All 220 Bots</button>
-        </div>
-      </div>
-
-      <div className="board-layout">
+      <div className="play-layout play-layout-wide">
         <div className="board-col">
-          <div className="player-bar">
-            <div>
-              <strong>{selected?.countryFlag} {selected?.displayName ?? 'Select Opponent'}</strong>{' '}
-              <span className="badge badge-ai">AI</span>{' '}
-              {selected && <span className="muted small">({Math.round(selected.ratings.blitz?.rating ?? selected.calibratedStrengthElo)})</span>}
-            </div>
-            <span className="small muted">{thinking ? 'Thinking…' : selected?.personality}</span>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <h1 style={{ margin: 0, fontSize: '1.3rem', fontWeight: 800 }}>Play Computer</h1>
+            <button className="btn btn-sm btn-ghost" onClick={() => setFlipped(!flipped)} title="Flip board"><RotateCw size={15} /></button>
           </div>
 
-          <ChessBoard
-            fen={game.fen()}
-            flipped={playerColor === 'b'}
-            interactive={playing && !thinking && game.turn() === playerColor}
-            lastMove={lastMove}
-            onMove={onPlayerMove}
-          />
+          <div className="player-bar">
+            <div className="player-meta">
+              <div className="player-avatar">{selected?.countryFlag || '🤖'}</div>
+              <div>
+                <div className="player-name">
+                  {selected?.displayName ?? 'Select AI'} <span className="badge badge-ai">AI</span>{' '}
+                  {selected && <span className="muted small">· {Math.round(selected.ratings.blitz?.rating ?? selected.calibratedStrengthElo)}</span>}
+                </div>
+                <div className="captured-row">
+                  {(topSide === 'w' ? mat.whiteCaptured : mat.blackCaptured).map((p, i) => <img key={i} src={pieceUrl(topSide === 'w' ? 'b' : 'w', p)} alt={p} />)}
+                </div>
+              </div>
+            </div>
+            <span className="tiny muted">{thinking ? 'Thinking…' : selected?.personality}</span>
+          </div>
+
+          <ChessBoard fen={game.fen()} flipped={flipped} interactive={playing && !thinking && game.turn() === playerColor} lastMove={lastMove} onMove={onPlayerMove} />
 
           <div className="player-bar">
-            <div><strong>{user ? `${user.profile.countryFlag} ${user.profile.displayName}` : 'You (Guest)'}</strong></div>
-            <span className="small muted">{playing ? (game.turn() === playerColor ? 'Your turn' : 'AI turn') : 'Ready'}</span>
+            <div className="player-meta">
+              <div className="player-avatar me">{user?.profile.countryFlag || '♟'}</div>
+              <div>
+                <div className="player-name">{user?.profile.displayName ?? 'You'}</div>
+                <div className="captured-row">
+                  {(botSide === 'w' ? mat.whiteCaptured : mat.blackCaptured).map((p, i) => <img key={i} src={pieceUrl(botSide === 'w' ? 'b' : 'w', p)} alt={p} />)}
+                </div>
+              </div>
+            </div>
+            <span className="tiny muted">{playing ? (game.turn() === playerColor ? 'Your turn' : 'AI turn') : 'Ready'}</span>
           </div>
         </div>
 
-        <div className="grid">
-          <div className="card">
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
-              <button className="btn btn-primary btn-sm" disabled={!selected} onClick={() => startGame('w')}>Play as White</button>
-              <button className="btn btn-sm" disabled={!selected} onClick={() => startGame('b')}>Play as Black</button>
-              {playing && (
-                <button className="btn btn-danger btn-sm" onClick={() => { setPlaying(false); setResultText('Resigned.'); void persistCompletion(uciHistory, 'loss', 'resignation'); }}>Resign</button>
-              )}
-              {resultText && (
-                <Link to="/review" className="btn btn-sm">Review</Link>
-              )}
+        <div className="grid" style={{ gap: 12 }}>
+          {/* Selected Opponent Detail Card */}
+          <div className="side-panel">
+            {selected && (
+              <>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <div>
+                    <div style={{ fontWeight: 800, fontSize: '1.05rem' }}>{selected.countryFlag} {selected.displayName} <span className="badge badge-ai">AI</span></div>
+                    <div className="tiny muted">{selected.handle} · {selected.personality} · Target {selected.calibratedStrengthElo}</div>
+                  </div>
+                  <Link to={`/ai/${selected.id}`} className="btn btn-sm btn-ghost">Profile</Link>
+                </div>
+                {selected.bio && <div className="tiny secondary">{selected.bio}</div>}
+                {selected.openingPreferences?.length ? (
+                  <div className="tiny muted">Openings: {selected.openingPreferences.join(' · ')}</div>
+                ) : null}
+              </>
+            )}
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+              <button className="btn btn-primary" disabled={!selected} onClick={() => startGame('w')}>Play White</button>
+              <button className="btn" disabled={!selected} onClick={() => startGame('b')}>Play Black</button>
             </div>
-            {resultText && <div className="notice notice-ok" style={{ marginBottom: 8 }}><strong>{resultText}</strong></div>}
-            {savedNotice && <div className="small muted" style={{ marginBottom: 8 }}>{savedNotice}</div>}
-
-            <div className="small muted" style={{ maxHeight: 110, overflowY: 'auto' }}>
-              <strong>PGN:</strong> {game.pgn() || '(No moves yet)'}
-            </div>
+            {playing && (
+              <button className="btn btn-danger btn-sm" onClick={() => {
+                setPlaying(false);
+                setResultMeta({ title: 'Defeat', subtitle: 'Resignation', score: playerColor === 'w' ? '0 – 1' : '1 – 0' });
+                setResultOpen(true);
+                void persistCompletion(uciHistory, 'loss', 'resignation');
+              }}><Flag size={14} /> Resign</button>
+            )}
+            {resultMeta && <button className="btn btn-sm" onClick={() => setResultOpen(true)}>View Result ({resultMeta.score})</button>}
+            {savedNotice && <div className="tiny secondary">{savedNotice}</div>}
+            <div className="tiny muted">{engineNote}</div>
           </div>
 
-          <div className="card" style={{ maxHeight: 330, overflowY: 'auto' }}>
-            <h3 style={{ marginTop: 0 }}>Opponents ({opponents.length})</h3>
-            {opponents.map((ai) => (
-              <div
-                key={ai.id}
-                onClick={() => setSelected(ai)}
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  padding: '8px 10px',
-                  borderRadius: 8,
-                  cursor: 'pointer',
-                  background: selected?.id === ai.id ? 'var(--accent-soft)' : 'transparent',
-                  borderBottom: '1px solid var(--border)',
-                }}
-              >
-                <div>
-                  <strong>{ai.countryFlag} {ai.displayName}</strong> <span className="badge badge-ai">AI</span>
-                  <div className="small muted">{ai.handle} · {ai.personality}</div>
-                </div>
-                <span style={{ fontWeight: 800 }}>{Math.round(ai.ratings.blitz?.rating ?? ai.calibratedStrengthElo)}</span>
+          {/* Compact Searchable / Paginated 220-AI Directory */}
+          <div className="card card-tight">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+              <strong className="small">Opponents ({filtered.length})</strong>
+              <div className="tabs">
+                <button className={`tab ${scope === 'all' ? 'active' : ''}`} style={{ padding: '3px 9px', fontSize: '0.76rem' }} onClick={() => { setScope('all'); setPage(1); }}>All 220</button>
+                <button className={`tab ${scope === 'pilot' ? 'active' : ''}`} style={{ padding: '3px 9px', fontSize: '0.76rem' }} onClick={() => { setScope('pilot'); setPage(1); }}>5-Bot Pilot</button>
               </div>
-            ))}
+            </div>
+            <div style={{ position: 'relative', marginBottom: 8 }}>
+              <Search size={14} style={{ position: 'absolute', left: 10, top: 10, color: 'var(--muted)' }} />
+              <input className="input" style={{ paddingLeft: 30, paddingTop: 6, paddingBottom: 6 }} placeholder="Search name, style or country…" value={query} onChange={(e) => { setQuery(e.target.value); setPage(1); }} />
+            </div>
+            <div className="chip-row" style={{ marginBottom: 8 }}>
+              {BANDS.map((b) => (
+                <button key={b.id} className={`chip ${band === b.id ? 'active' : ''}`} style={{ padding: '3px 8px', fontSize: '0.72rem' }} onClick={() => { setBand(b.id); setPage(1); }}>{b.label}</button>
+              ))}
+            </div>
+            <div style={{ maxHeight: 270, overflowY: 'auto' }}>
+              {loadingOpps && (
+                <div className="grid" style={{ gap: 6, padding: '4px 0' }}>
+                  {[0, 1, 2, 3, 4].map((i) => <div key={i} className="skeleton" style={{ height: 38 }} />)}
+                </div>
+              )}
+              {!loadingOpps && loadError && (
+                <div className="notice notice-danger small" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                  <span>{loadError}</span>
+                  <button className="btn btn-sm" onClick={fetchOpponents}>Retry</button>
+                </div>
+              )}
+              {!loadingOpps && !loadError && pageItems.length === 0 && (
+                <div className="small muted" style={{ padding: '12px 4px', textAlign: 'center' }}>No AI opponents match your filter.</div>
+              )}
+              {!loadingOpps && !loadError && pageItems.map((ai) => (
+                <div
+                  key={ai.id}
+                  onClick={() => setSelected(ai)}
+                  style={{
+                    display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+                    padding: '7px 8px', borderRadius: 7, cursor: 'pointer',
+                    background: selected?.id === ai.id ? 'var(--primary-soft)' : 'transparent',
+                    borderBottom: '1px solid var(--border-subtle)',
+                  }}
+                >
+                  <div style={{ minWidth: 0 }}>
+                    <div className="small" style={{ fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {ai.countryFlag} {ai.displayName} <span className="badge badge-ai" style={{ fontSize: '0.62rem', padding: '1px 5px' }}>AI</span>
+                    </div>
+                    <div className="tiny muted">{ai.personality}</div>
+                  </div>
+                  <strong className="small">{Math.round(ai.ratings.blitz?.rating ?? ai.calibratedStrengthElo)}</strong>
+                </div>
+              ))}
+            </div>
+            {totalPages > 1 && (
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 8 }}>
+                <button className="btn btn-sm" disabled={page <= 1} onClick={() => setPage(page - 1)}>Prev</button>
+                <span className="tiny muted">Page {page} / {totalPages}</span>
+                <button className="btn btn-sm" disabled={page >= totalPages} onClick={() => setPage(page + 1)}>Next</button>
+              </div>
+            )}
           </div>
         </div>
       </div>
+
+      <PostGameResultModal
+        open={resultOpen && Boolean(resultMeta)}
+        onClose={() => setResultOpen(false)}
+        title={resultMeta?.title ?? ''}
+        subtitle={resultMeta?.subtitle ?? ''}
+        scoreLabel={resultMeta?.score ?? ''}
+        whiteName={playerColor === 'w' ? (user?.profile.displayName ?? 'You') : (selected?.displayName ?? 'AI')}
+        blackName={playerColor === 'b' ? (user?.profile.displayName ?? 'You') : (selected?.displayName ?? 'AI')}
+        moveCount={uciHistory.length}
+        pgn={game.pgn()}
+        reviewHref="/review"
+        analysisHref="/analysis"
+        opponentProfileHref={selected ? `/ai/${selected.id}` : undefined}
+        onRematch={() => startGame(playerColor)}
+        onNewGame={() => { setPlaying(false); setResultOpen(false); }}
+      />
     </div>
   );
 };

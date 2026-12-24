@@ -176,4 +176,56 @@ describe('Phase 4 — Shared Leaderboards, 5-Bot Pilot, Legal Versioning & Accou
     const lb = await request(app).get('/api/v1/leaderboards/blitz?category=humans');
     expect((lb.body.entries as Array<{ id: string }>).some((e) => e.id === userId)).toBe(false);
   });
+
+  it('blocks active-match review access (Fair Play SEC-1) and active-match IDOR (SEC-2)', async () => {
+    const { app, store } = makeServer();
+    const p1 = await request(app).post('/api/v1/auth/register').send({
+      username: 'FairWhite_01', email: 'fw01@example.com', password: 'Password!1234',
+    });
+    const p2 = await request(app).post('/api/v1/auth/register').send({
+      username: 'FairBlack_02', email: 'fb02@example.com', password: 'Password!1234',
+    });
+    const spectator = await request(app).post('/api/v1/auth/register').send({
+      username: 'Spectator_03', email: 'sp03@example.com', password: 'Password!1234',
+    });
+    const match = store.createOnlineMatch({
+      mode: 'ranked_online',
+      timeCategory: 'blitz',
+      timeControlLabel: '3+2',
+      initialSeconds: 180,
+      incrementSeconds: 2,
+      whiteUserId: p1.body.user.id,
+      blackUserId: p2.body.user.id,
+    });
+
+    // Active match IDOR blocked for unrelated user
+    const idor = await request(app)
+      .get(`/api/v1/matches/${match.id}`)
+      .set('Authorization', `Bearer ${spectator.body.token}`);
+    expect(idor.status).toBe(403);
+
+    // Participant CAN read own active match
+    const own = await request(app)
+      .get(`/api/v1/matches/${match.id}`)
+      .set('Authorization', `Bearer ${p1.body.token}`);
+    expect(own.status).toBe(200);
+
+    // Review endpoints strictly blocked while match is active (409 MATCH_ACTIVE)
+    const revGet = await request(app)
+      .get(`/api/v1/matches/${match.id}/review`)
+      .set('Authorization', `Bearer ${p1.body.token}`);
+    expect(revGet.status).toBe(409);
+
+    const revJob = await request(app)
+      .post(`/api/v1/matches/${match.id}/review/jobs`)
+      .set('Authorization', `Bearer ${p1.body.token}`)
+      .send({ analysisLevel: 'normal' });
+    expect(revJob.status).toBe(409);
+
+    const revSub = await request(app)
+      .post(`/api/v1/matches/${match.id}/review/submit`)
+      .set('Authorization', `Bearer ${p1.body.token}`)
+      .send({});
+    expect(revSub.status).toBe(409);
+  });
 });

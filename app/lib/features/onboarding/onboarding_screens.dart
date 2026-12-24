@@ -66,19 +66,9 @@ class _SplashIntroScreenState extends ConsumerState<SplashIntroScreen> {
                   duration: animPolicy.splash,
                   curve: Curves.easeOutCubic,
                   builder: (context, scale, child) => Transform.scale(scale: scale, child: child),
-                  child: const AscendraLogoMark(size: 104),
+                  child: const AscendraLogoMark(size: 168, showWordmark: true),
                 ),
-                const SizedBox(height: AscendraSpace.lg),
-                const Text(
-                  'CHESS ASCENDRA',
-                  style: TextStyle(
-                    letterSpacing: 2.6,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    color: AscendraColors.mint,
-                  ),
-                ),
-                const SizedBox(height: AscendraSpace.sm),
+                const SizedBox(height: AscendraSpace.md),
                 Text(
                   page.$1,
                   textAlign: TextAlign.center,

@@ -1,22 +1,33 @@
 {
-  "schemaVersion": "1.0.0",
+  "schemaVersion": "1.1.0",
   "brandName": "Chess Ascendra",
   "tagline": "Defeat. Unlock. Ascend.",
   "packageId": "com.haryx.chessascendra",
-  "logoStatus": "temporary_vector_placeholder",
+  "logoStatus": "official_owner_logo",
   "palette": {
-    "charcoal": "#0B0D11",
-    "midnightSurface": "#13171F",
-    "royalGold": "#C9A646",
-    "champagneGold": "#E5CC7A",
-    "ivory": "#F2EFE9"
+    "deepNavy": "#0B0E18",
+    "midnightSurface": "#13171D",
+    "cyanAccent": "#18B4D4",
+    "royalGold": "#F4B43B",
+    "ivory": "#F1F5F9"
+  },
+  "flutterAssets": {
+    "logoMark": "app/assets/icons/ascendra_logo_mark.png",
+    "logoFull": "app/assets/icons/ascendra_logo_full.png"
   },
   "androidIcons": {
     "adaptiveIconXml": "app/android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml",
-    "foregroundLayer": "app/android/app/src/main/res/drawable/ic_launcher_foreground.xml",
+    "foregroundLayer": "app/android/app/src/main/res/drawable/ic_launcher_foreground_img.png",
     "backgroundLayer": "app/android/app/src/main/res/drawable/ic_launcher_background.xml",
     "monochromeLayer": "app/android/app/src/main/res/drawable/ic_launcher_monochrome.xml",
+    "launchLogo": "app/android/app/src/main/res/drawable/launch_logo.png",
     "notificationIcon": "app/android/app/src/main/res/drawable/ic_notification.xml"
   },
-  "notes": "Stylized chess King + crown + ascending geometric chevron. Replace vector XML layers and AscendraLogoMark once owner finalizes production logo."
+  "webAssets": {
+    "logoMark": "web/public/brand/logo-mark.png",
+    "logoFull": "web/public/brand/logo-full.png",
+    "favicon": "web/public/brand/favicon-64.png",
+    "appleTouchIcon": "web/public/brand/apple-touch-icon.png"
+  },
+  "notes": "Official Chess Ascendra logo supplied by the owner (blue/cyan/gold ascending triangle, chess King, stairs, and chevrons)."
 }

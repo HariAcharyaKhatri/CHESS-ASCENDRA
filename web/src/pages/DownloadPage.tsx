@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { Download } from 'lucide-react';
 
 interface VersionManifest {
   versionName: string;
@@ -17,75 +18,62 @@ const UNIV_URL = 'https://github.com/HariAcharyaKhatri/CHESS-ASCENDRA/releases/l
 const ARM64_URL = 'https://github.com/HariAcharyaKhatri/CHESS-ASCENDRA/releases/latest/download/CHESS-ASCENDRA-arm64.apk';
 const AAB_URL = 'https://github.com/HariAcharyaKhatri/CHESS-ASCENDRA/releases/latest/download/CHESS-ASCENDRA.aab';
 const SUMS_URL = 'https://github.com/HariAcharyaKhatri/CHESS-ASCENDRA/releases/latest/download/SHA256SUMS.txt';
-
-function fmtMb(bytes?: number) {
-  if (!bytes) return '—';
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
+const fmtMb = (b?: number) => (b ? ` (${(b / (1024 * 1024)).toFixed(1)} MB)` : '');
 
 export const DownloadPage: React.FC = () => {
   const [meta, setMeta] = useState<VersionManifest | null>(null);
 
   useEffect(() => {
-    fetch('./version.json')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => d && d.versionName && setMeta(d))
-      .catch(() => {});
+    fetch('./version.json').then((r) => (r.ok ? r.json() : null)).then((d) => d?.versionName && setMeta(d)).catch(() => {});
   }, []);
 
   return (
-    <div>
-      <div className="page-header">
-        <div>
-          <h1>Download Chess Ascendra for Android</h1>
-          <div className="muted small">Production-signed builds · All 27 fantasy armies · Custom sound packs · Hands-Free Voice Chess</div>
+    <div style={{ maxWidth: 880 }}>
+      <div className="page-header" style={{ alignItems: 'center' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+          <img src="./brand/logo-full.png" alt="CHESS ASCENDRA" style={{ width: 68, height: 68, borderRadius: 14, border: '1px solid rgba(24, 180, 212, 0.28)', flexShrink: 0 }} />
+          <div>
+            <h1>Download Android App</h1>
+            <div className="page-sub">Production-signed APK · 27 fantasy armies · Custom sound packs · Hands-Free Voice Chess</div>
+          </div>
         </div>
         {meta && <span className="badge badge-gold">v{meta.versionName}</span>}
       </div>
 
       <div className="card" style={{ marginBottom: 14 }}>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, marginBottom: 12 }}>
-          <a href={meta?.assets.arm64.url ?? ARM64_URL} className="btn btn-primary">
-            Download ARM64 APK ({fmtMb(meta?.assets.arm64.sizeBytes)}) — Recommended
+          <a href={meta?.assets.arm64.url ?? ARM64_URL} className="btn btn-primary btn-lg">
+            <Download size={18} /> ARM64 APK{fmtMb(meta?.assets.arm64.sizeBytes)}
           </a>
-          <a href={meta?.assets.universal.url ?? UNIV_URL} className="btn">
-            Download Universal APK ({fmtMb(meta?.assets.universal.sizeBytes)})
-          </a>
-          <a href={meta?.assets.aab.url ?? AAB_URL} className="btn btn-sm">
-            AAB ({fmtMb(meta?.assets.aab.sizeBytes)})
-          </a>
+          <a href={meta?.assets.universal.url ?? UNIV_URL} className="btn">Universal APK{fmtMb(meta?.assets.universal.sizeBytes)}</a>
+          <a href={meta?.assets.aab.url ?? AAB_URL} className="btn btn-sm">AAB{fmtMb(meta?.assets.aab.sizeBytes)}</a>
           <a href={SUMS_URL} className="btn btn-sm">SHA256SUMS.txt</a>
         </div>
-        <div className="small muted">
-          {meta ? (
-            <>
-              Released <strong>{meta.releaseDate.slice(0, 10)}</strong> · Universal versionCode <code>{meta.universalVersionCode}</code> · ARM64 versionCode <code>{meta.arm64VersionCode}</code> · Minimum Android 7.0 (SDK 24).
-              <br />
-              ARM64 SHA-256: <code>{meta.assets.arm64.sha256}</code>
-            </>
-          ) : (
-            'Permanent GitHub Releases download links are always up to date.'
-          )}
-        </div>
+        {meta && (
+          <div className="tiny muted">
+            Released <strong>{meta.releaseDate.slice(0, 10)}</strong> · Universal <code>{meta.universalVersionCode}</code> · ARM64 <code>{meta.arm64VersionCode}</code> · Min Android 7.0 (SDK 24)<br />
+            ARM64 SHA-256: <code>{meta.assets.arm64.sha256}</code>
+          </div>
+        )}
       </div>
 
       <div className="grid grid-2">
         <div className="card">
-          <h3 style={{ marginTop: 0 }}>Installation Steps</h3>
-          <ol className="small muted" style={{ paddingLeft: 18 }}>
-            <li>Download the ARM64 APK for modern Android phones (or Universal for all devices).</li>
-            <li>Tap the downloaded APK and approve <strong>Install unknown apps</strong> for your browser if prompted.</li>
-            <li>Updates signed with the permanent release certificate install cleanly in place and preserve all data.</li>
+          <h3 style={{ marginTop: 0 }}>Installation</h3>
+          <ol className="small secondary" style={{ paddingLeft: 18 }}>
+            <li>Choose <strong>ARM64 APK</strong> for modern Android phones (or Universal for all devices).</li>
+            <li>Approve <strong>Install unknown apps</strong> for your browser when prompted.</li>
+            <li>Signed releases update cleanly in place and preserve all accounts and local data.</li>
           </ol>
         </div>
         <div className="card">
           <h3 style={{ marginTop: 0 }}>Latest Changes</h3>
           {meta?.changelog?.length ? (
-            <ul className="small muted" style={{ paddingLeft: 18, margin: 0 }}>
+            <ul className="small secondary" style={{ paddingLeft: 18, margin: 0 }}>
               {meta.changelog.map((line, i) => <li key={i}>{line}</li>)}
             </ul>
           ) : (
-            <p className="small muted">See GitHub Releases for complete release notes.</p>
+            <p className="small muted">Check GitHub Releases for changelog history.</p>
           )}
         </div>
       </div>

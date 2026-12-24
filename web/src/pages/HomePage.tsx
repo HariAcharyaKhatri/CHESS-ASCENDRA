@@ -1,118 +1,186 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { apiRequest } from '../services/api';
+import { BarChart3, Cpu, Crown, Download, Swords, Trophy, Users } from 'lucide-react';
+import { Chess } from 'chess.js';
+import { ACTIVE_MATCH_KEY, apiRequest } from '../services/api';
 import { useAuth } from '../services/authContext';
+import { ChessBoard } from '../components/ChessBoard';
+
+const START_FEN = new Chess().fen();
 
 export const HomePage: React.FC = () => {
   const { user } = useAuth();
-  const [health, setHealth] = useState<{ status: string; persistence: string; realtime: string; botsCount: number } | null>(null);
-  const [healthErr, setHealthErr] = useState(false);
+  const [recentMatches, setRecentMatches] = useState<any[]>([]);
+  const [activeMatchId, setActiveMatchId] = useState<string | null>(() => {
+    try { return localStorage.getItem(ACTIVE_MATCH_KEY); } catch { return null; }
+  });
+  const [pendingJobsCount, setPendingJobsCount] = useState(0);
 
   useEffect(() => {
-    apiRequest('/api/v1/health', { auth: false })
-      .then((d) => setHealth(d))
-      .catch(() => setHealthErr(true));
-  }, []);
+    if (!user) return;
+    apiRequest<{ matches: any[] }>('/api/v1/matches')
+      .then((d) => {
+        const list = d.matches ?? [];
+        setRecentMatches(list.slice(0, 5));
+        const live = list.find((m) => m.status === 'active');
+        if (live) setActiveMatchId(live.id);
+      })
+      .catch(() => {});
+    apiRequest<{ jobs: any[] }>('/api/v1/reviews/jobs/pending?limit=5')
+      .then((d) => setPendingJobsCount((d.jobs ?? []).length))
+      .catch(() => {});
+  }, [user]);
 
   return (
     <div>
-      <div className="page-header">
-        <div>
-          <h1>CHESS ASCENDRA</h1>
-          <div className="muted small">Defeat. Unlock. Ascend. · Cross-platform competitive chess, 27 campaign kings, 220 AI opponents & Stockfish WASM review.</div>
+      <div className="play-layout">
+        {/* Central Live Board Column */}
+        <div className="board-col">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+            <h1 style={{ margin: 0, fontSize: '1.35rem', fontWeight: 800 }}>
+              {user ? `Welcome, ${user.profile.displayName}` : 'Play Chess'}
+            </h1>
+            {user && (
+              <span className="badge badge-gold">
+                <Crown size={12} /> {user.ownedArmyIds.length}/27 Kingdoms
+              </span>
+            )}
+          </div>
+
+          <div className="player-bar">
+            <div className="player-meta">
+              <div className="player-avatar">♔</div>
+              <div className="player-name">Opponent <span className="muted" style={{ fontWeight: 600 }}>· Ready</span></div>
+            </div>
+            <div className="player-clock">15:00</div>
+          </div>
+
+          <ChessBoard fen={START_FEN} interactive={false} />
+
+          <div className="player-bar">
+            <div className="player-meta">
+              <div className="player-avatar me">{user ? (user.profile.countryFlag || '♟') : '♟'}</div>
+              <div className="player-name">
+                {user ? user.profile.displayName : 'Your Profile'}{' '}
+                <span className="muted" style={{ fontWeight: 600 }}>
+                  · {user ? Math.round(user.ratings.rapid.rating) : 1200}
+                </span>
+              </div>
+            </div>
+            <div className="player-clock active">15:00</div>
+          </div>
         </div>
-        <span className={`badge ${health?.status === 'ok' ? 'badge-ai' : healthErr ? 'badge-danger' : ''}`}>
-          {health?.status === 'ok' ? 'Backend Online' : healthErr ? 'Backend Waking / Offline' : 'Checking server…'}
-        </span>
+
+        {/* Right Action Dashboard */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div className="side-panel">
+            <div style={{ fontSize: '1.15rem', fontWeight: 800, marginBottom: 2 }}>
+              {user ? 'Quick Start' : 'New Game'}
+            </div>
+
+            {activeMatchId && user && (
+              <Link to={`/play?matchId=${activeMatchId}`} className="btn btn-primary btn-lg btn-block">
+                <Swords size={19} /> Resume Active Game
+              </Link>
+            )}
+
+            <Link to="/play" className={`btn ${activeMatchId && user ? '' : 'btn-primary btn-lg'} btn-block`}>
+              <Swords size={19} /> Play Online
+            </Link>
+            <Link to="/computer" className="btn btn-block">
+              <Cpu size={17} /> Play Computer (220 AI)
+            </Link>
+            <Link to="/rooms" className="btn btn-block">
+              <Users size={17} /> Play a Friend
+            </Link>
+            <Link to="/review" className="btn btn-block">
+              <BarChart3 size={17} /> Game Review {pendingJobsCount > 0 ? `(${pendingJobsCount} pending)` : ''}
+            </Link>
+          </div>
+
+          {user ? (
+            <div className="card card-tight">
+              <div className="tiny muted" style={{ fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.07em', marginBottom: 8 }}>
+                Your Ratings
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                {(['bullet', 'blitz', 'rapid', 'classical'] as const).map((cat) => (
+                  <div key={cat} className="card-elevated" style={{ padding: '8px 10px' }}>
+                    <div className="tiny muted">{cat[0].toUpperCase() + cat.slice(1)}</div>
+                    <div style={{ fontSize: '1.15rem', fontWeight: 800 }}>
+                      {Math.round(user.ratings[cat].rating)}
+                      {user.ratings[cat].provisional && <span className="muted tiny"> ?</span>}
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div className="tiny muted" style={{ marginTop: 8 }}>
+                {user.profile.totalXp} XP · {user.profile.apBalance} AP · {user.onlineProgression.verifiedRankedGames} ranked games
+              </div>
+            </div>
+          ) : (
+            <div className="card card-tight">
+              <div style={{ fontWeight: 700, marginBottom: 4 }}>One Account · Android &amp; Web</div>
+              <div className="small secondary" style={{ marginBottom: 10 }}>
+                Sign in with your existing Chess Ascendra account to sync ratings, PGNs, friends, and unlocked kingdoms.
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                <Link to="/login" className="btn btn-sm">Sign In</Link>
+                <Link to="/register" className="btn btn-primary btn-sm">Register</Link>
+              </div>
+            </div>
+          )}
+
+          <div className="grid" style={{ gap: 8 }}>
+            <Link to="/ranks" className="action-tile">
+              <div className="action-icon"><Trophy size={18} /></div>
+              <div>
+                <div style={{ fontWeight: 700, fontSize: '0.9rem' }}>Leaderboards</div>
+                <div className="tiny muted">Humans · 220 AI · Combined</div>
+              </div>
+            </Link>
+            <Link to="/download" className="action-tile">
+              <div className="action-icon" style={{ background: 'rgba(200, 171, 114, 0.16)', color: 'var(--gold)' }}><Download size={18} /></div>
+              <div>
+                <div style={{ fontWeight: 700, fontSize: '0.9rem' }}>Android App APK</div>
+                <div className="tiny muted">27 fantasy armies &amp; Voice Chess</div>
+              </div>
+            </Link>
+          </div>
+        </div>
       </div>
 
-      {user ? (
-        <div className="grid grid-4" style={{ marginBottom: 16 }}>
-          <div className="card">
-            <div className="muted small">Player</div>
-            <div style={{ fontWeight: 800, fontSize: '1.1rem' }}>
-              {user.profile.countryFlag} {user.profile.displayName}
-            </div>
-            <div className="muted small">@{user.username} · Lv {user.profile.playerLevel}</div>
+      {/* Recent Games Strip (logged-in only) */}
+      {user && recentMatches.length > 0 && (
+        <div className="card" style={{ marginTop: 20 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+            <h2 style={{ margin: 0, fontSize: '1.05rem' }}>Recent Games</h2>
+            <Link to="/history" className="small">View all →</Link>
           </div>
-          <div className="card">
-            <div className="muted small">Blitz / Rapid</div>
-            <div style={{ fontWeight: 800, fontSize: '1.15rem' }}>
-              {Math.round(user.ratings.blitz.rating)} / {Math.round(user.ratings.rapid.rating)}
-            </div>
-            <div className="muted small">Bullet {Math.round(user.ratings.bullet.rating)} · Classical {Math.round(user.ratings.classical.rating)}</div>
-          </div>
-          <div className="card">
-            <div className="muted small">Progression</div>
-            <div style={{ fontWeight: 800, fontSize: '1.15rem' }}>{user.profile.totalXp} XP · {user.profile.apBalance} AP</div>
-            <div className="muted small">{user.ownedArmyIds.length}/27 armies unlocked</div>
-          </div>
-          <div className="card">
-            <div className="muted small">Ranked Games</div>
-            <div style={{ fontWeight: 800, fontSize: '1.15rem' }}>{user.onlineProgression.verifiedRankedGames}</div>
-            <div className="muted small">{user.onlineProgression.verifiedRankedWins} verified wins</div>
-          </div>
-        </div>
-      ) : (
-        <div className="card" style={{ marginBottom: 16, display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center', justifyContent: 'space-between' }}>
-          <div>
-            <div style={{ fontWeight: 800, fontSize: '1.08rem' }}>One Account Across Android & Web</div>
-            <div className="muted small">Sign in with your existing Chess Ascendra account or create one to play cross-platform ranked games, save PGNs, and sync leaderboards.</div>
-          </div>
-          <div style={{ display: 'flex', gap: 8 }}>
-            <Link to="/login" className="btn">Sign In</Link>
-            <Link to="/register" className="btn btn-primary">Create Account</Link>
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead><tr><th>Mode</th><th>Control</th><th>Result</th><th>Moves</th><th>Review</th></tr></thead>
+              <tbody>
+                {recentMatches.map((m) => (
+                  <tr key={m.id}>
+                    <td>{m.mode.replace('_', ' ')}</td>
+                    <td>{m.timeControlLabel}</td>
+                    <td>{m.outcome ? m.outcome.replace('_', ' ') : m.status}</td>
+                    <td>{m.moves?.length ?? 0}</td>
+                    <td>
+                      {m.status === 'completed' ? (
+                        <Link to={`/review?matchId=${m.id}`} className="btn btn-sm">Review</Link>
+                      ) : (
+                        <Link to={`/play?matchId=${m.id}`} className="btn btn-primary btn-sm">Resume</Link>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         </div>
       )}
-
-      <div className="grid grid-3">
-        <div className="card">
-          <h3 style={{ marginTop: 0 }}>Play Online</h3>
-          <p className="muted small">Real-time Bullet, Blitz, Rapid & Classical multiplayer synced with Android. Human-first matchmaking with optional AI fallback.</p>
-          <Link to="/play" className="btn btn-primary btn-sm">Find Match</Link>
-        </div>
-        <div className="card">
-          <h3 style={{ marginTop: 0 }}>Play Computer</h3>
-          <p className="muted small">Challenge 220 fictional online AI opponents (plus 5-bot pilot filter) powered locally in your browser by Stockfish WASM.</p>
-          <Link to="/computer" className="btn btn-sm">Choose Opponent</Link>
-        </div>
-        <div className="card">
-          <h3 style={{ marginTop: 0 }}>Game Review (Web)</h3>
-          <p className="muted small">Advanced browser-only Stockfish analysis: PGN/FEN import, eval graph, WDL, ECO openings, Chess.com/Lichess imports & shared cache.</p>
-          <Link to="/review" className="btn btn-sm">Open Review</Link>
-        </div>
-        <div className="card">
-          <h3 style={{ marginTop: 0 }}>Analysis Board</h3>
-          <p className="muted small">Interactive board with MultiPV variations, best-move arrows, and live WDL. Strictly disabled during active competitive games.</p>
-          <Link to="/analysis" className="btn btn-sm">Analyze</Link>
-        </div>
-        <div className="card">
-          <h3 style={{ marginTop: 0 }}>Leaderboards</h3>
-          <p className="muted small">Separate Humans (default), AI (220 bots), and All Players rankings with tied ranks, country filters, and AI badges.</p>
-          <Link to="/ranks" className="btn btn-sm">View Ranks</Link>
-        </div>
-        <div className="card">
-          <h3 style={{ marginTop: 0 }}>Android App Download</h3>
-          <p className="muted small">Install the production-signed Android APK with all 27 fantasy armies, custom sounds, and Hands-Free Voice Chess.</p>
-          <Link to="/download" className="btn btn-sm">Download APK</Link>
-        </div>
-      </div>
-
-      <div className="card" style={{ marginTop: 16 }}>
-        <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: 10, alignItems: 'center' }}>
-          <div className="small muted">
-            <strong>Transparency:</strong> Ads are disabled (<code>advertisementsEnabled = false</code>) and core Game Review is free. AI opponents are clearly marked as fictional identities.
-          </div>
-          <div style={{ display: 'flex', gap: 12 }} className="small">
-            <Link to="/legal/terms_of_service">Terms</Link>
-            <Link to="/legal/privacy_policy">Privacy</Link>
-            <Link to="/legal/fair_play_policy">Fair Play</Link>
-            <Link to="/legal/ai_opponent_policy">AI Policy</Link>
-            <Link to="/legal/open_source_licenses">Licenses</Link>
-          </div>
-        </div>
-      </div>
     </div>
   );
 };

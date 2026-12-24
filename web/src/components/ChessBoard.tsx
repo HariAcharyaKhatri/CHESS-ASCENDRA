@@ -3,9 +3,54 @@ import { Chess, type Square } from 'chess.js';
 
 const FILES = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
 const RANKS = ['8', '7', '6', '5', '4', '3', '2', '1'];
+const START_COUNTS: Record<string, number> = { p: 8, n: 2, b: 2, r: 2, q: 1 };
+const MAT_VAL: Record<string, number> = { p: 1, n: 3, b: 3, r: 5, q: 9 };
 
-function pieceUrl(color: 'w' | 'b', type: string): string {
+export function pieceUrl(color: 'w' | 'b', type: string): string {
   return `./pieces/cburnett/${color}${type.toUpperCase()}.svg`;
+}
+
+/**
+ * Computes captured pieces and net material advantage for both sides from a FEN.
+ */
+export function computeCapturedMaterial(fen: string): {
+  whiteCaptured: string[]; // black pieces captured by White
+  blackCaptured: string[]; // white pieces captured by Black
+  whiteAdv: number;
+  blackAdv: number;
+} {
+  const counts: Record<'w' | 'b', Record<string, number>> = {
+    w: { p: 0, n: 0, b: 0, r: 0, q: 0 },
+    b: { p: 0, n: 0, b: 0, r: 0, q: 0 },
+  };
+  try {
+    const g = new Chess(fen);
+    for (const row of g.board()) {
+      for (const cell of row) {
+        if (cell && cell.type !== 'k') counts[cell.color][cell.type]++;
+      }
+    }
+  } catch {
+    return { whiteCaptured: [], blackCaptured: [], whiteAdv: 0, blackAdv: 0 };
+  }
+  const whiteCaptured: string[] = [];
+  const blackCaptured: string[] = [];
+  let wMat = 0;
+  let bMat = 0;
+  for (const t of ['q', 'r', 'b', 'n', 'p']) {
+    wMat += counts.w[t] * MAT_VAL[t];
+    bMat += counts.b[t] * MAT_VAL[t];
+    const lostBlack = Math.max(0, START_COUNTS[t] - counts.b[t]);
+    const lostWhite = Math.max(0, START_COUNTS[t] - counts.w[t]);
+    for (let i = 0; i < lostBlack; i++) whiteCaptured.push(t);
+    for (let i = 0; i < lostWhite; i++) blackCaptured.push(t);
+  }
+  return {
+    whiteCaptured,
+    blackCaptured,
+    whiteAdv: wMat > bMat ? wMat - bMat : 0,
+    blackAdv: bMat > wMat ? bMat - wMat : 0,
+  };
 }
 
 function squareCoords(sq: string, flipped: boolean): { x: number; y: number } {
@@ -20,28 +65,30 @@ export interface ChessBoardProps {
   fen: string;
   flipped?: boolean;
   interactive?: boolean;
+  allowPremove?: boolean;
+  premove?: { from: string; to: string } | null;
   lastMove?: { from: string; to: string } | null;
   bestMoveArrow?: { from: string; to: string } | null;
   onMove?: (from: string, to: string, promotion?: string) => boolean | void;
+  onPremove?: (from: string, to: string) => void;
 }
 
 export const ChessBoard: React.FC<ChessBoardProps> = ({
   fen,
   flipped = false,
   interactive = true,
+  allowPremove = false,
+  premove = null,
   lastMove,
   bestMoveArrow,
   onMove,
+  onPremove,
 }) => {
   const [selected, setSelected] = useState<Square | null>(null);
   const [pendingPromo, setPendingPromo] = useState<{ from: Square; to: Square; color: 'w' | 'b' } | null>(null);
 
   const game = useMemo(() => {
-    try {
-      return new Chess(fen);
-    } catch {
-      return new Chess();
-    }
+    try { return new Chess(fen); } catch { return new Chess(); }
   }, [fen]);
 
   const legalTargets = useMemo(() => {
@@ -69,7 +116,18 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
   }, [game]);
 
   const handleSquareClick = (sq: Square) => {
-    if (!interactive || pendingPromo) return;
+    if (pendingPromo) return;
+    if (!interactive) {
+      if (allowPremove && onPremove) {
+        if (selected && selected !== sq) {
+          onPremove(selected, sq);
+          setSelected(null);
+        } else {
+          setSelected(sq);
+        }
+      }
+      return;
+    }
     if (selected) {
       if (sq === selected) {
         setSelected(null);
@@ -88,15 +146,17 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
       }
     }
     const piece = game.get(sq);
-    if (piece && piece.color === game.turn()) {
-      setSelected(sq);
-    } else {
-      setSelected(null);
-    }
+    if (piece && piece.color === game.turn()) setSelected(sq);
+    else setSelected(null);
   };
 
   const handleDrop = (from: Square, to: Square) => {
-    if (!interactive || from === to) return;
+    if (from === to) return;
+    if (!interactive) {
+      if (allowPremove && onPremove) onPremove(from, to);
+      setSelected(null);
+      return;
+    }
     const moves = game.moves({ square: from, verbose: true }).filter((m) => m.to === to);
     if (moves.length === 0) return;
     if (moves.some((m) => m.promotion)) {
@@ -110,11 +170,10 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
 
   const displayFiles = flipped ? [...FILES].reverse() : FILES;
   const displayRanks = flipped ? [...RANKS].reverse() : RANKS;
-
   const arrow = bestMoveArrow ? { from: squareCoords(bestMoveArrow.from, flipped), to: squareCoords(bestMoveArrow.to, flipped) } : null;
 
   return (
-    <div className="chess-board-wrap">
+    <div className="chess-board-wrap" role="grid" aria-label="Chessboard">
       <div className="chess-board-grid">
         {displayRanks.map((r, rIdx) =>
           displayFiles.map((f, fIdx) => {
@@ -122,6 +181,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
             const piece = game.get(sq);
             const isLight = (FILES.indexOf(f) + RANKS.indexOf(r)) % 2 === 0;
             const isLast = lastMove && (lastMove.from === sq || lastMove.to === sq);
+            const isPre = premove && (premove.from === sq || premove.to === sq);
             const isSel = selected === sq;
             const isChk = kingInCheckSq === sq;
             const target = legalTargets.get(sq);
@@ -129,7 +189,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
               <div
                 key={sq}
                 data-square={sq}
-                className={`sq ${isLight ? 'light' : 'dark'} ${isLast ? 'last' : ''} ${isSel ? 'selected' : ''} ${isChk ? 'check' : ''}`}
+                className={`sq ${isLight ? 'light' : 'dark'} ${isLast ? 'last' : ''} ${isPre ? 'premove' : ''} ${isSel ? 'selected' : ''} ${isChk ? 'check' : ''}`}
                 onClick={() => handleSquareClick(sq)}
                 onDragOver={(e) => e.preventDefault()}
                 onDrop={(e) => {
@@ -143,9 +203,9 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                 {piece && (
                   <img
                     src={pieceUrl(piece.color, piece.type)}
-                    alt={`${piece.color}${piece.type}`}
+                    alt={`${piece.color === 'w' ? 'White' : 'Black'} ${piece.type}`}
                     className="piece"
-                    draggable={interactive && piece.color === game.turn()}
+                    draggable={allowPremove || (interactive && piece.color === game.turn())}
                     onDragStart={(e) => {
                       e.dataTransfer.setData('text/plain', sq);
                       setSelected(sq);
@@ -163,8 +223,8 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
       {arrow && (
         <svg viewBox="0 0 100 100" className="arrow-overlay">
           <defs>
-            <marker id="sfArrow" markerWidth="3.5" markerHeight="3.5" refX="2.5" refY="1.75" orient="auto">
-              <polygon points="0 0, 3.5 1.75, 0 3.5" fill="rgba(127, 168, 138, 0.9)" />
+            <marker id="sfArrow" markerWidth="3.6" markerHeight="3.6" refX="2.5" refY="1.8" orient="auto">
+              <polygon points="0 0, 3.6 1.8, 0 3.6" fill="rgba(112, 181, 139, 0.95)" />
             </marker>
           </defs>
           <line
@@ -172,8 +232,8 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
             y1={arrow.from.y}
             x2={arrow.to.x}
             y2={arrow.to.y}
-            stroke="rgba(127, 168, 138, 0.88)"
-            strokeWidth="1.9"
+            stroke="rgba(112, 181, 139, 0.92)"
+            strokeWidth="2.0"
             strokeLinecap="round"
             markerEnd="url(#sfArrow)"
           />

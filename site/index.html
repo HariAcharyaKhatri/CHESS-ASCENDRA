@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Chess Ascendra — Official Android Download</title>
+  <link rel="icon" type="image/png" sizes="64x64" href="./brand/favicon-64.png" />
   <meta name="description" content="Download the official Chess Ascendra Android APK. Defeat 27 Kings, unlock fantasy armies, play ranked online multiplayer, and use Hands-Free Voice Chess." />
   <style>
     :root {
@@ -48,15 +49,16 @@
     .crest {
       width: 40px;
       height: 40px;
-      border-radius: 12px;
-      background: linear-gradient(135deg, var(--gold), #a97b25);
+      border-radius: 10px;
+      background: #0B0E18;
+      border: 1px solid rgba(24, 180, 212, 0.35);
       display: grid;
       place-items: center;
-      color: #161108;
-      font-size: 22px;
-      font-weight: 900;
-      box-shadow: 0 6px 20px rgba(228, 184, 95, 0.25);
+      overflow: hidden;
+      padding: 2px;
+      box-shadow: 0 6px 20px rgba(24, 180, 212, 0.22);
     }
+    .crest img { width: 100%; height: 100%; object-fit: contain; display: block; }
     .pill {
       display: inline-flex;
       align-items: center;
@@ -195,7 +197,7 @@
   <div class="wrap">
     <header>
       <div class="brand">
-        <div class="crest">♔</div>
+        <div class="crest"><img src="./brand/logo-mark.png" alt="Chess Ascendra" /></div>
         <span>Chess Ascendra</span>
       </div>
       <span class="pill" id="versionPill">Latest Stable</span>

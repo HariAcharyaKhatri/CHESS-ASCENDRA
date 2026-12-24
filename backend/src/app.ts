@@ -482,6 +482,11 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     asyncWrap((req, res) => {
       const m = store.matches.get(String(req.params.matchId));
       if (!m) throw new DomainError(404, 'Match not found');
+      const isParticipant = m.whiteUserId === req.auth!.sub || m.blackUserId === req.auth!.sub;
+      const isStaff = req.auth!.role === 'moderator' || req.auth!.role === 'admin';
+      if (m.status === 'active' && !isParticipant && !isStaff) {
+        throw new DomainError(403, 'Not authorized to view this active match');
+      }
       res.json({ ...m, participants: store.getMatchParticipantsMeta(m) });
     }),
   );
@@ -530,9 +535,10 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       }
       if (body.action === 'accept' && match.drawOfferedBy && match.drawOfferedBy !== userId) {
         store.finalizeOnlineMatch(match, 'draw', 'agreement');
-        if (match.whiteUserId) store.emitToUser?.(match.whiteUserId, 'match:ended', match);
-        if (match.blackUserId) store.emitToUser?.(match.blackUserId, 'match:ended', match);
-        return res.json({ status: 'draw_accepted', match });
+        const enriched = { ...match, participants: store.getMatchParticipantsMeta(match) };
+        if (match.whiteUserId) store.emitToUser?.(match.whiteUserId, 'match:ended', enriched);
+        if (match.blackUserId) store.emitToUser?.(match.blackUserId, 'match:ended', enriched);
+        return res.json({ status: 'draw_accepted', match: enriched });
       }
       if (body.action === 'decline') {
         match.drawOfferedBy = null;
@@ -545,7 +551,10 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         if (!check.timedOut) {
           throw new DomainError(400, 'Opponent still has time on clock');
         }
-        return res.json({ match: check.match });
+        const enriched = { ...check.match, participants: store.getMatchParticipantsMeta(check.match) };
+        if (check.match.whiteUserId) store.emitToUser?.(check.match.whiteUserId, 'match:ended', enriched);
+        if (check.match.blackUserId) store.emitToUser?.(check.match.blackUserId, 'match:ended', enriched);
+        return res.json({ match: enriched });
       }
       throw new DomainError(400, 'Invalid draw action state');
     }),
@@ -1039,7 +1048,24 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     requireAuth,
     asyncWrap((req, res) => {
       const limit = Number(req.query.limit ?? 10) || 10;
-      res.json({ jobs: store.getPendingAnalysisJobsForUser(req.auth!.sub, limit) });
+      const jobs = store.getPendingAnalysisJobsForUser(req.auth!.sub, limit).map((job) => {
+        const m = store.matches.get(job.matchId);
+        return {
+          ...job,
+          match: m
+            ? {
+                id: m.id,
+                initialFen: m.initialFen,
+                pgn: m.pgn,
+                uciMoves: m.moves.map((mv) => mv.uci),
+                sanMoves: m.moves.map((mv) => mv.san),
+                timeControlLabel: m.timeControlLabel,
+                status: m.status,
+              }
+            : null,
+        };
+      });
+      res.json({ jobs });
     }),
   );
 
@@ -1075,6 +1101,9 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       const matchId = String(req.params.matchId);
       const match = store.matches.get(matchId);
       if (!match) throw new DomainError(404, 'Match not found');
+      if (match.status === 'active') {
+        throw new DomainError(409, 'Game Review is strictly unavailable while a match is active.', 'MATCH_ACTIVE');
+      }
       const isParticipant = match.whiteUserId === req.auth!.sub || match.blackUserId === req.auth!.sub;
       if (!isParticipant && req.auth!.role === 'player') {
         throw new DomainError(403, 'Not authorized to access this match review');
@@ -1099,6 +1128,9 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       const matchId = String(req.params.matchId);
       const match = store.matches.get(matchId);
       if (!match) throw new DomainError(404, 'Match not found');
+      if (match.status !== 'completed') {
+        throw new DomainError(409, 'Analysis jobs can only be created for completed matches.', 'MATCH_ACTIVE');
+      }
       const isParticipant = match.whiteUserId === req.auth!.sub || match.blackUserId === req.auth!.sub;
       if (!isParticipant && req.auth!.role === 'player') {
         throw new DomainError(403, 'Not authorized to schedule review for this match');
@@ -1122,6 +1154,9 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       const matchId = String(req.params.matchId);
       const match = store.matches.get(matchId);
       if (!match) throw new DomainError(404, 'Match not found');
+      if (match.status !== 'completed') {
+        throw new DomainError(409, 'Reviews cannot be submitted for active matches.', 'MATCH_ACTIVE');
+      }
       const isParticipant = match.whiteUserId === req.auth!.sub || match.blackUserId === req.auth!.sub;
       const isStaff = req.auth!.role === 'moderator' || req.auth!.role === 'admin';
       if (!isParticipant && !isStaff) {

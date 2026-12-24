@@ -1,6 +1,30 @@
-import React, { useState } from 'react';
-import { Link, NavLink, Route, Routes } from 'react-router-dom';
+import React, { useEffect, useState } from 'react';
+import { Link, NavLink, Route, Routes, useLocation } from 'react-router-dom';
+import {
+  BarChart3,
+  BookOpen,
+  ChevronLeft,
+  ChevronRight,
+  Crown,
+  Download,
+  HelpCircle,
+  History,
+  Home,
+  LogIn,
+  Menu,
+  Scale,
+  Settings,
+  Swords,
+  Trophy,
+  User,
+  Users,
+  Volume2,
+  VolumeX,
+  X,
+  Cpu,
+} from 'lucide-react';
 import { useAuth } from './services/authContext';
+import { soundService } from './services/soundService';
 import { HomePage } from './pages/HomePage';
 import { LoginPage, RegisterPage } from './pages/AuthPages';
 import { PlayOnlinePage } from './pages/PlayOnlinePage';
@@ -14,103 +38,185 @@ import { SettingsPage } from './pages/SettingsPage';
 import { DownloadPage } from './pages/DownloadPage';
 import { HelpPage, LegalPage } from './pages/LegalPage';
 
-const NavContent: React.FC<{ onNavigate?: () => void }> = ({ onNavigate }) => {
-  const { user, logout } = useAuth();
+const SIDEBAR_KEY = 'ascendra_sidebar_collapsed';
+
+const PrimaryNav: React.FC<{ onNavigate?: () => void }> = ({ onNavigate }) => {
   const cls = ({ isActive }: { isActive: boolean }) => `nav-link ${isActive ? 'active' : ''}`;
   return (
     <>
-      <Link to="/" className="brand-row" onClick={onNavigate}>
-        <span className="brand-mark">♔</span>
-        <span>CHESS ASCENDRA</span>
-      </Link>
+      <NavLink to="/" end className={cls} onClick={onNavigate}><Home size={18} /><span className="nav-label">Home</span></NavLink>
+      <NavLink to="/play" className={cls} onClick={onNavigate}><Swords size={18} /><span className="nav-label">Play Online</span></NavLink>
+      <NavLink to="/computer" className={cls} onClick={onNavigate}><Cpu size={18} /><span className="nav-label">Computer</span></NavLink>
+      <NavLink to="/analysis" className={cls} onClick={onNavigate}><BookOpen size={18} /><span className="nav-label">Analysis</span></NavLink>
+      <NavLink to="/review" className={cls} onClick={onNavigate}><BarChart3 size={18} /><span className="nav-label">Game Review</span></NavLink>
+      <NavLink to="/history" className={cls} onClick={onNavigate}><History size={18} /><span className="nav-label">History</span></NavLink>
+      <NavLink to="/ranks" className={cls} onClick={onNavigate}><Trophy size={18} /><span className="nav-label">Leaderboard</span></NavLink>
+      <NavLink to="/friends" className={cls} onClick={onNavigate}><Users size={18} /><span className="nav-label">Social</span></NavLink>
+      <NavLink to="/campaign" className={cls} onClick={onNavigate}><Crown size={18} /><span className="nav-label">Kingdoms</span></NavLink>
+    </>
+  );
+};
 
-      <div className="nav-section">Play</div>
-      <NavLink to="/" end className={cls} onClick={onNavigate}>Home</NavLink>
-      <NavLink to="/play" className={cls} onClick={onNavigate}>Play Online</NavLink>
-      <NavLink to="/computer" className={cls} onClick={onNavigate}>Play Computer</NavLink>
-      <NavLink to="/rooms" className={cls} onClick={onNavigate}>Private Rooms</NavLink>
-      <NavLink to="/campaign" className={cls} onClick={onNavigate}>Campaign & Kingdoms</NavLink>
-
-      <div className="nav-section">Learn & Review</div>
-      <NavLink to="/analysis" className={cls} onClick={onNavigate}>Analysis Board</NavLink>
-      <NavLink to="/review" className={cls} onClick={onNavigate}>Game Review</NavLink>
-      <NavLink to="/history" className={cls} onClick={onNavigate}>Game History</NavLink>
-
-      <div className="nav-section">Community</div>
-      <NavLink to="/ranks" className={cls} onClick={onNavigate}>Ranks</NavLink>
-      <NavLink to="/friends" className={cls} onClick={onNavigate}>Friends & Alerts</NavLink>
-
-      <div className="nav-section">Platform</div>
-      <NavLink to="/download" className={cls} onClick={onNavigate}>Android APK</NavLink>
-      <NavLink to="/settings" className={cls} onClick={onNavigate}>Settings</NavLink>
-      <NavLink to="/legal/terms_of_service" className={cls} onClick={onNavigate}>Legal & Privacy</NavLink>
-      <NavLink to="/help" className={cls} onClick={onNavigate}>Help</NavLink>
-
-      <div style={{ marginTop: 'auto', paddingTop: 12, borderTop: '1px solid var(--border)' }}>
-        {user ? (
-          <div style={{ padding: '4px 8px' }}>
-            <div className="small"><strong>{user.profile.countryFlag} {user.username}</strong></div>
-            <div className="small muted" style={{ marginBottom: 6 }}>Blitz {Math.round(user.ratings.blitz.rating)}</div>
-            <button className="btn btn-sm" style={{ width: '100%' }} onClick={() => { logout(); onNavigate?.(); }}>Sign Out</button>
-          </div>
-        ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <Link to="/login" className="btn btn-sm" onClick={onNavigate}>Sign In</Link>
-            <Link to="/register" className="btn btn-primary btn-sm" onClick={onNavigate}>Register</Link>
-          </div>
-        )}
-      </div>
+const SecondaryNav: React.FC<{ onNavigate?: () => void }> = ({ onNavigate }) => {
+  const cls = ({ isActive }: { isActive: boolean }) => `nav-link ${isActive ? 'active' : ''}`;
+  return (
+    <>
+      <div className="nav-section">More</div>
+      <NavLink to="/rooms" className={cls} onClick={onNavigate}><Swords size={16} /><span className="nav-label">Private Room</span></NavLink>
+      <NavLink to="/download" className={cls} onClick={onNavigate}><Download size={16} /><span className="nav-label">Download App</span></NavLink>
+      <NavLink to="/settings" className={cls} onClick={onNavigate}><Settings size={16} /><span className="nav-label">Settings</span></NavLink>
+      <NavLink to="/legal/terms_of_service" className={cls} onClick={onNavigate}><Scale size={16} /><span className="nav-label">Legal</span></NavLink>
+      <NavLink to="/help" className={cls} onClick={onNavigate}><HelpCircle size={16} /><span className="nav-label">Help</span></NavLink>
     </>
   );
 };
 
 export const App: React.FC = () => {
+  const { user, logout } = useAuth();
+  const loc = useLocation();
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState<boolean>(() => {
+    try { return localStorage.getItem(SIDEBAR_KEY) === '1'; } catch { return false; }
+  });
+  const [muted, setMuted] = useState<boolean>(() => soundService.isMuted());
+
+  useEffect(() => {
+    setDrawerOpen(false);
+  }, [loc.pathname]);
+
+  const toggleCollapse = () => {
+    const next = !collapsed;
+    setCollapsed(next);
+    try { localStorage.setItem(SIDEBAR_KEY, next ? '1' : '0'); } catch {}
+  };
+
+  const toggleMute = () => {
+    const next = !muted;
+    soundService.setMuted(next);
+    setMuted(next);
+  };
+
+  const mCls = ({ isActive }: { isActive: boolean }) => `mobile-nav-item ${isActive ? 'active' : ''}`;
 
   return (
     <div>
-      <div className="mobile-bar">
+      {/* Mobile Compact Header */}
+      <header className="mobile-bar">
         <Link to="/" className="brand-row" style={{ padding: 0 }}>
-          <span className="brand-mark" style={{ width: 28, height: 28, fontSize: 15 }}>♔</span>
-          <span>CHESS ASCENDRA</span>
+          <span className="brand-mark" style={{ width: 30, height: 30 }}><img src="./brand/logo-mark.png" alt="Chess Ascendra" /></span>
+          <span>ASCENDRA</span>
         </Link>
-        <button className="btn btn-sm" onClick={() => setDrawerOpen(true)}>Menu</button>
-      </div>
+        <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+          <button className="btn btn-ghost btn-icon" onClick={toggleMute} aria-label={muted ? 'Unmute sounds' : 'Mute sounds'}>
+            {muted ? <VolumeX size={18} /> : <Volume2 size={18} />}
+          </button>
+          <button className="btn btn-ghost btn-icon" onClick={() => setDrawerOpen(true)} aria-label="Open menu">
+            <Menu size={20} />
+          </button>
+        </div>
+      </header>
 
+      {/* Mobile Slide Drawer */}
       <div className={`mobile-drawer ${drawerOpen ? 'open' : ''}`} onClick={() => setDrawerOpen(false)}>
         <div className="mobile-drawer-inner" onClick={(e) => e.stopPropagation()}>
-          <NavContent onNavigate={() => setDrawerOpen(false)} />
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+            <Link to="/" className="brand-row" style={{ padding: 0 }}>
+              <span className="brand-mark"><img src="./brand/logo-mark.png" alt="Chess Ascendra" /></span>
+              <span>ASCENDRA</span>
+            </Link>
+            <button className="btn btn-ghost btn-icon" onClick={() => setDrawerOpen(false)} aria-label="Close menu"><X size={18} /></button>
+          </div>
+          <PrimaryNav onNavigate={() => setDrawerOpen(false)} />
+          <SecondaryNav onNavigate={() => setDrawerOpen(false)} />
+          <div className="sidebar-footer">
+            {user ? (
+              <button className="btn btn-sm btn-block" onClick={() => { logout(); setDrawerOpen(false); }}>Sign Out (@{user.username})</button>
+            ) : (
+              <>
+                <Link to="/login" className="btn btn-sm btn-block" onClick={() => setDrawerOpen(false)}>Sign In</Link>
+                <Link to="/register" className="btn btn-primary btn-sm btn-block" onClick={() => setDrawerOpen(false)}>Create Account</Link>
+              </>
+            )}
+          </div>
         </div>
       </div>
 
+      {/* Desktop Shell */}
       <div className="app-shell">
-        <aside className="sidebar">
-          <NavContent />
+        <aside className={`sidebar ${collapsed ? 'collapsed' : ''}`} aria-label="Main navigation">
+          <Link to="/" className="brand-row" title="CHESS ASCENDRA">
+            <span className="brand-mark"><img src="./brand/logo-mark.png" alt="Chess Ascendra" /></span>
+            <span className="brand-text">ASCENDRA</span>
+          </Link>
+
+          <PrimaryNav />
+          <SecondaryNav />
+
+          <div className="sidebar-footer">
+            {user ? (
+              <Link to={`/profile/${user.id}`} className="nav-link" title={user.profile.displayName}>
+                <User size={17} />
+                <span className="nav-label sidebar-user-meta" style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {user.profile.countryFlag} {user.username}
+                </span>
+              </Link>
+            ) : (
+              <Link to="/login" className="nav-link" title="Sign In">
+                <LogIn size={17} />
+                <span className="nav-label">Sign In</span>
+              </Link>
+            )}
+            <div style={{ display: 'flex', gap: 4 }}>
+              <button className="collapse-btn" onClick={toggleMute} title={muted ? 'Unmute sounds' : 'Mute sounds'} aria-label="Toggle sound">
+                {muted ? <VolumeX size={15} /> : <Volume2 size={15} />}
+                {!collapsed && <span>{muted ? 'Muted' : 'Sound'}</span>}
+              </button>
+              <button className="collapse-btn" onClick={toggleCollapse} title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} aria-label="Toggle sidebar">
+                {collapsed ? <ChevronRight size={16} /> : <ChevronLeft size={16} />}
+              </button>
+            </div>
+          </div>
         </aside>
+
         <main className="main-content">
           <Routes>
             <Route path="/" element={<HomePage />} />
-            <Route path="/login" element={<LoginPage />} />
-            <Route path="/register" element={<RegisterPage />} />
             <Route path="/play" element={<PlayOnlinePage />} />
             <Route path="/computer" element={<PlayComputerPage />} />
-            <Route path="/friends" element={<FriendsPage />} />
-            <Route path="/rooms" element={<PrivateRoomsPage />} />
             <Route path="/analysis" element={<AnalysisPage />} />
             <Route path="/review" element={<GameReviewPage />} />
             <Route path="/history" element={<GameHistoryPage />} />
             <Route path="/ranks" element={<LeaderboardsPage />} />
+            <Route path="/friends" element={<FriendsPage />} />
+            <Route path="/rooms" element={<PrivateRoomsPage />} />
+            <Route path="/campaign" element={<CampaignPage />} />
             <Route path="/profile/:userId" element={<HumanProfilePage />} />
             <Route path="/ai/:aiId" element={<AiProfilePage />} />
-            <Route path="/campaign" element={<CampaignPage />} />
             <Route path="/settings" element={<SettingsPage />} />
             <Route path="/download" element={<DownloadPage />} />
             <Route path="/legal/:docType" element={<LegalPage />} />
             <Route path="/help" element={<HelpPage />} />
-            <Route path="*" element={<HomePage />} />
+            <Route path="/login" element={<LoginPage />} />
+            <Route path="/register" element={<RegisterPage />} />
+            <Route path="*" element={
+              <div className="card" style={{ maxWidth: 460, margin: '36px auto', textAlign: 'center' }}>
+                <h2 style={{ marginTop: 0 }}>Page Not Found</h2>
+                <p className="secondary small">The requested page does not exist.</p>
+                <Link to="/" className="btn btn-primary">Return Home</Link>
+              </div>
+            } />
           </Routes>
         </main>
       </div>
+
+      {/* Mobile Bottom Navigation (5 primary destinations) */}
+      <nav className="mobile-bottom-nav" aria-label="Mobile navigation">
+        <NavLink to="/" end className={mCls}><Home size={19} /><span>Home</span></NavLink>
+        <NavLink to="/play" className={mCls}><Swords size={19} /><span>Play</span></NavLink>
+        <NavLink to="/analysis" className={mCls}><BookOpen size={19} /><span>Analysis</span></NavLink>
+        <NavLink to="/friends" className={mCls}><Users size={19} /><span>Social</span></NavLink>
+        <NavLink to={user ? `/profile/${user.id}` : '/login'} className={mCls}><User size={19} /><span>{user ? 'Profile' : 'Sign In'}</span></NavLink>
+      </nav>
     </div>
   );
 };

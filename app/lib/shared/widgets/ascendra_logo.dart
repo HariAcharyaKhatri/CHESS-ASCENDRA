@@ -5,19 +5,32 @@ import '../../domain/relics/relic_system.dart';
 import '../../domain/services/asset_resolver.dart';
 import 'piece_asset_widget.dart';
 
-/// Temporary vector brand logo mark for Chess Ascendra.
-/// Combines a stylized chess King, royal crown, and ascending geometric chevron
-/// using restrained gold, charcoal, and ivory. Replaceable by owner later.
+/// Official Chess Ascendra brand logo mark (owner-supplied emblem).
+/// Falls back cleanly to the procedural vector crest if the bitmap is missing.
 class AscendraLogoMark extends StatelessWidget {
   final double size;
-  const AscendraLogoMark({super.key, this.size = 44});
+  final bool showWordmark;
+  const AscendraLogoMark({super.key, this.size = 44, this.showWordmark = false});
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox(
-      width: size,
-      height: size,
-      child: CustomPaint(painter: _AscendraLogoPainter()),
+    final assetPath = showWordmark
+        ? 'assets/icons/ascendra_logo_full.png'
+        : 'assets/icons/ascendra_logo_mark.png';
+    return ClipRRect(
+      borderRadius: BorderRadius.circular((size * 0.22).clamp(4.0, 20.0)),
+      child: Image.asset(
+        assetPath,
+        width: size,
+        height: size,
+        fit: BoxFit.contain,
+        filterQuality: FilterQuality.medium,
+        errorBuilder: (_, _, _) => SizedBox(
+          width: size,
+          height: size,
+          child: CustomPaint(painter: _AscendraLogoPainter()),
+        ),
+      ),
     );
   }
 }

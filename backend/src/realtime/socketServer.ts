@@ -109,8 +109,15 @@ export function attachSocketServer(
     }
     try {
       const payload = verifyAccessToken(raw, config.jwtSecret);
+      const user = store.users.get(payload.sub);
+      if (!user || user.status === 'deleted' || user.status === 'banned') {
+        return next(new Error('Account unavailable or restricted'));
+      }
+      if ((payload.tv ?? 1) !== (user.tokenVersion ?? 1)) {
+        return next(new Error('Session expired — please sign in again'));
+      }
       socket.data.userId = payload.sub;
-      socket.data.username = payload.username;
+      socket.data.username = user.username;
       return next();
     } catch {
       return next(new Error('Invalid authentication token'));
