@@ -1004,8 +1004,9 @@ void main() {
 
   testWidgets('Never guesses pawn on unknown words, ranks clear alternatives first, and confirms fuzzy aliases', (tester) async {
     // 1. "it g4" does NOT move; asks "Knight g4?" when Knight is the only legal move to g4
+    // (Include a7 pawn so the position is not automatically drawn by K+N vs K insufficient material.)
     final kBridge = _FakeVoiceBridge();
-    final kGame = ChessGameController(initialFen: '4k3/8/8/8/8/4N3/8/4K3 w - - 0 1');
+    final kGame = ChessGameController(initialFen: '4k3/p7/8/8/8/4N3/8/4K3 w - - 0 1');
     final kCtrl = session(kBridge, kGame, mode: VoiceMode.tapToSpeak);
     await kCtrl.processTranscript('it g4');
     expect(kGame.moves, isEmpty);
