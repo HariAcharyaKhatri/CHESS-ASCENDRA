@@ -1,23 +1,20 @@
 # CHESS ASCENDRA — Test Results
 
-## Backend (Vitest + TypeScript)
-- `npm run lint` (`tsc --noEmit`): PASS
-- `npm run build` (`tsc` + SQL migrations copy): PASS
-- `npm test`: **8/8 files, 29/29 tests PASS**
-  - `socket_multiplayer.test.ts` (1)
-  - `persistence_redis.test.ts` (3)
-  - `chess_glicko_fairplay.test.ts` (5)
-  - `friends_and_rooms.test.ts` (1)
-  - `progression_economy.test.ts` (10)
-  - `rules_parity_and_clocks.test.ts` (3)
-  - `master_features.test.ts` (4)
-  - `phase2_fixes.test.ts` (2) — 8-ply match with participant names/flags, duplicate resignation idempotency, single reward credit, automatic Normal Review job creation/claim/submit/cache reuse, username validation rules, password change/reset session invalidation, private room isolation
-- `npm audit`: **0 vulnerabilities**
+## Phase 2 Baseline (Deployed `v1.0.42`, commit `4ab57c1`)
+- Backend Vitest: **8/8 files, 29/29 tests PASS**, `tsc --noEmit` clean, `npm audit`: **0 vulnerabilities**.
+- Flutter CI run `51602752177`: `flutter analyze` clean (0 issues), **129 tests passed**.
+- POCO X6 5G (`26d538bd`, `arm64-v8a`): `v1.0.42` (`versionCode 4042`) installed in-place via `adb install -r` with SHA-256 verified (`334f2440...c1d2`).
 
-## Flutter (GitHub Actions Linux CI)
-- Previous green run `51586313149` (`d02664d`, release `v1.0.38`): `flutter analyze` clean, **126 tests passed**.
-- Phase 2 adds `app/test/phase2_fixes_test.dart` (3 regression tests for `UsernameValidator`, `MatchParticipant`, and 110-country catalog). Full CI run results updated after push.
+## Phase 3 Added Tests (`app/test/phase3_voice_and_theme_test.dart`)
+- Time-control eligibility boundary checks (`60/120/180/300/600` ineligible; `0/601/900/1200/1800/3600` eligible; `10+0` / `10+5` false; `15+0` / `Untimed` true).
+- `VoicePreferences` default ALL announcements & auto-listen OFF + legacy migration reset (`autoListenVersion: 3`, `voiceSpeechDefaultsVersion: 3`).
+- Ephemeral manual consent strictly blocks both mic listening and voice TTS until `activateHandsFreeSession()` and re-blocks on `deactivateSession()`.
+- Saying `"pawn"` alone at initial position returns ALL 8 legal pawns (`a2..h2`).
+- Unified `"Bishop D2"`, `"BD2"`, `"B D2"`, `"Bishop to D2"`, `"Move bishop to D2"` resolve identically to `c1d2`.
+- Explicit piece mismatch `"Knight H4"` with bare-square alternative `"h4"` rejects cleanly and never plays pawn `h2h4`.
+- All castling aliases (`short castle`, `kingside castle`, `O-O`, `zero zero`, `oh oh`, `long castle`, `queenside castle`, `O-O-O`, `zero zero zero`, `oh oh oh`) and bare `"castle"` clarification.
+- Graphite & Sage design tokens + ineligible `5+0` gameplay hides mic button completely.
+- Updated superseded `VoiceControlPanel` height test in `voice_parser_and_resolver_test.dart` to verify compact Phase 3 status strip.
 
-## Real-Device Status
-- `adb devices -l` showed no Android device attached over USB during Phase 2.
-- Debug-signed device APK was **not** uninstalled automatically.
+## Real-Audio / Human-Performed Verification Needed
+- Real spoken-audio microphone tests on POCO X6 5G (accent accuracy, speech-to-move latency, Hands-Free rearming in quiet/noisy environments) require user speech on device.

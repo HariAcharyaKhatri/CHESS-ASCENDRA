@@ -116,6 +116,7 @@ class VoiceSessionController extends ChangeNotifier {
   bool _acceptSpeech = false;
   bool _paused = false;
   bool _manuallyStopped = false;
+  bool _sessionConsentActive = false; // Phase 3: strictly ephemeral per-game manual consent!
   bool _checkingPermission = false;
   Completer<void>? _permissionResume;
   bool _preferSystem = false;
@@ -127,7 +128,34 @@ class VoiceSessionController extends ChangeNotifier {
   Timer? _listenDeadline;
 
   bool get micActive => _starting || _acceptSpeech;
+  bool get sessionConsentActive => _sessionConsentActive;
   bool _disposed = false;
+
+  /// Explicitly activates Hands-Free Voice Chess for the CURRENT eligible game only.
+  /// Never persisted across games, rematches, restarts, navigation, or background resume.
+  Future<void> activateHandsFreeSession() async {
+    if (_disposed) return;
+    _paused = false;
+    _manuallyStopped = false;
+    _sessionConsentActive = true;
+    _retryCount = 0;
+    _quietRetryCount = 0;
+    _prefs = _prefs.copyWith(
+      mode: _prefs.mode == VoiceMode.blindfold ? VoiceMode.blindfold : VoiceMode.handsFree,
+      autoListenOnMyTurn: true,
+    );
+    if (callbacks.isMyTurn() && !callbacks.currentGame().isGameOver) {
+      await startListeningTurn(userInitiated: true);
+    } else {
+      _setState(VoiceSessionState.waitingForOpponent, message: 'Voice ready — waiting for your turn.');
+    }
+  }
+
+  /// Completely stops recording, recognition, TTS, callbacks, and highlights for this game.
+  Future<void> deactivateSession() async {
+    _sessionConsentActive = false;
+    await stopSession();
+  }
 
   VoiceTurnSnapshot? _listenSnapshot;
   String? _lastFinalSignature;
@@ -151,8 +179,10 @@ class VoiceSessionController extends ChangeNotifier {
     required this.resolver,
     required this.callbacks,
     required VoicePreferences initialPreferences,
+    bool initialSessionConsent = false,
     VoiceAttemptLog? attemptLog,
   })  : _prefs = initialPreferences,
+        _sessionConsentActive = initialSessionConsent,
         attemptLog = attemptLog ?? VoiceAttemptLog.instance {
     _eventSub = speech.events.listen(
       _handlePlatformEvent,
@@ -165,6 +195,7 @@ class VoiceSessionController extends ChangeNotifier {
   static Future<VoiceSessionController> create({
     required VoiceSessionCallbacks callbacks,
     required VoicePreferences initialPreferences,
+    bool initialSessionConsent = false,
     VoicePlatformBridge? bridge,
     VoiceAttemptLog? attemptLog,
   }) async {
@@ -179,6 +210,7 @@ class VoiceSessionController extends ChangeNotifier {
       resolver: VoiceMoveResolver(dict),
       callbacks: callbacks,
       initialPreferences: initialPreferences,
+      initialSessionConsent: initialSessionConsent,
       attemptLog: log,
     );
   }
@@ -247,7 +279,7 @@ class VoiceSessionController extends ChangeNotifier {
   }
 
   Future<void> startListeningTurn({bool userInitiated = false}) async {
-    if (_disposed || _paused || !_prefs.isVoiceEnabled || micActive) return;
+    if (_disposed || _paused || !_sessionConsentActive || !_prefs.isVoiceEnabled || micActive) return;
     if (userInitiated) {
       _manuallyStopped = false;
       _retryCount = 0;
@@ -433,7 +465,7 @@ class VoiceSessionController extends ChangeNotifier {
   }
 
   void onTurnChanged() {
-    if (_disposed || !_prefs.isVoiceEnabled) return;
+    if (_disposed || !_sessionConsentActive || !_prefs.isVoiceEnabled) return;
     _reopenMicOnce = false;
     _endListen(cancelNative: true);
     _pendingConfirmMove = null;
@@ -469,7 +501,7 @@ class VoiceSessionController extends ChangeNotifier {
   }
 
   Future<void> announceMoveRecord(MoveRecord record, {bool isMyMove = false, bool isCheck = false, bool isCheckmate = false}) async {
-    if (_disposed || !_prefs.isVoiceEnabled) return;
+    if (_disposed || !_sessionConsentActive || !_prefs.isVoiceEnabled) return;
     if (isMyMove && !_prefs.announceMyMoves) return;
     if (!isMyMove && !_prefs.announceOpponentMoves) return;
 
@@ -504,7 +536,7 @@ class VoiceSessionController extends ChangeNotifier {
   }
 
   Future<void> announceGameOutcome(String label, {String? winnerName}) async {
-    if (_disposed || !_prefs.isVoiceEnabled) return;
+    if (_disposed || !_sessionConsentActive || !_prefs.isVoiceEnabled) return;
     final phrase = VoiceAnnouncementService.formatGameOutcome(
       style: _prefs.announcementStyle,
       outcomeLabel: label,
@@ -514,7 +546,7 @@ class VoiceSessionController extends ChangeNotifier {
   }
 
   Future<void> announceLowTime(int remainingMs) async {
-    if (_disposed || !_prefs.isVoiceEnabled || !_prefs.announceTime) return;
+    if (_disposed || !_sessionConsentActive || !_prefs.isVoiceEnabled || !_prefs.announceTime) return;
     final phrase = VoiceAnnouncementService.formatLowTimeWarning(
       remainingMs,
       style: _prefs.announcementStyle,
@@ -785,20 +817,35 @@ class VoiceSessionController extends ChangeNotifier {
           return;
         }
         final res = resolver.resolve(pos: callbacks.currentGame().position, command: parsed);
+        final hasUnknown = parsed.interpretations.any((it) => it.hasUnknownWord);
+        final usedUncertain = parsed.interpretations.any((it) => it.usedUncertainAlias);
+        final hasExplicit = parsed.interpretations.any((it) => it.hasExplicitPieceWord);
+        final int tier;
+        if (hasUnknown) {
+          tier = 0;
+        } else if (usedUncertain) {
+          tier = 2;
+        } else if (hasExplicit) {
+          tier = 3;
+        } else {
+          tier = 1;
+        }
+        // CRITICAL (Phase 3): If the PRIMARY transcript explicitly named a piece/castle/en-passant
+        // (tier 3) and it is ILLEGAL in the current position (e.g. "Knight H4"), NEVER silently
+        // discard it and fall through to a bare-square alternative ("h4" pawn move)!
+        if (i == 0 && tier == 3 && res.status == VoiceMoveResolutionStatus.notFound) {
+          _lastRecognizedText = candidate;
+          _lastError = res.message;
+          attemptLog.record(
+            engine: activeEngineLabel,
+            alternatives: rawAlts,
+            result: 'explicit_piece_illegal',
+          );
+          _setState(VoiceSessionState.idle, message: res.message);
+          await _speakInternal(res.message, reopenMicOnce: true);
+          return;
+        }
         if (res.status != VoiceMoveResolutionStatus.notFound) {
-          final hasUnknown = parsed.interpretations.any((it) => it.hasUnknownWord);
-          final usedUncertain = parsed.interpretations.any((it) => it.usedUncertainAlias);
-          final hasExplicit = parsed.interpretations.any((it) => it.hasExplicitPieceWord);
-          final int tier;
-          if (hasUnknown) {
-            tier = 0;
-          } else if (usedUncertain) {
-            tier = 2;
-          } else if (hasExplicit) {
-            tier = 3;
-          } else {
-            tier = 1;
-          }
           moveMatches.add((
             candidate: candidate,
             res: res,
@@ -828,6 +875,8 @@ class VoiceSessionController extends ChangeNotifier {
     final hasUnknownAlt = moveMatches.any((m) => m.hasUnknownWord);
     // Clear piece word (tier 3) beats bare square (tier 1) and unknown+square (tier 0).
     // Never let a bare square silently override an unknown-word phrase ("it g4" + "g4").
+    // Also NEVER merge unrelated alternative destination squares (e.g. ["g4", "d4"]) into
+    // a bogus "Which pawn? G2 or D2?" prompt — take the highest-ranked matching alternative!
     final selected = maxTier == 3
         ? moveMatches.where((m) => m.tier == 3).toList()
         : (maxTier == 2
@@ -836,20 +885,28 @@ class VoiceSessionController extends ChangeNotifier {
                 ? moveMatches.where((m) => m.tier == 0 || m.tier == 1).toList()
                 : moveMatches.where((m) => m.tier == maxTier).toList()));
 
-    final merged = <ResolvedVoiceMove>[];
-    final seenIds = <String>{};
-    for (final m in selected) {
-      for (final mv in m.res.candidates) {
-        if (seenIds.add(mv.identityKey)) merged.add(mv);
+    final primaryMatch = selected.first;
+    final distinctTargets = primaryMatch.res.candidates.map((c) => c.to).toSet();
+    final merged = <ResolvedVoiceMove>[...primaryMatch.res.candidates];
+    final seenIds = merged.map((c) => c.identityKey).toSet();
+    // Only merge additional alternatives when they refer to the SAME destination square
+    // (e.g. genuine disambiguation like Bishop vs b-pawn to c4).
+    for (final m in selected.skip(1)) {
+      final targets = m.res.candidates.map((c) => c.to).toSet();
+      if (distinctTargets.length == 1 && targets.length == 1 && targets.first == distinctTargets.first) {
+        for (final mv in m.res.candidates) {
+          if (seenIds.add(mv.identityKey)) merged.add(mv);
+        }
       }
     }
     final combinedRes = resolver.finalizeCandidates(
       merged,
-      allowMissingPromotionSplit: selected.any((m) => m.allowPromoSplit),
+      allowMissingPromotionSplit: primaryMatch.allowPromoSplit,
     );
-    final forceConfirm = selected.any((m) => m.forceConfirm);
-    final unknownPromptOnly = selected.any((m) => m.hasUnknownWord) && maxTier < 3;
-    _lastRecognizedText = selected.first.candidate;
+    final forceConfirm = primaryMatch.forceConfirm ||
+        (selected.any((m) => m.forceConfirm && m.res.candidates.any((c) => distinctTargets.contains(c.to))));
+    final unknownPromptOnly = primaryMatch.hasUnknownWord && maxTier < 3;
+    _lastRecognizedText = primaryMatch.candidate;
     await _applyResolution(
       combinedRes,
       confidence: selected.first.confidence,
@@ -1146,7 +1203,7 @@ class VoiceSessionController extends ChangeNotifier {
   }
 
   Future<void> _speakInternal(String text, {bool reopenMicOnce = false}) async {
-    if (_disposed || _paused) return;
+    if (_disposed || _paused || !_sessionConsentActive) return;
     _endListen(cancelNative: true);
     _reopenMicOnce = reopenMicOnce;
     _lastAnnouncement = text;

@@ -146,6 +146,8 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
   bool _showVoicePanel = false;
   final List<(String event, dynamic handler)> _socketListeners = [];
 
+  bool get _voiceEligible => isVoiceEligibleTimeControl(widget.timeControl);
+
   @override
   void initState() {
     super.initState();
@@ -171,9 +173,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     _whiteMs = widget.timeControl.initialSeconds * 1000;
     _blackMs = widget.timeControl.initialSeconds * 1000;
     Future.microtask(_connect);
-    if (ref.read(appStateProvider).voicePreferences.isVoiceEnabled) {
-      Future.microtask(_ensureVoiceController);
-    }
+    // Phase 3: NEVER auto-initialize or activate Voice Chess on match start!
   }
 
   void _applyParticipantsMap(dynamic raw) {
@@ -206,9 +206,9 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused || state == AppLifecycleState.inactive) {
-      _voice?.pauseForBackground();
+      _voice?.deactivateSession();
+      if (_showVoicePanel && mounted) setState(() => _showVoicePanel = false);
     } else if (state == AppLifecycleState.resumed && ModalRoute.of(context)?.isCurrent == true) {
-      _voice?.resumeFromBackground();
       if (_matchId != null && _endedBanner == null) {
         _socket?.emit('match:join', {'matchId': _matchId});
       }
@@ -229,7 +229,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
   }
 
   Future<void> _ensureVoiceController({bool startListeningAfter = false}) async {
-    if (!mounted) return;
+    if (!mounted || !_voiceEligible) return;
     _listenWhenReady |= startListeningAfter;
     if (_creatingVoice) return;
     if (_voice == null) {
@@ -237,6 +237,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       final prefs = ref.read(appStateProvider).voicePreferences;
       final ctrl = await VoiceSessionController.create(
         initialPreferences: prefs,
+        initialSessionConsent: false,
         callbacks: VoiceSessionCallbacks(
           currentSnapshot: () => VoiceTurnSnapshot(
             gameId: _matchId ?? 'pending',
@@ -273,67 +274,37 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     final current = ref.read(appStateProvider).voicePreferences;
     voice.updatePreferences(current, autoStart: false);
     if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
-      await voice.pauseForBackground();
+      await voice.deactivateSession();
     } else if (requested) {
-      await voice.startListeningTurn(userInitiated: true);
-    } else {
-      voice.onTurnChanged();
+      await voice.activateHandsFreeSession();
     }
   }
 
   Future<void> _openVoiceSettings() async {
-    await _voice?.pauseForBackground();
+    await _voice?.deactivateSession();
     if (!mounted) return;
+    setState(() => _showVoicePanel = false);
     await Navigator.push(context, MaterialPageRoute(builder: (_) => const VoiceChessSettingsScreen()));
-    if (!mounted) return;
-    final prefs = ref.read(appStateProvider).voicePreferences;
-    if (_voice == null && prefs.isVoiceEnabled) {
-      await _ensureVoiceController();
-    } else {
-      _voice?.updatePreferences(prefs, autoStart: false);
-      if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
-        _voice?.resumeFromBackground();
-      }
-    }
   }
 
   Future<void> _toggleVoicePanel() async {
-    if (_showVoicePanel) {
-      await _voice?.stopSession();
+    if (!_voiceEligible) return;
+    if (_showVoicePanel || (_voice?.sessionConsentActive ?? false)) {
+      await _voice?.deactivateSession();
       if (!mounted) return;
       setState(() => _showVoicePanel = false);
       return;
     }
     setState(() => _showVoicePanel = true);
-    if (ref.read(appStateProvider).voicePreferences.isVoiceEnabled && _voice == null) {
-      await _ensureVoiceController();
+    if (_voice == null) {
+      await _ensureVoiceController(startListeningAfter: true);
+    } else {
+      await _voice!.activateHandsFreeSession();
     }
   }
 
   Future<void> _toggleMic() async {
-    final notifier = ref.read(appStateProvider.notifier);
-    final prefs = ref.read(appStateProvider).voicePreferences;
-    if (!prefs.isVoiceEnabled) {
-      final next = prefs.copyWith(mode: VoiceMode.tapToSpeak, autoListenOnMyTurn: false);
-      notifier.updateVoicePreferences(next);
-      if (_voice == null) {
-        await _ensureVoiceController(startListeningAfter: true);
-      } else {
-        _voice!.updatePreferences(next, autoStart: false);
-        await _voice!.startListeningTurn(userInitiated: true);
-      }
-      return;
-    }
-    if (_voice == null) {
-      await _ensureVoiceController(startListeningAfter: true);
-      return;
-    }
-    _voice!.updatePreferences(prefs, autoStart: false);
-    if (_voice!.micActive || _voice!.state == VoiceSessionState.recovering) {
-      await _voice!.stopSession();
-    } else {
-      await _voice!.startListeningTurn(userInitiated: true);
-    }
+    await _toggleVoicePanel();
   }
 
   Future<void> _connect() async {
@@ -1187,15 +1158,16 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       appBar: AppBar(
         title: Text('${widget.mode.toUpperCase()} • ${widget.timeControl.label}'),
         actions: [
-          IconButton(
-            tooltip: _showVoicePanel ? 'Hide Voice Controls' : 'Show Voice Controls',
-            icon: Icon(
-              _showVoicePanel ? Icons.mic : Icons.mic_none,
-              size: 20,
-              color: _showVoicePanel ? AscendraColors.mint : null,
+          if (_voiceEligible)
+            IconButton(
+              tooltip: _showVoicePanel ? 'Hide Voice Controls' : 'Show Voice Controls',
+              icon: Icon(
+                _showVoicePanel ? Icons.mic : Icons.mic_off_outlined,
+                size: 20,
+                color: _showVoicePanel ? AscendraColors.success : null,
+              ),
+              onPressed: _toggleVoicePanel,
             ),
-            onPressed: _toggleVoicePanel,
-          ),
           PopupMenuButton<String>(
             tooltip: 'Appearance & Voice',
             icon: const Icon(Icons.more_vert, size: 20),

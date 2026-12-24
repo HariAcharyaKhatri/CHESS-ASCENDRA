@@ -1,7 +1,10 @@
 import 'package:material_ui/material_ui.dart';
 
-/// Centralized reusable design tokens for Chess Ascendra.
-/// Restrained deep-blue, ivory, mint & amber palette matching the official redesign.
+/// Centralized reusable design tokens for Chess Ascendra — Phase 3.
+/// Mature, competitive **Ascendra Graphite & Sage** identity:
+/// restrained charcoal/graphite surfaces, calm sage interactive controls,
+/// classic sage/cream default board, and selective Kingdom gold reserved for
+/// Campaign, Kingdoms, and Relics.
 class AscendraSpace {
   static const double xs = 4;
   static const double sm = 8;
@@ -9,24 +12,24 @@ class AscendraSpace {
   static const double lg = 16;
   static const double xl = 20;
   static const double xxl = 28;
-  static const double sideMargin = 18;
+  static const double sideMargin = 14;
 }
 
 class AscendraRadii {
-  static const double sm = 8;
-  static const double md = 10;
-  static const double lg = 13;
-  static const double xl = 20;
-  static const double sheet = 25;
+  static const double sm = 6;
+  static const double md = 8;
+  static const double lg = 10;
+  static const double xl = 14;
+  static const double sheet = 20;
   static const double pill = 999;
 }
 
 class AscendraDurations {
-  static const Duration fast = Duration(milliseconds: 150);
-  static const Duration normal = Duration(milliseconds: 220);
-  static const Duration slow = Duration(milliseconds: 300);
-  static const Duration splash = Duration(milliseconds: 550);
-  static const Duration journeyJump = Duration(milliseconds: 650);
+  static const Duration fast = Duration(milliseconds: 140);
+  static const Duration normal = Duration(milliseconds: 200);
+  static const Duration slow = Duration(milliseconds: 280);
+  static const Duration splash = Duration(milliseconds: 500);
+  static const Duration journeyJump = Duration(milliseconds: 600);
 }
 
 class AscendraIconSizes {
@@ -34,7 +37,7 @@ class AscendraIconSizes {
   static const double relicInline = 20;
   static const double sm = 18;
   static const double md = 22;
-  static const double lg = 28;
+  static const double lg = 26;
 }
 
 class AscendraTypography {
@@ -44,58 +47,62 @@ class AscendraTypography {
 }
 
 class AscendraColors {
-  // Restrained deep-blue redesign palette (Dark)
-  static const Color bgDark = Color(0xFF0D1D29);
-  static const Color navDark = Color(0xFF102331);
-  static const Color surfaceDark = Color(0xFF172C3B);
-  static const Color panelDark = Color(0xFF152A39);
-  static const Color cardDark = Color(0xFF172C3B);
-  static const Color cardElevatedDark = Color(0xFF1E3748);
-  static const Color borderDark = Color(0xFF2A3D4B);
+  // Ascendra Graphite & Sage (Dark — Default)
+  static const Color bgDark = Color(0xFF1C2024);
+  static const Color navDark = Color(0xFF20252A);
+  static const Color surfaceDark = Color(0xFF282E34);
+  static const Color panelDark = Color(0xFF242A30);
+  static const Color cardDark = Color(0xFF282E34);
+  static const Color cardElevatedDark = Color(0xFF343B41);
+  static const Color borderDark = Color(0xFF3A4248);
 
-  // Brand accents: Mint (active / primary CTA) & Amber (earned progress)
-  static const Color mint = Color(0xFF80E3CF);
-  static const Color mintBright = Color(0xFF95F5DD);
-  static const Color onMint = Color(0xFF0C2A2B);
-  static const Color amber = Color(0xFFF7C971);
-  static const Color onAmber = Color(0xFF1B1406);
-  static const Color ivory = Color(0xFFF4F5ED);
-  static const Color slate = Color(0xFFA9BCCB);
+  // Primary interactive accent (Sage) & primary CTA button
+  static const Color sage = Color(0xFF779E8C);
+  static const Color sageButton = Color(0xFF426C59);
+  static const Color mint = sage;
+  static const Color mintBright = Color(0xFF8DB5A2);
+  static const Color onMint = Color(0xFF111815);
 
-  // Compatibility aliases mapped cleanly to the new amber accent
+  // Kingdom gold — reserved selectively for Campaign, Kingdoms & Relics
+  static const Color amber = Color(0xFFC8AB72);
+  static const Color onAmber = Color(0xFF1B160B);
+  static const Color ivory = Color(0xFFE9ECEF);
+  static const Color slate = Color(0xFFA5AEB5);
+
+  // Compatibility aliases
   static const Color gold = amber;
-  static const Color goldSoft = Color(0xFFFBE0A6);
-  static const Color goldMuted = Color(0xFF8A6F37);
+  static const Color goldSoft = Color(0xFFDEC99E);
+  static const Color goldMuted = Color(0xFF7C6B49);
 
-  // Standard classic chessboard palette
-  static const Color boardLightDefault = Color(0xFFE4DCCB);
-  static const Color boardDarkDefault = Color(0xFF6B806E);
-  static const Color boardLightHighlight = Color(0xFFE8D16B);
-  static const Color boardDarkHighlight = Color(0xFFBCAA44);
-  static const Color checkRed = Color(0xFFD94A4A);
+  // Default Ascendra Sage & Cream chessboard (never overrides user-chosen themes)
+  static const Color boardLightDefault = Color(0xFFDCE3D5);
+  static const Color boardDarkDefault = Color(0xFF789587);
+  static const Color boardLightHighlight = Color(0xFFE6D58E);
+  static const Color boardDarkHighlight = Color(0xFFB3A95D);
+  static const Color checkRed = Color(0xFFE06C75);
 
   // Semantic colors
-  static const Color success = Color(0xFF5FC9A1);
-  static const Color warning = Color(0xFFF7C971);
-  static const Color danger = Color(0xFFE0645E);
-  static const Color info = Color(0xFF72B6E0);
+  static const Color success = Color(0xFF69A97B);
+  static const Color warning = Color(0xFFD5A657);
+  static const Color danger = Color(0xFFE06C75);
+  static const Color info = Color(0xFF6FA8C7);
 
   // Text (Dark)
   static const Color textPrimaryDark = ivory;
   static const Color textSecondaryDark = slate;
 
-  // Light theme palette (deliberately matched ivory / deep slate / teal-mint / bronze-amber)
-  static const Color bgLight = Color(0xFFF4F5ED);
+  // Coherent Light theme palette
+  static const Color bgLight = Color(0xFFF3F5F4);
   static const Color surfaceLight = Color(0xFFFFFFFF);
-  static const Color cardLight = Color(0xFFECEFE9);
-  static const Color cardElevatedLight = Color(0xFFE2E7E0);
-  static const Color borderLight = Color(0xFFC9D4DA);
-  static const Color textPrimaryLight = Color(0xFF0D1D29);
-  static const Color textSecondaryLight = Color(0xFF445A6B);
-  static const Color mintLight = Color(0xFF0F6B5F);
-  static const Color amberLight = Color(0xFF9A660F);
+  static const Color cardLight = Color(0xFFEAEFED);
+  static const Color cardElevatedLight = Color(0xFFE0E7E4);
+  static const Color borderLight = Color(0xFFC6D0CC);
+  static const Color textPrimaryLight = Color(0xFF1C2024);
+  static const Color textSecondaryLight = Color(0xFF4F5A61);
+  static const Color mintLight = Color(0xFF3A6351);
+  static const Color amberLight = Color(0xFF8A6B32);
 
-  // High-contrast board & UI overrides
+  // High-contrast accessibility overrides
   static const Color hcBg = Color(0xFF000000);
   static const Color hcSurface = Color(0xFF0D0D0D);
   static const Color hcBorder = Color(0xFFFFFFFF);

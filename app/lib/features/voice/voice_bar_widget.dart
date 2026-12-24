@@ -4,16 +4,16 @@ import '../../domain/voice/voice_move_resolver.dart';
 import '../../domain/voice/voice_preferences.dart';
 import '../../domain/voice/voice_session_controller.dart';
 
-/// Fixed-height voice control panel rendered between the player's bar and toolbar
-/// on both local and online gameplay screens.
+/// Compact, professional Phase 3 Voice Chess status strip.
 ///
-/// Features a 72dp mic button, 15-20sp text, >=48dp action buttons, and four
-/// clear states: ready, speak now, confirm, and which piece.
-/// Mode choices live in Voice Settings.
+/// - Shown ONLY when the user has explicitly activated Voice Chess on an eligible game
+///   (`isUntimed || initialBaseTimeSeconds > 600`).
+/// - Completely hidden (0 px reserved) when Voice Chess is OFF.
+/// - Displays recognition state, heard phrase, compact clarification chips (supports >2
+///   candidates with clean horizontal wrap/scroll), Settings gear, and explicit Mic-Off button.
 class VoiceControlPanel extends StatelessWidget {
-  static const double panelHeight = 112.0;
-  static const double micButtonSize = 72.0;
-  static const double minActionButtonHeight = 48.0;
+  static const double panelHeight = 56.0;
+  static const double minActionButtonHeight = 36.0;
 
   final VoiceSessionController? controller;
   final VoicePreferences prefs;
@@ -34,263 +34,222 @@ class VoiceControlPanel extends StatelessWidget {
   Widget build(BuildContext context) {
     final ctrl = controller;
     if (ctrl == null) {
-      return _buildPanel(context, null);
+      return _buildStrip(context, null);
     }
     return ListenableBuilder(
       listenable: ctrl,
-      builder: (context, _) => _buildPanel(context, ctrl),
+      builder: (context, _) => _buildStrip(context, ctrl),
     );
   }
 
-  Widget _buildPanel(BuildContext context, VoiceSessionController? ctrl) {
-    final isOff = !prefs.isVoiceEnabled || ctrl == null;
+  Widget _buildStrip(BuildContext context, VoiceSessionController? ctrl) {
+    final isActive = ctrl != null && ctrl.sessionConsentActive;
     final st = ctrl?.state ?? VoiceSessionState.idle;
-    final isConfirm = !isOff && ctrl.hasPendingConfirmation;
-    final isWhichPiece = !isOff && !isConfirm && ctrl.pendingClarificationMoves.isNotEmpty;
-    final isSpeakNow = !isOff && st == VoiceSessionState.listening;
-    final isStartingOrActive = !isOff &&
+    final isConfirm = isActive && ctrl.hasPendingConfirmation;
+    final isWhichPiece = isActive && !isConfirm && ctrl.pendingClarificationMoves.isNotEmpty;
+    final isListening = isActive && st == VoiceSessionState.listening;
+    final isBusy = isActive &&
         (st == VoiceSessionState.starting ||
-            st == VoiceSessionState.listening ||
             st == VoiceSessionState.recognizing ||
             st == VoiceSessionState.resolving);
-    final isSpeaking = !isOff && st == VoiceSessionState.speaking;
+    final isSpeaking = isActive && st == VoiceSessionState.speaking;
 
-    const cyan = Color(0xFF1ECAD3);
     final Color accent;
-    if (isSpeakNow) {
-      accent = AscendraColors.mint;
+    if (isListening) {
+      accent = AscendraColors.success;
     } else if (isConfirm || isWhichPiece) {
-      accent = cyan;
+      accent = AscendraColors.sage;
     } else if (isSpeaking) {
-      accent = AscendraColors.amber;
-    } else if (isStartingOrActive) {
+      accent = AscendraColors.warning;
+    } else if (isBusy) {
       accent = AscendraColors.gold;
     } else {
-      accent = const Color(0xFF9FB0C8);
+      accent = AscendraColors.slate;
     }
 
-    final String headline;
+    final String statusText;
     if (isConfirm) {
       final mv = ctrl.pendingConfirmMove;
-      headline = mv != null
-          ? 'Confirm ${mv.san}?'
-          : (ctrl.statusMessage ?? 'Confirm?');
+      statusText = mv != null ? 'Confirm ${mv.san}?' : (ctrl.statusMessage ?? 'Confirm?');
     } else if (isWhichPiece) {
-      headline = ctrl.awaitingPromotion ? 'Promote to?' : 'Which piece?';
-    } else if (isSpeakNow) {
-      headline = 'Speak now';
-    } else if (isStartingOrActive) {
-      headline = switch (st) {
+      statusText = ctrl.awaitingPromotion
+          ? 'Promote to?'
+          : (ctrl.statusMessage ?? 'Which piece?');
+    } else if (isListening) {
+      statusText = ctrl.partialText.isNotEmpty ? 'Heard: "${ctrl.partialText}"' : 'Listening…';
+    } else if (isBusy) {
+      statusText = switch (st) {
         VoiceSessionState.starting => ctrl.statusMessage ?? 'Starting mic…',
-        VoiceSessionState.recognizing => 'Hearing speech…',
-        _ => 'Checking move…',
+        VoiceSessionState.recognizing => ctrl.partialText.isNotEmpty ? '"${ctrl.partialText}"' : 'Processing…',
+        _ => 'Processing…',
       };
     } else if (isSpeaking) {
-      headline = 'Speaking…';
-    } else if (isOff) {
-      headline = 'Voice ready';
-    } else {
-      headline = ctrl.lastError ?? ctrl.statusMessage ?? 'Tap mic to speak';
-    }
-
-    final String subline;
-    if (isOff) {
-      subline = 'Tap mic for Tap to Speak';
-    } else if (isSpeakNow) {
-      subline = ctrl.partialText.isNotEmpty ? '"${ctrl.partialText}"' : 'Say your chess move';
-    } else if (ctrl.partialText.isNotEmpty) {
-      subline = '"${ctrl.partialText}"';
+      statusText = ctrl.statusMessage ?? 'Speaking…';
+    } else if (!isActive) {
+      statusText = 'Voice ready';
+    } else if (ctrl.lastError != null && ctrl.lastError!.isNotEmpty) {
+      statusText = ctrl.lastError!;
     } else if (ctrl.lastRecognizedText.isNotEmpty) {
-      subline = 'Heard: "${ctrl.lastRecognizedText}"';
+      statusText = 'Heard: ${ctrl.lastRecognizedText}';
     } else {
-      subline = st == VoiceSessionState.waitingForOpponent
-          ? 'Waiting for opponent'
-          : 'Tap mic to speak';
+      statusText = st == VoiceSessionState.waitingForOpponent
+          ? 'Hands-Free · Waiting'
+          : 'Voice ready';
     }
 
     return Container(
-      height: panelHeight,
       width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       decoration: BoxDecoration(
-        color: const Color(0xFF0E1828),
+        color: AscendraColors.surfaceDark,
         border: Border(
-          top: BorderSide(color: accent.withValues(alpha: isSpeakNow ? 0.85 : 0.35)),
+          top: BorderSide(color: accent.withValues(alpha: isListening ? 0.75 : 0.35)),
+          bottom: const BorderSide(color: AscendraColors.borderDark),
         ),
       ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          Material(
-            color: Colors.transparent,
-            child: InkWell(
-              customBorder: const CircleBorder(),
-              onTap: onMicTap,
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 160),
-                width: micButtonSize,
-                height: micButtonSize,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: isSpeakNow
-                      ? AscendraColors.mint.withValues(alpha: 0.24)
-                      : isStartingOrActive
-                          ? AscendraColors.gold.withValues(alpha: 0.16)
-                          : Colors.white.withValues(alpha: 0.08),
-                  border: Border.all(
-                    color: accent,
-                    width: isSpeakNow ? 3.0 : 2.0,
+          Row(
+            children: [
+              Semantics(
+                button: true,
+                label: isActive ? 'Turn microphone off' : 'Activate voice chess',
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(AscendraRadii.pill),
+                  onTap: onMicTap,
+                  child: Container(
+                    width: 34,
+                    height: 34,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: isListening
+                          ? AscendraColors.success.withValues(alpha: 0.2)
+                          : AscendraColors.cardElevatedDark,
+                      border: Border.all(color: accent, width: 1.5),
+                    ),
+                    child: Icon(
+                      isListening
+                          ? Icons.mic
+                          : isSpeaking
+                              ? Icons.volume_up_rounded
+                              : isBusy
+                                  ? Icons.hearing
+                                  : isActive
+                                      ? Icons.mic_none
+                                      : Icons.mic_off_outlined,
+                      size: 18,
+                      color: accent,
+                    ),
                   ),
-                ),
-                child: Icon(
-                  isSpeakNow
-                      ? Icons.mic
-                      : isSpeaking
-                          ? Icons.volume_up
-                          : isStartingOrActive
-                              ? Icons.hearing
-                              : Icons.mic_none,
-                  size: 32,
-                  color: accent,
                 ),
               ),
-            ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        headline,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: isSpeakNow ? 19.0 : 16.5,
-                          fontWeight: FontWeight.w800,
-                          color: isSpeakNow ? AscendraColors.mint : const Color(0xFFF0F4FA),
-                        ),
-                      ),
-                    ),
-                    if (prefs.mode == VoiceMode.blindfold && onToggleRevealBoard != null)
-                      IconButton(
-                        tooltip: prefs.boardRevealedTemporarily ? 'Hide Board' : 'Reveal Board',
-                        visualDensity: VisualDensity.compact,
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
-                        icon: Icon(
-                          prefs.boardRevealedTemporarily ? Icons.visibility_off : Icons.visibility,
-                          size: 20,
-                          color: AscendraColors.amber,
-                        ),
-                        onPressed: onToggleRevealBoard,
-                      ),
-                    IconButton(
-                      tooltip: 'Voice Settings',
-                      visualDensity: VisualDensity.compact,
-                      padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
-                      icon: const Icon(Icons.settings_outlined, size: 20, color: Color(0xFFB5C4D8)),
-                      onPressed: onOpenSettings,
-                    ),
-                  ],
-                ),
-                if (isConfirm) ...[
-                  const SizedBox(height: 6),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: OutlinedButton(
-                          style: OutlinedButton.styleFrom(
-                            minimumSize: const Size(0, minActionButtonHeight),
-                            padding: const EdgeInsets.symmetric(horizontal: 10),
-                            side: const BorderSide(color: AscendraColors.danger),
-                          ),
-                          onPressed: ctrl.cancelPending,
-                          child: const Text(
-                            'Cancel',
-                            style: TextStyle(
-                              fontSize: 15.5,
-                              fontWeight: FontWeight.w700,
-                              color: AscendraColors.danger,
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: ElevatedButton(
-                          style: ElevatedButton.styleFrom(
-                            minimumSize: const Size(0, minActionButtonHeight),
-                            padding: const EdgeInsets.symmetric(horizontal: 10),
-                            backgroundColor: AscendraColors.mint,
-                          ),
-                          onPressed: ctrl.confirmPending,
-                          child: const Text(
-                            'Confirm',
-                            style: TextStyle(
-                              fontSize: 15.5,
-                              fontWeight: FontWeight.w800,
-                              color: Color(0xFF0A141E),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  statusText,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: isListening || isConfirm || isWhichPiece ? FontWeight.w700 : FontWeight.w600,
+                    color: isListening ? AscendraColors.success : AscendraColors.ivory,
                   ),
-                ] else if (isWhichPiece) ...[
-                  const SizedBox(height: 6),
-                  SizedBox(
-                    height: minActionButtonHeight,
-                    child: ListView.separated(
-                      scrollDirection: Axis.horizontal,
-                      itemCount: ctrl.pendingClarificationMoves.length,
-                      separatorBuilder: (_, _) => const SizedBox(width: 6),
-                      itemBuilder: (context, index) {
+                ),
+              ),
+              if (prefs.mode == VoiceMode.blindfold && onToggleRevealBoard != null)
+                IconButton(
+                  tooltip: prefs.boardRevealedTemporarily ? 'Hide Board' : 'Reveal Board',
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                  icon: Icon(
+                    prefs.boardRevealedTemporarily ? Icons.visibility_off_outlined : Icons.visibility_outlined,
+                    size: 18,
+                    color: AscendraColors.amber,
+                  ),
+                  onPressed: onToggleRevealBoard,
+                ),
+              IconButton(
+                tooltip: 'Voice Settings',
+                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                icon: const Icon(Icons.settings_outlined, size: 18, color: AscendraColors.slate),
+                onPressed: onOpenSettings,
+              ),
+              IconButton(
+                tooltip: 'Turn off Voice Chess',
+                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                icon: const Icon(Icons.close, size: 18, color: AscendraColors.slate),
+                onPressed: onMicTap,
+              ),
+            ],
+          ),
+          if (isConfirm) ...[
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(0, minActionButtonHeight),
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      side: const BorderSide(color: AscendraColors.danger),
+                    ),
+                    onPressed: ctrl.cancelPending,
+                    child: const Text('Cancel', style: TextStyle(fontSize: 12.5, color: AscendraColors.danger)),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      minimumSize: const Size(0, minActionButtonHeight),
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      backgroundColor: AscendraColors.sageButton,
+                    ),
+                    onPressed: ctrl.confirmPending,
+                    child: const Text('Confirm', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: AscendraColors.ivory)),
+                  ),
+                ),
+              ],
+            ),
+          ] else if (isWhichPiece) ...[
+            const SizedBox(height: 6),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 82),
+              child: SingleChildScrollView(
+                child: Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    for (int index = 0; index < ctrl.pendingClarificationMoves.length; index++)
+                      () {
                         final ResolvedVoiceMove mv = ctrl.pendingClarificationMoves[index];
                         final label = ctrl.awaitingPromotion && mv.promotion != null
                             ? '${index + 1} · ${mv.promotion!.name[0].toUpperCase()}${mv.promotion!.name.substring(1)}'
-                            : '${index + 1} · ${mv.from.name.toUpperCase()}';
-                        return ElevatedButton(
-                          style: ElevatedButton.styleFrom(
-                            minimumSize: const Size(68, minActionButtonHeight),
-                            padding: const EdgeInsets.symmetric(horizontal: 12),
-                            backgroundColor: cyan.withValues(alpha: 0.22),
-                            side: const BorderSide(color: cyan),
+                            : (mv.isCastle
+                                ? (mv.isCastleQueenside ? '${index + 1} · O-O-O' : '${index + 1} · O-O')
+                                : '${index + 1} · ${mv.from.name.toUpperCase()}');
+                        return ActionChip(
+                          visualDensity: VisualDensity.compact,
+                          backgroundColor: AscendraColors.cardElevatedDark,
+                          side: const BorderSide(color: AscendraColors.sage),
+                          label: Text(
+                            label,
+                            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AscendraColors.ivory),
                           ),
                           onPressed: () => ctrl.chooseClarificationCandidate(mv),
-                          child: Text(
-                            label,
-                            style: const TextStyle(
-                              fontSize: 15.5,
-                              fontWeight: FontWeight.w700,
-                              color: Color(0xFFF0F4FA),
-                            ),
-                          ),
                         );
-                      },
-                    ),
-                  ),
-                ] else ...[
-                  const SizedBox(height: 4),
-                  Text(
-                    subline,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 15.0,
-                      color: Color(0xFFB5C4D8),
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                ],
-              ],
+                      }(),
+                  ],
+                ),
+              ),
             ),
-          ),
+          ],
         ],
       ),
     );

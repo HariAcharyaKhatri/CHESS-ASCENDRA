@@ -97,28 +97,31 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
   bool _lowTimeWarnedWhite = false;
   bool _lowTimeWarnedBlack = false;
 
+  bool get _voiceEligible => isVoiceEligibleTimeControl(widget.config.timeControl);
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _initMatch();
-    final vPrefs = ref.read(appStateProvider).voicePreferences;
-    if (vPrefs.isVoiceEnabled) {
-      Future.microtask(_ensureVoiceController);
-    }
+    // Phase 3: NEVER auto-initialize or activate Voice Chess on game start!
+    // Every new game starts with mic OFF, recognition OFF, and voice TTS silent.
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused || state == AppLifecycleState.inactive) {
-      _voice?.pauseForBackground();
-    } else if (state == AppLifecycleState.resumed && ModalRoute.of(context)?.isCurrent == true) {
-      _voice?.resumeFromBackground();
+      // Phase 3: Entering background stops recording AND revokes active mic session consent.
+      _voice?.deactivateSession();
+      if (_showVoicePanel && mounted) {
+        setState(() => _showVoicePanel = false);
+      }
     }
+    // Returning from background NEVER automatically reactivates the microphone.
   }
 
   Future<void> _ensureVoiceController({bool startListeningAfter = false}) async {
-    if (!mounted) return;
+    if (!mounted || !_voiceEligible) return;
     _listenWhenReady |= startListeningAfter;
     if (_creatingVoice) return;
     if (_voice == null) {
@@ -126,6 +129,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       final prefs = ref.read(appStateProvider).voicePreferences;
       final ctrl = await VoiceSessionController.create(
         initialPreferences: prefs,
+        initialSessionConsent: false,
         callbacks: VoiceSessionCallbacks(
           currentSnapshot: () => VoiceTurnSnapshot(
             gameId: _matchId,
@@ -178,72 +182,43 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     final current = ref.read(appStateProvider).voicePreferences;
     voice.updatePreferences(current, autoStart: false);
     if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
-      await voice.pauseForBackground();
+      await voice.deactivateSession();
     } else if (requested) {
-      await voice.startListeningTurn(userInitiated: true);
-    } else {
-      voice.onTurnChanged();
+      await voice.activateHandsFreeSession();
     }
   }
 
   Future<void> _openVoiceSettings() async {
-    await _voice?.pauseForBackground();
+    await _voice?.deactivateSession();
     if (!mounted) return;
+    setState(() => _showVoicePanel = false);
     await Navigator.push(context, MaterialPageRoute(builder: (_) => const VoiceChessSettingsScreen()));
-    if (!mounted) return;
-    final prefs = ref.read(appStateProvider).voicePreferences;
-    if (_voice == null && prefs.isVoiceEnabled) {
-      await _ensureVoiceController();
-    } else {
-      _voice?.updatePreferences(prefs, autoStart: false);
-      if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
-        _voice?.resumeFromBackground();
-      }
-    }
   }
 
   Future<void> _toggleVoicePanel() async {
-    if (_showVoicePanel) {
-      await _voice?.stopSession();
+    if (!_voiceEligible) return;
+    if (_showVoicePanel || (_voice?.sessionConsentActive ?? false)) {
+      await _voice?.deactivateSession();
       if (!mounted) return;
       setState(() => _showVoicePanel = false);
       return;
     }
     setState(() => _showVoicePanel = true);
-    if (ref.read(appStateProvider).voicePreferences.isVoiceEnabled && _voice == null) {
-      await _ensureVoiceController();
+    if (_voice == null) {
+      await _ensureVoiceController(startListeningAfter: true);
+    } else {
+      await _voice!.activateHandsFreeSession();
     }
   }
 
   Future<void> _toggleMic() async {
-    final notifier = ref.read(appStateProvider.notifier);
-    final prefs = ref.read(appStateProvider).voicePreferences;
-    if (!prefs.isVoiceEnabled) {
-      // Turning voice on from the panel mic button defaults to Tap to Speak.
-      final next = prefs.copyWith(mode: VoiceMode.tapToSpeak, autoListenOnMyTurn: false);
-      notifier.updateVoicePreferences(next);
-      if (_voice == null) {
-        await _ensureVoiceController(startListeningAfter: true);
-      } else {
-        _voice!.updatePreferences(next, autoStart: false);
-        await _voice!.startListeningTurn(userInitiated: true);
-      }
-      return;
-    }
-    if (_voice == null) {
-      await _ensureVoiceController(startListeningAfter: true);
-      return;
-    }
-    _voice!.updatePreferences(prefs, autoStart: false);
-    if (_voice!.micActive || _voice!.state == VoiceSessionState.recovering) {
-      await _voice!.stopSession();
-    } else {
-      await _voice!.startListeningTurn(userInitiated: true);
-    }
+    await _toggleVoicePanel();
   }
 
   void _initMatch() {
     AppUpdateService.setActiveGame(true);
+    _voice?.deactivateSession();
+    _showVoicePanel = false;
     _matchId = _uuid.v4();
     _resultShown = false;
     _lastResultData = null;
@@ -784,15 +759,16 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
                   : 'Match',
         ),
         actions: [
-          IconButton(
-            tooltip: _showVoicePanel ? 'Hide Voice Controls' : 'Show Voice Controls',
-            icon: Icon(
-              _showVoicePanel ? Icons.mic : Icons.mic_none,
-              size: 20,
-              color: _showVoicePanel ? AscendraColors.mint : null,
+          if (_voiceEligible)
+            IconButton(
+              tooltip: _showVoicePanel ? 'Hide Voice Controls' : 'Show Voice Controls',
+              icon: Icon(
+                _showVoicePanel ? Icons.mic : Icons.mic_off_outlined,
+                size: 20,
+                color: _showVoicePanel ? AscendraColors.success : null,
+              ),
+              onPressed: _toggleVoicePanel,
             ),
-            onPressed: _toggleVoicePanel,
-          ),
           if (widget.config.isPractice || (gate != null && gate.isPracticeOnly))
             _ModeBadge('PRACTICE ONLY', AscendraColors.warning)
           else if (widget.config.isRewardEligibleConquest)

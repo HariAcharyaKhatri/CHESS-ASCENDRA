@@ -138,22 +138,24 @@ class AscendraTheme {
         backgroundColor: navBg,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
-        height: 66,
-        indicatorColor: primary.withValues(alpha: 0.16),
+        height: 62,
+        indicatorColor: (brightness == Brightness.dark ? AscendraColors.sage : primary).withValues(alpha: 0.18),
         indicatorShape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(AscendraRadii.pill),
         ),
         labelTextStyle: WidgetStateProperty.resolveWith((states) {
           final selected = states.contains(WidgetState.selected);
+          final selColor = brightness == Brightness.dark ? AscendraColors.sage : primary;
           return textTheme.labelSmall?.copyWith(
-            fontSize: 11.5,
+            fontSize: 11.0,
             fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-            color: selected ? primary : textSecondary,
+            color: selected ? selColor : textSecondary,
           );
         }),
         iconTheme: WidgetStateProperty.resolveWith((states) {
           final selected = states.contains(WidgetState.selected);
-          return IconThemeData(size: 22, color: selected ? primary : textSecondary);
+          final selColor = brightness == Brightness.dark ? AscendraColors.sage : primary;
+          return IconThemeData(size: 21, color: selected ? selColor : textSecondary);
         }),
       ),
       elevatedButtonTheme: ElevatedButtonThemeData(
@@ -274,8 +276,8 @@ class AscendraTheme {
       card: AscendraColors.cardDark,
       elevated: AscendraColors.cardElevatedDark,
       border: AscendraColors.borderDark,
-      primary: AscendraColors.mint,
-      onPrimary: AscendraColors.onMint,
+      primary: AscendraColors.sageButton,
+      onPrimary: AscendraColors.ivory,
       secondary: AscendraColors.amber,
       onSecondary: AscendraColors.onAmber,
       textPrimary: AscendraColors.textPrimaryDark,

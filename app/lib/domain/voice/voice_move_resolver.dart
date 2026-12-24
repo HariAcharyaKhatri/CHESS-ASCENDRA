@@ -364,6 +364,10 @@ class VoiceMoveResolver {
           if (!mv.isCastle || mv.isCastleQueenside) continue;
         } else if (interp.isCastleQueenside) {
           if (!mv.isCastle || !mv.isCastleQueenside) continue;
+        } else if (interp.isCastleAny) {
+          if (!mv.isCastle) continue;
+        } else if (interp.isEnPassantOnly) {
+          if (!mv.isEnPassant) continue;
         } else {
           if (interp.role != null && mv.movedRole != interp.role) continue;
           if (interp.sourceSquare != null && mv.from != interp.sourceSquare) continue;
@@ -401,17 +405,95 @@ class VoiceMoveResolver {
       }
     }
 
+    // If piece-only utterance (no destination square, e.g. "pawn" at start position),
+    // deduplicate by source square so EVERY legal pawn (all 8!) appears once in order.
+    final isPieceOnly = command.interpretations.length == 1 &&
+        command.interpretations.first.targetSquare == null &&
+        command.interpretations.first.role != null &&
+        !command.interpretations.first.isCastleKingside &&
+        !command.interpretations.first.isCastleQueenside &&
+        !command.interpretations.first.isCastleAny &&
+        !command.interpretations.first.isEnPassantOnly;
+    if (isPieceOnly && matched.length > 1) {
+      final byFrom = <Square, ResolvedVoiceMove>{};
+      for (final mv in matched) {
+        byFrom.putIfAbsent(mv.from, () => mv);
+      }
+      final distinctPieces = byFrom.values.toList()
+        ..sort((a, b) => a.from.file.value != b.from.file.value
+            ? a.from.file.value.compareTo(b.from.file.value)
+            : a.from.rank.value.compareTo(b.from.rank.value));
+      if (distinctPieces.length > 1) {
+        final roleName = _roleWord(distinctPieces.first.movedRole);
+        return VoiceMoveResolution(
+          status: VoiceMoveResolutionStatus.ambiguous,
+          candidates: distinctPieces,
+          message: 'Which $roleName? Specify source or destination square.',
+        );
+      }
+    }
+
+    if (matched.isEmpty) {
+      final first = command.interpretations.first;
+      if (first.isCastleKingside || first.isCastleQueenside || first.isCastleAny) {
+        return const VoiceMoveResolution(
+          status: VoiceMoveResolutionStatus.notFound,
+          candidates: [],
+          message: 'Castling is not available in this position.',
+        );
+      }
+      if (first.isEnPassantOnly) {
+        return const VoiceMoveResolution(
+          status: VoiceMoveResolutionStatus.notFound,
+          candidates: [],
+          message: 'En passant is not legal in this position.',
+        );
+      }
+      if (first.hasExplicitPieceWord && first.role != null && first.targetSquare != null) {
+        return VoiceMoveResolution(
+          status: VoiceMoveResolutionStatus.notFound,
+          candidates: [],
+          message: 'Illegal move: ${_roleWord(first.role!)} cannot move to ${first.targetSquare!.name.toUpperCase()}.',
+        );
+      }
+    }
+
     return _finalize(
       matched,
       allowMissingPromotionSplit: command.interpretations.any((i) => i.promotion == null),
     );
   }
 
-  /// Resolves a follow-up source clarification (`"d"`, `"2"`, `"d2"`) against pending candidates.
+  /// Resolves a follow-up source clarification (`"d"`, `"2"`, `"d2"`, `"option 1"`, `"left"`, `"kingside"`).
   VoiceMoveResolution resolveClarification({
     required List<ResolvedVoiceMove> pending,
     required ParsedClarificationSource clarification,
   }) {
+    if (clarification.optionIndex != null) {
+      final idx = clarification.optionIndex! - 1;
+      if (idx >= 0 && idx < pending.length) {
+        return _finalize([pending[idx]], allowMissingPromotionSplit: false);
+      }
+    }
+    if (clarification.sideHint != null) {
+      final hint = clarification.sideHint!;
+      if (hint == 'kingside') {
+        return _finalize(pending.where((m) => m.isCastle && !m.isCastleQueenside).toList(),
+            allowMissingPromotionSplit: false);
+      }
+      if (hint == 'queenside') {
+        return _finalize(pending.where((m) => m.isCastle && m.isCastleQueenside).toList(),
+            allowMissingPromotionSplit: false);
+      }
+      if (hint == 'left' || hint == 'right') {
+        final files = pending.map((m) => m.from.file.value).toSet().toList()..sort();
+        if (files.length >= 2) {
+          final targetFile = hint == 'left' ? files.first : files.last;
+          return _finalize(pending.where((m) => m.from.file.value == targetFile).toList(),
+              allowMissingPromotionSplit: false);
+        }
+      }
+    }
     final filtered = pending.where((mv) {
       if (clarification.sourceSquare != null) return mv.from == clarification.sourceSquare;
       if (clarification.sourceFile != null) return mv.from.name[0] == clarification.sourceFile;
@@ -535,6 +617,15 @@ class VoiceMoveResolver {
         status: VoiceMoveResolutionStatus.resolved,
         candidates: matched,
         message: matched.first.san,
+      );
+    }
+
+    // Two legal castling options (both kingside and queenside)
+    if (matched.length == 2 && matched.every((m) => m.isCastle)) {
+      return VoiceMoveResolution(
+        status: VoiceMoveResolutionStatus.ambiguous,
+        candidates: matched,
+        message: 'Kingside or Queenside?',
       );
     }
 

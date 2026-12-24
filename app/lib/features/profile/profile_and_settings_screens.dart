@@ -803,7 +803,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         padding: const EdgeInsets.all(14),
         children: [
           SwitchListTile(
-            title: const Text('Dark Theme (Deep Blue & Mint)'),
+            title: const Text('Dark Theme (Graphite & Sage)'),
             value: app.darkMode,
             onChanged: (v) => notifier.setDarkMode(v),
           ),

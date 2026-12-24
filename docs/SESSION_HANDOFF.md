@@ -1,14 +1,11 @@
 # CHESS ASCENDRA — Session Handoff
 
-## Active State
-- **Production Backend:** `https://chess-ascendra.onrender.com` (Render Free, Neon PostgreSQL, Upstash Redis TLS)
-- **Download Website:** `https://hariacharyakhatri.github.io/CHESS-ASCENDRA/`
-- **Previous Published Release:** `v1.0.38` (commit `d02664d`, CI `51586313149`)
-- **Signing Key:** Preserved at `C:\Users\harik\.android\chess-ascendra-release.jks` + GitHub Secrets (`ANDROID_KEYSTORE_*`). Never regenerate or print passwords.
-- **Ads Policy:** Strictly OFF (`advertisementsEnabled = false`, `reviewAccessMode = FREE`, `allowFreeReviewWhenAdUnavailable = true`).
-- **Owner Login:** Intentionally untouched — no manual credential reset performed.
+## Current State
+- Phase 3 Voice Chess control, time-control gating (`> 600s` or untimed), unwanted-TTS fix, disambiguation/castling/explicit-mismatch fixes, Graphite & Sage design system, and compact Voice status strip are implemented and pushed for CI build & release.
+- Preserved: native Vosk `SIGABRT` fix (`4ab57c1`), online Socket.IO/resignation/modal fixes (`690c1c1`, `566cef0`), 27 campaign kings/armies, 220 AI profiles, permanent signing key, ad-free policy.
+- Owner login remains intentionally untouched.
 
-## Next Steps After Phase 2 Release
-1. Connect POCO X6 5G via USB and run two-account manual smoke test on the new production-signed Universal & ARM64 APKs (after backing up local data via **Settings → Export Local Backup (JSON)** and confirming before replacing the debug-signed APK).
-2. Verify live Render auto-migration `003_auth_security.sql` and test `GET /api/v1/auth/username-availability`.
-3. Optional future work: bundle a verified Maia model only when licensing/size permit, or connect a free-tier transactional email provider for automated password reset delivery.
+## Next Steps After Phase 3 Release
+1. Perform real spoken-audio microphone tests on POCO X6 5G across eligible (`15+0`, `Untimed`) and ineligible (`5+0`, `10+0`) games.
+2. Visually inspect rendered screenshots of the new Graphite & Sage palette across Home, Play, Gameplay (mic OFF/ON), Campaign, Social, Profile, and Game Review on device.
+3. Optional future work: optional downloadable Maia model (when licensing/size verified) and free-tier transactional email provider for password reset delivery.

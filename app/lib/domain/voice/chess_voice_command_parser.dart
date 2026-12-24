@@ -45,12 +45,16 @@ class ParsedClarificationSource extends ParsedVoiceInput {
   final int? sourceRank;
   final Square? sourceSquare;
   final Role? promotion;
+  final int? optionIndex; // 1-based choice ("option one", "number two")
+  final String? sideHint; // 'left' | 'right' | 'kingside' | 'queenside'
   const ParsedClarificationSource(
     super.rawTranscript, {
     this.sourceFile,
     this.sourceRank,
     this.sourceSquare,
     this.promotion,
+    this.optionIndex,
+    this.sideHint,
   });
 }
 
@@ -68,6 +72,8 @@ class MoveCommandInterpretation {
   final Role? promotion;
   final bool isCastleKingside;
   final bool isCastleQueenside;
+  final bool isCastleAny;
+  final bool isEnPassantOnly;
   final bool hasExplicitPieceWord;
   final bool hasUnknownWord;
   final List<String> unknownWords;
@@ -84,6 +90,8 @@ class MoveCommandInterpretation {
     this.promotion,
     this.isCastleKingside = false,
     this.isCastleQueenside = false,
+    this.isCastleAny = false,
+    this.isEnPassantOnly = false,
     this.hasExplicitPieceWord = false,
     this.hasUnknownWord = false,
     this.unknownWords = const [],
@@ -200,6 +208,7 @@ class ChessVoiceCommandParser {
       'नाइट': Role.knight,
       'p': Role.pawn,
       'pawn': Role.pawn,
+      'pon': Role.pawn,
       'प्यादा': Role.pawn,
       'सिपाही': Role.pawn,
       'पॉन': Role.pawn,
@@ -300,6 +309,9 @@ class ChessVoiceCommandParser {
     'बोर्ड घुमाओ': VoiceUtilityCommand.flipBoard,
     'बोर्ड पलटो': VoiceUtilityCommand.flipBoard,
     'cancel': VoiceUtilityCommand.cancel,
+    'cancel move': VoiceUtilityCommand.cancel,
+    'clear selection': VoiceUtilityCommand.cancel,
+    'start again': VoiceUtilityCommand.cancel,
     'no': VoiceUtilityCommand.cancel,
     'रद्द': VoiceUtilityCommand.cancel,
     'नहीं': VoiceUtilityCommand.cancel,
@@ -383,17 +395,7 @@ class ChessVoiceCommandParser {
     final sanResult = _tryParseCaseSensitiveSan(trimmed);
     if (sanResult != null) return sanResult;
 
-    // 4. Castling phrases (English, Hindi, Hinglish).
-    if (_matchesCastleKingside(loweredClean)) {
-      return ParsedMoveCommand(trimmed, const [
-        MoveCommandInterpretation(
-          voiceKey: 'O-O',
-          role: Role.king,
-          isCastleKingside: true,
-          hasExplicitPieceWord: true,
-        ),
-      ]);
-    }
+    // 4. Castling phrases (English, Hindi, Hinglish, O-O, zero zero, oh oh, bare "castle").
     if (_matchesCastleQueenside(loweredClean)) {
       return ParsedMoveCommand(trimmed, const [
         MoveCommandInterpretation(
@@ -404,20 +406,70 @@ class ChessVoiceCommandParser {
         ),
       ]);
     }
+    if (_matchesCastleKingside(loweredClean)) {
+      return ParsedMoveCommand(trimmed, const [
+        MoveCommandInterpretation(
+          voiceKey: 'O-O',
+          role: Role.king,
+          isCastleKingside: true,
+          hasExplicitPieceWord: true,
+        ),
+      ]);
+    }
+    if (loweredClean == 'castle' || loweredClean == 'castling' || loweredClean == 'कैसल' || loweredClean == 'कैसलिंग') {
+      return ParsedMoveCommand(trimmed, const [
+        MoveCommandInterpretation(
+          role: Role.king,
+          isCastleAny: true,
+          hasExplicitPieceWord: true,
+        ),
+      ]);
+    }
+
+    // 4b. En passant phrases ("en passant", "en passant d6").
+    if (loweredClean == 'en passant' || loweredClean == 'on passant' || loweredClean == 'in passant') {
+      return ParsedMoveCommand(trimmed, const [
+        MoveCommandInterpretation(
+          role: Role.pawn,
+          requiresCapture: true,
+          isEnPassantOnly: true,
+          hasExplicitPieceWord: true,
+        ),
+      ]);
+    }
+
+    // Strip optional trailing check/checkmate spoken descriptors ("Bishop D2 check", "Queen H5 mate").
+    final strippedSuffix = loweredClean
+        .replaceFirst(RegExp(r'\s+(checkmate|check|mate|plus|hash)$'), '')
+        .trim();
 
     // 5. Tokenized spoken parsing (English, Hindi, Hinglish, NATO phonetic, Devanagari digits).
-    final tokens = _tokenize(trimmed);
+    final tokens = _tokenize(strippedSuffix.isNotEmpty ? strippedSuffix : trimmed);
     if (tokens.isEmpty) {
       return ParsedUnrecognized(trimmed, 'No recognizable tokens.');
     }
 
-    // 6. If awaiting source clarification, allow bare file ("d"), rank ("2"), or square ("d2").
-    if (awaitingClarification && tokens.length <= 3) {
+    // 6. If awaiting source clarification, allow option numbers ("option 1", "number 2"),
+    //    side hints ("left knight", "kingside", "queenside"), bare file ("d"), rank ("2"), or square ("d2").
+    if (awaitingClarification && tokens.length <= 4) {
       final clar = _tryParseClarification(trimmed, tokens);
       if (clar != null) return clar;
     }
 
-    // 7. Full spoken move interpretation (including multi-interpretation for "B takes C4"!).
+    // 7. Piece-only command (e.g. saying only "pawn" at the starting position lists ALL 8 pawns!).
+    if (tokens.length == 1) {
+      final singleRole = _roleLookup[tokens.first.toLowerCase()];
+      if (singleRole != null && tokens.first.length > 1) {
+        return ParsedMoveCommand(trimmed, [
+          MoveCommandInterpretation(
+            role: singleRole,
+            hasExplicitPieceWord: true,
+          ),
+        ]);
+      }
+    }
+
+    // 8. Full spoken move interpretation (including multi-interpretation for "B takes C4"!).
     final interps = _interpretSpokenTokens(tokens);
     if (interps.isNotEmpty) {
       return ParsedMoveCommand(trimmed, interps);
@@ -545,6 +597,7 @@ class ChessVoiceCommandParser {
   }
 
   bool _matchesCastleKingside(String s) {
+    final norm = s.replaceAll('-', ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
     final kws = [
       'short castle',
       'castle short',
@@ -553,16 +606,21 @@ class ChessVoiceCommandParser {
       'king side castle',
       'kingside castle',
       'kingside',
+      'o o',
+      'zero zero',
+      'oh oh',
+      '0 0',
       'छोटी कैसलिंग',
       'छोटी कासलिंग',
       'शॉर्ट कैसल',
       'शार्ट कैसल',
       ...?dictionary.castleAliases['O-O']?.map((e) => e.toLowerCase()),
     ];
-    return kws.any((k) => s == k || s.contains(k));
+    return kws.any((k) => norm == k || (k.length > 4 && norm.contains(k)));
   }
 
   bool _matchesCastleQueenside(String s) {
+    final norm = s.replaceAll('-', ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
     final kws = [
       'long castle',
       'castle long',
@@ -571,12 +629,16 @@ class ChessVoiceCommandParser {
       'queen side castle',
       'queenside castle',
       'queenside',
+      'o o o',
+      'zero zero zero',
+      'oh oh oh',
+      '0 0 0',
       'बड़ी कैसलिंग',
       'बडी कैसलिंग',
       'लॉन्ग कैसल',
       ...?dictionary.castleAliases['O-O-O']?.map((e) => e.toLowerCase()),
     ];
-    return kws.any((k) => s == k || s.contains(k));
+    return kws.any((k) => norm == k || (k.length > 5 && norm.contains(k)));
   }
 
   List<String> _tokenize(String input) {
@@ -700,6 +762,25 @@ class ChessVoiceCommandParser {
   }
 
   ParsedClarificationSource? _tryParseClarification(String raw, List<String> tokens) {
+    final joined = tokens.map((t) => t.toLowerCase()).join(' ');
+    if (joined.contains('kingside') || joined.contains('king side') || joined == 'short') {
+      return ParsedClarificationSource(raw, sideHint: 'kingside');
+    }
+    if (joined.contains('queenside') || joined.contains('queen side') || joined == 'long') {
+      return ParsedClarificationSource(raw, sideHint: 'queenside');
+    }
+    if (joined.contains('left')) {
+      return ParsedClarificationSource(raw, sideHint: 'left');
+    }
+    if (joined.contains('right')) {
+      return ParsedClarificationSource(raw, sideHint: 'right');
+    }
+    // "option one", "number two", "first", "second", "1", "2"
+    final optMatch = RegExp(r'^(?:option|number|choice)\s+(\w+)$').firstMatch(joined);
+    if (optMatch != null) {
+      final idx = _rankLookup[optMatch.group(1)!];
+      if (idx != null) return ParsedClarificationSource(raw, optionIndex: idx);
+    }
     final sqs = _extractSquares(tokens);
     if (sqs.length == 1) {
       return ParsedClarificationSource(raw, sourceSquare: sqs.first.square);

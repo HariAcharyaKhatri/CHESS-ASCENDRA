@@ -190,7 +190,13 @@ void main() {
         permissions: VoicePermissionManager(bridge),
         parser: parser,
         resolver: resolver,
-        initialPreferences: const VoicePreferences(mode: VoiceMode.tapToSpeak),
+        initialSessionConsent: true,
+        initialPreferences: const VoicePreferences(
+          mode: VoiceMode.tapToSpeak,
+          announceOpponentMoves: true,
+          announceChecks: true,
+          announceCaptures: true,
+        ),
         callbacks: VoiceSessionCallbacks(
           currentSnapshot: () => VoiceTurnSnapshot(
             gameId: 'test', fen: game.fen, ply: game.moves.length, turn: game.turn,
@@ -513,7 +519,7 @@ void main() {
     expect(legacy.mode, VoiceMode.handsFree);
     expect(legacy.language, 'hi-IN');
     final savedV2Auto = legacy.copyWith(autoListenOnMyTurn: true).toJson();
-    expect(savedV2Auto['autoListenVersion'], 2);
+    expect(savedV2Auto['autoListenVersion'], 3);
     expect(VoicePreferences.fromJson(savedV2Auto).autoListenOnMyTurn, isTrue);
     expect(VoicePreferences.fromJson({'confirmPolicy': 'always'}).confirmPolicy,
         VoiceConfirmPolicy.always);
@@ -634,6 +640,7 @@ void main() {
       permissions: VoicePermissionManager(bridge),
       parser: parser,
       resolver: resolver,
+      initialSessionConsent: true,
       initialPreferences: VoicePreferences(
         mode: mode,
         autoListenOnMyTurn: autoListenOnMyTurn,
@@ -1166,10 +1173,10 @@ void main() {
     ctrl.dispose();
   });
 
-  testWidgets('VoiceControlPanel renders fixed-height 72dp mic, >=48dp buttons, 4 states, no mode chips, and numbered board tap picks candidate', (tester) async {
+  testWidgets('VoiceControlPanel renders compact Phase 3 status strip, 4 states, no mode chips, and numbered board tap picks candidate', (tester) async {
     final bridge = _FakeVoiceBridge();
     final game = ChessGameController(initialFen: '4k3/8/8/8/8/8/4K3/R6R w - - 0 1');
-    final ctrl = session(bridge, game, mode: VoiceMode.tapToSpeak, confirmPolicy: VoiceConfirmPolicy.always);
+    final ctrl = session(bridge, game, mode: VoiceMode.handsFree, confirmPolicy: VoiceConfirmPolicy.always);
 
     await tester.pumpWidget(
       MaterialApp(
@@ -1187,36 +1194,31 @@ void main() {
     expect(find.text('Tap'), findsNothing);
     expect(find.text('Blindfold'), findsNothing);
     expect(find.byTooltip('Voice Settings'), findsOneWidget);
-    expect(tester.getSize(find.byType(VoiceControlPanel)).height, VoiceControlPanel.panelHeight);
-    expect(tester.getSize(find.byType(AnimatedContainer)).width, VoiceControlPanel.micButtonSize);
-    expect(tester.getSize(find.byType(AnimatedContainer)).height, VoiceControlPanel.micButtonSize);
+    expect(tester.getSize(find.byType(VoiceControlPanel)).height, lessThanOrEqualTo(64.0));
 
-    // Speak now state
+    // Listening state (compact strip)
     await ctrl.startListeningTurn(userInitiated: true);
     bridge.emit(const VoicePlatformEvent(type: 'status', status: 'listening'));
     await tester.pump();
-    expect(find.text('Speak now'), findsOneWidget);
+    expect(find.text('Listening…'), findsOneWidget);
 
-    // Confirm state (>=48dp buttons)
+    // Confirm state
     await ctrl.processTranscript('rook a2');
     bridge.emit(const VoicePlatformEvent(type: 'tts_done'));
     await tester.pump();
     expect(find.text('Confirm'), findsOneWidget);
     expect(find.text('Cancel'), findsOneWidget);
-    expect(tester.getSize(find.widgetWithText(ElevatedButton, 'Confirm')).height, greaterThanOrEqualTo(48.0));
-    expect(tester.getSize(find.widgetWithText(OutlinedButton, 'Cancel')).height, greaterThanOrEqualTo(48.0));
     await tester.tap(find.text('Cancel'));
     await tester.pump();
     expect(ctrl.hasPendingConfirmation, isFalse);
 
-    // Which piece state (button + numbered square tap on board)
+    // Which piece state (compact chips + numbered square tap on board)
     await ctrl.processTranscript('rook d1');
     bridge.emit(const VoicePlatformEvent(type: 'tts_done'));
     await tester.pump();
-    expect(find.text('Which piece?'), findsOneWidget);
+    expect(find.textContaining('Which '), findsOneWidget);
     expect(find.text('1 · A1'), findsOneWidget);
     expect(find.text('2 · H1'), findsOneWidget);
-    expect(tester.getSize(find.widgetWithText(ElevatedButton, '1 · A1')).height, greaterThanOrEqualTo(48.0));
 
     final clarify = ctrl.pendingClarificationMoves;
     final numbered = <Square, int>{

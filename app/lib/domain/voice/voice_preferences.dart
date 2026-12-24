@@ -1,3 +1,5 @@
+import '../models/bot_model.dart';
+
 enum VoiceMode {
   off,
   tapToSpeak,
@@ -28,7 +30,21 @@ enum VoiceRecognitionEngine {
   android,
 }
 
+/// Phase 3 canonical Voice Chess time-control eligibility rule:
+/// strictly initial base time > 10 minutes (> 600s) OR untimed (<= 0s).
+/// Remaining clock falling below 10 min mid-game NEVER disables an eligible game.
+bool isVoiceEligibleTimeControl(TimeControlPreset timeControl) =>
+    timeControl.initialSeconds <= 0 || timeControl.initialSeconds > 600;
+
+bool isVoiceEligibleInitialSeconds(int initialBaseTimeSeconds) =>
+    initialBaseTimeSeconds <= 0 || initialBaseTimeSeconds > 600;
+
 /// Complete persisted preferences for Voice Chess and Blindfold Chess.
+///
+/// NOTE (Phase 3): Persisted preferences NEVER grant active microphone consent!
+/// Every new game, rematch, restart, navigation, or foreground resume starts with
+/// the microphone OFF, recognition OFF, and voice TTS silent until the user
+/// explicitly taps the microphone button in an eligible game.
 class VoicePreferences {
   final VoiceMode mode;
   final VoiceRecognitionEngine recognitionEngine;
@@ -58,9 +74,9 @@ class VoicePreferences {
     this.pitch = 1.0,
     this.volume = 0.9,
     this.announceMyMoves = false,
-    this.announceOpponentMoves = true,
-    this.announceChecks = true,
-    this.announceCaptures = true,
+    this.announceOpponentMoves = false,
+    this.announceChecks = false,
+    this.announceCaptures = false,
     this.announceTime = false,
     this.announcementStyle = VoiceAnnouncementStyle.standard,
     this.autoListenOnMyTurn = false,
@@ -134,27 +150,31 @@ class VoicePreferences {
         'announceCaptures': announceCaptures,
         'announceTime': announceTime,
         'announcementStyle': announcementStyle.name,
-        'autoListenVersion': 2,
+        'autoListenVersion': 3,
         'autoListenOnMyTurn': autoListenOnMyTurn,
         'confirmPolicyVersion': 2,
         'confirmPolicy': confirmPolicy.name,
+        'voiceSpeechDefaultsVersion': 3,
         'preferOnDeviceRecognition': preferOnDeviceRecognition,
         'blindfoldHideMode': blindfoldHideMode.name,
       };
 
   static bool _readAutoListenOnMyTurn(Map<String, dynamic> json) {
-    // Legacy saves defaulted autoListenOnMyTurn to true even when the user
-    // never enabled it. Reset once on upgrade; preserve explicit v2 choices.
-    if (json['autoListenVersion'] == null) {
-      return false;
-    }
+    final ver = (json['autoListenVersion'] as num?)?.toInt() ?? 0;
+    if (ver < 3) return false;
     return json['autoListenOnMyTurn'] as bool? ?? false;
+  }
+
+  static bool _readAnnouncementFlag(Map<String, dynamic> json, String key) {
+    // Phase 3: Legacy saves defaulted opponent/check/capture announcements to true.
+    // Reset once on upgrade so Voice TTS is strictly silent until explicitly enabled.
+    final ver = (json['voiceSpeechDefaultsVersion'] as num?)?.toInt() ?? 0;
+    if (ver < 3) return false;
+    return json[key] as bool? ?? false;
   }
 
   static VoiceConfirmPolicy _readConfirmPolicy(Map<String, dynamic> json) {
     final saved = json['confirmPolicy'];
-    // Legacy saves wrote the old default even when the user never opened
-    // settings. Keep Always Confirm and all choices saved from v2 onward.
     if (json['confirmPolicyVersion'] == null &&
         saved == VoiceConfirmPolicy.uncertainOnly.name) {
       return VoiceConfirmPolicy.instant;
@@ -179,11 +199,11 @@ class VoicePreferences {
         speakingSpeed: (j['speakingSpeed'] as num?)?.toDouble() ?? 1.0,
         pitch: (j['pitch'] as num?)?.toDouble() ?? 1.0,
         volume: (j['volume'] as num?)?.toDouble() ?? 0.9,
-        announceMyMoves: j['announceMyMoves'] as bool? ?? false,
-        announceOpponentMoves: j['announceOpponentMoves'] as bool? ?? true,
-        announceChecks: j['announceChecks'] as bool? ?? true,
-        announceCaptures: j['announceCaptures'] as bool? ?? true,
-        announceTime: j['announceTime'] as bool? ?? false,
+        announceMyMoves: _readAnnouncementFlag(j, 'announceMyMoves'),
+        announceOpponentMoves: _readAnnouncementFlag(j, 'announceOpponentMoves'),
+        announceChecks: _readAnnouncementFlag(j, 'announceChecks'),
+        announceCaptures: _readAnnouncementFlag(j, 'announceCaptures'),
+        announceTime: _readAnnouncementFlag(j, 'announceTime'),
         announcementStyle: VoiceAnnouncementStyle.values.firstWhere(
           (s) => s.name == j['announcementStyle'],
           orElse: () => VoiceAnnouncementStyle.standard,
