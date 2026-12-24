@@ -5,6 +5,7 @@ import 'package:chess_ascendra/domain/chess/chess_game_controller.dart';
 import 'package:chess_ascendra/domain/voice/chess_voice_command_parser.dart';
 import 'package:chess_ascendra/domain/voice/speech_recognition_service.dart';
 import 'package:chess_ascendra/domain/voice/voice_announcement_service.dart';
+import 'package:chess_ascendra/domain/voice/voice_attempt_log.dart';
 import 'package:chess_ascendra/domain/voice/voice_dictionary.dart';
 import 'package:chess_ascendra/domain/voice/voice_move_resolver.dart';
 import 'package:chess_ascendra/domain/voice/voice_permission_manager.dart';
@@ -1264,6 +1265,68 @@ void main() {
     bridge.emit(const VoicePlatformEvent(type: 'error', errorMessage: 'vosk_unavailable'));
     await tester.pump(const Duration(milliseconds: 350));
     expect(bridge.lastEngine, 'android');
+    ctrl.dispose();
+  });
+
+  test('VoiceAttemptLog caps at 30 entries, stores alternatives/move/result, and records controller events', () async {
+    final log = VoiceAttemptLog(persist: false);
+    for (int i = 0; i < 35; i++) {
+      log.record(
+        engine: 'vosk',
+        alternatives: ['alt $i', 'alt b $i'],
+        chosenMove: 'e4 (e2e4)',
+        result: 'played',
+      );
+    }
+    expect(log.entries.length, 30);
+    expect(log.entries.first.alternatives, ['alt 34', 'alt b 34']);
+    expect(log.entries.last.alternatives, ['alt 5', 'alt b 5']);
+    expect(log.formatForClipboard(), contains('alt 34'));
+    expect(log.formatForClipboard(), contains('e4 (e2e4)'));
+    expect(log.formatForClipboard(), contains('played'));
+    expect(log.entries.first.toJson().containsKey('audio'), isFalse);
+
+    final bridge = _FakeVoiceBridge();
+    final game = ChessGameController();
+    final log2 = VoiceAttemptLog(persist: false);
+    final ctrl = VoiceSessionController(
+      speech: SpeechRecognitionService(bridge: bridge),
+      permissions: VoicePermissionManager(bridge),
+      parser: parser,
+      resolver: resolver,
+      initialPreferences: const VoicePreferences(mode: VoiceMode.tapToSpeak),
+      attemptLog: log2,
+      callbacks: VoiceSessionCallbacks(
+        currentSnapshot: () => VoiceTurnSnapshot(
+          gameId: 'log-g', fen: game.fen, ply: game.moves.length, turn: game.turn,
+        ),
+        currentGame: () => game,
+        playerSide: () => Side.white,
+        isMyTurn: () => !game.isGameOver && game.turn == Side.white,
+        myTimeMs: () => 60000,
+        opponentTimeMs: () => 60000,
+        canUndo: () => false,
+        canRestart: () => false,
+        submitMove: (from, to, promo) => game.playSquares(from, to, promotion: promo),
+        onFlipBoard: () {},
+        onOfferDraw: () {},
+        onAcceptDraw: () {},
+        onDeclineDraw: () {},
+        onResign: () {},
+        onUndo: () {},
+        onRestart: () {},
+      ),
+    );
+    await ctrl.processTranscript('e4', alternatives: const ['e4', 'e four']);
+    expect(log2.entries.first.result, 'played');
+    expect(log2.entries.first.chosenMove, 'e4 (e2e4)');
+    expect(log2.entries.first.alternatives, ['e4', 'e four']);
+
+    game.playSan('e5');
+    ctrl.onTurnChanged();
+    await ctrl.processTranscript('[unk]', alternatives: const ['[unk]']);
+    expect(log2.entries.first.result, 'unk_rejected');
+    expect(log2.entries.first.chosenMove, isNull);
     ctrl.dispose();
   });
 }

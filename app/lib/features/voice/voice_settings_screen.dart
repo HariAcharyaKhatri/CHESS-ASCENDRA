@@ -1,7 +1,10 @@
+import 'dart:async';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import '../../core/theme/app_theme.dart';
 import '../../domain/voice/speech_recognition_service.dart';
+import '../../domain/voice/voice_attempt_log.dart';
 import '../../domain/voice/voice_permission_manager.dart';
 import '../../domain/voice/voice_preferences.dart';
 import '../../state/app_state.dart';
@@ -22,6 +25,7 @@ class _VoiceChessSettingsScreenState extends ConsumerState<VoiceChessSettingsScr
   @override
   void initState() {
     super.initState();
+    unawaited(VoiceAttemptLog.instance.load());
     _refreshDeviceInfo();
   }
 
@@ -306,8 +310,82 @@ class _VoiceChessSettingsScreenState extends ConsumerState<VoiceChessSettingsScr
             value: prefs.announceTime,
             onChanged: (v) => notifier.updateVoicePreferences(prefs.copyWith(announceTime: v)),
           ),
+          const Divider(height: 28),
+          _VoiceLogSection(log: VoiceAttemptLog.instance),
         ],
       ),
+    );
+  }
+}
+
+class _VoiceLogSection extends StatelessWidget {
+  final VoiceAttemptLog log;
+  const _VoiceLogSection({required this.log});
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: log,
+      builder: (context, _) {
+        final entries = log.entries;
+        return Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: Theme.of(context).cardTheme.color,
+            borderRadius: BorderRadius.circular(AscendraRadii.lg),
+            border: Border.all(color: Theme.of(context).dividerColor),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Voice Log (${entries.length}/${VoiceAttemptLog.maxEntries})',
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Clear Voice Log',
+                    icon: const Icon(Icons.delete_outline, size: 20),
+                    onPressed: entries.isEmpty ? null : log.clear,
+                  ),
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.copy, size: 16),
+                    label: const Text('Copy'),
+                    onPressed: () async {
+                      await Clipboard.setData(ClipboardData(text: log.formatForClipboard()));
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('Voice log copied')),
+                        );
+                      }
+                    },
+                  ),
+                ],
+              ),
+              const Text(
+                'Last 30 attempts (all alternatives, chosen move, result). No audio stored.',
+                style: TextStyle(fontSize: 11, color: Colors.grey),
+              ),
+              const SizedBox(height: 8),
+              if (entries.isEmpty)
+                const Text('No voice attempts yet.', style: TextStyle(fontSize: 12, color: Colors.grey))
+              else
+                ...entries.map(
+                  (e) => Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    child: Text(
+                      e.formatLine(),
+                      style: const TextStyle(fontSize: 11.5, fontFamily: 'monospace'),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
     );
   }
 }

@@ -5,6 +5,7 @@ import '../chess/chess_game_controller.dart';
 import 'chess_voice_command_parser.dart';
 import 'speech_recognition_service.dart';
 import 'voice_announcement_service.dart';
+import 'voice_attempt_log.dart';
 import 'voice_dictionary.dart';
 import 'voice_move_resolver.dart';
 import 'voice_permission_manager.dart';
@@ -96,6 +97,7 @@ class VoiceSessionController extends ChangeNotifier {
   final ChessVoiceCommandParser parser;
   final VoiceMoveResolver resolver;
   final VoiceSessionCallbacks callbacks;
+  final VoiceAttemptLog attemptLog;
 
   VoicePreferences _prefs;
   VoiceSessionState _state = VoiceSessionState.idle;
@@ -149,7 +151,9 @@ class VoiceSessionController extends ChangeNotifier {
     required this.resolver,
     required this.callbacks,
     required VoicePreferences initialPreferences,
-  }) : _prefs = initialPreferences {
+    VoiceAttemptLog? attemptLog,
+  })  : _prefs = initialPreferences,
+        attemptLog = attemptLog ?? VoiceAttemptLog.instance {
     _eventSub = speech.events.listen(
       _handlePlatformEvent,
       onError: (Object error) {
@@ -162,9 +166,12 @@ class VoiceSessionController extends ChangeNotifier {
     required VoiceSessionCallbacks callbacks,
     required VoicePreferences initialPreferences,
     VoicePlatformBridge? bridge,
+    VoiceAttemptLog? attemptLog,
   }) async {
     final dict = await VoiceDictionary.loadFromAssets();
     final actualBridge = bridge ?? AndroidMethodChannelVoiceBridge();
+    final log = attemptLog ?? VoiceAttemptLog.instance;
+    unawaited(log.load());
     return VoiceSessionController(
       speech: SpeechRecognitionService(bridge: actualBridge),
       permissions: VoicePermissionManager(actualBridge),
@@ -172,6 +179,7 @@ class VoiceSessionController extends ChangeNotifier {
       resolver: VoiceMoveResolver(dict),
       callbacks: callbacks,
       initialPreferences: initialPreferences,
+      attemptLog: log,
     );
   }
 
@@ -333,8 +341,14 @@ class VoiceSessionController extends ChangeNotifier {
 
   void _listenFailed(String reason) {
     final started = _acceptSpeech;
+    final engineLabel = _usingVosk ? 'vosk' : 'android';
     _endListen(cancelNative: true);
     if (_disposed || _paused || _isSpeaking || _manuallyStopped) return;
+    attemptLog.record(
+      engine: engineLabel,
+      alternatives: const [],
+      result: 'error: $reason',
+    );
     final message = switch (reason) {
       'permission_denied' => 'Microphone permission denied. Allow it in app settings.',
       'mic_muted' => 'Microphone muted. Turn on Android mic access.',
@@ -618,6 +632,12 @@ class VoiceSessionController extends ChangeNotifier {
     List<String> alternatives = const [],
     required double confidence,
   }) async {
+    final activeEngineLabel = _usingVosk ? 'vosk' : 'android';
+    final rawAlts = <String>[
+      if (text.trim().isNotEmpty) text.trim(),
+      for (final a in alternatives)
+        if (a.trim().isNotEmpty && a.trim().toLowerCase() != text.trim().toLowerCase()) a.trim(),
+    ];
     final allCandidates = <String>[
       if (text.trim().isNotEmpty && !text.toLowerCase().contains('[unk]')) text.trim(),
       for (final a in alternatives)
@@ -630,9 +650,19 @@ class VoiceSessionController extends ChangeNotifier {
       if (text.toLowerCase().contains('[unk]')) {
         _lastRecognizedText = '[unk]';
         _lastError = 'Unrecognized speech. Please repeat.';
+        attemptLog.record(
+          engine: activeEngineLabel,
+          alternatives: rawAlts,
+          result: 'unk_rejected',
+        );
         _setState(VoiceSessionState.idle, message: _lastError);
         return;
       }
+      attemptLog.record(
+        engine: activeEngineLabel,
+        alternatives: rawAlts,
+        result: 'no_match',
+      );
       _scheduleRetryIfHandsFree('no_match');
       return;
     }
@@ -645,6 +675,11 @@ class VoiceSessionController extends ChangeNotifier {
     if (_lastFinalSignature == sig &&
         _lastFinalAt != null &&
         now.difference(_lastFinalAt!) < const Duration(milliseconds: 1500)) {
+      attemptLog.record(
+        engine: activeEngineLabel,
+        alternatives: rawAlts,
+        result: 'duplicate_ignored',
+      );
       if (_state == VoiceSessionState.listening || _state == VoiceSessionState.recognizing ||
           _state == VoiceSessionState.starting || _state == VoiceSessionState.resolving) {
         _scheduleRetryIfHandsFree('no_match');
@@ -660,6 +695,11 @@ class VoiceSessionController extends ChangeNotifier {
       _pendingClarificationMoves = const [];
       _awaitingPromotion = false;
       _lastError = 'Board changed while listening. Ignored stale command.';
+      attemptLog.record(
+        engine: activeEngineLabel,
+        alternatives: rawAlts,
+        result: 'stale_ignored',
+      );
       _setState(VoiceSessionState.idle, message: _lastError);
       await _speakInternal('Board changed. Please repeat your move.');
       return;
@@ -697,6 +737,12 @@ class VoiceSessionController extends ChangeNotifier {
 
       if (parsed is ParsedUtilityCommand) {
         _lastRecognizedText = candidate;
+        attemptLog.record(
+          engine: activeEngineLabel,
+          alternatives: rawAlts,
+          chosenMove: parsed.command.name,
+          result: parsed.command.requiresConfirmation ? 'confirm_utility' : 'utility',
+        );
         await _handleUtility(parsed.command);
         return;
       }
@@ -715,7 +761,13 @@ class VoiceSessionController extends ChangeNotifier {
               );
         if (res != null && res.status != VoiceMoveResolutionStatus.notFound) {
           _lastRecognizedText = candidate;
-          await _applyResolution(res, confidence: i == 0 ? confidence : 0.65, wasClarified: true);
+          await _applyResolution(
+            res,
+            confidence: i == 0 ? confidence : 0.65,
+            wasClarified: true,
+            logEngine: activeEngineLabel,
+            logAlternatives: rawAlts,
+          );
           return;
         }
         continue;
@@ -723,6 +775,11 @@ class VoiceSessionController extends ChangeNotifier {
 
       if (parsed is ParsedMoveCommand) {
         if (!callbacks.isMyTurn()) {
+          attemptLog.record(
+            engine: activeEngineLabel,
+            alternatives: rawAlts,
+            result: 'not_my_turn',
+          );
           _setState(VoiceSessionState.waitingForOpponent, message: 'It is not your turn.');
           await _speakInternal('It is not your turn.');
           return;
@@ -757,6 +814,11 @@ class VoiceSessionController extends ChangeNotifier {
 
     if (moveMatches.isEmpty) {
       _lastError = 'Could not match a legal move from "$primary".';
+      attemptLog.record(
+        engine: activeEngineLabel,
+        alternatives: rawAlts,
+        result: 'unrecognized',
+      );
       _setState(VoiceSessionState.idle, message: _lastError);
       await _speakInternal('Move not understood. Please repeat.');
       return;
@@ -794,6 +856,8 @@ class VoiceSessionController extends ChangeNotifier {
       wasClarified: false,
       forceConfirm: forceConfirm,
       shortQuestionPrompt: unknownPromptOnly,
+      logEngine: activeEngineLabel,
+      logAlternatives: rawAlts,
     );
   }
 
@@ -803,22 +867,44 @@ class VoiceSessionController extends ChangeNotifier {
     required bool wasClarified,
     bool forceConfirm = false,
     bool shortQuestionPrompt = false,
+    String? logEngine,
+    List<String> logAlternatives = const [],
   }) async {
+    final engineLabel = logEngine ?? (_usingVosk ? 'vosk' : 'android');
     switch (res.status) {
       case VoiceMoveResolutionStatus.notFound:
         _pendingClarificationMoves = const [];
         _awaitingPromotion = false;
         _lastError = res.message;
+        attemptLog.record(
+          engine: engineLabel,
+          alternatives: logAlternatives,
+          result: 'illegal_or_not_found',
+        );
         _setState(VoiceSessionState.idle, message: res.message);
         await _speakInternal('Illegal move or not understood. Please repeat.');
       case VoiceMoveResolutionStatus.needsPromotionChoice:
         _pendingClarificationMoves = res.candidates;
         _awaitingPromotion = true;
+        attemptLog.record(
+          engine: engineLabel,
+          alternatives: logAlternatives,
+          chosenMove: res.candidates.isNotEmpty
+              ? '${res.candidates.first.from.name}${res.candidates.first.to.name}'
+              : null,
+          result: 'promotion_prompt',
+        );
         _setState(VoiceSessionState.awaitingClarification, message: res.message);
         await _speakInternal(res.message, reopenMicOnce: true);
       case VoiceMoveResolutionStatus.ambiguous:
         _pendingClarificationMoves = res.candidates;
         _awaitingPromotion = false;
+        attemptLog.record(
+          engine: engineLabel,
+          alternatives: logAlternatives,
+          chosenMove: res.candidates.map((c) => c.san).join(' / '),
+          result: 'clarify',
+        );
         _setState(VoiceSessionState.awaitingClarification, message: res.message);
         await _speakInternal(res.message, reopenMicOnce: true);
       case VoiceMoveResolutionStatus.resolved:
@@ -833,6 +919,12 @@ class VoiceSessionController extends ChangeNotifier {
               VoiceConfirmPolicy.instant => false,
             };
         if (needsConfirm) {
+          attemptLog.record(
+            engine: engineLabel,
+            alternatives: logAlternatives,
+            chosenMove: '${mv.san} (${mv.uci})',
+            result: 'confirm_prompt',
+          );
           _pendingConfirmMove = mv;
           _pendingConfirmUtility = null;
           if (shortQuestionPrompt) {
@@ -858,6 +950,12 @@ class VoiceSessionController extends ChangeNotifier {
             await _speakInternal('Confirm $phrase? Say confirm or cancel.', reopenMicOnce: true);
           }
         } else {
+          attemptLog.record(
+            engine: engineLabel,
+            alternatives: logAlternatives,
+            chosenMove: '${mv.san} (${mv.uci})',
+            result: 'played',
+          );
           await _submitResolvedMove(mv);
         }
     }
