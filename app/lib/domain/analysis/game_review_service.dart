@@ -256,7 +256,6 @@ class GameReviewService {
     final drawRaw = 38.0 * math.exp(-0.0000045 * whiteCp * whiteCp);
     final draw = drawRaw.clamp(0.0, math.min(winW, winB) * 1.4).clamp(0.0, 60.0);
     final white = (winW - draw / 2.0).clamp(0.0, 100.0);
-    final black = (100.0 - white - draw).clamp(0.0, 100.0);
     double r1(double v) => (v * 10).round() / 10.0;
     final rw = r1(white);
     final rd = r1(draw);
