@@ -865,6 +865,26 @@ class AppStateNotifier extends Notifier<AppState> {
     }
   }
 
+  Future<String?> deleteAccount({
+    required String password,
+    required String confirmText,
+    String reason = 'self_service_android',
+  }) async {
+    try {
+      await apiClient.postJson('/account/delete', {
+        'password': password,
+        'confirmText': confirmText,
+        'reason': reason,
+      });
+      await logout();
+      return null;
+    } on ApiException catch (e) {
+      return e.message;
+    } catch (_) {
+      return 'Could not reach server to delete account.';
+    }
+  }
+
   Future<void> logout() async {
     await apiClient.saveToken(null);
     apiClient.disconnectRealtime();

@@ -1,0 +1,208 @@
+import React, { useEffect, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { apiRequest } from '../services/api';
+import { useAuth } from '../services/authContext';
+
+export const LoginPage: React.FC = () => {
+  const { setSession } = useAuth();
+  const nav = useNavigate();
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [forgotMsg, setForgotMsg] = useState<string | null>(null);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErr(null);
+    setBusy(true);
+    try {
+      const data = await apiRequest('/api/v1/auth/login', {
+        method: 'POST',
+        auth: false,
+        body: { email: email.trim(), password },
+      });
+      setSession(data.token, data.user);
+      nav('/');
+    } catch (e: any) {
+      setErr(e.message || 'Sign in failed.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleForgot = async () => {
+    if (!email.trim()) {
+      setErr('Enter your email above first to request password recovery.');
+      return;
+    }
+    setErr(null);
+    try {
+      const res = await apiRequest('/api/v1/auth/forgot-password', {
+        method: 'POST',
+        auth: false,
+        body: { email: email.trim() },
+      });
+      setForgotMsg(res.message);
+    } catch (e: any) {
+      setErr(e.message);
+    }
+  };
+
+  return (
+    <div style={{ maxWidth: 420, margin: '24px auto' }}>
+      <div className="card">
+        <h1 style={{ marginTop: 0, fontSize: '1.35rem' }}>Sign In</h1>
+        <p className="muted small">Use the same email & password as your Chess Ascendra Android account.</p>
+        {err && <div className="notice notice-error" style={{ marginBottom: 12 }}>{err}</div>}
+        {forgotMsg && <div className="notice" style={{ marginBottom: 12 }}>{forgotMsg}</div>}
+        <form onSubmit={submit} className="grid">
+          <div>
+            <label className="label">Email</label>
+            <input className="input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoComplete="email" />
+          </div>
+          <div>
+            <label className="label">Password</label>
+            <input className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} required autoComplete="current-password" />
+          </div>
+          <button className="btn btn-primary" type="submit" disabled={busy}>{busy ? 'Signing in…' : 'Sign In'}</button>
+        </form>
+        <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 14 }} className="small">
+          <button type="button" className="btn btn-ghost btn-sm" onClick={handleForgot}>Forgot password?</button>
+          <Link to="/register">Create an account</Link>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export const RegisterPage: React.FC = () => {
+  const { setSession } = useAuth();
+  const nav = useNavigate();
+  const [username, setUsername] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [acceptedTerms, setAcceptedTerms] = useState(false); // Strictly unchecked by default!
+  const [availMsg, setAvailMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [legalDocs, setLegalDocs] = useState<Array<{ docType: string; version: string; contentHash: string; publicationStatus: string }>>([]);
+
+  useEffect(() => {
+    apiRequest('/api/v1/legal/documents', { auth: false })
+      .then((d) => setLegalDocs(d.documents ?? []))
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    const trimmed = username.trim();
+    if (!trimmed) {
+      setAvailMsg(null);
+      return;
+    }
+    const t = setTimeout(async () => {
+      try {
+        const r = await apiRequest(`/api/v1/auth/username-availability?username=${encodeURIComponent(trimmed)}`, { auth: false });
+        setAvailMsg({ ok: Boolean(r.available), text: r.available ? 'Username is available.' : (r.error || 'Username unavailable.') });
+      } catch {
+        setAvailMsg(null);
+      }
+    }, 300);
+    return () => clearTimeout(t);
+  }, [username]);
+
+  const hasDraftCore = legalDocs.some((d) => d.docType === 'terms_of_service' && d.publicationStatus === 'draft');
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!acceptedTerms) {
+      setErr('Please review and accept the Terms of Service & Privacy Policy checkbox first.');
+      return;
+    }
+    setErr(null);
+    setBusy(true);
+    try {
+      const data = await apiRequest('/api/v1/auth/register', {
+        method: 'POST',
+        auth: false,
+        body: { username: username.trim(), email: email.trim(), password },
+      });
+      setSession(data.token, data.user);
+      // Record versioned acceptance for Terms & Privacy against server-authoritative contentHash!
+      for (const dt of ['terms_of_service', 'privacy_policy']) {
+        const doc = legalDocs.find((d) => d.docType === dt);
+        if (doc) {
+          await apiRequest('/api/v1/legal/acceptances', {
+            method: 'POST',
+            body: { docType: doc.docType, version: doc.version, contentHash: doc.contentHash, clientPlatform: 'web', appVersion: '1.0.0-web' },
+          }).catch(() => {});
+        }
+      }
+      nav('/');
+    } catch (e: any) {
+      setErr(e.message || 'Registration failed.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div style={{ maxWidth: 460, margin: '20px auto' }}>
+      <div className="card">
+        <h1 style={{ marginTop: 0, fontSize: '1.35rem' }}>Create Account</h1>
+        <p className="muted small">Username rules: 3–24 characters, letters (A–Z, a–z), numbers (0–9), and underscores (_) only. No spaces.</p>
+        {hasDraftCore && (
+          <div className="notice" style={{ marginBottom: 12 }}>
+            <strong>Draft Notice:</strong> Terms of Service & Privacy Policy v1.0 are marked DRAFT pending final operator contact details. Existing accounts are never blocked.
+          </div>
+        )}
+        {err && <div className="notice notice-error" style={{ marginBottom: 12 }}>{err}</div>}
+        <form onSubmit={submit} className="grid">
+          <div>
+            <label className="label">Username</label>
+            <input className="input" value={username} onChange={(e) => setUsername(e.target.value)} required minLength={3} maxLength={24} placeholder="e.g. Hari_99" />
+            {availMsg && (
+              <div className="small" style={{ marginTop: 4, color: availMsg.ok ? 'var(--accent)' : 'var(--danger)' }}>
+                {availMsg.text}
+              </div>
+            )}
+          </div>
+          <div>
+            <label className="label">Email</label>
+            <input className="input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoComplete="email" />
+          </div>
+          <div>
+            <label className="label">Password (min 8 chars)</label>
+            <input className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} required minLength={8} autoComplete="new-password" />
+          </div>
+
+          <div className="card-elevated small">
+            <label style={{ display: 'flex', gap: 10, alignItems: 'flex-start', cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={acceptedTerms}
+                onChange={(e) => setAcceptedTerms(e.target.checked)}
+                style={{ marginTop: 3 }}
+              />
+              <span>
+                I agree to the <Link to="/legal/terms_of_service" target="_blank">Terms of Service</Link> and acknowledge the{' '}
+                <Link to="/legal/privacy_policy" target="_blank">Privacy Policy</Link>. Also review our{' '}
+                <Link to="/legal/fair_play_policy" target="_blank">Fair Play Policy</Link> and{' '}
+                <Link to="/legal/ai_opponent_policy" target="_blank">AI Opponent Policy</Link>.
+                <br />
+                <span className="muted">Optional microphone, notifications, and future marketing preferences remain strictly separate.</span>
+              </span>
+            </label>
+          </div>
+
+          <button className="btn btn-primary" type="submit" disabled={busy || !acceptedTerms}>
+            {busy ? 'Creating account…' : 'Accept & Create Account'}
+          </button>
+        </form>
+        <div className="small muted" style={{ marginTop: 12 }}>
+          Already have an account on Android? <Link to="/login">Sign in here</Link>.
+        </div>
+      </div>
+    </div>
+  );
+};

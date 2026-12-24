@@ -1,0 +1,6 @@
+node_modules/
+dist/
+public/engines/stockfish*.js
+public/engines/stockfish*.wasm
+public/config/legal_documents.v1.json
+*.log

@@ -5,6 +5,7 @@ import pg from 'pg';
 import type { AscendraStore } from '../store/inMemoryStore.js';
 import type { UserRatingsMap } from '../store/types.js';
 import { buildPgPoolConfig } from './postgresConfig.js';
+import { loadLegalCatalog } from '../modules/legal/legalService.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -184,6 +185,72 @@ export class PostgresPersistence {
         );
       }
 
+      // Mirror updated AI identities (ONLY those with recorded games!) & immutable rating history
+      for (const ai of store.aiIdentities.values()) {
+        if (ai.totalGames <= 0) continue;
+        await client.query(
+          `UPDATE ai_identities SET
+             ratings = $2::jsonb,
+             peak_ratings = $3::jsonb,
+             stats_by_time_control = $4::jsonb,
+             total_games = $5,
+             wins = $6,
+             losses = $7,
+             draws = $8,
+             last_match_at = $9
+           WHERE id = $1`,
+          [
+            ai.id,
+            JSON.stringify(ai.ratings),
+            JSON.stringify(ai.peakRatings),
+            JSON.stringify(ai.statsByTimeControl),
+            ai.totalGames,
+            ai.wins,
+            ai.losses,
+            ai.draws,
+            ai.lastMatchAt,
+          ],
+        );
+      }
+      for (const h of store.aiRatingHistory) {
+        await client.query(
+          `INSERT INTO ai_rating_history (
+            id, ai_identity_id, match_id, time_category, previous_rating, new_rating,
+            rating_delta, rating_deviation, volatility, peak_rating, result, eligible_game_count, recorded_at
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+          ON CONFLICT (ai_identity_id, match_id) DO NOTHING`,
+          [
+            h.id, h.aiIdentityId, h.matchId, h.timeCategory, h.previousRating, h.newRating,
+            h.ratingDelta, h.ratingDeviation, h.volatility, h.peakRating, h.result,
+            h.eligibleGameCount, h.recordedAt,
+          ],
+        );
+      }
+
+      // Mirror versioned legal acceptances & deletion receipts idempotently
+      for (const acc of store.legalAcceptances) {
+        if (!store.users.has(acc.userId)) continue;
+        await client.query(
+          `INSERT INTO user_legal_acceptances (
+            id, user_id, document_id, doc_type, version, content_hash, accepted_at, client_platform, app_version
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+          ON CONFLICT (user_id, doc_type, version, content_hash) DO NOTHING`,
+          [
+            acc.id, acc.userId, acc.documentId, acc.docType, acc.version,
+            acc.contentHash, acc.acceptedAt, acc.clientPlatform, acc.appVersion,
+          ],
+        );
+      }
+      for (const del of store.accountDeletionRequests) {
+        await client.query(
+          `INSERT INTO account_deletion_requests (
+            id, user_id, status, reason, anonymized_label, requested_at, completed_at
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7)
+          ON CONFLICT (id) DO NOTHING`,
+          [del.id, del.userId, del.status, del.reason, del.anonymizedLabel, del.requestedAt, del.completedAt],
+        );
+      }
+
       await client.query('COMMIT');
     } catch (err) {
       await client.query('ROLLBACK');
@@ -208,7 +275,40 @@ export class PostgresPersistence {
     // Seed AI identities into normalized table idempotently (never resets existing ratings)
     await this.syncAiIdentitiesTable(store);
 
+    // Sync versioned legal documents catalog idempotently (preserves draft/published status cleanly)
+    await this.syncLegalDocumentsTable();
+
     this.connected = true;
+  }
+
+  private async syncLegalDocumentsTable(): Promise<void> {
+    const catalog = loadLegalCatalog();
+    for (const d of catalog.documents) {
+      await this.pool.query(
+        `INSERT INTO legal_documents (
+          id, doc_type, version, title, content_hash, language, publication_status,
+          material_change, requires_mandatory_acceptance, summary, content_markdown,
+          published_at, effective_at, updated_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,NOW())
+        ON CONFLICT (id) DO UPDATE SET
+          title = EXCLUDED.title,
+          content_hash = EXCLUDED.content_hash,
+          publication_status = EXCLUDED.publication_status,
+          material_change = EXCLUDED.material_change,
+          requires_mandatory_acceptance = EXCLUDED.requires_mandatory_acceptance,
+          summary = EXCLUDED.summary,
+          content_markdown = EXCLUDED.content_markdown,
+          effective_at = EXCLUDED.effective_at,
+          updated_at = NOW()`,
+        [
+          d.id, d.docType, d.version, d.title, d.contentHash, d.language,
+          d.publicationStatus, d.materialChange, d.requiresMandatoryAcceptanceWhenPublished,
+          d.summary, d.contentMarkdown,
+          d.publicationStatus === 'published' ? new Date().toISOString() : null,
+          d.effectiveDate ? new Date(d.effectiveDate).toISOString() : null,
+        ],
+      );
+    }
   }
 
   private async syncAiIdentitiesTable(store: AscendraStore): Promise<void> {
@@ -683,6 +783,72 @@ export class PostgresPersistence {
         );
       }
 
+      // Mirror updated AI identities (ONLY those with recorded games!) & immutable rating history
+      for (const ai of store.aiIdentities.values()) {
+        if (ai.totalGames <= 0) continue;
+        await client.query(
+          `UPDATE ai_identities SET
+             ratings = $2::jsonb,
+             peak_ratings = $3::jsonb,
+             stats_by_time_control = $4::jsonb,
+             total_games = $5,
+             wins = $6,
+             losses = $7,
+             draws = $8,
+             last_match_at = $9
+           WHERE id = $1`,
+          [
+            ai.id,
+            JSON.stringify(ai.ratings),
+            JSON.stringify(ai.peakRatings),
+            JSON.stringify(ai.statsByTimeControl),
+            ai.totalGames,
+            ai.wins,
+            ai.losses,
+            ai.draws,
+            ai.lastMatchAt,
+          ],
+        );
+      }
+      for (const h of store.aiRatingHistory) {
+        await client.query(
+          `INSERT INTO ai_rating_history (
+            id, ai_identity_id, match_id, time_category, previous_rating, new_rating,
+            rating_delta, rating_deviation, volatility, peak_rating, result, eligible_game_count, recorded_at
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+          ON CONFLICT (ai_identity_id, match_id) DO NOTHING`,
+          [
+            h.id, h.aiIdentityId, h.matchId, h.timeCategory, h.previousRating, h.newRating,
+            h.ratingDelta, h.ratingDeviation, h.volatility, h.peakRating, h.result,
+            h.eligibleGameCount, h.recordedAt,
+          ],
+        );
+      }
+
+      // Mirror versioned legal acceptances & deletion receipts idempotently
+      for (const acc of store.legalAcceptances) {
+        if (!store.users.has(acc.userId)) continue;
+        await client.query(
+          `INSERT INTO user_legal_acceptances (
+            id, user_id, document_id, doc_type, version, content_hash, accepted_at, client_platform, app_version
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+          ON CONFLICT (user_id, doc_type, version, content_hash) DO NOTHING`,
+          [
+            acc.id, acc.userId, acc.documentId, acc.docType, acc.version,
+            acc.contentHash, acc.acceptedAt, acc.clientPlatform, acc.appVersion,
+          ],
+        );
+      }
+      for (const del of store.accountDeletionRequests) {
+        await client.query(
+          `INSERT INTO account_deletion_requests (
+            id, user_id, status, reason, anonymized_label, requested_at, completed_at
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7)
+          ON CONFLICT (id) DO NOTHING`,
+          [del.id, del.userId, del.status, del.reason, del.anonymizedLabel, del.requestedAt, del.completedAt],
+        );
+      }
+
       await client.query('COMMIT');
       for (const id of newlyCompletedIds) {
         this.persistedCompletedMatchIds.add(id);
@@ -741,6 +907,8 @@ export interface PersistedStorePayload {
   analysisJobs?: Array<[string, unknown]>;
   reviewEntitlements?: Array<[string, unknown]>;
   passwordResetTokens?: Array<[string, unknown]>;
+  legalAcceptances?: unknown[];
+  accountDeletionRequests?: unknown[];
 }
 
 export function serializeStorePayload(store: AscendraStore): PersistedStorePayload {
@@ -788,6 +956,8 @@ export function serializeStorePayload(store: AscendraStore): PersistedStorePaylo
     analysisJobs: [...store.analysisJobs.entries()],
     reviewEntitlements: [...store.reviewEntitlements.entries()],
     passwordResetTokens: [...store.passwordResetTokens.entries()],
+    legalAcceptances: [...store.legalAcceptances],
+    accountDeletionRequests: [...store.accountDeletionRequests],
   };
 }
 
@@ -876,4 +1046,6 @@ export function hydrateStoreFromPayload(store: AscendraStore, data: PersistedSto
   for (const [k, v] of data.reviewEntitlements ?? []) store.reviewEntitlements.set(k, v as never);
   store.passwordResetTokens.clear();
   for (const [k, v] of data.passwordResetTokens ?? []) store.passwordResetTokens.set(k, v as never);
+  store.legalAcceptances.splice(0, store.legalAcceptances.length, ...((data.legalAcceptances ?? []) as never[]));
+  store.accountDeletionRequests.splice(0, store.accountDeletionRequests.length, ...((data.accountDeletionRequests ?? []) as never[]));
 }

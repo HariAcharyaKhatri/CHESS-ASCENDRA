@@ -14,6 +14,7 @@ import '../../domain/updates/app_update_service.dart';
 import '../../shared/widgets/ascendra_logo.dart';
 import '../../shared/widgets/country_picker_sheet.dart';
 import '../../state/app_state.dart';
+import '../legal/legal_documents_screen.dart';
 import '../review/review_screen.dart';
 import '../social/social_screens.dart';
 import '../updates/update_dialog.dart';
@@ -1011,6 +1012,18 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     MaterialPageRoute(builder: (_) => const ProfileCustomizationScreen()),
                   ),
                 ),
+                const Divider(),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.policy_outlined, color: AscendraColors.sage),
+                  title: const Text('Legal & Privacy Policies', style: TextStyle(fontWeight: FontWeight.w700)),
+                  subtitle: const Text('Terms v1.0, Privacy, Fair Play, AI Policy, Licenses & Delete Account'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const LegalDocumentsScreen()),
+                  ),
+                ),
               ],
             ),
           ),
@@ -1037,6 +1050,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
   String? _usernameStatus;
   bool _checkingUsername = false;
   bool _loading = false;
+  bool _acceptedLegal = false; // Strictly unchecked by default!
   Timer? _usernameDebounce;
 
   @override
@@ -1260,13 +1274,59 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                 child: const Text('Forgot Password?', style: TextStyle(fontSize: 12)),
               ),
             ),
+          if (_isRegister) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+              decoration: BoxDecoration(
+                color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.28),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Checkbox(
+                    value: _acceptedLegal,
+                    onChanged: (v) => setState(() => _acceptedLegal = v ?? false),
+                  ),
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.only(top: 10, right: 6, bottom: 6),
+                      child: Wrap(
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          const Text('I agree to the ', style: TextStyle(fontSize: 12)),
+                          GestureDetector(
+                            onTap: () => Navigator.push(
+                              context,
+                              MaterialPageRoute(builder: (_) => const LegalDocumentsScreen(initialDocType: 'terms_of_service')),
+                            ),
+                            child: const Text('Terms of Service', style: TextStyle(fontSize: 12, color: AscendraColors.sage, fontWeight: FontWeight.w700)),
+                          ),
+                          const Text(' and acknowledge the ', style: TextStyle(fontSize: 12)),
+                          GestureDetector(
+                            onTap: () => Navigator.push(
+                              context,
+                              MaterialPageRoute(builder: (_) => const LegalDocumentsScreen(initialDocType: 'privacy_policy')),
+                            ),
+                            child: const Text('Privacy Policy', style: TextStyle(fontSize: 12, color: AscendraColors.sage, fontWeight: FontWeight.w700)),
+                          ),
+                          const Text(' (draft v1.0; mic & ads stay separate).', style: TextStyle(fontSize: 11.5, color: AscendraColors.slate)),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
           if (_error != null) ...[
             const SizedBox(height: 10),
             Text(_error!, style: const TextStyle(color: AscendraColors.danger, fontSize: 12.5)),
           ],
           const SizedBox(height: 14),
           ElevatedButton(
-            onPressed: _loading
+            onPressed: (_loading || (_isRegister && !_acceptedLegal))
                 ? null
                 : () async {
                     if (_isRegister) {

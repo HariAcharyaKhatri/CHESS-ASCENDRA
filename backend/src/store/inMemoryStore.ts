@@ -28,6 +28,12 @@ import {
   type AnalysisLevel,
   type StoredGameReviewRecord,
 } from '../modules/reviews/reviewService.js';
+import {
+  loadLegalCatalog,
+  PILOT_AI_HANDLES,
+  type AccountDeletionRequestRecord,
+  type LegalAcceptanceRecord,
+} from '../modules/legal/legalService.js';
 import type {
   AppealRecord,
   ApTransactionRecord,
@@ -102,6 +108,8 @@ export class AscendraStore {
   public readonly gameReviews = new Map<string, StoredGameReviewRecord>();
   public readonly analysisJobs = new Map<string, AnalysisJobRecord>();
   public readonly reviewEntitlements = new Map<string, { userId: string; matchId: string; accessLevel: AnalysisLevel; source: string; grantedAt: string }>();
+  public readonly legalAcceptances: LegalAcceptanceRecord[] = [];
+  public readonly accountDeletionRequests: AccountDeletionRequestRecord[] = [];
   public emitToUser?: (userId: string, event: string, payload: unknown) => void;
 
   constructor(public readonly config: AppConfig) {
@@ -1321,8 +1329,8 @@ export class AscendraStore {
     }> = [];
 
     for (const user of this.users.values()) {
-      // Banned accounts are strictly excluded from competitive leaderboards
-      if (user.status === 'banned') continue;
+      // Banned or deleted accounts are strictly excluded from competitive leaderboards
+      if (user.status === 'banned' || user.status === 'deleted') continue;
       const r = this.ratings.get(user.id)?.[timeCategory];
       if (!r || r.gamesPlayed === 0) continue;
       entries.push({
@@ -1336,6 +1344,181 @@ export class AscendraStore {
       });
     }
     return entries.sort((a, b) => b.rating - a.rating);
+  }
+
+  /**
+   * Shared cross-platform leaderboards supporting `humans` (default official competitive),
+   * `ai` (220 identities or 5-bot pilot using actual stored time-control ratings), and
+   * `all` (combined with explicit AI badges & non-comparability disclaimer).
+   * Equal ratings ALWAYS receive equal competition ranks (1, 2, 2, 4).
+   */
+  public queryLeaderboard(params: {
+    timeCategory: TimeCategory;
+    category?: 'humans' | 'ai' | 'all';
+    scope?: 'all' | 'pilot';
+    country?: string;
+    search?: string;
+    page?: number;
+    limit?: number;
+    viewerUserId?: string | null;
+  }) {
+    const cat = params.timeCategory;
+    const category = params.category ?? 'humans';
+    const scope = params.scope ?? 'all';
+    const countryFilter = params.country?.trim().toUpperCase() || '';
+    const q = params.search?.trim().toLowerCase() || '';
+    const pilotSet = scope === 'pilot' ? new Set(PILOT_AI_HANDLES) : null;
+
+    type Row = {
+      id: string;
+      userId?: string;
+      username: string;
+      handle: string;
+      displayName: string;
+      playerCode?: string;
+      countryCode: string;
+      countryFlag: string;
+      avatarId: string;
+      rating: number;
+      rd: number;
+      gamesPlayed: number;
+      wins: number;
+      losses: number;
+      draws: number;
+      isAi: boolean;
+      provisional: boolean;
+      rank: number;
+    };
+
+    const raw: Array<Omit<Row, 'rank'>> = [];
+
+    if (category === 'humans' || category === 'all') {
+      for (const user of this.users.values()) {
+        if (user.status === 'banned' || user.status === 'deleted') continue;
+        const r = this.ratings.get(user.id)?.[cat];
+        if (!r || r.gamesPlayed === 0) continue;
+        const prof = this.profiles.get(user.id);
+        const showCountry = prof?.privacySettings?.showCountry ?? true;
+        const cc = showCountry ? (prof?.countryCode ?? 'UN') : 'UN';
+        const cInfo = getCountryByCode(cc);
+        let wins = 0;
+        let losses = 0;
+        let draws = 0;
+        for (const m of this.matches.values()) {
+          if (m.status !== 'completed' || m.timeCategory !== cat || m.mode !== 'ranked_online') continue;
+          if (m.whiteUserId === user.id) {
+            if (m.outcome === 'white_win') wins++;
+            else if (m.outcome === 'black_win') losses++;
+            else if (m.outcome === 'draw') draws++;
+          } else if (m.blackUserId === user.id) {
+            if (m.outcome === 'black_win') wins++;
+            else if (m.outcome === 'white_win') losses++;
+            else if (m.outcome === 'draw') draws++;
+          }
+        }
+        raw.push({
+          id: user.id,
+          userId: user.id,
+          username: user.username,
+          handle: user.username,
+          displayName: prof?.displayName ?? user.username,
+          playerCode: user.playerCode,
+          countryCode: cInfo.code,
+          countryFlag: cInfo.flag,
+          avatarId: 'standard_king',
+          rating: Math.round(r.rating),
+          rd: Math.round(r.rd),
+          gamesPlayed: r.gamesPlayed,
+          wins,
+          losses,
+          draws,
+          isAi: false,
+          provisional: r.provisional,
+        });
+      }
+    }
+
+    if (category === 'ai' || category === 'all') {
+      for (const ai of this.aiIdentities.values()) {
+        if (!ai.active) continue;
+        if (pilotSet && !pilotSet.has(ai.handle)) continue;
+        const r = ai.ratings[cat];
+        if (!r) continue;
+        const st = ai.statsByTimeControl[cat] ?? { games: 0, wins: 0, losses: 0, draws: 0 };
+        const cInfo = getCountryByCode(ai.countryCode);
+        raw.push({
+          id: ai.id,
+          username: ai.handle,
+          handle: ai.handle,
+          displayName: ai.displayName,
+          countryCode: cInfo.code,
+          countryFlag: cInfo.flag,
+          avatarId: ai.avatarId,
+          rating: Math.round(r.rating),
+          rd: Math.round(r.rd),
+          gamesPlayed: r.gamesPlayed ?? st.games,
+          wins: st.wins,
+          losses: st.losses,
+          draws: st.draws,
+          isAi: true,
+          provisional: r.provisional,
+        });
+      }
+    }
+
+    // Deterministic ordering: rating DESC, gamesPlayed DESC, displayName ASC, id ASC
+    raw.sort((a, b) => {
+      if (b.rating !== a.rating) return b.rating - a.rating;
+      if (b.gamesPlayed !== a.gamesPlayed) return b.gamesPlayed - a.gamesPlayed;
+      const cmp = a.displayName.localeCompare(b.displayName);
+      if (cmp !== 0) return cmp;
+      return a.id.localeCompare(b.id);
+    });
+
+    // Standard competition ranking (equal ratings ALWAYS receive equal rank: 1, 2, 2, 4)
+    const ranked: Row[] = [];
+    for (let i = 0; i < raw.length; i++) {
+      const prev = i > 0 ? ranked[i - 1] : null;
+      const rank = prev && prev.rating === raw[i].rating ? prev.rank : i + 1;
+      ranked.push({ ...raw[i], rank });
+    }
+
+    const currentUserRank = params.viewerUserId
+      ? ranked.find((e) => !e.isAi && e.id === params.viewerUserId) ?? null
+      : null;
+
+    const filtered = ranked.filter((e) => {
+      if (countryFilter && e.countryCode !== countryFilter) return false;
+      if (q) {
+        const hit =
+          e.displayName.toLowerCase().includes(q) ||
+          e.handle.toLowerCase().includes(q) ||
+          e.countryCode.toLowerCase() === q;
+        if (!hit) return false;
+      }
+      return true;
+    });
+
+    const page = Math.max(1, params.page ?? 1);
+    const limit = Math.max(1, Math.min(100, params.limit ?? 50));
+    const start = (page - 1) * limit;
+
+    return {
+      timeCategory: cat,
+      category,
+      scope,
+      total: filtered.length,
+      page,
+      limit,
+      currentUserRank,
+      disclaimer:
+        category === 'all'
+          ? 'Combined view includes fictional AI opponents labeled with an AI badge. Human competitive ratings and AI strength ratings may not be directly comparable.'
+          : category === 'ai'
+            ? 'AI opponents are fictional identities. Country flags are fictional profile attributes and ratings are platform-specific dynamic estimates.'
+            : null,
+      entries: filtered.slice(start, start + limit),
+    };
   }
 
   public timeCategoryForSeconds(initialSeconds: number): TimeCategory {
@@ -1849,18 +2032,26 @@ export class AscendraStore {
   }
 
   // ---- Persistent AI Identities & Separate Dynamic AI Ratings ----
-  public listAiOpponents(params: { search?: string; timeCategory?: TimeCategory; page?: number; limit?: number } = {}) {
+  public listAiOpponents(params: { search?: string; timeCategory?: TimeCategory; scope?: 'all' | 'pilot'; page?: number; limit?: number; sort?: 'rating_desc' | 'rating_asc' } = {}) {
     const q = params.search?.trim().toLowerCase() ?? '';
     const cat = params.timeCategory ?? 'blitz';
+    const pilotSet = params.scope === 'pilot' ? new Set(PILOT_AI_HANDLES) : null;
+    const desc = params.sort === 'rating_desc';
     const all = [...this.aiIdentities.values()]
       .filter((ai) => ai.active)
+      .filter((ai) => !pilotSet || pilotSet.has(ai.handle))
       .filter((ai) =>
         !q ||
         ai.displayName.toLowerCase().includes(q) ||
+        ai.handle.toLowerCase().includes(q) ||
         ai.personality.toLowerCase().includes(q) ||
         ai.countryCode.toLowerCase() === q,
       )
-      .sort((a, b) => (a.ratings[cat]?.rating ?? a.calibratedStrengthElo) - (b.ratings[cat]?.rating ?? b.calibratedStrengthElo));
+      .sort((a, b) => {
+        const ra = a.ratings[cat]?.rating ?? a.calibratedStrengthElo;
+        const rb = b.ratings[cat]?.rating ?? b.calibratedStrengthElo;
+        return desc ? rb - ra : ra - rb;
+      });
     const page = Math.max(1, params.page ?? 1);
     const limit = Math.max(1, Math.min(100, params.limit ?? 50));
     const start = (page - 1) * limit;
@@ -2270,5 +2461,161 @@ export class AscendraStore {
     job.leaseExpiresAt = null;
     job.updatedAt = new Date().toISOString();
     return job;
+  }
+
+  // ---- Versioned Legal Agreements & Account Deletion ----
+  public getLegalStatusForUser(userId: string) {
+    const catalog = loadLegalCatalog();
+    const userAcceptances = this.legalAcceptances
+      .filter((a) => a.userId === userId)
+      .sort((a, b) => b.acceptedAt.localeCompare(a.acceptedAt));
+
+    const requiredPending = catalog.documents
+      .filter(
+        (doc) =>
+          doc.publicationStatus === 'published' &&
+          doc.requiresMandatoryAcceptanceWhenPublished &&
+          !userAcceptances.some(
+            (a) =>
+              a.docType === doc.docType &&
+              a.version === doc.version &&
+              a.contentHash === doc.contentHash,
+          ),
+      )
+      .map((doc) => ({
+        id: doc.id,
+        docType: doc.docType,
+        version: doc.version,
+        title: doc.title,
+        contentHash: doc.contentHash,
+        materialChange: doc.materialChange,
+        summary: doc.summary,
+        effectiveDate: doc.effectiveDate,
+      }));
+
+    return {
+      documentsVersion: catalog.documentsVersion,
+      pendingOwnerConfirmations: catalog.pendingOwnerConfirmations,
+      enforceAcceptance: requiredPending.length > 0,
+      requiredPending,
+      acceptances: userAcceptances,
+    };
+  }
+
+  public recordLegalAcceptance(
+    userId: string,
+    payload: {
+      docType: string;
+      version: string;
+      contentHash: string;
+      clientPlatform: 'android' | 'web' | 'api';
+      appVersion?: string | null;
+    },
+  ): LegalAcceptanceRecord {
+    const catalog = loadLegalCatalog();
+    const doc = catalog.documents.find(
+      (d) => d.docType === payload.docType && d.version === payload.version,
+    );
+    if (!doc) {
+      throw new DomainError(404, 'Legal document version not found', 'LEGAL_DOC_NOT_FOUND');
+    }
+    if (doc.contentHash !== payload.contentHash) {
+      throw new DomainError(409, 'Document content hash mismatch — please reload latest terms', 'LEGAL_HASH_MISMATCH');
+    }
+    const existing = this.legalAcceptances.find(
+      (a) =>
+        a.userId === userId &&
+        a.docType === doc.docType &&
+        a.version === doc.version &&
+        a.contentHash === doc.contentHash,
+    );
+    if (existing) return existing;
+
+    const record: LegalAcceptanceRecord = {
+      id: crypto.randomUUID(),
+      userId,
+      documentId: doc.id,
+      docType: doc.docType,
+      version: doc.version,
+      contentHash: doc.contentHash,
+      acceptedAt: new Date().toISOString(), // Server-authoritative timestamp ONLY!
+      clientPlatform: payload.clientPlatform,
+      appVersion: payload.appVersion ? payload.appVersion.slice(0, 32) : null,
+    };
+    this.legalAcceptances.push(record);
+    return record;
+  }
+
+  public deleteAndAnonymizeAccount(
+    userId: string,
+    payload: { password?: string; confirmText: string; reason?: string | null },
+  ): AccountDeletionRequestRecord {
+    const user = this.users.get(userId);
+    if (!user) throw new DomainError(404, 'User not found');
+    if (user.status === 'deleted') {
+      throw new DomainError(409, 'Account has already been deleted');
+    }
+    if (payload.confirmText !== 'DELETE') {
+      throw new DomainError(400, 'Please type DELETE to confirm account deletion', 'CONFIRM_REQUIRED');
+    }
+    if (!user.isGuest && user.passwordHash) {
+      if (!payload.password || !verifyPassword(payload.password, user.passwordHash)) {
+        throw new DomainError(401, 'Current password is required to delete this account', 'INVALID_PASSWORD');
+      }
+    }
+
+    const shortHash = crypto.createHash('sha256').update(userId).digest('hex').slice(0, 8);
+    const anonymizedLabel = `deleted_${shortHash}`;
+    const nowIso = new Date().toISOString();
+
+    // Erase credentials & personal identifiers immediately; invalidate all JWT sessions.
+    user.username = anonymizedLabel;
+    user.email = null;
+    user.passwordHash = null;
+    user.status = 'deleted';
+    user.tokenVersion = (user.tokenVersion ?? 1) + 1;
+    user.passwordChangedAt = nowIso;
+
+    const profile = this.profiles.get(userId);
+    if (profile) {
+      profile.displayName = 'Deleted Player';
+      profile.countryCode = 'UN';
+      profile.favoriteOpening = '';
+      profile.preferredTheme = 'standard';
+      profile.privacySettings = { showCountry: false, showRecentGames: false, allowChallenges: false };
+    }
+
+    // Revoke reset tokens, social links, challenges, blocks, and notifications.
+    for (const [k, tok] of this.passwordResetTokens.entries()) {
+      if (tok.userId === userId) this.passwordResetTokens.delete(k);
+    }
+    this.notifications.delete(userId);
+    this.blocks.delete(userId);
+    const myFriends = this.friendships.get(userId);
+    if (myFriends) {
+      for (const fid of myFriends) {
+        this.friendships.get(fid)?.delete(userId);
+      }
+      myFriends.clear();
+    }
+    for (const [k, fr] of this.friendRequests.entries()) {
+      if (fr.senderId === userId || fr.receiverId === userId) this.friendRequests.delete(k);
+    }
+    for (const [k, fc] of this.friendChallenges.entries()) {
+      if (fc.challengerId === userId || fc.opponentId === userId) this.friendChallenges.delete(k);
+    }
+    this.onlinePresence.delete(userId);
+
+    const request: AccountDeletionRequestRecord = {
+      id: crypto.randomUUID(),
+      userId,
+      status: 'completed',
+      reason: payload.reason ? payload.reason.slice(0, 300) : null,
+      anonymizedLabel,
+      requestedAt: nowIso,
+      completedAt: nowIso,
+    };
+    this.accountDeletionRequests.push(request);
+    return request;
   }
 }

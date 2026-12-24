@@ -19,6 +19,7 @@ import {
   evaluateReviewAccessPolicy,
   submitReviewSchema,
 } from './modules/reviews/reviewService.js';
+import { loadLegalCatalog, PILOT_AI_HANDLES } from './modules/legal/legalService.js';
 
 interface AuthedRequest extends Request {
   auth?: AuthTokenPayload;
@@ -56,7 +57,28 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
   const app = express();
   app.set('trust proxy', 1);
   app.use(helmet());
-  app.use(cors({ origin: config.corsOrigin }));
+  const allowedOrigins = new Set<string>([
+    'https://hariacharyakhatri.github.io',
+    'http://localhost:5173',
+    'http://localhost:4173',
+    'http://127.0.0.1:5173',
+    ...(config.corsOrigin && config.corsOrigin !== '*'
+      ? config.corsOrigin.split(',').map((o) => o.trim()).filter(Boolean)
+      : []),
+  ]);
+  app.use(
+    cors({
+      origin: config.corsOrigin === '*'
+        ? (origin, cb) => {
+            if (!origin || allowedOrigins.has(origin) || origin.startsWith('http://localhost:') || origin.startsWith('http://127.0.0.1:')) {
+              cb(null, true);
+            } else {
+              cb(null, false);
+            }
+          }
+        : [...allowedOrigins],
+    }),
+  );
   app.use(express.json({ limit: '512kb' }));
   app.use(createRateLimiter(240, 60_000));
 
@@ -741,7 +763,36 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       if (!['bullet', 'blitz', 'rapid', 'classical'].includes(cat)) {
         throw new DomainError(400, 'Invalid time category');
       }
-      res.json({ timeCategory: cat, entries: store.getLeaderboard(cat) });
+      const rawType = String(req.query.category ?? 'humans').toLowerCase();
+      const category: 'humans' | 'ai' | 'all' =
+        rawType === 'ai' || rawType === 'all' ? rawType : 'humans';
+      const scope: 'all' | 'pilot' =
+        String(req.query.scope ?? 'all').toLowerCase() === 'pilot' ? 'pilot' : 'all';
+      const country = typeof req.query.country === 'string' ? req.query.country : undefined;
+      const search = typeof req.query.q === 'string' ? req.query.q : undefined;
+      const page = Number(req.query.page ?? 1) || 1;
+      const limit = Number(req.query.limit ?? 50) || 50;
+      let viewerUserId: string | null = null;
+      const header = req.headers.authorization;
+      if (header?.startsWith('Bearer ')) {
+        try {
+          viewerUserId = verifyAccessToken(header.slice('Bearer '.length).trim(), config.jwtSecret).sub;
+        } catch {
+          viewerUserId = null;
+        }
+      }
+      res.json(
+        store.queryLeaderboard({
+          timeCategory: cat,
+          category,
+          scope,
+          country,
+          search,
+          page,
+          limit,
+          viewerUserId,
+        }),
+      );
     }),
   );
 
@@ -934,9 +985,14 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       const timeCategory: TimeCategory = ['bullet', 'blitz', 'rapid', 'classical'].includes(catRaw)
         ? (catRaw as TimeCategory)
         : 'blitz';
+      const scope: 'all' | 'pilot' = String(req.query.scope ?? 'all').toLowerCase() === 'pilot' ? 'pilot' : 'all';
+      const sort = req.query.sort === 'rating_asc' ? 'rating_asc' : 'rating_desc';
       const page = Number(req.query.page ?? 1) || 1;
       const limit = Number(req.query.limit ?? 50) || 50;
-      res.json(store.listAiOpponents({ search, timeCategory, page, limit }));
+      res.json({
+        pilotHandles: PILOT_AI_HANDLES,
+        ...store.listAiOpponents({ search, timeCategory, scope, sort, page, limit }),
+      });
     }),
   );
 
@@ -1099,6 +1155,62 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       res.status(saved.accepted ? 201 : 200).json(saved);
     }),
   );
+
+  // ---- Versioned Legal Documents, User Acceptances & Account Deletion ----
+  app.get('/api/v1/legal/documents', (_req, res) => {
+    const catalog = loadLegalCatalog();
+    res.json({
+      documentsVersion: catalog.documentsVersion,
+      language: catalog.language,
+      pendingOwnerConfirmations: catalog.pendingOwnerConfirmations,
+      documents: catalog.documents,
+    });
+  });
+
+  app.get('/api/v1/legal/documents/:docType', (req, res) => {
+    const catalog = loadLegalCatalog();
+    const doc = catalog.documents.find((d) => d.docType === String(req.params.docType));
+    if (!doc) throw new DomainError(404, 'Legal document not found');
+    res.json(doc);
+  });
+
+  app.get(
+    '/api/v1/legal/status',
+    requireAuth,
+    asyncWrap((req, res) => {
+      res.json(store.getLegalStatusForUser(req.auth!.sub));
+    }),
+  );
+
+  app.post(
+    '/api/v1/legal/acceptances',
+    requireAuth,
+    asyncWrap((req, res) => {
+      const schema = z.object({
+        docType: z.string().min(2).max(64),
+        version: z.string().min(1).max(32),
+        contentHash: z.string().length(64),
+        clientPlatform: z.enum(['android', 'web', 'api']).default('api'),
+        appVersion: z.string().max(32).optional().nullable(),
+      });
+      const body = schema.parse(req.body);
+      const record = store.recordLegalAcceptance(req.auth!.sub, body);
+      res.status(201).json({ acceptance: record });
+    }),
+  );
+
+  const handleAccountDelete = asyncWrap((req, res) => {
+    const schema = z.object({
+      password: z.string().optional(),
+      confirmText: z.string(),
+      reason: z.string().max(300).optional().nullable(),
+    });
+    const body = schema.parse(req.body ?? {});
+    const receipt = store.deleteAndAnonymizeAccount(req.auth!.sub, body);
+    res.json({ deleted: true, receipt });
+  });
+  app.delete('/api/v1/account', requireAuth, handleAccountDelete);
+  app.post('/api/v1/account/delete', requireAuth, handleAccountDelete);
 
   app.get(
     '/api/v1/admin/storage-stats',

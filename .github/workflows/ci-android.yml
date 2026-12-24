@@ -24,6 +24,7 @@ jobs:
       backend: ${{ steps.filter.outputs.backend }}
       android: ${{ steps.filter.outputs.android }}
       site: ${{ steps.filter.outputs.site }}
+      web: ${{ steps.filter.outputs.web }}
     steps:
       - name: Checkout SHA-256 repository
         env:
@@ -39,6 +40,7 @@ jobs:
             echo "backend=true" >> "$GITHUB_OUTPUT"
             echo "android=true" >> "$GITHUB_OUTPUT"
             echo "site=true" >> "$GITHUB_OUTPUT"
+            echo "web=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -49,6 +51,7 @@ jobs:
             echo "backend=true" >> "$GITHUB_OUTPUT"
             echo "android=true" >> "$GITHUB_OUTPUT"
             echo "site=true" >> "$GITHUB_OUTPUT"
+            echo "web=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           echo "Changed files:"
@@ -57,6 +60,7 @@ jobs:
           BACKEND=false
           ANDROID=false
           SITE=false
+          WEB=false
 
           if echo "$CHANGED" | grep -qE '^(backend/|config/|\.github/workflows/ci-android\.yml$)'; then
             BACKEND=true
@@ -67,11 +71,15 @@ jobs:
           if echo "$CHANGED" | grep -qE '^(site/|\.github/workflows/ci-android\.yml$)'; then
             SITE=true
           fi
+          if echo "$CHANGED" | grep -qE '^(web/|config/|\.github/workflows/ci-android\.yml$)'; then
+            WEB=true
+          fi
 
           echo "backend=$BACKEND" >> "$GITHUB_OUTPUT"
           echo "android=$ANDROID" >> "$GITHUB_OUTPUT"
           echo "site=$SITE" >> "$GITHUB_OUTPUT"
-          echo "Flags => backend=$BACKEND android=$ANDROID site=$SITE"
+          echo "web=$WEB" >> "$GITHUB_OUTPUT"
+          echo "Flags => backend=$BACKEND android=$ANDROID site=$SITE web=$WEB"
 
   backend-tests:
     name: Backend Lint, Build & Tests (incl. Socket.IO E2E)
@@ -453,14 +461,49 @@ jobs:
             --draft=false \
             --latest
 
+  web-build-and-test:
+    name: Website Lint, Typecheck, Tests & Production Build
+    needs: changes
+    if: needs.changes.outputs.web == 'true' || needs.changes.outputs.site == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - name: Checkout SHA-256 repository
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
+          git fetch --depth=1 origin "${{ github.sha }}"
+          git checkout FETCH_HEAD
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+          retention-days: 7
+
   deploy-pages:
-    name: Deploy GitHub Pages Download Website
-    needs: [changes, publish-release]
+    name: Deploy Playable Website & Download Portal (GitHub Pages)
+    needs: [changes, publish-release, web-build-and-test]
     if: >-
       always() &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      (needs.web-build-and-test.result == 'success' || needs.web-build-and-test.result == 'skipped') &&
       (
         needs.publish-release.result == 'success' ||
+        needs.web-build-and-test.result == 'success' ||
         (needs.changes.outputs.site == 'true' && (needs.publish-release.result == 'skipped' || needs.publish-release.result == 'success'))
       )
     runs-on: ubuntu-latest
@@ -477,6 +520,22 @@ jobs:
           git fetch --depth=1 origin "${{ github.sha }}"
           git checkout FETCH_HEAD
 
+      - name: Download built website artifact (if built)
+        if: needs.web-build-and-test.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: _site
+
+      - name: Fallback build web app if only Android release triggered Pages refresh
+        if: needs.web-build-and-test.result != 'success'
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+          mkdir -p ../_site
+          cp -r dist/* ../_site/
+
       - name: Download release version.json (if new release was published)
         if: needs.publish-release.result == 'success'
         uses: actions/download-artifact@v4
@@ -484,10 +543,10 @@ jobs:
           name: release-bundle
           path: release_out
 
-      - name: Assemble _site directory with latest release metadata
+      - name: Attach latest version.json and legacy download.html backup
         run: |
           mkdir -p _site
-          cp -r site/* _site/
+          if [ -f site/index.html ]; then cp site/index.html _site/download.html; fi
           if [ -f release_out/version.json ]; then
             cp release_out/version.json _site/version.json
           else

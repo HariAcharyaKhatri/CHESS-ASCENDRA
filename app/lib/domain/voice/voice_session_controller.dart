@@ -11,6 +11,17 @@ import 'voice_move_resolver.dart';
 import 'voice_permission_manager.dart';
 import 'voice_preferences.dart';
 
+/// Explicit high-level Phase 4 Voice Chess state machine.
+enum VoiceFlowState {
+  off,
+  initializing,
+  listening,
+  processing,
+  awaitingClarification,
+  waitingForOpponent,
+  error,
+}
+
 /// Voice chess session, from mic startup through move submission.
 enum VoiceSessionState {
   idle,
@@ -91,6 +102,7 @@ class VoiceSessionController extends ChangeNotifier {
   static const int maxAutoRetries = 3;
   static const int maxQuietTurnRetries = 12;
   static const double uncertainConfidenceThreshold = 0.72;
+  static const Duration clarificationTimeout = Duration(seconds: 15);
 
   final SpeechRecognitionService speech;
   final VoicePermissionManager permissions;
@@ -126,10 +138,67 @@ class VoiceSessionController extends ChangeNotifier {
   bool _systemAvailable = false;
   bool _reopenMicOnce = false;
   Timer? _listenDeadline;
+  Timer? _clarificationTimer;
+  DateTime? _micTapAt;
+  DateTime? _finalHeardAt;
+  DateTime? _moveSubmittedAt;
+  int? _lastActivationLatencyMs;
+  int? _lastSpeechToMoveLatencyMs;
+  int? _lastRearmLatencyMs;
 
   bool get micActive => _starting || _acceptSpeech;
   bool get sessionConsentActive => _sessionConsentActive;
+  int? get lastActivationLatencyMs => _lastActivationLatencyMs;
+  int? get lastSpeechToMoveLatencyMs => _lastSpeechToMoveLatencyMs;
+  int? get lastRearmLatencyMs => _lastRearmLatencyMs;
+
+  VoiceFlowState get flowState {
+    if (!_sessionConsentActive || !_prefs.isVoiceEnabled) return VoiceFlowState.off;
+    if (_pendingClarificationMoves.isNotEmpty || _awaitingPromotion) {
+      return VoiceFlowState.awaitingClarification;
+    }
+    return switch (_state) {
+      VoiceSessionState.starting || VoiceSessionState.recovering => VoiceFlowState.initializing,
+      VoiceSessionState.listening || VoiceSessionState.recognizing => VoiceFlowState.listening,
+      VoiceSessionState.resolving || VoiceSessionState.submittingMove => VoiceFlowState.processing,
+      VoiceSessionState.awaitingClarification || VoiceSessionState.awaitingConfirmation => VoiceFlowState.awaitingClarification,
+      VoiceSessionState.waitingForOpponent => VoiceFlowState.waitingForOpponent,
+      VoiceSessionState.stopped => _lastError != null ? VoiceFlowState.error : VoiceFlowState.off,
+      VoiceSessionState.speaking => VoiceFlowState.listening,
+      VoiceSessionState.idle => _lastError != null ? VoiceFlowState.error : VoiceFlowState.listening,
+    };
+  }
+
   bool _disposed = false;
+
+  void _armClarificationTimer() {
+    _clarificationTimer?.cancel();
+    _clarificationTimer = Timer(clarificationTimeout, () {
+      if (_disposed || !_sessionConsentActive) return;
+      if (_pendingClarificationMoves.isEmpty && !_awaitingPromotion && _pendingConfirmMove == null) return;
+      _pendingClarificationMoves = const [];
+      _awaitingPromotion = false;
+      _pendingConfirmMove = null;
+      _pendingConfirmUtility = null;
+      _lastError = null;
+      _setState(
+        callbacks.isMyTurn() ? VoiceSessionState.idle : VoiceSessionState.waitingForOpponent,
+        message: 'Selection cleared — listening for a new move.',
+      );
+      if (_prefs.isHandsFree && _prefs.autoListenOnMyTurn && !_paused && !_manuallyStopped && callbacks.isMyTurn()) {
+        unawaited(startListeningTurn());
+      }
+    });
+  }
+
+  void _clearClarificationState({bool clearTimer = true}) {
+    if (clearTimer) _clarificationTimer?.cancel();
+    _pendingClarificationMoves = const [];
+    _awaitingPromotion = false;
+    _pendingConfirmMove = null;
+    _pendingConfirmUtility = null;
+    _pendingUndoClarificationPrompt = null;
+  }
 
   /// Explicitly activates Hands-Free Voice Chess for the CURRENT eligible game only.
   /// Never persisted across games, rematches, restarts, navigation, or background resume.
@@ -297,6 +366,10 @@ class VoiceSessionController extends ChangeNotifier {
     }
 
     final epoch = ++_listenEpoch;
+    _micTapAt = DateTime.now();
+    if (_moveSubmittedAt != null) {
+      _lastRearmLatencyMs = _micTapAt!.difference(_moveSubmittedAt!).inMilliseconds;
+    }
     _starting = true;
     _retryTimer?.cancel();
     _lastError = null;
@@ -350,11 +423,18 @@ class VoiceSessionController extends ChangeNotifier {
         _usingVosk ? const Duration(seconds: 15) : const Duration(seconds: 5),
         'ready_timeout',
       );
-      final biasingStrings = _awaitingPromotion
-          ? const ['queen', 'rook', 'bishop', 'knight', 'cancel']
-          : (hasPendingConfirmation
-              ? const ['confirm', 'cancel', 'yes', 'no']
-              : VoiceMoveResolver.buildBiasingStrings(callbacks.currentGame().position));
+      final legalHints = VoiceMoveResolver.buildBiasingStrings(callbacks.currentGame().position);
+      // Phase 4: NEVER shrink biasing vocabulary during clarification or confirmation!
+      // Users must stay free to abandon a pending prompt and speak any legal chess move.
+      final priorityHints = <String>{
+        if (_awaitingPromotion) ...const ['queen', 'rook', 'bishop', 'knight'],
+        if (hasPendingConfirmation || _pendingClarificationMoves.isNotEmpty)
+          ...const ['confirm', 'cancel', 'yes', 'no', 'option one', 'option two', 'kingside', 'queenside'],
+      };
+      final biasingStrings = <String>{
+        ...priorityHints,
+        ...legalHints,
+      }.take(100).toList(growable: false);
       final grammar = _usingVosk
           ? VoiceMoveResolver.buildVoskGrammar(callbacks.currentGame().position)
           : const <String>[];
@@ -422,10 +502,7 @@ class VoiceSessionController extends ChangeNotifier {
     _reopenMicOnce = false;
     _endListen(cancelNative: true);
     _ttsWatchdog?.cancel();
-    _pendingConfirmMove = null;
-    _pendingConfirmUtility = null;
-    _pendingClarificationMoves = const [];
-    _awaitingPromotion = false;
+    _clearClarificationState();
     _isSpeaking = false;
     _setState(VoiceSessionState.stopped, message: 'Voice stopped.');
     await speech.stopSpeaking();
@@ -468,10 +545,7 @@ class VoiceSessionController extends ChangeNotifier {
     if (_disposed || !_sessionConsentActive || !_prefs.isVoiceEnabled) return;
     _reopenMicOnce = false;
     _endListen(cancelNative: true);
-    _pendingConfirmMove = null;
-    _pendingConfirmUtility = null;
-    _pendingClarificationMoves = const [];
-    _awaitingPromotion = false;
+    _clearClarificationState();
     _retryCount = 0;
     _quietRetryCount = 0;
     // Allow re-speaking a move cleanly on every turn change, Undo, or Restart.
@@ -566,6 +640,9 @@ class VoiceSessionController extends ChangeNotifier {
     switch (evt.type) {
       case 'status':
         if (evt.status == 'listening' && _state == VoiceSessionState.starting) {
+          if (_micTapAt != null) {
+            _lastActivationLatencyMs = DateTime.now().difference(_micTapAt!).inMilliseconds;
+          }
           _armListenDeadline(const Duration(seconds: 12), 'speech_timeout');
           _setState(VoiceSessionState.listening, message: 'Speak now');
         } else if (evt.status == 'downloading') {
@@ -723,9 +800,7 @@ class VoiceSessionController extends ChangeNotifier {
 
     // Stale board position check!
     if (_listenSnapshot != null && !_listenSnapshot!.matches(curSnap)) {
-      _pendingConfirmMove = null;
-      _pendingClarificationMoves = const [];
-      _awaitingPromotion = false;
+      _clearClarificationState();
       _lastError = 'Board changed while listening. Ignored stale command.';
       attemptLog.record(
         engine: activeEngineLabel,
@@ -739,6 +814,7 @@ class VoiceSessionController extends ChangeNotifier {
 
     _retryCount = 0;
     _quietRetryCount = 0;
+    _finalHeardAt = DateTime.now();
     _lastRecognizedText = primary;
     _partialText = '';
     _setState(VoiceSessionState.resolving, message: 'Resolving "$primary"...');
@@ -759,11 +835,12 @@ class VoiceSessionController extends ChangeNotifier {
       double confidence,
     })>[];
 
+    final hadPendingClarification = _pendingClarificationMoves.isNotEmpty || _awaitingPromotion;
     for (int i = 0; i < allCandidates.length; i++) {
       final candidate = allCandidates[i];
-      final parsed = parser.parse(
+      ParsedVoiceInput parsed = parser.parse(
         candidate,
-        awaitingClarification: _pendingClarificationMoves.isNotEmpty,
+        awaitingClarification: hadPendingClarification,
         awaitingPromotion: _awaitingPromotion,
       );
 
@@ -792,6 +869,7 @@ class VoiceSessionController extends ChangeNotifier {
                 clarification: parsed,
               );
         if (res != null && res.status != VoiceMoveResolutionStatus.notFound) {
+          _clarificationTimer?.cancel();
           _lastRecognizedText = candidate;
           await _applyResolution(
             res,
@@ -802,7 +880,20 @@ class VoiceSessionController extends ChangeNotifier {
           );
           return;
         }
-        continue;
+        // CRITICAL (Phase 4 — Fix Clarification Lock):
+        // Never swallow a new full move command (e.g. "Knight F3", "Pawn E4", "Nf3",
+        // "Rook C1", "Kingside castle", "e2 e4") while clarification is active!
+        // Re-parse the utterance cleanly with normal move context.
+        parsed = parser.parse(
+          candidate,
+          awaitingClarification: false,
+          awaitingPromotion: false,
+        );
+        if (parsed is ParsedUtilityCommand) {
+          _lastRecognizedText = candidate;
+          await _handleUtility(parsed.command);
+          return;
+        }
       }
 
       if (parsed is ParsedMoveCommand) {
@@ -833,7 +924,13 @@ class VoiceSessionController extends ChangeNotifier {
         // CRITICAL (Phase 3): If the PRIMARY transcript explicitly named a piece/castle/en-passant
         // (tier 3) and it is ILLEGAL in the current position (e.g. "Knight H4"), NEVER silently
         // discard it and fall through to a bare-square alternative ("h4" pawn move)!
+        // If user spoke a brand-new complete legal command while clarifying,
+        // cancel the stale clarification automatically (no lock!).
+        if (hadPendingClarification && res.status != VoiceMoveResolutionStatus.notFound) {
+          _clearClarificationState();
+        }
         if (i == 0 && tier == 3 && res.status == VoiceMoveResolutionStatus.notFound) {
+          _clearClarificationState();
           _lastRecognizedText = candidate;
           _lastError = res.message;
           attemptLog.record(
@@ -921,8 +1018,7 @@ class VoiceSessionController extends ChangeNotifier {
     final engineLabel = logEngine ?? (_usingVosk ? 'vosk' : 'android');
     switch (res.status) {
       case VoiceMoveResolutionStatus.notFound:
-        _pendingClarificationMoves = const [];
-        _awaitingPromotion = false;
+        _clearClarificationState();
         _lastError = res.message;
         attemptLog.record(
           engine: engineLabel,
@@ -934,6 +1030,7 @@ class VoiceSessionController extends ChangeNotifier {
       case VoiceMoveResolutionStatus.needsPromotionChoice:
         _pendingClarificationMoves = res.candidates;
         _awaitingPromotion = true;
+        _armClarificationTimer();
         attemptLog.record(
           engine: engineLabel,
           alternatives: logAlternatives,
@@ -947,6 +1044,7 @@ class VoiceSessionController extends ChangeNotifier {
       case VoiceMoveResolutionStatus.ambiguous:
         _pendingClarificationMoves = res.candidates;
         _awaitingPromotion = false;
+        _armClarificationTimer();
         attemptLog.record(
           engine: engineLabel,
           alternatives: logAlternatives,
@@ -957,8 +1055,7 @@ class VoiceSessionController extends ChangeNotifier {
         await _speakInternal(res.message, reopenMicOnce: true);
       case VoiceMoveResolutionStatus.resolved:
         final mv = res.singleMove!;
-        _pendingClarificationMoves = const [];
-        _awaitingPromotion = false;
+        _clearClarificationState();
         final needsConfirm = forceConfirm ||
             switch (_prefs.confirmPolicy) {
               VoiceConfirmPolicy.always => true,
@@ -975,6 +1072,7 @@ class VoiceSessionController extends ChangeNotifier {
           );
           _pendingConfirmMove = mv;
           _pendingConfirmUtility = null;
+          _armClarificationTimer();
           if (shortQuestionPrompt) {
             final shortName = '${_capitalizedRoleName(mv.movedRole)} ${mv.to.name}?';
             _setState(VoiceSessionState.awaitingConfirmation, message: shortName);
@@ -1022,6 +1120,7 @@ class VoiceSessionController extends ChangeNotifier {
     final exists = _pendingClarificationMoves.any((m) => m.identityKey == move.identityKey);
     if (!exists) return;
     _reopenMicOnce = false;
+    _clarificationTimer?.cancel();
     _endListen(cancelNative: true);
     _pendingClarificationMoves = const [];
     _awaitingPromotion = false;
@@ -1036,6 +1135,7 @@ class VoiceSessionController extends ChangeNotifier {
 
   Future<void> confirmPending() async {
     _reopenMicOnce = false;
+    _clarificationTimer?.cancel();
     _endListen(cancelNative: true);
     if (_pendingConfirmUtility != null) {
       final cmd = _pendingConfirmUtility!;
@@ -1064,12 +1164,20 @@ class VoiceSessionController extends ChangeNotifier {
   void cancelPending() {
     _reopenMicOnce = false;
     _endListen(cancelNative: true);
-    _pendingConfirmMove = null;
-    _pendingConfirmUtility = null;
-    _pendingClarificationMoves = const [];
-    _awaitingPromotion = false;
-    _pendingUndoClarificationPrompt = null;
-    _setState(VoiceSessionState.idle, message: 'Cancelled.');
+    _clearClarificationState();
+    _setState(VoiceSessionState.idle, message: 'Selection cancelled.');
+  }
+
+  /// Compact UI "Cancel Selection" action: clears unresolved candidates without
+  /// turning off the microphone, and rearms listening if Hands-Free is active.
+  Future<void> cancelSelectionAndResume() async {
+    _clearClarificationState();
+    _lastError = null;
+    if (_sessionConsentActive && _prefs.isHandsFree && _prefs.autoListenOnMyTurn && !_paused && !_manuallyStopped && callbacks.isMyTurn()) {
+      await startListeningTurn(userInitiated: true);
+    } else {
+      _setState(VoiceSessionState.idle, message: 'Selection cancelled.');
+    }
   }
 
   Future<void> _submitResolvedMove(ResolvedVoiceMove mv) async {
@@ -1083,6 +1191,10 @@ class VoiceSessionController extends ChangeNotifier {
     if (_lastSubmittedMoveKey == moveKey) {
       // Duplicate move submission guard scoped to exact gameId + ply + FEN.
       return;
+    }
+    _moveSubmittedAt = DateTime.now();
+    if (_finalHeardAt != null) {
+      _lastSpeechToMoveLatencyMs = _moveSubmittedAt!.difference(_finalHeardAt!).inMilliseconds;
     }
     _lastSubmittedMoveKey = moveKey;
     _setState(VoiceSessionState.submittingMove, message: 'Playing ${mv.san}...');
@@ -1104,7 +1216,7 @@ class VoiceSessionController extends ChangeNotifier {
         await confirmPending();
       case VoiceUtilityCommand.cancel:
         cancelPending();
-        await _speakInternal('Cancelled.');
+        await _speakInternal('Cancelled.', reopenMicOnce: true);
       case VoiceUtilityCommand.stopListening:
         await stopSession();
       case VoiceUtilityCommand.repeat:
@@ -1273,6 +1385,7 @@ class VoiceSessionController extends ChangeNotifier {
     _disposed = true;
     _reopenMicOnce = false;
     _endListen();
+    _clarificationTimer?.cancel();
     _ttsWatchdog?.cancel();
     _eventSub?.cancel();
     speech.release();

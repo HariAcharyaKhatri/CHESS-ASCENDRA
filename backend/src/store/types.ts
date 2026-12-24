@@ -2,7 +2,7 @@ import type { TimeCategory } from '../config/index.js';
 import type { Glicko2Rating } from '../modules/ratings/glicko2.js';
 
 export type UserRole = 'player' | 'moderator' | 'admin';
-export type UserStatus = 'active' | 'restricted' | 'suspended' | 'banned';
+export type UserStatus = 'active' | 'restricted' | 'suspended' | 'banned' | 'deleted';
 export type MatchMode =
   | 'bot_campaign'
   | 'bot_practice'

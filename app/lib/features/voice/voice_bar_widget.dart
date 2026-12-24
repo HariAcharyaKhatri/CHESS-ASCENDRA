@@ -245,6 +245,16 @@ class VoiceControlPanel extends StatelessWidget {
                           onPressed: () => ctrl.chooseClarificationCandidate(mv),
                         );
                       }(),
+                    ActionChip(
+                      visualDensity: VisualDensity.compact,
+                      backgroundColor: AscendraColors.cardElevatedDark,
+                      side: const BorderSide(color: AscendraColors.danger),
+                      label: const Text(
+                        'Cancel Selection',
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AscendraColors.danger),
+                      ),
+                      onPressed: () => ctrl.cancelSelectionAndResume(),
+                    ),
                   ],
                 ),
               ),
