@@ -627,7 +627,7 @@ void main() {
   testWidgets('Only native readiness reports listening and only the final plays a move', (tester) async {
     final bridge = _FakeVoiceBridge()..onDeviceAvail = false;
     final game = ChessGameController();
-    final ctrl = session(bridge, game, mode: VoiceMode.tapToSpeak);
+    final ctrl = session(bridge, game);
     await ctrl.startListeningTurn();
     expect(ctrl.state, VoiceSessionState.starting);
     expect(bridge.lastPreferOffline, isFalse);
@@ -677,7 +677,7 @@ void main() {
   testWidgets('Missing speech model falls back and recovers after TTS', (tester) async {
     final bridge = _FakeVoiceBridge();
     final game = ChessGameController();
-    final ctrl = session(bridge, game, mode: VoiceMode.tapToSpeak);
+    final ctrl = session(bridge, game);
     ctrl.onTurnChanged();
     await tester.pump();
     expect(bridge.startListenCalls, 1);
@@ -722,7 +722,7 @@ void main() {
   testWidgets('Background and stop suppress stale results, errors and retries', (tester) async {
     final bridge = _FakeVoiceBridge();
     final game = ChessGameController();
-    final ctrl = session(bridge, game, mode: VoiceMode.tapToSpeak);
+    final ctrl = session(bridge, game);
     await ctrl.startListeningTurn();
     await ctrl.pauseForBackground();
     bridge.emit(const VoicePlatformEvent(type: 'final', text: 'd4'));
