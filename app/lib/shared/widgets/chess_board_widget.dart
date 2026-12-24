@@ -44,6 +44,10 @@ class ChessBoardWidget extends StatefulWidget {
   final Widget? Function(Square sq, double sqSize)? squareBadgeBuilder;
   final bool blindfoldHidePieces;
   final bool blindfoldHideBoard;
+  final Square? confirmFrom;
+  final Square? confirmTo;
+  final Map<Square, int> numberedSquares;
+  final ValueChanged<Square>? onNumberedSquareTap;
 
   const ChessBoardWidget({
     super.key,
@@ -70,6 +74,10 @@ class ChessBoardWidget extends StatefulWidget {
     this.squareBadgeBuilder,
     this.blindfoldHidePieces = false,
     this.blindfoldHideBoard = false,
+    this.confirmFrom,
+    this.confirmTo,
+    this.numberedSquares = const {},
+    this.onNumberedSquareTap,
   });
 
   @override
@@ -189,6 +197,10 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> with TickerProvider
   }
 
   void _selectOrMove(Square sq) {
+    if (widget.numberedSquares.containsKey(sq) && widget.onNumberedSquareTap != null) {
+      widget.onNumberedSquareTap!(sq);
+      return;
+    }
     if (!widget.interactive || widget.onMove == null) return;
 
     final piece = widget.board.pieceAt(sq);
@@ -338,6 +350,9 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> with TickerProvider
                       final isLight = (sq.file.value + sq.rank.value) % 2 == 1;
                       final isSelected = _selectedSquare == sq;
                       final isLast = widget.lastFrom == sq || widget.lastTo == sq;
+                      final isConfirmFrom = widget.confirmFrom == sq;
+                      final isConfirmTo = widget.confirmTo == sq;
+                      final numberLabel = widget.numberedSquares[sq];
                       final isCheck = widget.checkedKingSquare == sq;
                       final isLegalTarget = widget.showLegalHighlights && _legalTargets.contains(sq);
                       final piece = widget.board.pieceAt(sq);
@@ -346,7 +361,11 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> with TickerProvider
                       Color bg = isLight
                           ? widget.boardTheme.lightSquare
                           : widget.boardTheme.darkSquare;
-                      if (isSelected) {
+                      if (isConfirmFrom) {
+                        bg = Color.lerp(bg, const Color(0xFF1ECAD3), 0.55)!;
+                      } else if (isConfirmTo) {
+                        bg = Color.lerp(bg, const Color(0xFF4CA873), 0.60)!;
+                      } else if (isSelected) {
                         bg = Color.lerp(bg, widget.boardTheme.selectedSquare, 0.72)!;
                       } else if (isLast) {
                         bg = Color.lerp(bg, widget.boardTheme.lastMoveHighlight, 0.50)!;
@@ -492,6 +511,32 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> with TickerProvider
                                 if (widget.squareBadgeBuilder != null)
                                   if (widget.squareBadgeBuilder!(sq, sqSize) case final badge?)
                                     Positioned(right: 1, top: 1, child: IgnorePointer(child: badge)),
+                                // Numbered badge for ambiguous voice disambiguation ("Which piece?")
+                                if (numberLabel != null)
+                                  Positioned(
+                                    left: 2,
+                                    top: 2,
+                                    child: IgnorePointer(
+                                      child: Container(
+                                        width: (sqSize * 0.44).clamp(18.0, 26.0),
+                                        height: (sqSize * 0.44).clamp(18.0, 26.0),
+                                        decoration: BoxDecoration(
+                                          color: const Color(0xFF1ECAD3),
+                                          shape: BoxShape.circle,
+                                          border: Border.all(color: const Color(0xFF0A141E), width: 1.5),
+                                        ),
+                                        alignment: Alignment.center,
+                                        child: Text(
+                                          '$numberLabel',
+                                          style: TextStyle(
+                                            fontSize: (sqSize * 0.25).clamp(11.0, 14.0),
+                                            fontWeight: FontWeight.w900,
+                                            color: const Color(0xFF0A141E),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
                               ],
                             );
 
@@ -530,7 +575,13 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> with TickerProvider
                                         color: bg,
                                         border: isDragHover
                                             ? Border.all(color: widget.boardTheme.accentColor, width: 2.5)
-                                            : null,
+                                            : isConfirmFrom
+                                                ? Border.all(color: const Color(0xFF1ECAD3), width: 3.0)
+                                                : isConfirmTo
+                                                    ? Border.all(color: const Color(0xFF4CA873), width: 3.0)
+                                                    : numberLabel != null
+                                                        ? Border.all(color: const Color(0xFF1ECAD3), width: 2.5)
+                                                        : null,
                                       ),
                                       child: cellContent,
                                     ),

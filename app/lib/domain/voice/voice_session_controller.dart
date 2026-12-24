@@ -970,8 +970,25 @@ class VoiceSessionController extends ChangeNotifier {
         Role.pawn => 'Pawn',
       };
 
+  Future<void> chooseClarificationCandidate(ResolvedVoiceMove move) async {
+    final exists = _pendingClarificationMoves.any((m) => m.identityKey == move.identityKey);
+    if (!exists) return;
+    _reopenMicOnce = false;
+    _endListen(cancelNative: true);
+    _pendingClarificationMoves = const [];
+    _awaitingPromotion = false;
+    attemptLog.record(
+      engine: 'tap',
+      alternatives: const [],
+      chosenMove: '${move.san} (${move.uci})',
+      result: 'clarified_tap_played',
+    );
+    await _submitResolvedMove(move);
+  }
+
   Future<void> confirmPending() async {
     _reopenMicOnce = false;
+    _endListen(cancelNative: true);
     if (_pendingConfirmUtility != null) {
       final cmd = _pendingConfirmUtility!;
       _pendingConfirmUtility = null;
@@ -998,6 +1015,7 @@ class VoiceSessionController extends ChangeNotifier {
 
   void cancelPending() {
     _reopenMicOnce = false;
+    _endListen(cancelNative: true);
     _pendingConfirmMove = null;
     _pendingConfirmUtility = null;
     _pendingClarificationMoves = const [];

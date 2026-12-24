@@ -198,9 +198,8 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     final notifier = ref.read(appStateProvider.notifier);
     final prefs = ref.read(appStateProvider).voicePreferences;
     if (!prefs.isVoiceEnabled) {
-      // One tap enables Hands-Free (auto-listen every turn) immediately and reveals
-      // the inline voice bar controls — no pre-setup in settings required.
-      final next = prefs.copyWith(mode: VoiceMode.handsFree, autoListenOnMyTurn: true);
+      // Turning voice on from the panel mic button defaults to Tap to Speak.
+      final next = prefs.copyWith(mode: VoiceMode.tapToSpeak, autoListenOnMyTurn: false);
       notifier.updateVoicePreferences(next);
       if (_voice == null) {
         await _ensureVoiceController(startListeningAfter: true);
@@ -210,43 +209,15 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       }
       return;
     }
-    // Second tap on the top-bar mic button turns Voice Chess off cleanly.
-    await _closeVoice();
-  }
-
-  Future<void> _closeVoice() async {
-    final notifier = ref.read(appStateProvider.notifier);
-    final prefs = ref.read(appStateProvider).voicePreferences;
-    await _voice?.stopSession();
-    final off = prefs.copyWith(mode: VoiceMode.off, autoListenOnMyTurn: false);
-    notifier.updateVoicePreferences(off);
-    _voice?.updatePreferences(off, autoStart: false);
-  }
-
-  Future<void> _toggleVoiceBarListen() async {
-    final voice = _voice;
-    if (voice == null) return;
-    final prefs = ref.read(appStateProvider).voicePreferences;
-    voice.updatePreferences(prefs, autoStart: false);
-    if (voice.micActive || voice.state == VoiceSessionState.recovering) {
-      await voice.stopSession();
-    } else {
-      await voice.startListeningTurn(userInitiated: true);
-    }
-  }
-
-  Future<void> _selectVoiceMode(VoiceMode mode) async {
-    final notifier = ref.read(appStateProvider.notifier);
-    final prefs = ref.read(appStateProvider).voicePreferences;
-    final next = prefs.copyWith(
-      mode: mode,
-      autoListenOnMyTurn: mode == VoiceMode.handsFree || mode == VoiceMode.blindfold,
-    );
-    notifier.updateVoicePreferences(next);
     if (_voice == null) {
-      await _ensureVoiceController(startListeningAfter: next.autoListenOnMyTurn);
+      await _ensureVoiceController(startListeningAfter: true);
+      return;
+    }
+    _voice!.updatePreferences(prefs, autoStart: false);
+    if (_voice!.micActive || _voice!.state == VoiceSessionState.recovering) {
+      await _voice!.stopSession();
     } else {
-      _voice!.updatePreferences(next, autoStart: true);
+      await _voice!.startListeningTurn(userInitiated: true);
     }
   }
 
@@ -805,16 +776,6 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
                   : 'Match',
         ),
         actions: [
-          IconButton(
-            tooltip: app.voicePreferences.isVoiceEnabled
-                ? 'Turn Off Voice Chess'
-                : 'Start Hands-Free Voice Chess',
-            icon: Icon(
-              app.voicePreferences.isVoiceEnabled ? Icons.mic : Icons.mic_none,
-              color: app.voicePreferences.isVoiceEnabled ? AscendraColors.mint : null,
-            ),
-            onPressed: _toggleMic,
-          ),
           if (widget.config.isPractice || (gate != null && gate.isPracticeOnly))
             _ModeBadge('PRACTICE ONLY', AscendraColors.warning)
           else if (widget.config.isRewardEligibleConquest)
@@ -824,21 +785,6 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       body: SafeArea(
         child: Column(
           children: [
-            // Opens right beneath the mic / CONQUEST badge after tapping the mic button.
-            if (_voice != null && app.voicePreferences.isVoiceEnabled)
-              VoiceStatusBar(
-                controller: _voice!,
-                prefs: app.voicePreferences,
-                onToggleListen: _toggleVoiceBarListen,
-                onSelectMode: _selectVoiceMode,
-                onToggleRevealBoard: () => ref.read(appStateProvider.notifier).updateVoicePreferences(
-                      app.voicePreferences.copyWith(
-                        boardRevealedTemporarily: !app.voicePreferences.boardRevealedTemporarily,
-                      ),
-                    ),
-                onOpenSettings: _openVoiceSettings,
-                onClose: _closeVoice,
-              ),
             // Chess.com-style compact move strip at the TOP directly under AppBar
             TopMoveStrip(
               moves: _game.moves,
@@ -890,36 +836,66 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
               child: Center(
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
-                  child: ChessBoardWidget(
-                    board: _game.board,
-                    sideToMove: _game.turn,
-                    resolver: resolver,
-                    whiteArmyId: whiteArmyId,
-                    blackArmyId: blackArmyId,
-                    boardTheme: boardTheme,
-                    showCoordinates: app.showCoordinates,
-                    externalCoordinates: true,
-                    showLegalHighlights: app.showLegalHighlights,
-                    moveAnimationDuration: app.cosmetics.moveAnimationDuration(
-                      reducedMotion: app.reducedMotion,
-                      speedMultiplier: app.animationSpeed,
-                    ),
-                    reducedMotion: app.reducedMotion,
-                    flipped: _flipped,
-                    blindfoldHidePieces: app.voicePreferences.isBlindfold &&
-                        app.voicePreferences.blindfoldHideMode == BlindfoldHideMode.hidePieces,
-                    blindfoldHideBoard: app.voicePreferences.isBlindfold &&
-                        app.voicePreferences.blindfoldHideMode == BlindfoldHideMode.hideBoard,
-                    interactive: !_game.isGameOver &&
-                        !_aiThinking &&
-                        (widget.config.bot == null || _game.turn == widget.config.playerSide),
-                    lastFrom: _game.lastMove?.from,
-                    lastTo: _game.lastMove?.to,
-                    checkedKingSquare: _game.checkedKingSquare,
-                    legalDestinationsFor: _game.legalDestinationsFrom,
-                    isPromotionMove: _game.isPromotionMove,
-                    onMove: _onPlayerMove,
-                  ),
+                  child: () {
+                    Widget buildBoard() {
+                      final confirmMove = _voice?.pendingConfirmMove;
+                      final clarifyMoves = (_voice != null && !_voice!.awaitingPromotion)
+                          ? _voice!.pendingClarificationMoves
+                          : const [];
+                      final numbered = <Square, int>{};
+                      for (int i = 0; i < clarifyMoves.length; i++) {
+                        numbered.putIfAbsent(clarifyMoves[i].from, () => i + 1);
+                      }
+                      final arrows = confirmMove != null
+                          ? [BoardArrow(from: confirmMove.from, to: confirmMove.to, color: const Color(0xCC1ECAD3))]
+                          : const <BoardArrow>[];
+                      return ChessBoardWidget(
+                        board: _game.board,
+                        sideToMove: _game.turn,
+                        resolver: resolver,
+                        whiteArmyId: whiteArmyId,
+                        blackArmyId: blackArmyId,
+                        boardTheme: boardTheme,
+                        showCoordinates: app.showCoordinates,
+                        externalCoordinates: true,
+                        showLegalHighlights: app.showLegalHighlights,
+                        moveAnimationDuration: app.cosmetics.moveAnimationDuration(
+                          reducedMotion: app.reducedMotion,
+                          speedMultiplier: app.animationSpeed,
+                        ),
+                        reducedMotion: app.reducedMotion,
+                        flipped: _flipped,
+                        blindfoldHidePieces: app.voicePreferences.isBlindfold &&
+                            app.voicePreferences.blindfoldHideMode == BlindfoldHideMode.hidePieces,
+                        blindfoldHideBoard: app.voicePreferences.isBlindfold &&
+                            app.voicePreferences.blindfoldHideMode == BlindfoldHideMode.hideBoard,
+                        interactive: !_game.isGameOver &&
+                            !_aiThinking &&
+                            (widget.config.bot == null || _game.turn == widget.config.playerSide),
+                        lastFrom: _game.lastMove?.from,
+                        lastTo: _game.lastMove?.to,
+                        checkedKingSquare: _game.checkedKingSquare,
+                        confirmFrom: confirmMove?.from,
+                        confirmTo: confirmMove?.to,
+                        numberedSquares: numbered,
+                        onNumberedSquareTap: (sq) {
+                          final match = clarifyMoves.where((m) => m.from == sq).firstOrNull;
+                          if (match != null) {
+                            _voice?.chooseClarificationCandidate(match);
+                          }
+                        },
+                        arrows: arrows,
+                        legalDestinationsFor: _game.legalDestinationsFrom,
+                        isPromotionMove: _game.isPromotionMove,
+                        onMove: _onPlayerMove,
+                      );
+                    }
+
+                    final v = _voice;
+                    return v == null
+                        ? buildBoard()
+                        : ListenableBuilder(listenable: v, builder: (_, _) => buildBoard());
+                  }(),
                 ),
               ),
             ),
@@ -987,6 +963,17 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
                   ],
                 ),
               ),
+            VoiceControlPanel(
+              controller: _voice,
+              prefs: app.voicePreferences,
+              onMicTap: _toggleMic,
+              onOpenSettings: _openVoiceSettings,
+              onToggleRevealBoard: () => ref.read(appStateProvider.notifier).updateVoicePreferences(
+                    app.voicePreferences.copyWith(
+                      boardRevealedTemporarily: !app.voicePreferences.boardRevealedTemporarily,
+                    ),
+                  ),
+            ),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
               decoration: BoxDecoration(

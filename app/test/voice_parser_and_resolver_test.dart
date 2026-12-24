@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io' as io;
 import 'package:chess_ascendra/domain/chess/chess_game_controller.dart';
+import 'package:chess_ascendra/domain/services/asset_resolver.dart';
 import 'package:chess_ascendra/domain/voice/chess_voice_command_parser.dart';
 import 'package:chess_ascendra/domain/voice/speech_recognition_service.dart';
 import 'package:chess_ascendra/domain/voice/voice_announcement_service.dart';
@@ -12,6 +13,7 @@ import 'package:chess_ascendra/domain/voice/voice_permission_manager.dart';
 import 'package:chess_ascendra/domain/voice/voice_preferences.dart';
 import 'package:chess_ascendra/domain/voice/voice_session_controller.dart';
 import 'package:chess_ascendra/features/voice/voice_bar_widget.dart';
+import 'package:chess_ascendra/shared/widgets/chess_board_widget.dart';
 import 'package:dartchess/dartchess.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -1164,35 +1166,93 @@ void main() {
     ctrl.dispose();
   });
 
-  testWidgets('VoiceStatusBar shows inline Hands-Free / Tap / Blindfold mode chips and Close button after mic tap', (tester) async {
+  testWidgets('VoiceControlPanel renders fixed-height 72dp mic, >=48dp buttons, 4 states, no mode chips, and numbered board tap picks candidate', (tester) async {
     final bridge = _FakeVoiceBridge();
-    final ctrl = session(bridge, ChessGameController(), mode: VoiceMode.handsFree, autoListenOnMyTurn: true);
-    VoiceMode? selected;
-    bool closed = false;
+    final game = ChessGameController(initialFen: '4k3/8/8/8/8/8/4K3/R6R w - - 0 1');
+    final ctrl = session(bridge, game, mode: VoiceMode.tapToSpeak, confirmPolicy: VoiceConfirmPolicy.always);
+
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
-          body: VoiceStatusBar(
+          body: VoiceControlPanel(
             controller: ctrl,
             prefs: ctrl.preferences,
-            onToggleListen: () {},
-            onSelectMode: (mode) => selected = mode,
+            onMicTap: () {},
             onOpenSettings: () {},
-            onClose: () => closed = true,
           ),
         ),
       ),
     );
-    expect(find.text('Hands-Free'), findsOneWidget);
-    expect(find.text('Tap'), findsOneWidget);
-    expect(find.text('Blindfold'), findsOneWidget);
-    expect(find.byTooltip('Close Voice Chess'), findsOneWidget);
-    await tester.tap(find.text('Tap'));
-    expect(selected, VoiceMode.tapToSpeak);
-    await tester.tap(find.text('Blindfold'));
-    expect(selected, VoiceMode.blindfold);
-    await tester.tap(find.byTooltip('Close Voice Chess'));
-    expect(closed, isTrue);
+    expect(find.text('Hands-Free'), findsNothing);
+    expect(find.text('Tap'), findsNothing);
+    expect(find.text('Blindfold'), findsNothing);
+    expect(find.byTooltip('Voice Settings'), findsOneWidget);
+    expect(tester.getSize(find.byType(VoiceControlPanel)).height, VoiceControlPanel.panelHeight);
+    expect(tester.getSize(find.byType(AnimatedContainer)).width, VoiceControlPanel.micButtonSize);
+    expect(tester.getSize(find.byType(AnimatedContainer)).height, VoiceControlPanel.micButtonSize);
+
+    // Speak now state
+    await ctrl.startListeningTurn(userInitiated: true);
+    bridge.emit(const VoicePlatformEvent(type: 'status', status: 'listening'));
+    await tester.pump();
+    expect(find.text('Speak now'), findsOneWidget);
+
+    // Confirm state (>=48dp buttons)
+    await ctrl.processTranscript('rook a2');
+    bridge.emit(const VoicePlatformEvent(type: 'tts_done'));
+    await tester.pump();
+    expect(find.text('Confirm'), findsOneWidget);
+    expect(find.text('Cancel'), findsOneWidget);
+    expect(tester.getSize(find.widgetWithText(ElevatedButton, 'Confirm')).height, greaterThanOrEqualTo(48.0));
+    expect(tester.getSize(find.widgetWithText(OutlinedButton, 'Cancel')).height, greaterThanOrEqualTo(48.0));
+    await tester.tap(find.text('Cancel'));
+    await tester.pump();
+    expect(ctrl.hasPendingConfirmation, isFalse);
+
+    // Which piece state (button + numbered square tap on board)
+    await ctrl.processTranscript('rook d1');
+    bridge.emit(const VoicePlatformEvent(type: 'tts_done'));
+    await tester.pump();
+    expect(find.text('Which piece?'), findsOneWidget);
+    expect(find.text('1 · A1'), findsOneWidget);
+    expect(find.text('2 · H1'), findsOneWidget);
+    expect(tester.getSize(find.widgetWithText(ElevatedButton, '1 · A1')).height, greaterThanOrEqualTo(48.0));
+
+    final clarify = ctrl.pendingClarificationMoves;
+    final numbered = <Square, int>{
+      for (int i = 0; i < clarify.length; i++) clarify[i].from: i + 1,
+    };
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 320,
+            height: 320,
+            child: ChessBoardWidget(
+              board: game.board,
+              sideToMove: game.turn,
+              resolver: PieceAssetResolver(availableAssets: const {}),
+              whiteArmyId: 'standard',
+              blackArmyId: 'standard',
+              showCoordinates: false,
+              numberedSquares: numbered,
+              onNumberedSquareTap: (sq) {
+                final m = clarify.where((c) => c.from == sq).firstOrNull;
+                if (m != null) ctrl.chooseClarificationCandidate(m);
+              },
+              legalDestinationsFor: game.legalDestinationsFrom,
+              isPromotionMove: game.isPromotionMove,
+              onMove: (from, to, promo) => game.playSquares(from, to, promotion: promo),
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(find.text('1'), findsOneWidget);
+    expect(find.text('2'), findsOneWidget);
+    await tester.tap(find.text('2'));
+    await tester.pump();
+    expect(game.uciMoves, ['h1d1']);
     ctrl.dispose();
   });
 
