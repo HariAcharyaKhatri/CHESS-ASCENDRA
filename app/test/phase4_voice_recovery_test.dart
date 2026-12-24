@@ -137,11 +137,13 @@ void main() {
       final ctrl = _makeCtrl(dict: dict, bridge: bridge, game: game, played: played);
       try {
         await ctrl.processTranscript('Bishop D2');
+        await Future<void>.delayed(Duration.zero);
         expect(ctrl.flowState, VoiceFlowState.awaitingClarification);
         expect(ctrl.pendingClarificationMoves.map((m) => m.uci).toSet(), {'b4d2', 'f4d2'});
 
         // Abandon pending bishop clarification and speak a brand-new legal move directly!
         await ctrl.processTranscript(escapePhrase);
+        await Future<void>.delayed(Duration.zero);
         expect(ctrl.pendingClarificationMoves, isEmpty, reason: escapePhrase);
         expect(played.length, 1, reason: 'Failed to escape clarification with "$escapePhrase"');
       } finally {
@@ -166,8 +168,10 @@ void main() {
       final ctrl = _makeCtrl(dict: dict, bridge: bridge, game: game, played: played);
       try {
         await ctrl.processTranscript('Bishop D2');
+        await Future<void>.delayed(Duration.zero);
         expect(ctrl.pendingClarificationMoves.length, 2);
         await ctrl.processTranscript(reply);
+        await Future<void>.delayed(Duration.zero);
         expect(played, [expectedUci], reason: reply);
       } finally {
         ctrl.dispose();
@@ -181,7 +185,9 @@ void main() {
     final ctrl = _makeCtrl(dict: dict, bridge: bridge, game: game, played: played);
     try {
       await ctrl.processTranscript('Bishop D2');
+      await Future<void>.delayed(Duration.zero);
       await ctrl.processTranscript('cancel');
+      await Future<void>.delayed(Duration.zero);
       expect(ctrl.pendingClarificationMoves, isEmpty);
       expect(ctrl.sessionConsentActive, isTrue);
       expect(played, isEmpty);
@@ -198,8 +204,10 @@ void main() {
     final ctrl = _makeCtrl(dict: dict, bridge: bridge, game: game, played: played);
     try {
       await ctrl.processTranscript('a8');
+      await Future<void>.delayed(Duration.zero);
       expect(ctrl.awaitingPromotion, isTrue);
       await ctrl.processTranscript('Knight F3');
+      await Future<void>.delayed(Duration.zero);
       expect(ctrl.awaitingPromotion, isFalse);
       expect(ctrl.pendingClarificationMoves, isEmpty);
       expect(played, ['g1f3']);

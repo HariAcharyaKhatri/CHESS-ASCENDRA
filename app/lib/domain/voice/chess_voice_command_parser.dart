@@ -413,6 +413,24 @@ class ChessVoiceCommandParser {
         final idx = _rankLookup[optMatch.group(1)!];
         if (idx != null) return ParsedClarificationSource(trimmed, optionIndex: idx);
       }
+      // Also accept bare source square ("b4", "c1"), bare file ("b"), or bare rank ("4")
+      // BEFORE _tryParseCaseSensitiveSan can treat "b4" as a pawn push!
+      // If it doesn't match a pending candidate's source square, VoiceSessionController
+      // re-parses it with awaitingClarification: false so new moves like "e4" still work!
+      final bareSq = _parseCompactSquare(normClar);
+      if (bareSq != null) {
+        return ParsedClarificationSource(trimmed, sourceSquare: bareSq);
+      }
+      if (!normClar.contains(' ')) {
+        final bareFile = _uncertainFileAliases[normClar] ?? _fileLookup[normClar];
+        if (bareFile != null) {
+          return ParsedClarificationSource(trimmed, sourceFile: bareFile);
+        }
+        final bareRank = _rankLookup[normClar];
+        if (bareRank != null) {
+          return ParsedClarificationSource(trimmed, sourceRank: bareRank);
+        }
+      }
     }
 
     // 3. Check exact case-sensitive SAN / short dictionary syntax before aggressive lowercasing!
