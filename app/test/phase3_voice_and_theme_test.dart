@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io' as io;
 import 'package:chess_ascendra/core/config/app_config.dart';
 import 'package:chess_ascendra/core/theme/app_theme.dart';
@@ -33,15 +32,19 @@ class _SilentFakeBridge implements VoicePlatformBridge {
   Stream<VoicePlatformEvent> get events => _ctrl.stream;
 
   @override
-  Future<VoicePermissionStatus> checkStatus() async => const VoicePermissionStatus(
-        micGranted: true,
-        speechServiceAvailable: true,
-        onDeviceAvailable: true,
-        headsetConnected: false,
-      );
+  Future<bool> hasPermission() async => true;
 
   @override
-  Future<bool> requestMicrophonePermission() async => true;
+  Future<bool> requestPermission() async => true;
+
+  @override
+  Future<bool> isSpeechAvailable() async => true;
+
+  @override
+  Future<bool> isOnDeviceAvailable() async => true;
+
+  @override
+  Future<bool> isHeadsetConnected() async => false;
 
   @override
   Future<bool> startListening({
@@ -62,7 +65,7 @@ class _SilentFakeBridge implements VoicePlatformBridge {
   Future<void> cancelListening() async {}
 
   @override
-  Future<void> updateGrammar(List<String> phrases) async {}
+  Future<void> updateGrammar(List<String> grammar) async {}
 
   @override
   Future<bool> speak({
@@ -83,11 +86,11 @@ class _SilentFakeBridge implements VoicePlatformBridge {
   Future<void> stopSpeaking() async {}
 
   @override
-  Future<List<Map<String, String>>> getAvailableVoices() async => const [];
+  Future<List<VoiceDeviceOption>> listVoices() async => const [];
 
   @override
-  void dispose() {
-    _ctrl.close();
+  Future<void> release() async {
+    await _ctrl.close();
   }
 }
 
@@ -97,11 +100,10 @@ void main() {
   late VoiceMoveResolver resolver;
 
   setUpAll(() async {
-    String read(String name) => io.File('assets/voice/$name').readAsStringSync();
-    dict = VoiceDictionary.fromJsonMaps(
-      commands: jsonDecode(read('commands.json')) as Map<String, dynamic>,
-      captureCommands: jsonDecode(read('capture_commands.json')) as Map<String, dynamic>,
-      aliases: jsonDecode(read('voice_aliases.json')) as Map<String, dynamic>,
+    dict = VoiceDictionary.parseFromJsonStrings(
+      commandsJson: io.File('assets/voice/commands.json').readAsStringSync(),
+      captureCommandsJson: io.File('assets/voice/capture_commands.json').readAsStringSync(),
+      vocabularyJson: io.File('assets/voice/vocabulary.json').readAsStringSync(),
     );
     parser = ChessVoiceCommandParser(dict);
     resolver = VoiceMoveResolver(dict);
