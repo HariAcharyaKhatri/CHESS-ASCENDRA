@@ -1,25 +1,21 @@
-# CHESS ASCENDRA — Master Requirements Tracker
+# CHESS ASCENDRA — Master Requirements Tracker (Phase 4)
 
 | ID | Area | Requirement | Priority | Status |
 |---|---|---|---|---|
-| P0-1 | Online Stability | Fix native Vosk `SIGABRT` (`Recognizer::SetGrm`) + Socket.IO listener leaks & state guards | P0 | DEPLOYED (v1.0.42) |
-| P0-2 | Player Panels | Show real opponent & player username, avatar, flag, rating, clock, connection & AI badge | P0 | DEPLOYED (v1.0.42) |
-| P0-3 | Match Termination | Resignation confirm, idempotent server end, 1.8s REST fallback, single reward credit | P0 | DEPLOYED (v1.0.42) |
-| P0-4 | Post-Game Modal | Integrate `PostGameResultModal` into Online & Local/Campaign gameplay | P0 | DEPLOYED (v1.0.42) |
-| P1-1 | Private Rooms | Single-screen `PrivateRoomScreen` updating code in-place without stacking routes | P1 | DEPLOYED (v1.0.42) |
-| P1-2 | Username Validation | Shared frontend/backend rules (`3–24`, `A-Za-z0-9_`, no spaces, reserved, live availability) | P1 | DEPLOYED (v1.0.42) |
-| P1-3 | Account Security | Authoritative `users.password_hash` + `token_version` sync, change/forgot/reset endpoints | P1 | DEPLOYED (v1.0.42) |
-| P1-4 | Profile Integrations | 110 ISO country picker synced to DB, `AiProfileScreen`, `HumanProfileScreen` | P1 | DEPLOYED (v1.0.42) |
-| P1-5 | Smart Matchmaking | Human-first (`5/10/15/30s`), `humanOnly`, playable AI fallback | P1 | DEPLOYED (v1.0.42) |
-| P1-6 | Automatic & Full Review | Durable `analysis_jobs`, claim/fail/submit endpoints, PostgreSQL mirrors, Flutter cache sync | P1 | DEPLOYED (v1.0.42) |
-| P3-1 | Manual Mic Control | Ephemeral per-game `_sessionConsentActive`, mic/recognition/TTS strictly OFF at start | P0 | IMPLEMENTED |
-| P3-2 | Time-Control Gate | Voice Chess strictly `isUntimed || initialBaseTimeSeconds > 600` (hide mic on `<= 10m`) | P0 | IMPLEMENTED |
-| P3-3 | Stop Auto-Speaking | Default ALL TTS announcements OFF (`voiceSpeechDefaultsVersion: 3`), block TTS without consent | P0 | IMPLEMENTED |
-| P3-4 | Default Hands-Free | Explicit mic tap activates Hands-Free + auto-rearm; second tap/background revokes session | P0 | IMPLEMENTED |
-| P3-5 | Unified Voice Parsing | Simultaneous NL/SAN/spaced/coordinate parsing, all castling/EP/promo aliases, `"pawn"` → all 8 | P0 | IMPLEMENTED |
-| P3-6 | No Silent Piece Swap | Explicit illegal piece move (`"Knight H4"`) rejects immediately, never falls back to `"h4"` | P0 | IMPLEMENTED |
-| P3-7 | No Bogus `G2/D2` Merge | Stop merging unrelated destination squares across noisy STT alternatives | P0 | IMPLEMENTED |
-| P3-8 | Graphite & Sage UI | New centralized palette (`#1C2024`, `#282E34`, `#779E8C`, `#426C59`, `#DCE3D5`, `#789587`, `#C8AB72`) | P1 | IMPLEMENTED |
-| P3-9 | Compact Voice Strip | Replace oversized `112dp` panel / `72dp` circle with sleek compact status strip (0px when OFF) | P1 | IMPLEMENTED |
-| P3-10 | Ad-Free Policy | `advertisementsEnabled = false`, `reviewAccessMode = FREE`, zero ad SDKs/permissions | P1 | DEPLOYED |
-| P3-11 | Native Vosk Safety | Preserve `4ab57c1` removal of runtime `setGrammar()`; serialize `SpeechService` stop before recreate | P0 | DEPLOYED (v1.0.42) |
+| P0-1 | Voice Clarification Lock | Full-vocabulary escape during clarification (`Knight F3`, `Nf3`, `Pawn E4`, `e2 e4`, `Rook C1`, `Kingside castle`), bare square/file/rank resolution before SAN | P0 | DEPLOYED (v1.0.47) |
+| P0-2 | Voice State Machine | Explicit `VoiceFlowState` (`off`, `initializing`, `listening`, `processing`, `awaitingClarification`, `waitingForOpponent`, `error`), 15s clarification timeout, `Cancel Selection`, priority biasing hints | P0 | DEPLOYED (v1.0.47) |
+| P0-3 | Voice Consent & Gate | Manual mic activation OFF by default, Hands-Free on tap, `isUntimed || initialBaseTimeSeconds > 600` gate, zero auto-TTS when OFF | P0 | DEPLOYED (v1.0.45 / v1.0.47) |
+| P0-4 | Native Vosk Safety | Preserve `4ab57c1` removal of runtime `Recognizer.setGrammar()` | P0 | DEPLOYED (v1.0.42–v1.0.47) |
+| P0-5 | 5-Bot Pilot & 220 AI DB | Verified live Neon `ai_identities` (220 active, 5 exact pilot handles, stored time-control ratings, DB consistency sync in `flush()`) | P0 | DEPLOYED (Render + Neon) |
+| P1-1 | Playable Website | React 18 + TS + Vite platform at `https://hariacharyakhatri.github.io/CHESS-ASCENDRA/` (Graphite & Sage, HashRouter, mobile drawer, APK download preserved) | P1 | DEPLOYED (GitHub Pages) |
+| P1-2 | Shared Auth & Multiplayer | Shared Render backend JWT auth, Socket.IO online play, reconnect/refresh recovery, human-first thresholds (`5/10/15/30s`), private rooms, friends/challenges/alerts | P1 | DEPLOYED (Pages + Render) |
+| P1-3 | Shared Leaderboards | `Humans` (default), `AI`, `All Players`, `5-Bot Pilot` toggle, Bullet/Blitz/Rapid/Classical, country/search/pagination, equal competition ranks for ties | P1 | DEPLOYED (Render + Web) |
+| P1-4 | Legal Docs (Draft) | 7 shared versioned documents (`config/legal_documents.v1.json` + migration `004_legal_and_leaderboards.sql`), hash validation, idempotency, draft non-blocking | P1 | DEPLOYED (Render + Neon + Web + v1.0.47) |
+| P1-5 | Account Deletion | Self-service `DELETE /api/v1/account` + `POST /api/v1/account/delete` on Android & Web (password + `DELETE`, erases PII, invalidates JWT, anonymizes PGNs) | P1 | TESTED (Live disposable account) |
+| P2-1 | Web-Only Chess Review | Reused MIT `Chess-Review` modules (`accuracyCore.mjs`, `wdlUtils.ts`, `cburnett` SVGs, ECO `openingsData.json`) + single-thread Stockfish 18 Lite WASM Web Worker (7.29 MB, zero COOP/COEP) | P2 | DEPLOYED (GitHub Pages) |
+| P2-2 | External Imports | Chess.com / Lichess public username imports strictly isolated from Ascendra ratings/leaderboards | P2 | IMPLEMENTED (Web) |
+| P2-3 | Android Legal UI | `LegalDocumentsScreen` + Settings section + unchecked Registration checkbox (offline JSON + server refresh) | P2 | DEPLOYED (v1.0.47) |
+| P3-1 | Independent CI/CD | Separate path-filtered jobs for Backend, Website, Android Signed Release, Atomic Release, and GitHub Pages deploy | P3 | DEPLOYED & VERIFIED |
+| P3-2 | Ad-Free Policy | `advertisementsEnabled = false`, `reviewAccessMode = FREE`, zero ad SDKs/tracking | P3 | DEPLOYED |
+| BLK-1 | Final Legal Publish | Operator name, support email, privacy contact, governing jurisdiction, effective date, retention days | P1 | BLOCKED (Owner confirmation) |
+| BLK-2 | Multi-Thread WASM / Maia / SMTP | COOP/COEP hosting (not on GitHub Pages Free), optional Maia bundle, free transactional email provider | P3 | BLOCKED (Free-tier limits) |
