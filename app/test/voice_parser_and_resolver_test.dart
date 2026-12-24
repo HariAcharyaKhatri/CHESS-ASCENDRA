@@ -750,6 +750,10 @@ void main() {
     final bridge = _FakeVoiceBridge()..onDeviceAvail = false;
     final game = ChessGameController();
     final ctrl = session(bridge, game, mode: VoiceMode.tapToSpeak);
+    ctrl.updatePreferences(
+      ctrl.preferences.copyWith(recognitionEngine: VoiceRecognitionEngine.android),
+      autoStart: false,
+    );
     for (final status in ['listening', 'recognizing', 'processing']) {
       await ctrl.startListeningTurn(userInitiated: true);
       bridge.emit(VoicePlatformEvent(type: 'status', status: status));
