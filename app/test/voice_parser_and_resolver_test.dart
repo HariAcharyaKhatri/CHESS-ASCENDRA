@@ -540,6 +540,7 @@ void main() {
       permissions: VoicePermissionManager(bridge),
       parser: parser,
       resolver: resolver,
+      initialSessionConsent: true,
       initialPreferences: const VoicePreferences(
         mode: VoiceMode.handsFree,
         autoListenOnMyTurn: true,
@@ -868,6 +869,7 @@ void main() {
       permissions: VoicePermissionManager(bridge),
       parser: parser,
       resolver: resolver,
+      initialSessionConsent: true,
       initialPreferences: const VoicePreferences(
         mode: VoiceMode.handsFree,
         confirmPolicy: VoiceConfirmPolicy.instant,

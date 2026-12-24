@@ -875,8 +875,7 @@ class VoiceSessionController extends ChangeNotifier {
     final hasUnknownAlt = moveMatches.any((m) => m.hasUnknownWord);
     // Clear piece word (tier 3) beats bare square (tier 1) and unknown+square (tier 0).
     // Never let a bare square silently override an unknown-word phrase ("it g4" + "g4").
-    // Also NEVER merge unrelated alternative destination squares (e.g. ["g4", "d4"]) into
-    // a bogus "Which pawn? G2 or D2?" prompt — take the highest-ranked matching alternative!
+    // Conflicting equal-tier legal alternatives (e.g. ["e4", "d4"]) ask instead of guessing.
     final selected = maxTier == 3
         ? moveMatches.where((m) => m.tier == 3).toList()
         : (maxTier == 2
@@ -885,28 +884,20 @@ class VoiceSessionController extends ChangeNotifier {
                 ? moveMatches.where((m) => m.tier == 0 || m.tier == 1).toList()
                 : moveMatches.where((m) => m.tier == maxTier).toList()));
 
-    final primaryMatch = selected.first;
-    final distinctTargets = primaryMatch.res.candidates.map((c) => c.to).toSet();
-    final merged = <ResolvedVoiceMove>[...primaryMatch.res.candidates];
-    final seenIds = merged.map((c) => c.identityKey).toSet();
-    // Only merge additional alternatives when they refer to the SAME destination square
-    // (e.g. genuine disambiguation like Bishop vs b-pawn to c4).
-    for (final m in selected.skip(1)) {
-      final targets = m.res.candidates.map((c) => c.to).toSet();
-      if (distinctTargets.length == 1 && targets.length == 1 && targets.first == distinctTargets.first) {
-        for (final mv in m.res.candidates) {
-          if (seenIds.add(mv.identityKey)) merged.add(mv);
-        }
+    final merged = <ResolvedVoiceMove>[];
+    final seenIds = <String>{};
+    for (final m in selected) {
+      for (final mv in m.res.candidates) {
+        if (seenIds.add(mv.identityKey)) merged.add(mv);
       }
     }
     final combinedRes = resolver.finalizeCandidates(
       merged,
-      allowMissingPromotionSplit: primaryMatch.allowPromoSplit,
+      allowMissingPromotionSplit: selected.any((m) => m.allowPromoSplit),
     );
-    final forceConfirm = primaryMatch.forceConfirm ||
-        (selected.any((m) => m.forceConfirm && m.res.candidates.any((c) => distinctTargets.contains(c.to))));
-    final unknownPromptOnly = primaryMatch.hasUnknownWord && maxTier < 3;
-    _lastRecognizedText = primaryMatch.candidate;
+    final forceConfirm = selected.any((m) => m.forceConfirm);
+    final unknownPromptOnly = selected.any((m) => m.hasUnknownWord) && maxTier < 3;
+    _lastRecognizedText = selected.first.candidate;
     await _applyResolution(
       combinedRes,
       confidence: selected.first.confidence,

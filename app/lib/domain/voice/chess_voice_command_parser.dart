@@ -391,6 +391,30 @@ class ChessVoiceCommandParser {
       }
     }
 
+    // 2b. If awaiting source/castle clarification, resolve side hints and option indices
+    //     ("queenside", "kingside", "short", "long", "left", "right", "option 1") BEFORE
+    //     step 4's full castle-move parser can swallow them as standalone move commands.
+    if (awaitingClarification) {
+      final normClar = loweredClean.replaceAll('-', ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
+      if (normClar == 'kingside' || normClar == 'king side' || normClar == 'short') {
+        return ParsedClarificationSource(trimmed, sideHint: 'kingside');
+      }
+      if (normClar == 'queenside' || normClar == 'queen side' || normClar == 'long') {
+        return ParsedClarificationSource(trimmed, sideHint: 'queenside');
+      }
+      if (normClar == 'left' || normClar == 'left piece' || normClar == 'the left one') {
+        return ParsedClarificationSource(trimmed, sideHint: 'left');
+      }
+      if (normClar == 'right' || normClar == 'right piece' || normClar == 'the right one') {
+        return ParsedClarificationSource(trimmed, sideHint: 'right');
+      }
+      final optMatch = RegExp(r'^(?:option|number|choice)\s+(\w+)$').firstMatch(normClar);
+      if (optMatch != null) {
+        final idx = _rankLookup[optMatch.group(1)!];
+        if (idx != null) return ParsedClarificationSource(trimmed, optionIndex: idx);
+      }
+    }
+
     // 3. Check exact case-sensitive SAN / short dictionary syntax before aggressive lowercasing!
     final sanResult = _tryParseCaseSensitiveSan(trimmed);
     if (sanResult != null) return sanResult;
