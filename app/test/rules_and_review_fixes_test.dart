@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io' as io;
 import 'package:chess_ascendra/core/config/app_config.dart';
 import 'package:chess_ascendra/core/theme/app_theme.dart';
@@ -18,6 +19,54 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+class _FakeReviewStockfishRunner implements StockfishSessionRunner {
+  final _out = StreamController<String>.broadcast();
+  final List<String> sent = [];
+  String _lastPos = '';
+  bool _disposed = false;
+
+  @override
+  Stream<String> get stdout => _out.stream;
+
+  @override
+  bool get isReady => !_disposed;
+
+  @override
+  void send(String command) {
+    sent.add(command);
+    if (command == 'isready') {
+      Future.microtask(() {
+        if (!_out.isClosed) _out.add('readyok');
+      });
+    } else if (command.startsWith('position ')) {
+      _lastPos = command;
+    } else if (command.startsWith('go ')) {
+      Future.microtask(() {
+        if (_out.isClosed) return;
+        if (_lastPos.endsWith('moves e2e4 e7e5')) {
+          _out.add('info depth 12 multipv 1 score cp 40 pv g1f3');
+          _out.add('info depth 12 multipv 2 score cp 20 pv b1c3');
+          _out.add('bestmove g1f3');
+        } else if (_lastPos.endsWith('moves e2e4')) {
+          _out.add('info depth 12 multipv 1 score cp -20 pv e7e5');
+          _out.add('info depth 12 multipv 2 score cp -35 pv c7c5');
+          _out.add('bestmove e7e5');
+        } else {
+          _out.add('info depth 12 multipv 1 score cp 30 pv e2e4');
+          _out.add('info depth 12 multipv 2 score cp 20 pv d2d4');
+          _out.add('bestmove e2e4');
+        }
+      });
+    }
+  }
+
+  @override
+  Future<void> dispose() async {
+    _disposed = true;
+    await _out.close();
+  }
+}
 
 void main() {
   group('1. Castling landing squares & mind-change selection', () {
@@ -315,6 +364,56 @@ void main() {
       final hungMove = report.moves.firstWhere((m) => m.uci == 'd2e3');
       expect(hungMove.moveAccuracy, lessThan(40.0));
       expect(report.whiteAccuracy, greaterThan(10.0));
+    });
+
+    test('caps scores at +/-1000 (mate = +/-1000) and computes Lichess volatility-weighted + harmonic mean', () {
+      expect(GameReviewService.capScoreCp(2500), 1000);
+      expect(GameReviewService.capScoreCp(-2500), -1000);
+      expect(GameReviewService.capScoreCp(50, isMate: true, mateIn: 3), 1000);
+      expect(GameReviewService.capScoreCp(-50, isMate: true, mateIn: -2), -1000);
+      expect(GameReviewService.winPercentFromCp(5000), closeTo(GameReviewService.winPercentFromCp(1000), 0.001));
+
+      // Floor values at 1.0 so harmonic mean never divides by zero.
+      final combined = GameReviewService.computeLichessAccuracy(const [
+        (accuracy: 100.0, weight: 2.0),
+        (accuracy: 0.0, weight: 2.0),
+      ]);
+      // volWeighted = (100*2 + 1*2) / 4 = 50.5; harmonic = 2 / (1/100 + 1/1) = 1.980198...
+      // avg = (50.5 + 1.9802) / 2 = 26.24 -> 26.2
+      expect(combined, closeTo(26.2, 0.1));
+    });
+
+    test('uses Stockfish MultiPV 2 go nodes 200000, negates next score, includes book/forced, and reports real analysisSource', () async {
+      final runner = _FakeReviewStockfishRunner();
+      final sf = SharedStockfishService(runnerFactory: () async => runner);
+      final report = await GameReviewService.analyzeGameAsync(
+        initialFen: Chess.initial.fen,
+        uciMoves: const ['e2e4', 'e7e5'],
+        isActiveRankedGame: false,
+        stockfishService: sf,
+      );
+      expect(runner.sent.contains('setoption name MultiPV value 2'), isTrue);
+      expect(runner.sent.contains('go nodes 200000'), isTrue);
+      expect(report.analysisSource, GameReviewService.stockfishSource);
+      expect(report.moves.every((m) => m.analysisSource == GameReviewService.stockfishSource), isTrue);
+      // Both moves are book moves, and book moves are now included with non-null accuracy.
+      expect(report.moves[0].isBookMove, isTrue);
+      expect(report.moves[0].moveAccuracy, isNotNull);
+      expect(report.moves[1].isBookMove, isTrue);
+      expect(report.moves[1].moveAccuracy, isNotNull);
+      // pos0=30, pos1=-20 (negated -> played e4 = +20), pos2=+40 (negated -> played e5 = -40).
+      expect(report.moves[0].evalAfterCp, 20);
+      expect(report.moves[1].evalAfterCp, 40);
+      await sf.dispose();
+
+      final failSf = SharedStockfishService(runnerFactory: () async => throw Exception('offline'));
+      final fallback = await GameReviewService.analyzeGameAsync(
+        initialFen: Chess.initial.fen,
+        uciMoves: const ['e2e4'],
+        isActiveRankedGame: false,
+        stockfishService: failSf,
+      );
+      expect(fallback.analysisSource, GameReviewService.dartFallbackSource);
     });
   });
 

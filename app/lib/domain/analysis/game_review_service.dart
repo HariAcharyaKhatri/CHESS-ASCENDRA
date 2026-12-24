@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:isolate';
 import 'dart:math' as math;
 import 'package:dartchess/dartchess.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/painting.dart' show Color;
 import '../ai/chess_ai_engine.dart';
 import '../chess/chess_game_controller.dart';
@@ -226,15 +227,31 @@ void _reviewIsolateEntry(_IsolateReviewRequest req) {
   req.sendPort.send({'done': req.uciMoves.length, 'total': req.uciMoves.length, 'report': report});
 }
 
-/// Post-game analysis service using fixed depth-3 + quiescence (zero blunder temperature),
-/// Lichess win% accuracy math, and an original Brilliant Move (`!!`) verification algorithm.
+/// Post-game analysis service using Stockfish Light (`MultiPV 2`, `go nodes 200000`)
+/// via the shared singleton queue when available, falling back cleanly to pure-Dart
+/// `hybrid_local_depth3` search and reporting the real engine in `analysisSource`.
 ///
-/// NOTE: Advanced native Stockfish MultiPV analysis is not bundled yet; this analyzer uses
-/// pure-Dart `hybrid_local_depth3` search and marks `analysisSource` transparently.
+/// Uses Lichess's win% curve, per-move accuracy formula, and combined
+/// volatility-weighted + harmonic mean (values floored at 1), including book
+/// and forced moves. Scores are capped at +/-1000 cp (mate = +/-1000 cp).
+///
 /// STRICT FAIR PLAY RULE: NEVER invoke during active ranked online gameplay.
 class GameReviewService {
+  static const int maxEvalCp = 1000;
+  static const String stockfishSource = 'stockfish_light';
+  static const String dartFallbackSource = 'hybrid_local_depth3';
+  static const int reviewNodes = 200000;
+
+  static int capScoreCp(int rawCp, {bool isMate = false, int? mateIn}) {
+    if (isMate || rawCp.abs() >= 29000) {
+      if (mateIn != null) return mateIn >= 0 ? maxEvalCp : -maxEvalCp;
+      return rawCp >= 0 ? maxEvalCp : -maxEvalCp;
+    }
+    return rawCp.clamp(-maxEvalCp, maxEvalCp);
+  }
+
   static double winPercentFromCp(int cp) {
-    final clampedCp = cp.clamp(-30000, 30000);
+    final clampedCp = capScoreCp(cp);
     return 50.0 + 50.0 * (2.0 / (1.0 + math.exp(-0.00368208 * clampedCp)) - 1.0);
   }
 
@@ -242,6 +259,62 @@ class GameReviewService {
     final diff = math.max(0.0, winBefore - winAfter);
     final raw = 103.1668 * math.exp(-0.04354 * diff) - 3.1669;
     return raw.clamp(0.0, 100.0);
+  }
+
+  /// Lichess game accuracy: average of volatility-weighted mean and harmonic mean,
+  /// flooring per-move values at 1.0. Window = `plies / 10` clamped `2..8`;
+  /// weight = std dev of White win% in the window clamped `0.5..12.0`.
+  static double computeLichessAccuracy(
+    List<({double accuracy, double weight})> items,
+  ) {
+    if (items.isEmpty) return 100.0;
+    double weightedSum = 0.0;
+    double weightTotal = 0.0;
+    double reciprocalSum = 0.0;
+    for (final item in items) {
+      final floored = item.accuracy.clamp(1.0, 100.0);
+      weightedSum += floored * item.weight;
+      weightTotal += item.weight;
+      reciprocalSum += 1.0 / floored;
+    }
+    final volWeightedMean = weightTotal > 0 ? weightedSum / weightTotal : 100.0;
+    final harmonicMean = items.length / reciprocalSum;
+    final combined = (volWeightedMean + harmonicMean) / 2.0;
+    return (combined.clamp(0.0, 100.0) * 10).round() / 10.0;
+  }
+
+  static ({double white, double black}) computeLichessSideAccuracies({
+    required List<double> evalGraphWinPct,
+    required List<({Side playedBy, double accuracy})> moveAccuracies,
+  }) {
+    if (moveAccuracies.isEmpty) return (white: 100.0, black: 100.0);
+    final windowSize = (moveAccuracies.length / 10).round().clamp(2, 8);
+    final whiteItems = <({double accuracy, double weight})>[];
+    final blackItems = <({double accuracy, double weight})>[];
+
+    for (int i = 0; i < moveAccuracies.length; i++) {
+      final start = math.max(0, i + 1 - windowSize);
+      final end = math.min(evalGraphWinPct.length, start + windowSize);
+      final slice = evalGraphWinPct.sublist(start, end);
+      final mean = slice.reduce((a, b) => a + b) / slice.length;
+      final variance = slice.fold<double>(
+            0.0,
+            (sum, v) => sum + (v - mean) * (v - mean),
+          ) /
+          slice.length;
+      final weight = math.sqrt(variance).clamp(0.5, 12.0);
+      final entry = (accuracy: moveAccuracies[i].accuracy, weight: weight);
+      if (moveAccuracies[i].playedBy == Side.white) {
+        whiteItems.add(entry);
+      } else {
+        blackItems.add(entry);
+      }
+    }
+
+    return (
+      white: computeLichessAccuracy(whiteItems),
+      black: computeLichessAccuracy(blackItems),
+    );
   }
 
   static int _materialCpFor(Board board, Side side) {
@@ -325,22 +398,26 @@ class GameReviewService {
     return 'Standard Chess Opening';
   }
 
-  /// Streams per-move progress off the UI isolate and kills the worker isolate
-  /// immediately if the caller cancels the subscription (e.g., leaves the screen).
+  /// Streams per-move progress, using Stockfish Light (`MultiPV 2`, `go nodes 200000`)
+  /// through the shared singleton queue when available and falling back cleanly to the
+  /// Dart depth-3 isolate when Stockfish is unavailable. Cancelling stops further queries.
   static Stream<GameReviewProgress> analyzeGameStream({
     required String initialFen,
     required List<String> uciMoves,
     required bool isActiveRankedGame,
     BrilliantMoveConfig config = BrilliantMoveConfig.defaults,
+    SharedStockfishService? stockfishService,
   }) {
     if (isActiveRankedGame) {
       throw StateError('Game review and evaluation are disabled during active Ranked Online games.');
     }
     final movesCopy = List<String>.from(uciMoves);
     final total = movesCopy.length;
+    final sf = stockfishService ?? SharedStockfishService.instance;
 
     Isolate? worker;
     ReceivePort? port;
+    bool cancelled = false;
     late final StreamController<GameReviewProgress> controller;
     controller = StreamController<GameReviewProgress>(
       onListen: () async {
@@ -353,9 +430,30 @@ class GameReviewService {
           return;
         }
         controller.add(GameReviewProgress(done: 0, total: total));
+
+        final sfReport = await _tryAnalyzeWithStockfish(
+          initialFen: initialFen,
+          uciMoves: movesCopy,
+          config: config,
+          service: sf,
+          isCancelled: () => cancelled || controller.isClosed,
+          onProgress: (done, t) {
+            if (!cancelled && !controller.isClosed) {
+              controller.add(GameReviewProgress(done: done, total: t));
+            }
+          },
+        );
+        if (cancelled || controller.isClosed) return;
+        if (sfReport != null) {
+          controller.add(GameReviewProgress(done: total, total: total, report: sfReport));
+          await controller.close();
+          return;
+        }
+
+        debugPrint('[Review] Stockfish unavailable; falling back to $dartFallbackSource.');
         port = ReceivePort();
         port!.listen((msg) {
-          if (controller.isClosed) return;
+          if (cancelled || controller.isClosed) return;
           if (msg is Map) {
             final done = (msg['done'] as int?) ?? 0;
             final t = (msg['total'] as int?) ?? total;
@@ -389,6 +487,7 @@ class GameReviewService {
         }
       },
       onCancel: () {
+        cancelled = true;
         worker?.kill(priority: Isolate.immediate);
         worker = null;
         port?.close();
@@ -403,13 +502,322 @@ class GameReviewService {
     required List<String> uciMoves,
     required bool isActiveRankedGame,
     BrilliantMoveConfig config = BrilliantMoveConfig.defaults,
-  }) {
+    SharedStockfishService? stockfishService,
+  }) async {
     if (isActiveRankedGame) {
       throw StateError('Game review and evaluation are disabled during active Ranked Online games.');
     }
     final movesCopy = List<String>.from(uciMoves);
+    final sfReport = await _tryAnalyzeWithStockfish(
+      initialFen: initialFen,
+      uciMoves: movesCopy,
+      config: config,
+      service: stockfishService ?? SharedStockfishService.instance,
+    );
+    if (sfReport != null) return sfReport;
+    debugPrint('[Review] Stockfish unavailable; falling back to $dartFallbackSource.');
     return Isolate.run(
       () => _analyzeCore(initialFen: initialFen, uciMoves: movesCopy, config: config),
+    );
+  }
+
+  static List<String> _pvUciToSan(Position pos, List<String> pvUci, {int maxPlies = 4}) {
+    final out = <String>[];
+    Position cur = pos;
+    for (final rawUci in pvUci.take(maxPlies)) {
+      try {
+        final norm = cur.normalizeMove(NormalMove.fromUci(rawUci));
+        if (norm is! NormalMove || !cur.isLegal(norm)) break;
+        final (next, san) = cur.makeSan(norm);
+        out.add(san);
+        cur = next;
+      } catch (_) {
+        break;
+      }
+    }
+    return out;
+  }
+
+  static Future<GameReviewReport?> _tryAnalyzeWithStockfish({
+    required String initialFen,
+    required List<String> uciMoves,
+    required BrilliantMoveConfig config,
+    required SharedStockfishService service,
+    bool Function()? isCancelled,
+    void Function(int done, int total)? onProgress,
+  }) async {
+    if (uciMoves.isEmpty) return null;
+
+    // Walk game to gather exact legal positions (pos_0 .. pos_N).
+    final positions = <Position>[];
+    final moves = <({NormalMove normalized, String stdUci, String san, Position after})>[];
+    Position cur = Chess.fromSetup(Setup.parseFen(initialFen));
+    positions.add(cur);
+    for (final uci in uciMoves) {
+      final raw = NormalMove.fromUci(uci.trim().toLowerCase());
+      final norm = cur.normalizeMove(raw);
+      if (norm is! NormalMove || !cur.isLegal(norm)) break;
+      final stdUci = ChessGameController.toStandardUci(cur, norm);
+      final (next, san) = cur.makeSan(norm);
+      moves.add((normalized: norm, stdUci: stdUci, san: san, after: next));
+      positions.add(next);
+      cur = next;
+    }
+    if (moves.isEmpty) return null;
+
+    final total = moves.length;
+    final evals = <({
+      int bestCp,
+      int secondCp,
+      String? bestUci,
+      String? bestSan,
+      List<MoveAlternative> alternatives,
+      List<String> pvSan,
+    })>[];
+    final history = <String>[];
+
+    for (int k = 0; k < positions.length; k++) {
+      if (isCancelled?.call() == true) return null;
+      final p = positions[k];
+      if (p.isCheckmate) {
+        evals.add((
+          bestCp: -maxEvalCp,
+          secondCp: -maxEvalCp,
+          bestUci: null,
+          bestSan: null,
+          alternatives: const [],
+          pvSan: const [],
+        ));
+      } else if (p.isStalemate || p.isInsufficientMaterial) {
+        evals.add((
+          bestCp: 0,
+          secondCp: 0,
+          bestUci: null,
+          bestSan: null,
+          alternatives: const [],
+          pvSan: const [],
+        ));
+      } else {
+        final posCmd = history.isEmpty
+            ? 'position fen $initialFen'
+            : 'position fen $initialFen moves ${history.join(' ')}';
+        final res = await service.searchUci(
+          setOptions: const [
+            'setoption name Threads value 1',
+            'setoption name Hash value 32',
+            'setoption name UCI_LimitStrength value false',
+            'setoption name MultiPV value 2',
+          ],
+          positionCommand: posCmd,
+          goCommand: 'go nodes $reviewNodes',
+        );
+        if (res == null || isCancelled?.call() == true) return null;
+
+        final line1 = res.lines.where((l) => l.multipv == 1).firstOrNull ??
+            (res.lines.isNotEmpty ? res.lines.first : null);
+        final line2 = res.lines.where((l) => l.multipv == 2).firstOrNull ??
+            (res.lines.length >= 2 ? res.lines[1] : null);
+
+        final bestCp = line1 != null
+            ? capScoreCp(line1.scoreCp, isMate: line1.isMate, mateIn: line1.mateIn)
+            : 0;
+        final secondCp = line2 != null
+            ? capScoreCp(line2.scoreCp, isMate: line2.isMate, mateIn: line2.mateIn)
+            : bestCp;
+
+        final alts = <MoveAlternative>[];
+        for (final line in res.lines.take(2)) {
+          final mvUci = line.pvUci.isNotEmpty ? line.pvUci.first : (line.multipv == 1 ? res.bestMoveUci : null);
+          if (mvUci == null) continue;
+          try {
+            final norm = p.normalizeMove(NormalMove.fromUci(mvUci));
+            if (norm is! NormalMove || !p.isLegal(norm)) continue;
+            final (_, san) = p.makeSan(norm);
+            final sideCp = capScoreCp(line.scoreCp, isMate: line.isMate, mateIn: line.mateIn);
+            alts.add(MoveAlternative(
+              uci: ChessGameController.toStandardUci(p, norm),
+              san: san,
+              evalWhiteCp: p.turn == Side.white ? sideCp : -sideCp,
+            ));
+          } catch (_) {}
+        }
+
+        String? bestUci;
+        String? bestSan;
+        final rawBest = line1 != null && line1.pvUci.isNotEmpty ? line1.pvUci.first : res.bestMoveUci;
+        try {
+          final norm = p.normalizeMove(NormalMove.fromUci(rawBest));
+          if (norm is NormalMove && p.isLegal(norm)) {
+            bestUci = ChessGameController.toStandardUci(p, norm);
+            final (_, san) = p.makeSan(norm);
+            bestSan = san;
+          }
+        } catch (_) {}
+
+        final pvSan = line1 != null ? _pvUciToSan(p, line1.pvUci) : const <String>[];
+        evals.add((
+          bestCp: bestCp,
+          secondCp: secondCp,
+          bestUci: bestUci,
+          bestSan: bestSan,
+          alternatives: alts,
+          pvSan: pvSan,
+        ));
+      }
+
+      if (k > 0) {
+        onProgress?.call(math.min(k, total), total);
+      }
+      if (k < moves.length) {
+        history.add(moves[k].stdUci);
+      }
+    }
+
+    final initialWhiteCp = positions.first.turn == Side.white
+        ? evals.first.bestCp
+        : -evals.first.bestCp;
+    final evalGraphCp = <int>[initialWhiteCp];
+    final evalGraphWinPct = <double>[winPercentFromCp(initialWhiteCp)];
+    final moveAccList = <({Side playedBy, double accuracy})>[];
+    final analyzed = <AnalyzedMove>[];
+    final playedHistory = <String>[];
+
+    for (int i = 0; i < moves.length; i++) {
+      final posBefore = positions[i];
+      final mv = moves[i];
+      final nextPos = mv.after;
+      final side = posBefore.turn;
+      final totalLegal = posBefore.legalMoves.values.fold<int>(0, (s, sqs) => s + sqs.size);
+      final isBook = initialFen == Chess.initial.fen && isOpeningBookMove(playedHistory, mv.stdUci);
+
+      final beforeEval = evals[i];
+      final afterEval = evals[i + 1];
+      final bestForSideCp = beforeEval.bestCp;
+      final secondForSideCp = beforeEval.secondCp;
+      // Played move's score is the next position's score, negated (mate = +1000 cp).
+      final playedForSideCp = nextPos.isCheckmate ? maxEvalCp : capScoreCp(-afterEval.bestCp);
+      final cpLoss = math.max(0, bestForSideCp - playedForSideCp);
+
+      final evalBeforeWhiteCp = side == Side.white ? bestForSideCp : -bestForSideCp;
+      final whiteEvalAfterCp = nextPos.isCheckmate
+          ? (side == Side.white ? maxEvalCp : -maxEvalCp)
+          : (side == Side.white ? playedForSideCp : -playedForSideCp);
+      final winBeforeSide = winPercentFromCp(bestForSideCp);
+      final winSecondSide = winPercentFromCp(secondForSideCp);
+      final winAfterSide = nextPos.isCheckmate ? 100.0 : winPercentFromCp(playedForSideCp);
+      final whiteWinAfter = nextPos.isCheckmate
+          ? (side == Side.white ? 100.0 : 0.0)
+          : winPercentFromCp(whiteEvalAfterCp);
+
+      final winLoss = math.max(0.0, winBeforeSide - winAfterSide);
+      final onlyStrongMoveGap = math.max(0.0, winBeforeSide - winSecondSide);
+
+      final sacrificeCp = (!isBook && totalLegal >= config.minLegalMoves)
+          ? computeMaterialSacrificeCp(posBefore: posBefore, posAfter: nextPos, movingSide: side)
+          : 0;
+      final isDeepVerified = sacrificeCp >= config.minMaterialSacrificeCp &&
+          winLoss <= config.maxWinLossPct &&
+          totalLegal >= config.minLegalMoves &&
+          !isBook &&
+          (playedForSideCp >= config.minAfterEvalForMoverCp || nextPos.isCheckmate);
+      final qualifiesBrilliant = isDeepVerified &&
+          (nextPos.isCheckmate || playedForSideCp >= config.minAfterEvalForMoverCp) &&
+          (onlyStrongMoveGap >= config.minGapOverAlternativeWinPct ||
+              nextPos.isCheckmate ||
+              (secondForSideCp <= 100 && playedForSideCp >= 200));
+
+      final double moveAcc = nextPos.isCheckmate
+          ? 100.0
+          : moveAccuracyFromWinLoss(winBeforeSide, winAfterSide);
+      final MoveQuality quality;
+      final String explanation;
+      final bestSan = beforeEval.bestSan;
+      if (nextPos.isCheckmate && qualifiesBrilliant) {
+        quality = MoveQuality.brilliant;
+        explanation =
+            'Brilliant sacrifice! Offered ${(sacrificeCp / 100).toStringAsFixed(1)} pawns of material to force checkmate.';
+      } else if (nextPos.isCheckmate) {
+        quality = MoveQuality.checkmate;
+        explanation = 'Delivers checkmate and ends the game immediately.';
+      } else if (totalLegal == 1) {
+        quality = MoveQuality.forced;
+        explanation = 'Forced move — the only legal continuation in this position.';
+      } else if (isBook) {
+        quality = MoveQuality.book;
+        explanation = 'Standard opening book theory move.';
+      } else if (qualifiesBrilliant) {
+        quality = MoveQuality.brilliant;
+        explanation =
+            'Brilliant move! Sound ${(sacrificeCp / 100).toStringAsFixed(1)}-pawn sacrifice staying strong against the opponent\'s best reply.';
+      } else if (winLoss <= 2.0 && onlyStrongMoveGap >= 12.0) {
+        quality = MoveQuality.great;
+        explanation = 'Great move! The only continuation keeping full advantage.';
+      } else if (beforeEval.bestUci != null && mv.stdUci == beforeEval.bestUci) {
+        quality = MoveQuality.best;
+        explanation = 'Best engine move — maintains full position strength.';
+      } else if (winLoss <= 2.0) {
+        quality = MoveQuality.excellent;
+        explanation = 'Excellent move — virtually identical to the engine\'s top choice.';
+      } else if (winLoss <= 5.0) {
+        quality = MoveQuality.good;
+        explanation = 'Good move with minimal win-probability drop.';
+      } else if (onlyStrongMoveGap >= config.missedOppGapWinPct && winLoss >= config.missedOppLossWinPct) {
+        quality = MoveQuality.missedOpportunity;
+        explanation =
+            'Missed Opportunity — $bestSan offered a decisive ${winLoss.toStringAsFixed(1)}% stronger winning chance.';
+      } else if (winLoss <= 10.0) {
+        quality = MoveQuality.inaccuracy;
+        explanation =
+            'Inaccuracy — slightly weakens win chances (${winLoss.toStringAsFixed(1)}% drop vs $bestSan).';
+      } else if (winLoss <= 20.0) {
+        quality = MoveQuality.mistake;
+        explanation = 'Mistake — significant ${winLoss.toStringAsFixed(1)}% win% drop. Consider $bestSan.';
+      } else {
+        quality = MoveQuality.blunder;
+        explanation = 'Blunder — major ${winLoss.toStringAsFixed(1)}% win% drop. $bestSan was far stronger.';
+      }
+
+      moveAccList.add((playedBy: side, accuracy: moveAcc));
+      evalGraphCp.add(whiteEvalAfterCp);
+      evalGraphWinPct.add(whiteWinAfter);
+      analyzed.add(AnalyzedMove(
+        ply: i + 1,
+        san: mv.san,
+        uci: mv.stdUci,
+        fenBefore: posBefore.fen,
+        fenAfter: nextPos.fen,
+        playedBy: side,
+        evalBeforeCp: evalBeforeWhiteCp,
+        evalAfterCp: whiteEvalAfterCp,
+        winPercentAfter: whiteWinAfter,
+        moveAccuracy: (moveAcc * 10).round() / 10.0,
+        isBookMove: isBook,
+        cpLoss: cpLoss,
+        materialSacrificeCp: sacrificeCp,
+        isDeepVerified: isDeepVerified,
+        principalVariationSan: [mv.san, ...afterEval.pvSan],
+        alternatives: beforeEval.alternatives,
+        bestAlternativeUci: beforeEval.bestUci,
+        bestAlternativeSan: bestSan,
+        analysisSource: stockfishSource,
+        quality: quality,
+        explanation: explanation,
+      ));
+      playedHistory.add(mv.stdUci);
+    }
+
+    final accs = computeLichessSideAccuracies(
+      evalGraphWinPct: evalGraphWinPct,
+      moveAccuracies: moveAccList,
+    );
+    return GameReviewReport(
+      openingName: identifyOpening(uciMoves),
+      evalGraphCp: evalGraphCp,
+      evalGraphWinPercent: evalGraphWinPct,
+      moves: analyzed,
+      whiteAccuracy: accs.white,
+      blackAccuracy: accs.black,
+      analysisSource: stockfishSource,
     );
   }
 
@@ -433,16 +841,17 @@ class GameReviewService {
   }) {
     Position pos = Chess.fromSetup(Setup.parseFen(initialFen));
     final initialRoot = analyzePositionRootDepth3(initialFen);
-    final initialSideCp = initialRoot.isNotEmpty
-        ? initialRoot.first.scoreCp
-        : (pos.turn == Side.white ? evaluatePositionCentipawns(pos) : -evaluatePositionCentipawns(pos));
+    final initialSideCp = capScoreCp(
+      initialRoot.isNotEmpty
+          ? initialRoot.first.scoreCp
+          : (pos.turn == Side.white ? evaluatePositionCentipawns(pos) : -evaluatePositionCentipawns(pos)),
+    );
     final initialWhiteCp = pos.turn == Side.white ? initialSideCp : -initialSideCp;
 
     final analyzed = <AnalyzedMove>[];
     final evalGraphCp = <int>[initialWhiteCp];
     final evalGraphWinPct = <double>[winPercentFromCp(initialWhiteCp)];
-    final whiteAccs = <double>[];
-    final blackAccs = <double>[];
+    final moveAccList = <({Side playedBy, double accuracy})>[];
     final playedHistory = <String>[];
 
     for (int i = 0; i < uciMoves.length; i++) {
@@ -460,15 +869,15 @@ class GameReviewService {
       final bestEntry = rootResults.isNotEmpty ? rootResults.first : null;
       final secondEntry = rootResults.length >= 2 ? rootResults[1] : null;
       final playedEntry = rootResults.where((r) => r.uci == stdUci).firstOrNull;
-      final bestForSideCp = bestEntry?.scoreCp ?? 0;
-      final secondForSideCp = secondEntry?.scoreCp ?? bestForSideCp;
-      final playedForSideCp = playedEntry?.scoreCp ?? bestForSideCp;
+      final bestForSideCp = capScoreCp(bestEntry?.scoreCp ?? 0);
+      final secondForSideCp = capScoreCp(secondEntry?.scoreCp ?? bestForSideCp);
+      final playedForSideCp = capScoreCp(playedEntry?.scoreCp ?? bestForSideCp);
       final cpLoss = math.max(0, bestForSideCp - playedForSideCp);
 
       final evalBeforeWhiteCp = side == Side.white ? bestForSideCp : -bestForSideCp;
       final (nextPos, san) = pos.makeSan(normalized);
       final whiteEvalAfterCp = nextPos.isCheckmate
-          ? (side == Side.white ? 30000 : -30000)
+          ? (side == Side.white ? maxEvalCp : -maxEvalCp)
           : (side == Side.white ? playedForSideCp : -playedForSideCp);
       final winBeforeSide = winPercentFromCp(bestForSideCp);
       final winSecondSide = winPercentFromCp(secondForSideCp);
@@ -482,11 +891,14 @@ class GameReviewService {
 
       final alternatives = rootResults
           .take(3)
-          .map((r) => MoveAlternative(
-                uci: r.uci,
-                san: r.san,
-                evalWhiteCp: side == Side.white ? r.scoreCp : -r.scoreCp,
-              ))
+          .map((r) {
+            final capped = capScoreCp(r.scoreCp);
+            return MoveAlternative(
+              uci: r.uci,
+              san: r.san,
+              evalWhiteCp: side == Side.white ? capped : -capped,
+            );
+          })
           .toList(growable: false);
 
       final sacrificeCp = (!isBook && totalLegal >= config.minLegalMoves)
@@ -512,7 +924,7 @@ class GameReviewService {
           );
           if (replySearch != null) {
             pvSan.add(replySearch.san);
-            verifiedAfterForSideCp = -replySearch.scoreCp;
+            verifiedAfterForSideCp = capScoreCp(-replySearch.scoreCp);
             final afterReplyPos = nextPos.playUnchecked(
               nextPos.normalizeMove(NormalMove.fromUci(replySearch.uci)),
             );
@@ -534,29 +946,26 @@ class GameReviewService {
               nextPos.isCheckmate ||
               (secondForSideCp <= 100 && verifiedAfterForSideCp >= 200));
 
-      double? moveAcc;
+      final double moveAcc = nextPos.isCheckmate
+          ? 100.0
+          : moveAccuracyFromWinLoss(winBeforeSide, winAfterSide);
       final MoveQuality quality;
       final String explanation;
 
       if (nextPos.isCheckmate && qualifiesBrilliant) {
-        moveAcc = 100.0;
         quality = MoveQuality.brilliant;
         explanation =
             'Brilliant sacrifice! Offered ${(sacrificeCp / 100).toStringAsFixed(1)} pawns of material to force checkmate.';
       } else if (nextPos.isCheckmate) {
-        moveAcc = 100.0;
         quality = MoveQuality.checkmate;
         explanation = 'Delivers checkmate and ends the game immediately.';
       } else if (totalLegal == 1) {
-        moveAcc = null;
         quality = MoveQuality.forced;
         explanation = 'Forced move — the only legal continuation in this position.';
       } else if (isBook) {
-        moveAcc = null;
         quality = MoveQuality.book;
         explanation = 'Standard opening book theory move.';
       } else {
-        moveAcc = moveAccuracyFromWinLoss(winBeforeSide, winAfterSide);
         if (qualifiesBrilliant) {
           quality = MoveQuality.brilliant;
           explanation =
@@ -590,14 +999,7 @@ class GameReviewService {
         }
       }
 
-      if (moveAcc != null) {
-        if (side == Side.white) {
-          whiteAccs.add(moveAcc);
-        } else {
-          blackAccs.add(moveAcc);
-        }
-      }
-
+      moveAccList.add((playedBy: side, accuracy: moveAcc));
       evalGraphCp.add(whiteEvalAfterCp);
       evalGraphWinPct.add(whiteWinAfter);
       analyzed.add(AnalyzedMove(
@@ -610,7 +1012,7 @@ class GameReviewService {
         evalBeforeCp: evalBeforeWhiteCp,
         evalAfterCp: whiteEvalAfterCp,
         winPercentAfter: whiteWinAfter,
-        moveAccuracy: moveAcc == null ? null : (moveAcc * 10).round() / 10.0,
+        moveAccuracy: (moveAcc * 10).round() / 10.0,
         isBookMove: isBook,
         cpLoss: cpLoss,
         materialSacrificeCp: sacrificeCp,
@@ -619,7 +1021,7 @@ class GameReviewService {
         alternatives: alternatives,
         bestAlternativeUci: bestEntry?.uci,
         bestAlternativeSan: bestEntry?.san,
-        analysisSource: 'hybrid_local_depth3',
+        analysisSource: dartFallbackSource,
         quality: quality,
         explanation: explanation,
       ));
@@ -628,20 +1030,18 @@ class GameReviewService {
       onProgress?.call(i + 1, uciMoves.length);
     }
 
+    final accs = computeLichessSideAccuracies(
+      evalGraphWinPct: evalGraphWinPct,
+      moveAccuracies: moveAccList,
+    );
     return GameReviewReport(
       openingName: identifyOpening(uciMoves),
       evalGraphCp: evalGraphCp,
       evalGraphWinPercent: evalGraphWinPct,
       moves: analyzed,
-      whiteAccuracy: _meanAccuracy(whiteAccs),
-      blackAccuracy: _meanAccuracy(blackAccs),
-      analysisSource: 'hybrid_local_depth3',
+      whiteAccuracy: accs.white,
+      blackAccuracy: accs.black,
+      analysisSource: dartFallbackSource,
     );
-  }
-
-  static double _meanAccuracy(List<double> accs) {
-    if (accs.isEmpty) return 100.0;
-    final avg = accs.reduce((a, b) => a + b) / accs.length;
-    return (avg.clamp(0.0, 100.0) * 10).round() / 10.0;
   }
 }
