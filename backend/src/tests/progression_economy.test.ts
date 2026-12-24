@@ -42,7 +42,7 @@ describe('Official Registry & Mandatory Progression Tests', () => {
       kingName: 'Zephyros',
       armyName: 'Sky Eagles',
       targetElo: 1600,
-      requiredOnlineGamesGate: 10,
+      requiredOnlineGamesGate: 1,
     });
     expect(config.registry.bots[26]).toMatchObject({
       kingName: 'Aetherion',
@@ -97,7 +97,7 @@ describe('Official Registry & Mandatory Progression Tests', () => {
     expect(gobbo.progress.unlocked).toBe(false); // MUST remain locked in campaign!
   });
 
-  it('4, 5, 6, 7 & 8. player reaches Ignis (1500) without online games; Zephyros (1600) is practice-only non-retroactive until 10 ranked games', () => {
+  it('4, 5, 6, 7 & 8. player reaches Ignis (1500) without online games; Zephyros (1600) is playable immediately with zero rewards until 1 ranked game', () => {
     const { store, config, user } = setupStoreAndPlayer();
     const botMap = store.botProgress.get(user.id)!;
 
@@ -118,11 +118,11 @@ describe('Official Registry & Mandatory Progression Tests', () => {
     // Ignis defeated -> Zephyros reached
     expect(botMap.get('bot_zephyros_1600')!.unlocked).toBe(true);
 
-    // Trying Zephyros with 0 online games -> forced Practice Only!
+    // Trying Zephyros with 0 online games -> playable, but forced Practice Only (0 XP/AP/conquest/achievements)!
     const zStartPractice = store.startBotMatch(user.id, 'bot_zephyros_1600', 'campaign', 'white');
     expect(zStartPractice.forcedPracticeOnly).toBe(true);
     expect(zStartPractice.match.mode).toBe('bot_practice');
-    expect(zStartPractice.gate.remainingOnlineGames).toBe(10);
+    expect(zStartPractice.gate.remainingOnlineGames).toBe(1);
 
     const apBefore = store.profiles.get(user.id)!.apBalance;
     const xpBefore = store.profiles.get(user.id)!.totalXp;
@@ -142,10 +142,11 @@ describe('Official Registry & Mandatory Progression Tests', () => {
     expect(store.profiles.get(user.id)!.apBalance).toBe(apBefore);
     expect(store.profiles.get(user.id)!.totalXp).toBe(xpBefore);
     expect(botMap.get('bot_zephyros_1600')!.conquestWins).toBe(0);
+    expect(botMap.get('bot_zephyros_1600')!.defeatedOnce).toBe(false);
 
-    // Complete 10 verified ranked games -> gate opens, previous practice win NOT retroactive!
+    // Complete 1 verified ranked game -> gate opens, previous practice win NOT retroactive!
     const prog = store.onlineProgression.get(user.id)!;
-    prog.verifiedRankedGames = 10;
+    prog.verifiedRankedGames = 1;
     expect(botMap.get('bot_zephyros_1600')!.conquestWins).toBe(0); // NOT retroactive!
 
     const zStartReal = store.startBotMatch(user.id, 'bot_zephyros_1600', 'campaign', 'white');

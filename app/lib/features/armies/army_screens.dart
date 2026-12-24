@@ -767,7 +767,9 @@ class ArmyDetailScreen extends ConsumerWidget {
                     title: 'Path A — Conquest${bot.isFinalBoss ? " (Godslayer)" : ""}',
                     subtitle: 'Defeat ${bot.kingName} ${bot.requiredConquestWins}x (${eval.conquestCurrent}/${eval.conquestRequired})',
                     progress: eval.conquestRequired > 0 ? (eval.conquestCurrent / eval.conquestRequired).clamp(0, 1) : 0,
-                    note: eval.gate.isPracticeOnly ? 'Gate: ${eval.gate.remainingOnlineGames} more verified ranked games needed.' : 'Play via Rise of Kings campaign.',
+                    note: eval.gate.isPracticeOnly
+                        ? 'Gate: ${eval.gate.remainingOnlineGames} more verified ranked ${eval.gate.remainingOnlineGames == 1 ? "game" : "games"} needed for XP, AP, conquest & achievements.'
+                        : 'Play via Rise of Kings campaign.',
                   ),
                   const SizedBox(height: 8),
                   _UnlockCard(

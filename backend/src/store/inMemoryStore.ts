@@ -12,6 +12,7 @@ import type {
   ArmyOwnershipRecord,
   AuditLogRecord,
   BotProgressRecord,
+  FriendChallengeRecord,
   FriendRequestRecord,
   InvestigationRecord,
   MatchMode,
@@ -60,6 +61,7 @@ export class AscendraStore {
   public readonly apTransactions: ApTransactionRecord[] = [];
   public readonly rewardClaims = new Map<string, RewardClaimRecord>();
   public readonly friendRequests = new Map<string, FriendRequestRecord>();
+  public readonly friendChallenges = new Map<string, FriendChallengeRecord>();
   public readonly friendships = new Map<string, Set<string>>();
   public readonly blocks = new Map<string, Set<string>>();
   public readonly privateRooms = new Map<string, PrivateRoomRecord>();
@@ -71,6 +73,7 @@ export class AscendraStore {
   public readonly notifications = new Map<string, NotificationRecord[]>();
   public readonly auditLogs: AuditLogRecord[] = [];
   public readonly onlinePresence = new Set<string>();
+  public emitToUser?: (userId: string, event: string, payload: unknown) => void;
 
   constructor(public readonly config: AppConfig) {
     this.seedInitialTournament();
@@ -1252,6 +1255,167 @@ export class AscendraStore {
     return entries.sort((a, b) => b.rating - a.rating);
   }
 
+  public timeCategoryForSeconds(initialSeconds: number): TimeCategory {
+    return initialSeconds <= 120
+      ? 'bullet'
+      : initialSeconds <= 300
+        ? 'blitz'
+        : initialSeconds <= 900
+          ? 'rapid'
+          : 'classical';
+  }
+
+  public listFriendRequests(userId: string) {
+    const incoming: Array<FriendRequestRecord & { username: string; playerCode: string; online: boolean }> = [];
+    const outgoing: Array<FriendRequestRecord & { username: string; playerCode: string; online: boolean }> = [];
+    for (const fr of this.friendRequests.values()) {
+      if (fr.status !== 'pending') continue;
+      if (fr.receiverId === userId) {
+        const sender = this.users.get(fr.senderId);
+        if (sender) {
+          incoming.push({
+            ...fr,
+            username: sender.username,
+            playerCode: sender.playerCode,
+            online: this.onlinePresence.has(sender.id),
+          });
+        }
+      } else if (fr.senderId === userId) {
+        const receiver = this.users.get(fr.receiverId);
+        if (receiver) {
+          outgoing.push({
+            ...fr,
+            username: receiver.username,
+            playerCode: receiver.playerCode,
+            online: this.onlinePresence.has(receiver.id),
+          });
+        }
+      }
+    }
+    return { incoming, outgoing };
+  }
+
+  public createFriendChallenge(
+    challengerId: string,
+    opponentId: string,
+    timeControlLabel: string,
+    initialSeconds: number,
+    incrementSeconds: number,
+  ) {
+    if (challengerId === opponentId) throw new DomainError(400, 'Cannot challenge yourself');
+    const challenger = this.users.get(challengerId);
+    const opponent = this.users.get(opponentId);
+    if (!challenger || !opponent) throw new DomainError(404, 'User not found');
+    if (this.blocks.get(opponentId)?.has(challengerId) || this.blocks.get(challengerId)?.has(opponentId)) {
+      throw new DomainError(403, 'Cannot challenge this player');
+    }
+
+    const challenge: FriendChallengeRecord = {
+      id: crypto.randomUUID(),
+      challengerId,
+      opponentId,
+      timeControlLabel,
+      initialSeconds,
+      incrementSeconds,
+      status: 'pending',
+      matchId: null,
+      createdAt: new Date().toISOString(),
+    };
+    this.friendChallenges.set(challenge.id, challenge);
+    this.pushNotification(
+      opponentId,
+      'friend_challenge',
+      'Friend Challenge',
+      `${challenger.username} challenged you to a casual ${timeControlLabel} match.`,
+    );
+    this.emitToUser?.(opponentId, 'friend:challenge', {
+      ...challenge,
+      challengerUsername: challenger.username,
+      challengerPlayerCode: challenger.playerCode,
+    });
+    return challenge;
+  }
+
+  public listFriendChallenges(userId: string) {
+    const incoming: Array<FriendChallengeRecord & { username: string; playerCode: string; online: boolean }> = [];
+    const outgoing: Array<FriendChallengeRecord & { username: string; playerCode: string; online: boolean }> = [];
+    const recentlyAccepted: Array<{ challengeId: string; match: MatchRecord }> = [];
+    for (const ch of this.friendChallenges.values()) {
+      if (ch.status === 'accepted' && ch.challengerId === userId && ch.matchId) {
+        const activeMatch = this.matches.get(ch.matchId);
+        if (activeMatch && activeMatch.status === 'active') {
+          recentlyAccepted.push({ challengeId: ch.id, match: activeMatch });
+        }
+        continue;
+      }
+      if (ch.status !== 'pending') continue;
+      if (ch.opponentId === userId) {
+        const sender = this.users.get(ch.challengerId);
+        if (sender) {
+          incoming.push({
+            ...ch,
+            username: sender.username,
+            playerCode: sender.playerCode,
+            online: this.onlinePresence.has(sender.id),
+          });
+        }
+      } else if (ch.challengerId === userId) {
+        const receiver = this.users.get(ch.opponentId);
+        if (receiver) {
+          outgoing.push({
+            ...ch,
+            username: receiver.username,
+            playerCode: receiver.playerCode,
+            online: this.onlinePresence.has(receiver.id),
+          });
+        }
+      }
+    }
+    return { incoming, outgoing, recentlyAccepted };
+  }
+
+  public respondToFriendChallenge(challengeId: string, userId: string, accept: boolean) {
+    const ch = this.friendChallenges.get(challengeId);
+    if (!ch || (ch.opponentId !== userId && ch.challengerId !== userId)) {
+      throw new DomainError(404, 'Challenge not found');
+    }
+    if (ch.status !== 'pending') {
+      throw new DomainError(409, 'Challenge already responded');
+    }
+    if (accept && ch.opponentId !== userId) {
+      throw new DomainError(403, 'Only the challenged player can accept');
+    }
+    if (!accept) {
+      ch.status = userId === ch.challengerId ? 'cancelled' : 'declined';
+      const notifyId = userId === ch.challengerId ? ch.opponentId : ch.challengerId;
+      this.emitToUser?.(notifyId, 'friend:challenge_declined', { challengeId: ch.id, status: ch.status });
+      return { challenge: ch, match: null, color: null };
+    }
+
+    const match = this.createOnlineMatch({
+      mode: 'friend_online',
+      timeCategory: this.timeCategoryForSeconds(ch.initialSeconds),
+      timeControlLabel: ch.timeControlLabel,
+      initialSeconds: ch.initialSeconds,
+      incrementSeconds: ch.incrementSeconds,
+      whiteUserId: ch.challengerId,
+      blackUserId: ch.opponentId,
+    });
+    ch.status = 'accepted';
+    ch.matchId = match.id;
+    this.emitToUser?.(ch.challengerId, 'friend:challenge_accepted', {
+      challengeId: ch.id,
+      matchId: match.id,
+      color: 'white',
+      timeControlLabel: match.timeControlLabel,
+      initialSeconds: match.initialSeconds,
+      incrementSeconds: match.incrementSeconds,
+      initialFen: match.initialFen,
+      match,
+    });
+    return { challenge: ch, match, color: 'black' as const };
+  }
+
   public createPrivateRoom(hostUserId: string, timeControlLabel: string, initialSeconds: number, incrementSeconds: number) {
     const code = generateRoomCode();
     const room: PrivateRoomRecord = {
@@ -1276,19 +1440,10 @@ export class AscendraStore {
     if (room.status !== 'open') throw new DomainError(409, 'Room is no longer open');
     if (room.hostUserId === guestUserId) throw new DomainError(400, 'Cannot join your own room');
 
-    const timeCategory: TimeCategory =
-      room.initialSeconds <= 120
-        ? 'bullet'
-        : room.initialSeconds <= 300
-          ? 'blitz'
-          : room.initialSeconds <= 900
-            ? 'rapid'
-            : 'classical';
-
     // Friend/private rooms are CASUAL by default (never farmable for ranked rewards!)
     const match = this.createOnlineMatch({
       mode: 'friend_online',
-      timeCategory,
+      timeCategory: this.timeCategoryForSeconds(room.initialSeconds),
       timeControlLabel: room.timeControlLabel,
       initialSeconds: room.initialSeconds,
       incrementSeconds: room.incrementSeconds,
@@ -1298,6 +1453,16 @@ export class AscendraStore {
     room.guestUserId = guestUserId;
     room.matchId = match.id;
     room.status = 'started';
+    this.emitToUser?.(room.hostUserId, 'room:joined', {
+      roomCode: room.roomCode,
+      matchId: match.id,
+      color: 'white',
+      timeControlLabel: match.timeControlLabel,
+      initialSeconds: match.initialSeconds,
+      incrementSeconds: match.incrementSeconds,
+      initialFen: match.initialFen,
+      match,
+    });
     return { room, match };
   }
 }

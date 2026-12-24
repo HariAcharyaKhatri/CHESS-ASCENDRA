@@ -729,6 +729,18 @@ class AppStateNotifier extends Notifier<AppState> {
     }
   }
 
+  Future<bool> refreshServerProfile() async {
+    try {
+      final token = await apiClient.loadToken();
+      if (token == null || token.isEmpty) return false;
+      final summary = await apiClient.getJson('/auth/me');
+      _applyServerUser(summary);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<void> logout() async {
     await apiClient.saveToken(null);
     apiClient.disconnectRealtime();

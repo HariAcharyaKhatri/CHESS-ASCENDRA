@@ -84,25 +84,33 @@ void main() {
 
     test('Practice-only / gate-locked bot rewards are strictly 0 XP and 0 AP', () {
       final cfg = _loadTestConfig();
-      final zephyros = cfg.bots[10]; // 1600 ELO, gate 10
-      final gate = ProgressionEngine.evaluateGate(
+      final zephyros = cfg.bots[10]; // 1600 ELO, gate 1
+      final gate0 = ProgressionEngine.evaluateGate(
         bot: zephyros,
         config: cfg,
-        verifiedRankedGames: 4,
+        verifiedRankedGames: 0,
       );
-      expect(gate.isPracticeOnly, true);
-      expect(gate.remainingOnlineGames, 6);
+      expect(gate0.isPracticeOnly, true);
+      expect(gate0.remainingOnlineGames, 1);
 
       final r = ProgressionEngine.computeProvisionalBotReward(
         bot: zephyros,
         result: 'win',
-        isPracticeOnly: gate.isPracticeOnly,
+        isPracticeOnly: gate0.isPracticeOnly,
         isFirstDefeat: true,
         alreadyOwnsArmy: false,
         rewardWinsPostOwnership: 0,
       );
       expect(r.xp, 0);
       expect(r.ap, 0);
+
+      final gate1 = ProgressionEngine.evaluateGate(
+        bot: zephyros,
+        config: cfg,
+        verifiedRankedGames: 1,
+      );
+      expect(gate1.isPracticeOnly, false);
+      expect(gate1.isGateSatisfied, true);
     });
 
     test('active ranked games block GameReviewService analysis', () {

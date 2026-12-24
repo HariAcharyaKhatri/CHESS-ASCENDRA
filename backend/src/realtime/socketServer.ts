@@ -21,6 +21,10 @@ export function attachSocketServer(httpServer: HttpServer, store: AscendraStore,
     cors: { origin: config.corsOrigin },
   });
 
+  store.emitToUser = (targetUserId, event, payload) => {
+    io.to(`user:${targetUserId}`).emit(event, payload);
+  };
+
   const queues = new Map<string, QueueTicket[]>();
 
   // Proactively flag expired clocks without waiting for the next move.
@@ -53,6 +57,7 @@ export function attachSocketServer(httpServer: HttpServer, store: AscendraStore,
 
   io.on('connection', (socket) => {
     const userId: string = socket.data.userId;
+    socket.join(`user:${userId}`);
     store.onlinePresence.add(userId);
     io.emit('presence:update', { userId, online: true });
 
@@ -65,7 +70,7 @@ export function attachSocketServer(httpServer: HttpServer, store: AscendraStore,
         initialSeconds: number;
         incrementSeconds: number;
       }) => {
-        const key = `${payload.mode}:${payload.timeCategory}:${payload.timeControlLabel}`;
+        const key = `${payload.mode}:${payload.timeCategory}:${payload.timeControlLabel}:${payload.initialSeconds}:${payload.incrementSeconds}`;
         const list = queues.get(key) ?? [];
         const rating = store.ratings.get(userId)?.[payload.timeCategory]?.rating ?? 1200;
 
@@ -151,6 +156,9 @@ export function attachSocketServer(httpServer: HttpServer, store: AscendraStore,
     socket.on('match:join', ({ matchId }: { matchId: string }) => {
       const m = store.matches.get(matchId);
       if (!m) return socket.emit('error', { message: 'Match not found' });
+      if (m.whiteUserId !== userId && m.blackUserId !== userId) {
+        return socket.emit('error', { message: 'Not a participant in this match' });
+      }
       socket.join(`match:${matchId}`);
       const check = store.claimOnlineTimeout(matchId);
       if (check.timedOut) {
@@ -192,6 +200,39 @@ export function attachSocketServer(httpServer: HttpServer, store: AscendraStore,
       } catch (err) {
         socket.emit('error', { message: err instanceof Error ? err.message : 'Resign failed' });
       }
+    });
+
+    socket.on('match:offer_draw', ({ matchId }: { matchId: string }) => {
+      const m = store.matches.get(matchId);
+      if (!m || m.status !== 'active') return socket.emit('error', { message: 'Match is not active' });
+      if (m.whiteUserId !== userId && m.blackUserId !== userId) {
+        return socket.emit('error', { message: 'Not a participant' });
+      }
+      m.drawOfferedBy = userId;
+      io.to(`match:${matchId}`).emit('match:draw_offered', { matchId, by: userId });
+    });
+
+    socket.on('match:accept_draw', ({ matchId }: { matchId: string }) => {
+      const m = store.matches.get(matchId);
+      if (!m || m.status !== 'active') return socket.emit('error', { message: 'Match is not active' });
+      if (m.whiteUserId !== userId && m.blackUserId !== userId) {
+        return socket.emit('error', { message: 'Not a participant' });
+      }
+      if (!m.drawOfferedBy || m.drawOfferedBy === userId) {
+        return socket.emit('error', { message: 'No draw offer to accept' });
+      }
+      store.finalizeOnlineMatch(m, 'draw', 'agreement');
+      io.to(`match:${matchId}`).emit('match:ended', m);
+    });
+
+    socket.on('match:decline_draw', ({ matchId }: { matchId: string }) => {
+      const m = store.matches.get(matchId);
+      if (!m || m.status !== 'active') return socket.emit('error', { message: 'Match is not active' });
+      if (m.whiteUserId !== userId && m.blackUserId !== userId) {
+        return socket.emit('error', { message: 'Not a participant' });
+      }
+      m.drawOfferedBy = null;
+      io.to(`match:${matchId}`).emit('match:draw_declined', { matchId, by: userId });
     });
 
     socket.on('disconnect', () => {

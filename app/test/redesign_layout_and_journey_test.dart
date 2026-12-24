@@ -332,7 +332,7 @@ void main() {
       final mochi = cfg.bots[0];
       final brannik = cfg.bots[8]; // 9th bot (1400)
       final ignis = cfg.bots[9]; // 10th bot (1500)
-      final zephyros = cfg.bots[10]; // 11th bot (1600, gate 10)
+      final zephyros = cfg.bots[10]; // 11th bot (1600, gate 1)
       final dravion = cfg.bots[18]; // 19th bot (2400)
       final aetherion = cfg.bots[26]; // 27th bot (3200)
 
@@ -413,7 +413,7 @@ void main() {
         verifiedRankedGames: 0,
       );
       expect(zGate.isPracticeOnly, true);
-      expect(zGate.remainingOnlineGames, 10);
+      expect(zGate.remainingOnlineGames, 1);
 
       // Chapter crossing 18 -> 19 (Surya 2300 requires 300 ranked games; verify gate blocks at 0, advances at 300!)
       final sBlocked = notifier.recordBotMatchResult(

@@ -169,6 +169,7 @@ export function createApp(store: AscendraStore, config: AppConfig) {
       const results = [...store.users.values()]
         .filter(
           (u) =>
+            u.id !== req.auth!.sub &&
             u.status !== 'banned' &&
             (u.username.toLowerCase().includes(q) || u.playerCode.toLowerCase().includes(q)),
         )
@@ -374,14 +375,20 @@ export function createApp(store: AscendraStore, config: AppConfig) {
       }
       if (body.action === 'offer') {
         match.drawOfferedBy = userId;
+        const otherId = match.whiteUserId === userId ? match.blackUserId : match.whiteUserId;
+        if (otherId) store.emitToUser?.(otherId, 'match:draw_offered', { matchId: match.id, by: userId });
         return res.json({ status: 'draw_offered', by: userId });
       }
       if (body.action === 'accept' && match.drawOfferedBy && match.drawOfferedBy !== userId) {
         store.finalizeOnlineMatch(match, 'draw', 'agreement');
+        if (match.whiteUserId) store.emitToUser?.(match.whiteUserId, 'match:ended', match);
+        if (match.blackUserId) store.emitToUser?.(match.blackUserId, 'match:ended', match);
         return res.json({ status: 'draw_accepted', match });
       }
       if (body.action === 'decline') {
         match.drawOfferedBy = null;
+        const otherId = match.whiteUserId === userId ? match.blackUserId : match.whiteUserId;
+        if (otherId) store.emitToUser?.(otherId, 'match:draw_declined', { matchId: match.id, by: userId });
         return res.json({ status: 'draw_declined' });
       }
       if (body.action === 'claim_timeout') {
@@ -414,6 +421,14 @@ export function createApp(store: AscendraStore, config: AppConfig) {
     }),
   );
 
+  app.get(
+    '/api/v1/friends/requests',
+    requireAuth,
+    asyncWrap((req, res) => {
+      res.json(store.listFriendRequests(req.auth!.sub));
+    }),
+  );
+
   app.post(
     '/api/v1/friends/requests',
     requireAuth,
@@ -422,6 +437,18 @@ export function createApp(store: AscendraStore, config: AppConfig) {
       const { receiverId } = schema.parse(req.body);
       if (receiverId === req.auth!.sub) throw new DomainError(400, 'Cannot add yourself');
       if (!store.users.has(receiverId)) throw new DomainError(404, 'User not found');
+      if (store.friendships.get(req.auth!.sub)?.has(receiverId)) {
+        throw new DomainError(409, 'Already friends');
+      }
+      for (const existing of store.friendRequests.values()) {
+        if (
+          existing.status === 'pending' &&
+          ((existing.senderId === req.auth!.sub && existing.receiverId === receiverId) ||
+            (existing.senderId === receiverId && existing.receiverId === req.auth!.sub))
+        ) {
+          throw new DomainError(409, 'Friend request already pending');
+        }
+      }
       if (store.blocks.get(receiverId)?.has(req.auth!.sub)) {
         throw new DomainError(403, 'Cannot send friend request');
       }
@@ -440,6 +467,10 @@ export function createApp(store: AscendraStore, config: AppConfig) {
         'New Friend Request',
         `${req.auth!.username} sent you a friend request.`,
       );
+      store.emitToUser?.(receiverId, 'friend:request', {
+        ...record,
+        username: req.auth!.username,
+      });
       res.status(201).json(record);
     }),
   );
@@ -502,6 +533,59 @@ export function createApp(store: AscendraStore, config: AppConfig) {
         body.incrementSeconds,
       );
       res.status(201).json(room);
+    }),
+  );
+
+  app.get(
+    '/api/v1/friends/challenges',
+    requireAuth,
+    asyncWrap((req, res) => {
+      res.json(store.listFriendChallenges(req.auth!.sub));
+    }),
+  );
+
+  app.post(
+    '/api/v1/friends/:friendId/challenge',
+    requireAuth,
+    asyncWrap((req, res) => {
+      const schema = z.object({
+        timeControlLabel: z.string().min(1).max(16).default('5+0'),
+        initialSeconds: z.number().int().min(30).max(7200).default(300),
+        incrementSeconds: z.number().int().min(0).max(120).default(0),
+      });
+      const body = schema.parse(req.body ?? {});
+      const challenge = store.createFriendChallenge(
+        req.auth!.sub,
+        String(req.params.friendId),
+        body.timeControlLabel,
+        body.initialSeconds,
+        body.incrementSeconds,
+      );
+      res.status(201).json(challenge);
+    }),
+  );
+
+  app.post(
+    '/api/v1/friends/challenges/:challengeId/respond',
+    requireAuth,
+    asyncWrap((req, res) => {
+      const schema = z.object({ accept: z.boolean() });
+      const { accept } = schema.parse(req.body);
+      res.json(
+        store.respondToFriendChallenge(String(req.params.challengeId), req.auth!.sub, accept),
+      );
+    }),
+  );
+
+  app.get(
+    '/api/v1/rooms/:code',
+    requireAuth,
+    asyncWrap((req, res) => {
+      const room = store.privateRooms.get(String(req.params.code).trim().toUpperCase());
+      if (!room) throw new DomainError(404, 'Room not found');
+      const isParticipant = room.hostUserId === req.auth!.sub || room.guestUserId === req.auth!.sub;
+      const match = isParticipant && room.matchId ? store.matches.get(room.matchId) ?? null : null;
+      res.json({ room, match });
     }),
   );
 

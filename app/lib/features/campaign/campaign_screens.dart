@@ -368,7 +368,7 @@ class _BotDetailScreenState extends ConsumerState<BotDetailScreen> {
                       border: Border.all(color: AscendraColors.warning.withValues(alpha: 0.5)),
                     ),
                     child: Text(
-                      'Online Gate: Requires ${gate.requiredOnlineGames} verified Ranked Online games (${gate.remainingOnlineGames} more needed). Practice games are available now, with NO XP, AP, conquest wins, or retroactive credit.',
+                      'Play freely now — XP, AP, conquest wins & achievements require ${gate.requiredOnlineGames} verified Ranked Online ${gate.requiredOnlineGames == 1 ? "game" : "games"} (${gate.remainingOnlineGames} more needed). No retroactive credit is awarded.',
                       style: const TextStyle(fontSize: 12.5),
                     ),
                   ),
@@ -423,7 +423,7 @@ class _BotDetailScreenState extends ConsumerState<BotDetailScreen> {
                     width: double.infinity,
                     child: OutlinedButton.icon(
                       icon: const Icon(Icons.school_outlined),
-                      label: Text(gate.isPracticeOnly ? 'Play Practice Only' : 'Practice Battle (Hints & Undo)'),
+                      label: Text(gate.isPracticeOnly ? 'Play Now (No Rewards)' : 'Practice Battle (Hints & Undo)'),
                       onPressed: () => Navigator.push(
                         context,
                         MaterialPageRoute(

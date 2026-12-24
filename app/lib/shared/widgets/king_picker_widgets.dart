@@ -811,49 +811,51 @@ class _KingDetailSheetBodyState extends ConsumerState<_KingDetailSheetBody> {
             child: OutlinedButton(
               onPressed: () {
                 Navigator.pop(context);
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => GameplayScreen(
-                      config: GameplayConfig(
-                        mode: GameModeType.botPractice,
-                        bot: bot,
-                        forcePracticeOnly: true,
+                if (gate.isPracticeOnly) {
+                  showOnlineSetupSheet(context, ref);
+                } else {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => GameplayScreen(
+                        config: GameplayConfig(
+                          mode: GameModeType.botPractice,
+                          bot: bot,
+                          forcePracticeOnly: true,
+                        ),
                       ),
                     ),
-                  ),
-                );
+                  );
+                }
               },
-              child: const Text('Practice'),
+              child: Text(gate.isPracticeOnly ? 'Play online' : 'Practice'),
             ),
           ),
           const SizedBox(width: 10),
           Expanded(
-            child: gate.isPracticeOnly
-                ? ElevatedButton(
-                    onPressed: () {
-                      Navigator.pop(context);
-                      showOnlineSetupSheet(context, ref);
-                    },
-                    child: const Text('Play online'),
-                  )
-                : ElevatedButton(
-                    onPressed: () {
-                      Navigator.pop(context);
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => GameplayScreen(
-                            config: GameplayConfig(
+            child: ElevatedButton(
+              onPressed: () {
+                Navigator.pop(context);
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => GameplayScreen(
+                      config: gate.isPracticeOnly
+                          ? GameplayConfig(
+                              mode: GameModeType.botPractice,
+                              bot: bot,
+                              forcePracticeOnly: true,
+                            )
+                          : GameplayConfig(
                               mode: GameModeType.botCampaign,
                               bot: bot,
                             ),
-                          ),
-                        ),
-                      );
-                    },
-                    child: const Text('Challenge'),
+                    ),
                   ),
+                );
+              },
+              child: Text(gate.isPracticeOnly ? 'Play (No Rewards)' : 'Challenge'),
+            ),
           ),
         ],
       );
@@ -958,7 +960,7 @@ class _KingDetailSheetBodyState extends ConsumerState<_KingDetailSheetBody> {
                 !bp.unlocked && prevBot != null
                     ? 'Defeat ${prevBot.kingName} to reach this King.'
                     : gate.isPracticeOnly
-                        ? 'Practice only · ${gate.remainingOnlineGames} more verified ranked games needed.'
+                        ? 'You can play now, but XP, AP, conquest wins & achievements unlock after ${gate.requiredOnlineGames} verified Ranked Online ${gate.requiredOnlineGames == 1 ? "game" : "games"} (${gate.remainingOnlineGames} more needed).'
                         : bp.defeatedOnce
                             ? 'Already defeated · Replay available (${bp.conquestWins}/${bot.requiredConquestWins} army wins).'
                             : 'Current opponent · ${bot.requiredConquestWins} win${bot.requiredConquestWins == 1 ? "" : "s"} to collect army.',
@@ -1003,7 +1005,7 @@ class _KingDetailSheetBodyState extends ConsumerState<_KingDetailSheetBody> {
                 owned
                     ? 'Collected permanently.'
                     : bot.requiredOnlineGamesGate > 0
-                        ? 'Conquest and AP require ${bot.requiredOnlineGamesGate} verified ranked games. Veteran uses cumulative counts only (no win-rate rule).'
+                        ? 'Conquest and AP require ${bot.requiredOnlineGamesGate} verified ranked ${bot.requiredOnlineGamesGate == 1 ? "game" : "games"}. Veteran uses cumulative counts only (no win-rate rule).'
                         : 'Choose any one path to collect this army.',
                 style: TextStyle(fontSize: 12.5, color: scheme.onSurfaceVariant),
               ),

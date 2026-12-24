@@ -602,7 +602,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
         blackName: blackName,
       );
       if (outcome.isPracticeOnly) {
-        rewardSummary = 'Practice Only — No XP, AP, conquest progress, or army unlock awarded.';
+        rewardSummary = 'No rewards — Practice mode (no XP, AP, conquest wins, achievements, or army unlock awarded).';
       } else {
         rewardSummary = '+${outcome.xp} XP • +${outcome.ap} AP (provisional offline)';
         unlockedBotBanner = outcome.unlockedBotName;

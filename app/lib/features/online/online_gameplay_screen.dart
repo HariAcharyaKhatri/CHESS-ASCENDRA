@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:dartchess/dartchess.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:socket_io_client/socket_io_client.dart' as io;
@@ -26,6 +27,7 @@ class OnlineGameplayScreen extends ConsumerStatefulWidget {
   final String? existingMatchId;
   final String? assignedColor; // 'white' | 'black'
   final String? initialFen;
+  final String? waitingRoomCode;
 
   const OnlineGameplayScreen({
     super.key,
@@ -34,6 +36,7 @@ class OnlineGameplayScreen extends ConsumerStatefulWidget {
     this.existingMatchId,
     this.assignedColor,
     this.initialFen,
+    this.waitingRoomCode,
   });
 
   @override
@@ -51,8 +54,11 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
   int _whiteMs = 0;
   int _blackMs = 0;
   Timer? _clockTimer;
+  Timer? _roomPollTimer;
   DateTime? _lastClockTickAt;
   bool _timeoutClaimSent = false;
+  bool _drawOfferedByMe = false;
+  bool _drawOfferedByOpponent = false;
   String? _endedBanner;
   VoiceSessionController? _voice;
   bool _creatingVoice = false;
@@ -227,6 +233,12 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       if (_matchId != null) {
         sock.emit('match:join', {'matchId': _matchId});
         setState(() => _status = 'Reconnected to match');
+      } else if (widget.waitingRoomCode != null) {
+        setState(() {
+          _searching = true;
+          _status = 'Room ${widget.waitingRoomCode} open — waiting for your friend...';
+        });
+        _startWaitingRoomPoll(widget.waitingRoomCode!);
       } else {
         setState(() {
           _searching = true;
@@ -251,21 +263,18 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       _voice?.onTurnChanged();
     });
 
+    sock.on('room:joined', (data) {
+      if (!mounted || data is! Map) return;
+      if (widget.waitingRoomCode != null &&
+          data['roomCode']?.toString().toUpperCase() != widget.waitingRoomCode!.toUpperCase()) {
+        return;
+      }
+      _enterMatchedState(data);
+    });
+
     sock.on('matchmaking:matched', (data) {
       if (!mounted || data is! Map) return;
-      final match = data['match'] as Map?;
-      setState(() {
-        _searching = false;
-        _matchId = data['matchId']?.toString();
-        _mySide = data['color'] == 'black' ? Side.black : Side.white;
-        final fen = data['initialFen']?.toString();
-        _game = ChessGameController(initialFen: fen, allowUndo: false, allowHints: false);
-        _whiteMs = (match?['whiteTimeMs'] as num?)?.toInt() ?? widget.timeControl.initialSeconds * 1000;
-        _blackMs = (match?['blackTimeMs'] as num?)?.toInt() ?? widget.timeControl.initialSeconds * 1000;
-        _status = 'Match live — you play ${_mySide == Side.white ? "White" : "Black"}';
-      });
-      _startClock();
-      _voice?.onTurnChanged();
+      _enterMatchedState(data);
     });
 
     sock.on('match:state', (data) {
@@ -292,6 +301,10 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
           _whiteMs = (data['whiteTimeMs'] as num?)?.toInt() ?? _whiteMs;
           _blackMs = (data['blackTimeMs'] as num?)?.toInt() ?? _blackMs;
           _timeoutClaimSent = false;
+          if (data['drawOfferedBy'] == null) {
+            _drawOfferedByMe = false;
+            _drawOfferedByOpponent = false;
+          }
           _lastClockTickAt = DateTime.now();
           _status = 'Match synced with server';
         });
@@ -345,6 +358,8 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
         _whiteMs = (match['whiteTimeMs'] as num?)?.toInt() ?? _whiteMs;
         _blackMs = (match['blackTimeMs'] as num?)?.toInt() ?? _blackMs;
         _timeoutClaimSent = false;
+        _drawOfferedByMe = false;
+        _drawOfferedByOpponent = false;
         _lastClockTickAt = DateTime.now();
       });
 
@@ -377,9 +392,33 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       }
     });
 
+    sock.on('match:draw_offered', (data) {
+      if (!mounted || data is! Map) return;
+      if (_matchId != null && data['matchId']?.toString() != _matchId) return;
+      if (!_drawOfferedByMe) {
+        setState(() => _drawOfferedByOpponent = true);
+      }
+    });
+
+    sock.on('match:draw_declined', (data) {
+      if (!mounted || data is! Map) return;
+      if (_matchId != null && data['matchId']?.toString() != _matchId) return;
+      final wasMine = _drawOfferedByMe;
+      setState(() {
+        _drawOfferedByMe = false;
+        _drawOfferedByOpponent = false;
+      });
+      if (wasMine) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Draw offer declined.')),
+        );
+      }
+    });
+
     sock.on('match:ended', (data) {
       if (!mounted || data is! Map) return;
       _clockTimer?.cancel();
+      _roomPollTimer?.cancel();
       final outcome = data['outcome']?.toString() ?? 'completed';
       final reason = data['terminationReason']?.toString() ?? '';
       if (_matchId != null) {
@@ -397,9 +436,13 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       }
       _voice?.announceGameOutcome(reason.isNotEmpty ? reason : outcome);
       setState(() {
+        _drawOfferedByMe = false;
+        _drawOfferedByOpponent = false;
         _endedBanner = 'Game Over: $outcome ($reason)';
         _status = _endedBanner!;
       });
+      // Immediately refresh verified ranked games, ratings, XP, AP & Relic tier from server.
+      unawaited(ref.read(appStateProvider.notifier).refreshServerProfile());
     });
 
     sock.on('error', (data) {
@@ -459,12 +502,74 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     _socket?.emit('match:move', {'matchId': _matchId, 'uci': uci});
   }
 
+  void _enterMatchedState(Map data) {
+    _roomPollTimer?.cancel();
+    final match = data['match'] as Map?;
+    final id = data['matchId']?.toString() ?? match?['id']?.toString();
+    if (id == null || id.isEmpty || _matchId == id) return;
+    setState(() {
+      _searching = false;
+      _matchId = id;
+      _mySide = data['color'] == 'black' ? Side.black : Side.white;
+      final fen = data['initialFen']?.toString() ?? match?['initialFen']?.toString();
+      _game = ChessGameController(initialFen: fen, allowUndo: false, allowHints: false);
+      _whiteMs = (match?['whiteTimeMs'] as num?)?.toInt() ?? widget.timeControl.initialSeconds * 1000;
+      _blackMs = (match?['blackTimeMs'] as num?)?.toInt() ?? widget.timeControl.initialSeconds * 1000;
+      _drawOfferedByMe = false;
+      _drawOfferedByOpponent = false;
+      _status = 'Match live — you play ${_mySide == Side.white ? "White" : "Black"}';
+    });
+    _socket?.emit('match:join', {'matchId': id});
+    _startClock();
+    _voice?.onTurnChanged();
+  }
+
+  void _startWaitingRoomPoll(String code) {
+    _roomPollTimer?.cancel();
+    _roomPollTimer = Timer.periodic(const Duration(seconds: 3), (_) async {
+      if (!mounted || _matchId != null) {
+        _roomPollTimer?.cancel();
+        return;
+      }
+      try {
+        final res = await ref.read(appStateProvider.notifier).apiClient.getJson('/rooms/$code');
+        final match = res['match'];
+        if (match is Map && match['id'] != null) {
+          _enterMatchedState({
+            'matchId': match['id'],
+            'color': 'white',
+            'initialFen': match['initialFen'],
+            'match': match,
+          });
+        }
+      } catch (_) {}
+    });
+  }
+
+  void _offerDraw() {
+    if (_matchId == null || _endedBanner != null || _drawOfferedByMe || _drawOfferedByOpponent) return;
+    setState(() => _drawOfferedByMe = true);
+    _socket?.emit('match:offer_draw', {'matchId': _matchId});
+  }
+
+  void _acceptDraw() {
+    if (_matchId == null || _endedBanner != null) return;
+    _socket?.emit('match:accept_draw', {'matchId': _matchId});
+  }
+
+  void _declineDraw() {
+    if (_matchId == null || _endedBanner != null) return;
+    setState(() => _drawOfferedByOpponent = false);
+    _socket?.emit('match:decline_draw', {'matchId': _matchId});
+  }
+
   void _resign() {
     if (_matchId == null || _endedBanner != null) return;
     _socket?.emit('match:resign', {'matchId': _matchId});
   }
 
   String _fmt(int ms) {
+    if (widget.timeControl.initialSeconds <= 0) return '∞';
     final s = (ms / 1000).ceil();
     return '${(s ~/ 60).toString().padLeft(2, '0')}:${(s % 60).toString().padLeft(2, '0')}';
   }
@@ -473,8 +578,9 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _clockTimer?.cancel();
+    _roomPollTimer?.cancel();
     _voice?.dispose();
-    if (_searching) _socket?.emit('matchmaking:leave');
+    if (_searching && widget.waitingRoomCode == null) _socket?.emit('matchmaking:leave');
     super.dispose();
   }
 
@@ -550,15 +656,40 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                     children: [
                       if (_searching) const CircularProgressIndicator(color: AscendraColors.gold),
                       const SizedBox(height: 16),
-                      Text(
-                        _searching
-                            ? 'Waiting in server queue...'
-                            : 'Not queued — check account sign-in & server connection.',
-                      ),
+                      if (widget.waitingRoomCode != null) ...[
+                        SelectableText(
+                          widget.waitingRoomCode!,
+                          style: const TextStyle(
+                            fontSize: 30,
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: 4,
+                            color: AscendraColors.gold,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        const Text('Share this code with your friend to start the 1v1 match.'),
+                        const SizedBox(height: 10),
+                        OutlinedButton.icon(
+                          icon: const Icon(Icons.copy, size: 18),
+                          label: const Text('Copy Room Code'),
+                          onPressed: () {
+                            Clipboard.setData(ClipboardData(text: widget.waitingRoomCode!));
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text('Copied room code ${widget.waitingRoomCode!}')),
+                            );
+                          },
+                        ),
+                      ] else
+                        Text(
+                          _searching
+                              ? 'Waiting in server queue...'
+                              : 'Not queued — check account sign-in & server connection.',
+                        ),
                       const SizedBox(height: 16),
                       OutlinedButton(
                         onPressed: () {
-                          _socket?.emit('matchmaking:leave');
+                          _roomPollTimer?.cancel();
+                          if (widget.waitingRoomCode == null) _socket?.emit('matchmaking:leave');
                           Navigator.pop(context);
                         },
                         child: const Text('Cancel'),
@@ -689,19 +820,54 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                         ),
                       ),
                 ),
+              if (_drawOfferedByOpponent && _endedBanner == null)
+                Container(
+                  margin: const EdgeInsets.fromLTRB(14, 2, 14, 4),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: AscendraColors.gold.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: AscendraColors.gold.withValues(alpha: 0.55)),
+                  ),
+                  child: Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          'Opponent offered a draw',
+                          style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5),
+                        ),
+                      ),
+                      TextButton(onPressed: _declineDraw, child: const Text('Decline')),
+                      const SizedBox(width: 4),
+                      ElevatedButton(onPressed: _acceptDraw, child: const Text('Accept')),
+                    ],
+                  ),
+                ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(14, 4, 14, 12),
                 child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     const Text(
-                      'Hints & Undo Disabled',
+                      'No Hints / Undo',
                       style: TextStyle(fontSize: 11.5, color: Colors.grey),
                     ),
-                    OutlinedButton.icon(
-                      icon: const Icon(Icons.flag_outlined, color: AscendraColors.danger, size: 18),
-                      label: const Text('Resign', style: TextStyle(color: AscendraColors.danger)),
-                      onPressed: _endedBanner == null ? _resign : null,
+                    Row(
+                      children: [
+                        OutlinedButton.icon(
+                          icon: const Icon(Icons.handshake_outlined, size: 17),
+                          label: Text(_drawOfferedByMe ? 'Sent' : 'Draw'),
+                          onPressed: _endedBanner == null && !_drawOfferedByMe && !_drawOfferedByOpponent
+                              ? _offerDraw
+                              : null,
+                        ),
+                        const SizedBox(width: 8),
+                        OutlinedButton.icon(
+                          icon: const Icon(Icons.flag_outlined, color: AscendraColors.danger, size: 18),
+                          label: const Text('Resign', style: TextStyle(color: AscendraColors.danger)),
+                          onPressed: _endedBanner == null ? _resign : null,
+                        ),
+                      ],
                     ),
                   ],
                 ),

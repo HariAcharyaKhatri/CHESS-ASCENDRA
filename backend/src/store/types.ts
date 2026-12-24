@@ -151,6 +151,18 @@ export interface FriendRequestRecord {
   createdAt: string;
 }
 
+export interface FriendChallengeRecord {
+  id: string;
+  challengerId: string;
+  opponentId: string;
+  timeControlLabel: string;
+  initialSeconds: number;
+  incrementSeconds: number;
+  status: 'pending' | 'accepted' | 'declined' | 'cancelled';
+  matchId: string | null;
+  createdAt: string;
+}
+
 export interface PrivateRoomRecord {
   id: string;
   roomCode: string;

@@ -356,7 +356,7 @@ class _JourneyChapterMapState extends ConsumerState<JourneyChapterMap>
       statusText = 'defeated';
     } else if (gate.isPracticeOnly) {
       mState = MedallionState.practiceOnly;
-      statusText = 'practice only, ${gate.remainingOnlineGames} ranked games needed';
+      statusText = 'practice only, ${gate.remainingOnlineGames} ranked ${gate.remainingOnlineGames == 1 ? "game" : "games"} needed';
     } else {
       mState = MedallionState.current;
       statusText = 'current opponent';

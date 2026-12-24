@@ -393,7 +393,7 @@
       "playingStyle": "Commands open files and diagonals with sweeping rook and bishop maneuvers.",
       "description": "First ranked-gated sovereign. Zephyros surveys the board from high vantage points.",
       "requiredConquestWins": 5,
-      "requiredOnlineGamesGate": 10,
+      "requiredOnlineGamesGate": 1,
       "pointsPrice": 20000,
       "veteranGamesRequired": 800,
       "veteranWinsRequired": 300,
