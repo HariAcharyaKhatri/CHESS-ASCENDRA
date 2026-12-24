@@ -915,7 +915,8 @@ void main() {
     );
     final ambigCtrl = session(ambigBridge, ambigGame, mode: VoiceMode.tapToSpeak);
     await ambigCtrl.processTranscript('rook d1');
-    expect(ambigCtrl.state, VoiceSessionState.awaitingClarification);
+    expect(ambigCtrl.pendingClarificationMoves.length, 2);
+    expect(ambigCtrl.state, VoiceSessionState.speaking);
     ambigBridge.emit(const VoicePlatformEvent(type: 'tts_done'));
     await tester.pump(const Duration(milliseconds: 400));
     expect(ambigBridge.startListenCalls, 1);
@@ -938,7 +939,8 @@ void main() {
       confirmPolicy: VoiceConfirmPolicy.always,
     );
     await confirmCtrl.processTranscript('e4');
-    expect(confirmCtrl.state, VoiceSessionState.awaitingConfirmation);
+    expect(confirmCtrl.hasPendingConfirmation, isTrue);
+    expect(confirmCtrl.state, VoiceSessionState.speaking);
     confirmBridge.emit(const VoicePlatformEvent(type: 'tts_done'));
     await tester.pump(const Duration(milliseconds: 400));
     expect(confirmBridge.startListenCalls, 1);
