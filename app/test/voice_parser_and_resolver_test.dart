@@ -654,10 +654,12 @@ void main() {
     final ctrl = session(bridge, game);
     await ctrl.startListeningTurn();
     expect(ctrl.state, VoiceSessionState.starting);
+    expect(ctrl.statusMessage, isNot('Speak now'));
     expect(bridge.lastPreferOffline, isFalse);
     bridge.emit(const VoicePlatformEvent(type: 'status', status: 'listening'));
     await tester.pump();
     expect(ctrl.state, VoiceSessionState.listening);
+    expect(ctrl.statusMessage, 'Speak now');
     bridge.emit(const VoicePlatformEvent(type: 'partial', text: 'd4'));
     await tester.pump();
     expect(ctrl.state, VoiceSessionState.recognizing);

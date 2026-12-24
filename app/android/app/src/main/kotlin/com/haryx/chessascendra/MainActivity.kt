@@ -12,6 +12,9 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -194,7 +197,11 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
             emit(mapOf("type" to type, "requestId" to id, *fields))
         }
 
-        override fun onReadyForSpeech(params: Bundle?) = send("status", "status" to "listening")
+        override fun onReadyForSpeech(params: Bundle?) {
+            if (id != activeRequest) return
+            vibrateReadyCue()
+            send("status", "status" to "listening")
+        }
         override fun onBeginningOfSpeech() = send("status", "status" to "recognizing")
         override fun onEndOfSpeech() = send("status", "status" to "processing")
         override fun onRmsChanged(rmsdB: Float) {}
@@ -223,6 +230,24 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
                 ?.firstOrNull() ?: return
             send("partial", "text" to text)
         }
+    }
+
+    private fun vibrateReadyCue() {
+        try {
+            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            } ?: return
+            if (!vibrator.hasVibrator()) return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vibrator.vibrate(VibrationEffect.createOneShot(45L, VibrationEffect.DEFAULT_AMPLITUDE))
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(45L)
+            }
+        } catch (_: Exception) {}
     }
 
     private fun startListening(

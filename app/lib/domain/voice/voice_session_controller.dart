@@ -494,8 +494,7 @@ class VoiceSessionController extends ChangeNotifier {
       case 'status':
         if (evt.status == 'listening' && _state == VoiceSessionState.starting) {
           _armListenDeadline(const Duration(seconds: 12), 'speech_timeout');
-          _setState(VoiceSessionState.listening, message: _usingOffline
-              ? 'Listening…' : 'Listening… (Android speech service)');
+          _setState(VoiceSessionState.listening, message: 'Speak now');
         } else if (evt.status == 'recognizing') {
           _speechBegan();
         } else if (evt.status == 'processing' && _state != VoiceSessionState.resolving) {
