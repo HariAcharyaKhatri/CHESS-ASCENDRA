@@ -476,15 +476,22 @@ void main() {
 
   test('Instant is the default and saved confirmation choices round-trip', () {
     expect(const VoicePreferences().confirmPolicy, VoiceConfirmPolicy.instant);
+    expect(const VoicePreferences().autoListenOnMyTurn, isFalse);
     expect(VoicePreferences.fromJson({}).confirmPolicy, VoiceConfirmPolicy.instant);
+    expect(VoicePreferences.fromJson({}).autoListenOnMyTurn, isFalse);
     final legacy = VoicePreferences.fromJson({
       'mode': 'handsFree',
       'language': 'hi-IN',
+      'autoListenOnMyTurn': true,
       'confirmPolicy': 'uncertainOnly',
     });
     expect(legacy.confirmPolicy, VoiceConfirmPolicy.instant);
+    expect(legacy.autoListenOnMyTurn, isFalse);
     expect(legacy.mode, VoiceMode.handsFree);
     expect(legacy.language, 'hi-IN');
+    final savedV2Auto = legacy.copyWith(autoListenOnMyTurn: true).toJson();
+    expect(savedV2Auto['autoListenVersion'], 2);
+    expect(VoicePreferences.fromJson(savedV2Auto).autoListenOnMyTurn, isTrue);
     expect(VoicePreferences.fromJson({'confirmPolicy': 'always'}).confirmPolicy,
         VoiceConfirmPolicy.always);
     for (final policy in VoiceConfirmPolicy.values) {
@@ -592,14 +599,23 @@ void main() {
     ctrl.dispose();
   });
 
-  VoiceSessionController session(_FakeVoiceBridge bridge, ChessGameController game,
-      {VoiceMode mode = VoiceMode.handsFree}) {
+  VoiceSessionController session(
+    _FakeVoiceBridge bridge,
+    ChessGameController game, {
+    VoiceMode mode = VoiceMode.handsFree,
+    bool autoListenOnMyTurn = false,
+    VoiceConfirmPolicy confirmPolicy = VoiceConfirmPolicy.instant,
+  }) {
     final ctrl = VoiceSessionController(
       speech: SpeechRecognitionService(bridge: bridge),
       permissions: VoicePermissionManager(bridge),
       parser: parser,
       resolver: resolver,
-      initialPreferences: VoicePreferences(mode: mode),
+      initialPreferences: VoicePreferences(
+        mode: mode,
+        autoListenOnMyTurn: autoListenOnMyTurn,
+        confirmPolicy: confirmPolicy,
+      ),
       callbacks: VoiceSessionCallbacks(
         currentSnapshot: () => VoiceTurnSnapshot(
           gameId: 'voice', fen: game.fen, ply: game.moves.length, turn: game.turn,
@@ -677,7 +693,7 @@ void main() {
   testWidgets('Missing speech model falls back and recovers after TTS', (tester) async {
     final bridge = _FakeVoiceBridge();
     final game = ChessGameController();
-    final ctrl = session(bridge, game);
+    final ctrl = session(bridge, game, autoListenOnMyTurn: true);
     ctrl.onTurnChanged();
     await tester.pump();
     expect(bridge.startListenCalls, 1);
@@ -722,7 +738,7 @@ void main() {
   testWidgets('Background and stop suppress stale results, errors and retries', (tester) async {
     final bridge = _FakeVoiceBridge();
     final game = ChessGameController();
-    final ctrl = session(bridge, game);
+    final ctrl = session(bridge, game, autoListenOnMyTurn: true);
     await ctrl.startListeningTurn();
     await ctrl.pauseForBackground();
     bridge.emit(const VoicePlatformEvent(type: 'final', text: 'd4'));
@@ -877,6 +893,67 @@ void main() {
     }
 
     ctrl.dispose();
+  });
+
+  testWidgets('Mic never auto-starts when autoListen is off, but reopens once after questions in Tap to Speak', (tester) async {
+    // 1. No auto-listen on game start, turn change, resume, or updatePreferences
+    final bridge = _FakeVoiceBridge();
+    final game = ChessGameController();
+    final ctrl = session(bridge, game, mode: VoiceMode.handsFree, autoListenOnMyTurn: false);
+    ctrl.onTurnChanged();
+    await ctrl.pauseForBackground();
+    ctrl.resumeFromBackground();
+    ctrl.updatePreferences(ctrl.preferences.copyWith(language: 'en-US'));
+    await tester.pump(const Duration(seconds: 2));
+    expect(bridge.startListenCalls, 0);
+    ctrl.dispose();
+
+    // 2. Clarification ("Which rook?") reopens mic ONCE in Tap to Speak
+    final ambigBridge = _FakeVoiceBridge();
+    final ambigGame = ChessGameController(
+      initialFen: '4k3/8/8/8/8/8/4K3/R6R w - - 0 1',
+    );
+    final ambigCtrl = session(ambigBridge, ambigGame, mode: VoiceMode.tapToSpeak);
+    await ambigCtrl.processTranscript('rook d1');
+    expect(ambigCtrl.state, VoiceSessionState.awaitingClarification);
+    ambigBridge.emit(const VoicePlatformEvent(type: 'tts_done'));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(ambigBridge.startListenCalls, 1);
+    ambigBridge.emit(const VoicePlatformEvent(type: 'error', errorMessage: 'no_match'));
+    await tester.pump(const Duration(seconds: 2));
+    expect(ambigBridge.startListenCalls, 1);
+    // Unrecognized utterance TTS must NOT reopen mic
+    await ambigCtrl.processTranscript('banana');
+    ambigBridge.emit(const VoicePlatformEvent(type: 'tts_done'));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(ambigBridge.startListenCalls, 1);
+    ambigCtrl.dispose();
+
+    // 3. Confirmation ("Confirm?") reopens mic ONCE in Tap to Speak
+    final confirmBridge = _FakeVoiceBridge();
+    final confirmCtrl = session(
+      confirmBridge,
+      ChessGameController(),
+      mode: VoiceMode.tapToSpeak,
+      confirmPolicy: VoiceConfirmPolicy.always,
+    );
+    await confirmCtrl.processTranscript('e4');
+    expect(confirmCtrl.state, VoiceSessionState.awaitingConfirmation);
+    confirmBridge.emit(const VoicePlatformEvent(type: 'tts_done'));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(confirmBridge.startListenCalls, 1);
+    confirmCtrl.dispose();
+
+    // 4. Promotion question reopens mic ONCE in Tap to Speak
+    final promoBridge = _FakeVoiceBridge();
+    final promoGame = ChessGameController(initialFen: 'k7/4P3/8/8/8/8/8/4K3 w - - 0 1');
+    final promoCtrl = session(promoBridge, promoGame, mode: VoiceMode.tapToSpeak);
+    await promoCtrl.processTranscript('e8');
+    expect(promoCtrl.awaitingPromotion, isTrue);
+    promoBridge.emit(const VoicePlatformEvent(type: 'tts_done'));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(promoBridge.startListenCalls, 1);
+    promoCtrl.dispose();
   });
 
   test('Android STT capitalized/lowercased/punctuated SAN and post-undo replay work cleanly', () async {

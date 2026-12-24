@@ -56,7 +56,7 @@ class VoicePreferences {
     this.announceCaptures = true,
     this.announceTime = false,
     this.announcementStyle = VoiceAnnouncementStyle.standard,
-    this.autoListenOnMyTurn = true,
+    this.autoListenOnMyTurn = false,
     this.confirmPolicy = VoiceConfirmPolicy.instant,
     this.preferOnDeviceRecognition = true,
     this.blindfoldHideMode = BlindfoldHideMode.hidePieces,
@@ -121,12 +121,22 @@ class VoicePreferences {
         'announceCaptures': announceCaptures,
         'announceTime': announceTime,
         'announcementStyle': announcementStyle.name,
+        'autoListenVersion': 2,
         'autoListenOnMyTurn': autoListenOnMyTurn,
         'confirmPolicyVersion': 2,
         'confirmPolicy': confirmPolicy.name,
         'preferOnDeviceRecognition': preferOnDeviceRecognition,
         'blindfoldHideMode': blindfoldHideMode.name,
       };
+
+  static bool _readAutoListenOnMyTurn(Map<String, dynamic> json) {
+    // Legacy saves defaulted autoListenOnMyTurn to true even when the user
+    // never enabled it. Reset once on upgrade; preserve explicit v2 choices.
+    if (json['autoListenVersion'] == null) {
+      return false;
+    }
+    return json['autoListenOnMyTurn'] as bool? ?? false;
+  }
 
   static VoiceConfirmPolicy _readConfirmPolicy(Map<String, dynamic> json) {
     final saved = json['confirmPolicy'];
@@ -161,7 +171,7 @@ class VoicePreferences {
           (s) => s.name == j['announcementStyle'],
           orElse: () => VoiceAnnouncementStyle.standard,
         ),
-        autoListenOnMyTurn: j['autoListenOnMyTurn'] as bool? ?? true,
+        autoListenOnMyTurn: _readAutoListenOnMyTurn(j),
         confirmPolicy: _readConfirmPolicy(j),
         preferOnDeviceRecognition: j['preferOnDeviceRecognition'] as bool? ?? true,
         blindfoldHideMode: BlindfoldHideMode.values.firstWhere(

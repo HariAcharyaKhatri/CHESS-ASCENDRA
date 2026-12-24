@@ -119,6 +119,7 @@ class VoiceSessionController extends ChangeNotifier {
   bool _preferSystem = false;
   bool _usingOffline = false;
   bool _systemAvailable = false;
+  bool _reopenMicOnce = false;
   Timer? _listenDeadline;
 
   bool get micActive => _starting || _acceptSpeech;
@@ -344,6 +345,7 @@ class VoiceSessionController extends ChangeNotifier {
 
   Future<void> stopSession() async {
     _manuallyStopped = true;
+    _reopenMicOnce = false;
     _endListen(cancelNative: true);
     _ttsWatchdog?.cancel();
     _pendingConfirmMove = null;
@@ -358,6 +360,7 @@ class VoiceSessionController extends ChangeNotifier {
   Future<void> pauseForBackground() async {
     if (_paused || _disposed) return;
     _paused = true;
+    _reopenMicOnce = false;
     if (_checkingPermission) {
       // There is no active recorder yet. Do not open another permission dialog.
       _permissionResume = Completer<void>();
@@ -389,6 +392,7 @@ class VoiceSessionController extends ChangeNotifier {
 
   void onTurnChanged() {
     if (_disposed || !_prefs.isVoiceEnabled) return;
+    _reopenMicOnce = false;
     _endListen(cancelNative: true);
     _pendingConfirmMove = null;
     _pendingConfirmUtility = null;
@@ -521,21 +525,24 @@ class VoiceSessionController extends ChangeNotifier {
         if (!_isSpeaking) return;
         _ttsWatchdog?.cancel();
         _isSpeaking = false;
-        final needsReply = hasPendingConfirmation || _pendingClarificationMoves.isNotEmpty;
+        final reopenOnce = _reopenMicOnce;
+        _reopenMicOnce = false;
         final nextIdleState = hasPendingConfirmation
             ? VoiceSessionState.awaitingConfirmation
             : (_pendingClarificationMoves.isNotEmpty
                 ? VoiceSessionState.awaitingClarification
                 : (callbacks.isMyTurn() ? VoiceSessionState.idle : VoiceSessionState.waitingForOpponent));
+        final shouldReopen =
+            (_prefs.isHandsFree && _prefs.autoListenOnMyTurn) || reopenOnce;
         if (!callbacks.currentGame().isGameOver &&
             callbacks.isMyTurn() &&
-            _prefs.isHandsFree &&
-            (_prefs.autoListenOnMyTurn || needsReply) &&
+            shouldReopen &&
+            !_manuallyStopped &&
             _state != VoiceSessionState.stopped) {
           _setState(nextIdleState);
           _retryTimer?.cancel();
           _retryTimer = Timer(const Duration(milliseconds: 350), () {
-            if (!_disposed && !_isSpeaking && callbacks.isMyTurn()) {
+            if (!_disposed && !_paused && !_manuallyStopped && !_isSpeaking && callbacks.isMyTurn()) {
               startListeningTurn();
             }
           });
@@ -689,12 +696,12 @@ class VoiceSessionController extends ChangeNotifier {
         _pendingClarificationMoves = res.candidates;
         _awaitingPromotion = true;
         _setState(VoiceSessionState.awaitingClarification, message: res.message);
-        await _speakInternal(res.message);
+        await _speakInternal(res.message, reopenMicOnce: true);
       case VoiceMoveResolutionStatus.ambiguous:
         _pendingClarificationMoves = res.candidates;
         _awaitingPromotion = false;
         _setState(VoiceSessionState.awaitingClarification, message: res.message);
-        await _speakInternal(res.message);
+        await _speakInternal(res.message, reopenMicOnce: true);
       case VoiceMoveResolutionStatus.resolved:
         final mv = res.singleMove!;
         _pendingClarificationMoves = const [];
@@ -723,7 +730,7 @@ class VoiceSessionController extends ChangeNotifier {
             isCheckmate: mv.isCheckmate,
           );
           _setState(VoiceSessionState.awaitingConfirmation, message: 'Confirm $phrase?');
-          await _speakInternal('Confirm $phrase? Say confirm or cancel.');
+          await _speakInternal('Confirm $phrase? Say confirm or cancel.', reopenMicOnce: true);
         } else {
           await _submitResolvedMove(mv);
         }
@@ -731,6 +738,7 @@ class VoiceSessionController extends ChangeNotifier {
   }
 
   Future<void> confirmPending() async {
+    _reopenMicOnce = false;
     if (_pendingConfirmUtility != null) {
       final cmd = _pendingConfirmUtility!;
       _pendingConfirmUtility = null;
@@ -756,6 +764,7 @@ class VoiceSessionController extends ChangeNotifier {
   }
 
   void cancelPending() {
+    _reopenMicOnce = false;
     _pendingConfirmMove = null;
     _pendingConfirmUtility = null;
     _pendingClarificationMoves = const [];
@@ -864,7 +873,7 @@ class VoiceSessionController extends ChangeNotifier {
           _ => 'restart this game',
         };
         _setState(VoiceSessionState.awaitingConfirmation, message: 'Confirm $label?');
-        await _speakInternal('Confirm $label? Say confirm or cancel.');
+        await _speakInternal('Confirm $label? Say confirm or cancel.', reopenMicOnce: true);
     }
   }
 
@@ -873,7 +882,11 @@ class VoiceSessionController extends ChangeNotifier {
     _ttsWatchdog = Timer(const Duration(seconds: 12), () {
       if (_disposed || !_isSpeaking) return;
       _isSpeaking = false;
-      if (_prefs.isHandsFree && _prefs.autoListenOnMyTurn && callbacks.isMyTurn() && !callbacks.currentGame().isGameOver) {
+      final reopenOnce = _reopenMicOnce;
+      _reopenMicOnce = false;
+      final shouldReopen =
+          (_prefs.isHandsFree && _prefs.autoListenOnMyTurn) || reopenOnce;
+      if (shouldReopen && !_manuallyStopped && callbacks.isMyTurn() && !callbacks.currentGame().isGameOver) {
         startListeningTurn();
       } else {
         _setState(callbacks.isMyTurn() ? VoiceSessionState.idle : VoiceSessionState.waitingForOpponent);
@@ -881,9 +894,10 @@ class VoiceSessionController extends ChangeNotifier {
     });
   }
 
-  Future<void> _speakInternal(String text) async {
+  Future<void> _speakInternal(String text, {bool reopenMicOnce = false}) async {
     if (_disposed || _paused) return;
     _endListen(cancelNative: true);
+    _reopenMicOnce = reopenMicOnce;
     _lastAnnouncement = text;
     _isSpeaking = true;
     _armTtsWatchdog();
@@ -958,6 +972,7 @@ class VoiceSessionController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _reopenMicOnce = false;
     _endListen();
     _ttsWatchdog?.cancel();
     _eventSub?.cancel();
