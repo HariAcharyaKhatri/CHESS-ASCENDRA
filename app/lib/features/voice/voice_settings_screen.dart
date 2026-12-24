@@ -131,6 +131,33 @@ class _VoiceChessSettingsScreenState extends ConsumerState<VoiceChessSettingsScr
             ],
           ),
           const SizedBox(height: 14),
+          const Text('Recognition Engine', style: TextStyle(fontWeight: FontWeight.w700)),
+          const SizedBox(height: 6),
+          const Text(
+            'Vosk uses a chess-only offline English (India) grammar. Hindi always uses Android SpeechRecognizer.',
+            style: TextStyle(fontSize: 11, color: Colors.grey),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            children: [
+              ChoiceChip(
+                label: const Text('Vosk (Chess-Only)'),
+                selected: prefs.recognitionEngine == VoiceRecognitionEngine.vosk,
+                onSelected: (_) => notifier.updateVoicePreferences(
+                  prefs.copyWith(recognitionEngine: VoiceRecognitionEngine.vosk),
+                ),
+              ),
+              ChoiceChip(
+                label: const Text('Android SpeechRecognizer'),
+                selected: prefs.recognitionEngine == VoiceRecognitionEngine.android,
+                onSelected: (_) => notifier.updateVoicePreferences(
+                  prefs.copyWith(recognitionEngine: VoiceRecognitionEngine.android),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
           const Text('Recognition Language', style: TextStyle(fontWeight: FontWeight.w700)),
           const SizedBox(height: 8),
           Wrap(

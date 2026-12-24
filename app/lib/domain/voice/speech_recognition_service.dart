@@ -57,7 +57,10 @@ abstract class VoicePlatformBridge {
     required String locale,
     required bool preferOffline,
     List<String> biasingStrings = const [],
+    String engine = 'android',
+    List<String> grammar = const [],
   });
+  Future<void> updateGrammar(List<String> grammar);
   Future<void> stopListening();
   Future<void> cancelListening();
   Future<bool> speak({
@@ -136,6 +139,8 @@ class AndroidMethodChannelVoiceBridge implements VoicePlatformBridge {
     required String locale,
     required bool preferOffline,
     List<String> biasingStrings = const [],
+    String engine = 'android',
+    List<String> grammar = const [],
   }) async {
     try {
       _requestId = ++_sequence;
@@ -143,12 +148,23 @@ class AndroidMethodChannelVoiceBridge implements VoicePlatformBridge {
             'requestId': _requestId,
             'locale': locale,
             'preferOffline': preferOffline,
+            'engine': engine,
             if (biasingStrings.isNotEmpty) 'biasingStrings': biasingStrings,
+            if (grammar.isNotEmpty) 'grammar': grammar,
           })) ??
           false;
     } catch (_) {
       return false;
     }
+  }
+
+  @override
+  Future<void> updateGrammar(List<String> grammar) async {
+    try {
+      await _method.invokeMethod<void>('updateGrammar', {
+        'grammar': grammar,
+      });
+    } catch (_) {}
   }
 
   @override
@@ -238,12 +254,17 @@ class SpeechRecognitionService {
     required String locale,
     required bool preferOffline,
     List<String> biasingStrings = const [],
+    String engine = 'android',
+    List<String> grammar = const [],
   }) =>
       bridge.startListening(
         locale: locale,
         preferOffline: preferOffline,
         biasingStrings: biasingStrings,
+        engine: engine,
+        grammar: grammar,
       );
+  Future<void> updateGrammar(List<String> grammar) => bridge.updateGrammar(grammar);
   Future<void> stopListening() => bridge.stopListening();
   Future<void> cancelListening() => bridge.cancelListening();
   Future<bool> speak({

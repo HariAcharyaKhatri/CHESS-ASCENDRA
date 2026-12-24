@@ -23,9 +23,15 @@ enum BlindfoldHideMode {
   hideBoard,
 }
 
+enum VoiceRecognitionEngine {
+  vosk,
+  android,
+}
+
 /// Complete persisted preferences for Voice Chess and Blindfold Chess.
 class VoicePreferences {
   final VoiceMode mode;
+  final VoiceRecognitionEngine recognitionEngine;
   final String language; // e.g., 'en-IN', 'en-US', 'hi-IN'
   final String? voiceName;
   final double speakingSpeed; // 0.5 .. 1.8 (1.0 normal)
@@ -45,6 +51,7 @@ class VoicePreferences {
 
   const VoicePreferences({
     this.mode = VoiceMode.off,
+    this.recognitionEngine = VoiceRecognitionEngine.vosk,
     this.language = 'en-IN',
     this.voiceName,
     this.speakingSpeed = 1.0,
@@ -66,9 +73,13 @@ class VoicePreferences {
   bool get isVoiceEnabled => mode != VoiceMode.off;
   bool get isBlindfold => mode == VoiceMode.blindfold && !boardRevealedTemporarily;
   bool get isHandsFree => mode == VoiceMode.handsFree || mode == VoiceMode.blindfold;
+  bool get usesVosk =>
+      recognitionEngine == VoiceRecognitionEngine.vosk &&
+      !language.toLowerCase().startsWith('hi');
 
   VoicePreferences copyWith({
     VoiceMode? mode,
+    VoiceRecognitionEngine? recognitionEngine,
     String? language,
     String? voiceName,
     bool clearVoiceName = false,
@@ -89,6 +100,7 @@ class VoicePreferences {
   }) {
     return VoicePreferences(
       mode: mode ?? this.mode,
+      recognitionEngine: recognitionEngine ?? this.recognitionEngine,
       language: language ?? this.language,
       voiceName: clearVoiceName ? null : (voiceName ?? this.voiceName),
       speakingSpeed: (speakingSpeed ?? this.speakingSpeed).clamp(0.5, 1.8),
@@ -110,6 +122,7 @@ class VoicePreferences {
 
   Map<String, dynamic> toJson() => {
         'mode': mode.name,
+        'recognitionEngine': recognitionEngine.name,
         'language': language,
         'voiceName': voiceName,
         'speakingSpeed': speakingSpeed,
@@ -156,6 +169,10 @@ class VoicePreferences {
         mode: VoiceMode.values.firstWhere(
           (m) => m.name == j['mode'],
           orElse: () => VoiceMode.off,
+        ),
+        recognitionEngine: VoiceRecognitionEngine.values.firstWhere(
+          (e) => e.name == j['recognitionEngine'],
+          orElse: () => VoiceRecognitionEngine.vosk,
         ),
         language: j['language'] as String? ?? 'en-IN',
         voiceName: j['voiceName'] as String?,

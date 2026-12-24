@@ -117,7 +117,9 @@ class VoiceSessionController extends ChangeNotifier {
   bool _checkingPermission = false;
   Completer<void>? _permissionResume;
   bool _preferSystem = false;
+  bool _voskUnavailableForGame = false;
   bool _usingOffline = false;
+  bool _usingVosk = false;
   bool _systemAvailable = false;
   bool _reopenMicOnce = false;
   Timer? _listenDeadline;
@@ -193,8 +195,12 @@ class VoiceSessionController extends ChangeNotifier {
 
   void updatePreferences(VoicePreferences next, {bool autoStart = true}) {
     final changed = next.language != _prefs.language ||
-        next.preferOnDeviceRecognition != _prefs.preferOnDeviceRecognition;
-    if (changed) _preferSystem = false;
+        next.preferOnDeviceRecognition != _prefs.preferOnDeviceRecognition ||
+        next.recognitionEngine != _prefs.recognitionEngine;
+    if (changed) {
+      _preferSystem = false;
+      _voskUnavailableForGame = false;
+    }
     if (changed || next.mode != _prefs.mode) {
       _manuallyStopped = false;
       _endListen(cancelNative: true);
@@ -291,23 +297,33 @@ class VoiceSessionController extends ChangeNotifier {
         return;
       }
 
-      _usingOffline = _onDeviceAvailable &&
-          (!_systemAvailable || (_prefs.preferOnDeviceRecognition && !_preferSystem));
+      _usingVosk = _prefs.usesVosk && !_voskUnavailableForGame;
+      _usingOffline = _usingVosk ||
+          (_onDeviceAvailable &&
+              (!_systemAvailable || (_prefs.preferOnDeviceRecognition && !_preferSystem)));
       _listenSnapshot = callbacks.currentSnapshot();
       _acceptSpeech = true;
       _starting = false;
       // A successful platform call queues the request. Only a recognizer
       // callback means that Android is ready to capture speech.
-      _armListenDeadline(const Duration(seconds: 5), 'ready_timeout');
+      _armListenDeadline(
+        _usingVosk ? const Duration(seconds: 15) : const Duration(seconds: 5),
+        'ready_timeout',
+      );
       final biasingStrings = _awaitingPromotion
           ? const ['queen', 'rook', 'bishop', 'knight', 'cancel']
           : (hasPendingConfirmation
               ? const ['confirm', 'cancel', 'yes', 'no']
               : VoiceMoveResolver.buildBiasingStrings(callbacks.currentGame().position));
+      final grammar = _usingVosk
+          ? VoiceMoveResolver.buildVoskGrammar(callbacks.currentGame().position)
+          : const <String>[];
       final ok = await speech.startListening(
         locale: _prefs.language,
         preferOffline: _usingOffline,
         biasingStrings: biasingStrings,
+        engine: _usingVosk ? 'vosk' : 'android',
+        grammar: grammar,
       );
       if (epoch == _listenEpoch && !ok) _listenFailed('start_failed');
     } catch (_) {
@@ -337,7 +353,13 @@ class VoiceSessionController extends ChangeNotifier {
       'speech_timeout' || 'no_match' => _quietRetryCount >= 1,
       _ => false,
     };
-    if (started && _usingOffline && _systemAvailable && fallback && callbacks.isMyTurn()) {
+    if (started && _usingVosk && _systemAvailable &&
+        (reason == 'vosk_unavailable' || reason == 'model_download_failed' || reason == 'ready_timeout' || reason == 'start_failed')) {
+      _voskUnavailableForGame = true;
+      _usingVosk = false;
+      _setState(VoiceSessionState.recovering, message: 'Offline model unavailable — using Android speech…');
+      _retryTimer = Timer(const Duration(milliseconds: 300), startListeningTurn);
+    } else if (started && _usingOffline && _systemAvailable && fallback && callbacks.isMyTurn()) {
       _preferSystem = true;
       _setState(VoiceSessionState.recovering, message: 'Trying Android speech service (may use network)…');
       _retryTimer = Timer(const Duration(milliseconds: 400), startListeningTurn);
@@ -409,6 +431,11 @@ class VoiceSessionController extends ChangeNotifier {
     // Allow re-speaking a move cleanly on every turn change, Undo, or Restart.
     // In-flight duplicates before `onTurnChanged()` remain blocked by `_lastSubmittedMoveKey`.
     _lastSubmittedMoveKey = null;
+    if (_prefs.usesVosk && !_voskUnavailableForGame) {
+      unawaited(
+        speech.updateGrammar(VoiceMoveResolver.buildVoskGrammar(callbacks.currentGame().position)),
+      );
+    }
     if (_paused || _manuallyStopped) return;
 
     if (callbacks.currentGame().isGameOver) {
@@ -495,6 +522,12 @@ class VoiceSessionController extends ChangeNotifier {
         if (evt.status == 'listening' && _state == VoiceSessionState.starting) {
           _armListenDeadline(const Duration(seconds: 12), 'speech_timeout');
           _setState(VoiceSessionState.listening, message: 'Speak now');
+        } else if (evt.status == 'downloading') {
+          _armListenDeadline(const Duration(seconds: 90), 'model_download_failed');
+          _setState(
+            VoiceSessionState.starting,
+            message: evt.errorMessage ?? 'Downloading offline chess model…',
+          );
         } else if (evt.status == 'recognizing') {
           _speechBegan();
         } else if (evt.status == 'processing' && _state != VoiceSessionState.resolving) {
@@ -586,11 +619,20 @@ class VoiceSessionController extends ChangeNotifier {
     required double confidence,
   }) async {
     final allCandidates = <String>[
-      if (text.trim().isNotEmpty) text.trim(),
+      if (text.trim().isNotEmpty && !text.toLowerCase().contains('[unk]')) text.trim(),
       for (final a in alternatives)
-        if (a.trim().isNotEmpty && a.trim().toLowerCase() != text.trim().toLowerCase()) a.trim(),
+        if (a.trim().isNotEmpty &&
+            !a.toLowerCase().contains('[unk]') &&
+            a.trim().toLowerCase() != text.trim().toLowerCase())
+          a.trim(),
     ];
     if (allCandidates.isEmpty) {
+      if (text.toLowerCase().contains('[unk]')) {
+        _lastRecognizedText = '[unk]';
+        _lastError = 'Unrecognized speech. Please repeat.';
+        _setState(VoiceSessionState.idle, message: _lastError);
+        return;
+      }
       _scheduleRetryIfHandsFree('no_match');
       return;
     }

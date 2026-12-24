@@ -37,6 +37,8 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var eventSink: EventChannel.EventSink? = null
     private var recognizer: SpeechRecognizer? = null
+    private var voskRecognizer: VoskChessRecognizer? = null
+    private var activeUsingVosk = false
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var audioManager: AudioManager? = null
@@ -51,6 +53,7 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        voskRecognizer = VoskChessRecognizer(applicationContext, mainHandler)
         tts = TextToSpeech(this, this)
 
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, eventChannelName)
@@ -82,14 +85,25 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
                     "startListening" -> {
                         val locale = call.argument<String>("locale") ?: "en-IN"
                         val preferOffline = call.argument<Boolean>("preferOffline") ?: true
+                        val engine = call.argument<String>("engine") ?: "android"
                         val id = call.argument<Number>("requestId")?.toLong()
                         val biasingStrings = call.argument<List<String>>("biasingStrings")
                             ?.filter { it.isNotBlank() }
                             ?.take(100)
                             .orEmpty()
+                        val grammar = call.argument<List<String>>("grammar")
+                            ?.filter { it.isNotBlank() }
+                            .orEmpty()
                         result.success(
-                            id != null && startListening(id, locale, preferOffline, biasingStrings),
+                            id != null && startListening(id, locale, preferOffline, biasingStrings, engine, grammar),
                         )
+                    }
+                    "updateGrammar" -> {
+                        val grammar = call.argument<List<String>>("grammar")
+                            ?.filter { it.isNotBlank() }
+                            .orEmpty()
+                        voskRecognizer?.updateGrammar(grammar)
+                        result.success(true)
                     }
                     "stopListening" -> {
                         stopListening()
@@ -255,16 +269,72 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
         localeTag: String,
         preferOffline: Boolean,
         biasingStrings: List<String> = emptyList(),
+        engineType: String = "android",
+        grammar: List<String> = emptyList(),
     ): Boolean {
         if (activeRequest != null) cancelListening()
         stopSpeaking()
         activeRequest = id
+        val useVosk = engineType == "vosk" && !localeTag.lowercase(Locale.ROOT).startsWith("hi")
+        activeUsingVosk = useVosk
         val runnable = Runnable {
             if (id != activeRequest) return@Runnable
             pendingStartRunnable = null
             fun fail(reason: String) {
                 activeRequest = null
+                activeUsingVosk = false
                 emit(mapOf("type" to "error", "requestId" to id, "message" to reason))
+            }
+            if (useVosk) {
+                when {
+                    !hasAudioPermission() -> fail("permission_denied")
+                    audioManager?.isMicrophoneMute == true -> fail("mic_muted")
+                    else -> {
+                        val vosk = voskRecognizer
+                        if (vosk == null) {
+                            fail("vosk_unavailable")
+                        } else {
+                            vosk.startListening(
+                                id = id,
+                                grammarPhrases = grammar,
+                                onStatus = { st, msg ->
+                                    if (id != activeRequest) return@startListening
+                                    emit(mapOf("type" to "status", "requestId" to id, "status" to st, "message" to msg))
+                                },
+                                onReady = {
+                                    if (id != activeRequest) return@startListening
+                                    vibrateReadyCue()
+                                    emit(mapOf("type" to "status", "requestId" to id, "status" to "listening"))
+                                },
+                                onPartial = { partial ->
+                                    if (id != activeRequest) return@startListening
+                                    emit(mapOf("type" to "partial", "requestId" to id, "text" to partial))
+                                },
+                                onFinal = { text, alts, conf ->
+                                    if (id != activeRequest) return@startListening
+                                    activeRequest = null
+                                    activeUsingVosk = false
+                                    emit(
+                                        mapOf(
+                                            "type" to "final",
+                                            "requestId" to id,
+                                            "text" to text,
+                                            "alternatives" to alts,
+                                            "confidence" to conf,
+                                        ),
+                                    )
+                                },
+                                onError = { reason ->
+                                    if (id != activeRequest) return@startListening
+                                    activeRequest = null
+                                    activeUsingVosk = false
+                                    emit(mapOf("type" to "error", "requestId" to id, "message" to reason))
+                                },
+                            )
+                        }
+                    }
+                }
+                return@Runnable
             }
             try {
                 // Prefer the device's default SpeechRecognizer (e.g., GoogleTTSRecognitionService,
@@ -318,6 +388,8 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
     private fun stopListening() {
         if (pendingStartRunnable != null) {
             cancelListening()
+        } else if (activeUsingVosk) {
+            voskRecognizer?.stop()
         } else if (activeRequest != null) {
             try {
                 recognizer?.stopListening()
@@ -331,9 +403,18 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
         val pending = pendingStartRunnable
         pending?.let { mainHandler.removeCallbacks(it) }
         pendingStartRunnable = null
-        if (activeRequest == null) return
+        val wasVosk = activeUsingVosk
+        activeUsingVosk = false
+        if (activeRequest == null) {
+            if (wasVosk) voskRecognizer?.cancel()
+            return
+        }
         activeRequest = null
         if (pending != null) return
+        if (wasVosk) {
+            voskRecognizer?.cancel()
+            return
+        }
         needsRecreate = true
         try {
             recognizer?.cancel()
@@ -485,6 +566,8 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
 
     override fun onDestroy() {
         releaseVoiceResources()
+        voskRecognizer?.release()
+        voskRecognizer = null
         tts?.shutdown()
         tts = null
         super.onDestroy()

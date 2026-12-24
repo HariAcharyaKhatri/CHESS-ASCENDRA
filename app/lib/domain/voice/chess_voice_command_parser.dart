@@ -338,6 +338,11 @@ class ChessVoiceCommandParser {
     'फिर से शुरू करो': VoiceUtilityCommand.restart,
   };
 
+  /// Canonical English utility phrases included in Vosk's chess-only grammar.
+  static List<String> get englishUtilityPhrases => _utilityPhrases.keys
+      .where((k) => RegExp(r'^[a-z ]+$').hasMatch(k) && k != 'haan')
+      .toList(growable: false);
+
   ParsedVoiceInput parse(
     String raw, {
     bool awaitingClarification = false,
@@ -346,6 +351,9 @@ class ChessVoiceCommandParser {
     final trimmed = raw.trim();
     if (trimmed.isEmpty) {
       return ParsedUnrecognized(raw, 'Empty transcript.');
+    }
+    if (trimmed.toLowerCase().contains('[unk]')) {
+      return ParsedUnrecognized(raw, 'Unknown speech marker [unk].');
     }
 
     // 1. Check exact / normalized utility commands first.

@@ -24,6 +24,9 @@ class _FakeVoiceBridge implements VoicePlatformBridge {
   bool onDeviceAvail = true;
   bool headset = false;
   bool lastPreferOffline = true;
+  String lastEngine = 'android';
+  List<String> lastGrammar = const [];
+  List<List<String>> updatedGrammars = [];
   List<String> lastBiasingStrings = const [];
   int startListenCalls = 0;
   int cancelListenCalls = 0;
@@ -60,11 +63,20 @@ class _FakeVoiceBridge implements VoicePlatformBridge {
     required String locale,
     required bool preferOffline,
     List<String> biasingStrings = const [],
+    String engine = 'android',
+    List<String> grammar = const [],
   }) async {
     lastPreferOffline = preferOffline;
+    lastEngine = engine;
+    lastGrammar = grammar;
     lastBiasingStrings = biasingStrings;
     startListenCalls++;
     return permGranted && speechAvail;
+  }
+
+  @override
+  Future<void> updateGrammar(List<String> grammar) async {
+    updatedGrammars.add(grammar);
   }
 
   @override
@@ -652,10 +664,12 @@ void main() {
     final bridge = _FakeVoiceBridge()..onDeviceAvail = false;
     final game = ChessGameController();
     final ctrl = session(bridge, game);
+    ctrl.updatePreferences(ctrl.preferences.copyWith(recognitionEngine: VoiceRecognitionEngine.android));
     await ctrl.startListeningTurn();
     expect(ctrl.state, VoiceSessionState.starting);
     expect(ctrl.statusMessage, isNot('Speak now'));
     expect(bridge.lastPreferOffline, isFalse);
+    expect(bridge.lastEngine, 'android');
     bridge.emit(const VoicePlatformEvent(type: 'status', status: 'listening'));
     await tester.pump();
     expect(ctrl.state, VoiceSessionState.listening);
@@ -681,6 +695,7 @@ void main() {
     final bridge = _FakeVoiceBridge();
     final game = ChessGameController();
     final ctrl = session(bridge, game, mode: VoiceMode.tapToSpeak);
+    ctrl.updatePreferences(ctrl.preferences.copyWith(recognitionEngine: VoiceRecognitionEngine.android));
     await ctrl.startListeningTurn(userInitiated: true);
     expect(bridge.lastPreferOffline, isTrue);
     await tester.pump(const Duration(seconds: 5));
@@ -704,6 +719,10 @@ void main() {
     final bridge = _FakeVoiceBridge();
     final game = ChessGameController();
     final ctrl = session(bridge, game, autoListenOnMyTurn: true);
+    ctrl.updatePreferences(
+      ctrl.preferences.copyWith(recognitionEngine: VoiceRecognitionEngine.android),
+      autoStart: false,
+    );
     ctrl.onTurnChanged();
     await tester.pump();
     expect(bridge.startListenCalls, 1);
@@ -1169,6 +1188,78 @@ void main() {
     expect(selected, VoiceMode.blindfold);
     await tester.tap(find.byTooltip('Close Voice Chess'));
     expect(closed, isTrue);
+    ctrl.dispose();
+  });
+
+  testWidgets('Vosk grammar includes legal moves, controls, [unk], updates every move, never moves on [unk], and routes Hindi to Android', (tester) async {
+    final pos = Chess.fromSetup(Setup.parseFen('4k3/8/8/8/8/4N3/4K3/R6R w - - 0 1'));
+    final grammar = VoiceMoveResolver.buildVoskGrammar(pos);
+    for (final expected in [
+      'knight g four',
+      'rook a d one',
+      'king',
+      'queen',
+      'rook',
+      'bishop',
+      'knight',
+      'pawn',
+      'a',
+      'h',
+      'one',
+      'eight',
+      'yes',
+      'no',
+      'cancel',
+      'resign',
+      'undo',
+      '[unk]',
+    ]) {
+      expect(grammar, contains(expected), reason: 'Missing "$expected" in Vosk grammar');
+    }
+
+    // "[unk]" must never move a piece (alone or inside a phrase).
+    expect(parser.parse('[unk]'), isA<ParsedUnrecognized>());
+    expect(parser.parse('[unk] e four'), isA<ParsedUnrecognized>());
+
+    final bridge = _FakeVoiceBridge();
+    final game = ChessGameController();
+    final ctrl = session(bridge, game, mode: VoiceMode.tapToSpeak);
+    await ctrl.startListeningTurn(userInitiated: true);
+    expect(bridge.lastEngine, 'vosk');
+    expect(bridge.lastGrammar, contains('e four'));
+    expect(bridge.lastGrammar, contains('[unk]'));
+
+    // "[unk]" never plays a move.
+    bridge.emit(const VoicePlatformEvent(type: 'final', text: '[unk]', alternatives: ['[unk]']));
+    await tester.pump();
+    expect(game.moves, isEmpty);
+
+    // Move updates grammar automatically on onTurnChanged().
+    game.playSan('e4');
+    ctrl.onTurnChanged();
+    expect(bridge.updatedGrammars, isNotEmpty);
+    expect(bridge.updatedGrammars.last, contains('e five'));
+    expect(bridge.updatedGrammars.last, contains('[unk]'));
+
+    // Hindi always routes to Android SpeechRecognizer.
+    ctrl.updatePreferences(
+      ctrl.preferences.copyWith(language: 'hi-IN', recognitionEngine: VoiceRecognitionEngine.vosk),
+      autoStart: false,
+    );
+    game.playSan('e5');
+    await ctrl.startListeningTurn(userInitiated: true);
+    expect(bridge.lastEngine, 'android');
+
+    // Vosk unavailability falls back cleanly to Android SpeechRecognizer.
+    ctrl.updatePreferences(
+      ctrl.preferences.copyWith(language: 'en-IN', recognitionEngine: VoiceRecognitionEngine.vosk),
+      autoStart: false,
+    );
+    await ctrl.startListeningTurn(userInitiated: true);
+    expect(bridge.lastEngine, 'vosk');
+    bridge.emit(const VoicePlatformEvent(type: 'error', errorMessage: 'vosk_unavailable'));
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(bridge.lastEngine, 'android');
     ctrl.dispose();
   });
 }

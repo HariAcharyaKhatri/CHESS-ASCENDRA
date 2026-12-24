@@ -210,6 +210,116 @@ class VoiceMoveResolver {
     return phrases.toList(growable: false);
   }
 
+  /// Builds the restricted English chess-only grammar for Vosk
+  /// (`vosk-model-small-en-in-0.4`): current legal move phrases, piece names,
+  /// files a-h, spoken numbers 1-8, yes, no, cancel, existing commands, and `[unk]`.
+  static List<String> buildVoskGrammar(Position pos) {
+    const rankWords = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight'];
+    const files = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+    String spokenSq(Square sq) => '${sq.name[0]} ${rankWords[sq.rank.value]}';
+
+    final phrases = <String>{
+      // Piece names
+      'king',
+      'queen',
+      'rook',
+      'bishop',
+      'knight',
+      'pawn',
+      'horse',
+      // Files a-h
+      ...files,
+      // Spoken numbers 1-8
+      ...rankWords,
+      // Connectors & core responses
+      'yes',
+      'no',
+      'cancel',
+      'confirm',
+      'takes',
+      'captures',
+      'from',
+      'to',
+      'castle',
+      'short',
+      'long',
+      'kingside',
+      'queenside',
+      'promote',
+      'promotion',
+      // Existing English utility commands
+      ...ChessVoiceCommandParser.englishUtilityPhrases,
+    };
+
+    final legal = legalMovesFromPosition(pos);
+    final byRoleTarget = <String, List<ResolvedVoiceMove>>{};
+    for (final mv in legal) {
+      if (mv.isCastle || mv.movedRole == Role.pawn) continue;
+      byRoleTarget.putIfAbsent('${_roleCode(mv.movedRole)}:${mv.to.name}', () => []).add(mv);
+    }
+
+    for (final mv in legal) {
+      final toSpoken = spokenSq(mv.to);
+      final fromSpoken = spokenSq(mv.from);
+      if (mv.isCastle) {
+        if (mv.isCastleQueenside) {
+          phrases.add('castle queenside');
+          phrases.add('long castle');
+          phrases.add('queen side castle');
+        } else {
+          phrases.add('castle kingside');
+          phrases.add('short castle');
+          phrases.add('king side castle');
+        }
+        continue;
+      }
+
+      if (mv.movedRole == Role.pawn) {
+        if (mv.promotion != null) {
+          final pWord = _roleWord(mv.promotion!);
+          phrases.add('$toSpoken promote to $pWord');
+          phrases.add('$toSpoken $pWord');
+          if (mv.capturedRole != null) {
+            phrases.add('${mv.from.name[0]} takes $toSpoken promote to $pWord');
+            phrases.add('${mv.from.name[0]} takes $toSpoken $pWord');
+          }
+        } else if (mv.capturedRole != null) {
+          phrases.add('${mv.from.name[0]} takes $toSpoken');
+          phrases.add('pawn takes $toSpoken');
+          phrases.add(toSpoken);
+        } else {
+          phrases.add(toSpoken);
+          phrases.add('pawn $toSpoken');
+        }
+        phrases.add('$fromSpoken to $toSpoken');
+        continue;
+      }
+
+      final roleWord = _roleWord(mv.movedRole);
+      final peers = byRoleTarget['${_roleCode(mv.movedRole)}:${mv.to.name}'] ?? const [];
+      phrases.add('$roleWord $toSpoken');
+      phrases.add('$roleWord $fromSpoken to $toSpoken');
+      if (mv.movedRole == Role.knight) {
+        phrases.add('horse $toSpoken');
+      }
+      if (peers.length > 1) {
+        final sameFile = peers.where((p) => p.from.file == mv.from.file).length > 1;
+        if (sameFile) {
+          phrases.add('$roleWord ${rankWords[mv.from.rank.value]} $toSpoken');
+        } else {
+          phrases.add('$roleWord ${mv.from.name[0]} $toSpoken');
+        }
+      }
+      if (mv.capturedRole != null) {
+        phrases.add('$roleWord takes $toSpoken');
+        phrases.add('$roleWord captures $toSpoken');
+      }
+    }
+
+    phrases.add('[unk]');
+    return phrases.toList(growable: false);
+  }
+
   /// Directly resolves a raw dictionary voiceKey (`"e4"`, `"Bf4"`, `"Nd2"`, `"O-O"`, `"b8=Q"`)
   /// against a FEN — used by `positions.json` parity tests and exact-SAN voice keys.
   VoiceMoveResolution resolveByVoiceKey({
