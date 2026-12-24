@@ -592,7 +592,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
           final moverArmy = prevSide == _mySide
               ? app.cosmetics.soundPackId
               : app.cosmetics.opponentPieceSetId;
-          unawaited(ref.read(appStateProvider.notifier).playMoveCue(
+          ref.read(appStateProvider.notifier).playMoveCue(
                 matchId: _matchId!,
                 ply: _lastProcessedPly,
                 armyId: moverArmy,
@@ -602,7 +602,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                 isPromotion: isPromotion,
                 isCheck: candidate.isCheck,
                 isCheckmate: candidate.termination == GameTermination.checkmate,
-              ));
+              );
           final rec = candidate.lastMove;
           if (rec != null) {
             _voice?.announceMoveRecord(
@@ -722,14 +722,14 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     _apAwardedMe = ((_mySide == Side.white ? data['apAwardedWhite'] : data['apAwardedBlack']) as num?)?.toInt() ?? 0;
 
     if (_matchId != null) {
-      unawaited(ref.read(appStateProvider.notifier).playSound(
+      ref.read(appStateProvider.notifier).playSound(
             isDraw
                 ? AscendraSoundEvent.draw
                 : myWin
                     ? AscendraSoundEvent.victory
                     : AscendraSoundEvent.defeat,
             dedupeKey: '$_matchId:end',
-          ));
+          );
     }
     _voice?.announceGameOutcome(reason);
 

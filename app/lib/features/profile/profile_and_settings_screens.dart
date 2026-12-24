@@ -1166,9 +1166,11 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                     );
                 if (err == null && ctx.mounted) {
                   Navigator.pop(ctx);
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Password changed. Other sessions invalidated.')),
-                  );
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Password changed. Other sessions invalidated.')),
+                    );
+                  }
                 } else {
                   setDlgState(() => msg = err);
                 }
