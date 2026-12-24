@@ -34,6 +34,15 @@ export interface ProfileRecord {
   equippedArmyId: string;
   onlineVisualMode: 'classic' | 'fantasy';
   favoriteArmyIds: Set<string>;
+  countryCode?: string;
+  favoriteOpening?: string;
+  preferredTheme?: string;
+  privacySettings?: {
+    showCountry: boolean;
+    showRecentGames: boolean;
+    allowChallenges: boolean;
+  };
+  aiPracticeRatings?: UserRatingsMap;
 }
 
 export interface OnlineProgressionRecord {
@@ -107,6 +116,20 @@ export interface MatchRecord {
   xpAwardedBlack: number;
   apAwardedWhite: number;
   apAwardedBlack: number;
+  matchClassification?:
+    | 'HUMAN_VS_HUMAN_RANKED'
+    | 'HUMAN_VS_HUMAN_CASUAL'
+    | 'HUMAN_VS_AI_FALLBACK'
+    | 'HUMAN_VS_AI_PRACTICE'
+    | 'CAMPAIGN'
+    | 'PASS_AND_PLAY';
+  aiIdentityId?: string | null;
+  openingName?: string | null;
+  ecoCode?: string | null;
+  pgnHash?: string | null;
+  durationSeconds?: number | null;
+  whiteCountryCode?: string | null;
+  blackCountryCode?: string | null;
   createdAt: string;
   completedAt: string | null;
 }

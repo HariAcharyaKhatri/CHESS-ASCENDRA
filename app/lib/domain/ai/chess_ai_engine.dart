@@ -61,12 +61,17 @@ class MaiaHumanPolicyAdapter implements ChessAiEngine {
   }
 }
 
-/// One parsed UCI `info` MultiPV line returned by Stockfish.
+/// One parsed UCI `info` MultiPV line returned by Stockfish with real reported stats.
 class StockfishPvLine {
   final int multipv;
   final int scoreCp; // side-to-move perspective
   final bool isMate;
   final int? mateIn;
+  final int? depth;
+  final int? selDepth;
+  final int? nodes;
+  final int? timeMs;
+  final ({int white, int draw, int black})? wdlPermille;
   final List<String> pvUci;
 
   const StockfishPvLine({
@@ -74,6 +79,11 @@ class StockfishPvLine {
     required this.scoreCp,
     this.isMate = false,
     this.mateIn,
+    this.depth,
+    this.selDepth,
+    this.nodes,
+    this.timeMs,
+    this.wdlPermille,
     this.pvUci = const [],
   });
 }
@@ -312,11 +322,29 @@ class SharedStockfishService {
             .where((t) => RegExp(r'^[a-h][1-8][a-h][1-8][qrbn]?$').hasMatch(t))
             .toList(growable: false);
 
+    final depthMatch = RegExp(r'\bdepth\s+(\d+)').firstMatch(line);
+    final selDepthMatch = RegExp(r'\bseldepth\s+(\d+)').firstMatch(line);
+    final nodesMatch = RegExp(r'\bnodes\s+(\d+)').firstMatch(line);
+    final timeMatch = RegExp(r'\btime\s+(\d+)').firstMatch(line);
+    final wdlMatch = RegExp(r'\bwdl\s+(\d+)\s+(\d+)\s+(\d+)').firstMatch(line);
+    final wdlPermille = wdlMatch != null
+        ? (
+            white: int.tryParse(wdlMatch.group(1)!) ?? 0,
+            draw: int.tryParse(wdlMatch.group(2)!) ?? 0,
+            black: int.tryParse(wdlMatch.group(3)!) ?? 0,
+          )
+        : null;
+
     return StockfishPvLine(
       multipv: multipv,
       scoreCp: scoreCp,
       isMate: isMate,
       mateIn: mateIn,
+      depth: depthMatch != null ? int.tryParse(depthMatch.group(1)!) : null,
+      selDepth: selDepthMatch != null ? int.tryParse(selDepthMatch.group(1)!) : null,
+      nodes: nodesMatch != null ? int.tryParse(nodesMatch.group(1)!) : null,
+      timeMs: timeMatch != null ? int.tryParse(timeMatch.group(1)!) : null,
+      wdlPermille: wdlPermille,
       pvUci: pvUci,
     );
   }

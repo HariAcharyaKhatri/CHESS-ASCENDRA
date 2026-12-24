@@ -6,6 +6,20 @@ import { createInitialRating, updateGlicko2 } from '../modules/ratings/glicko2.j
 import { evaluateArmyUnlock, evaluateOnlineGate, resolveAetherionTitles } from '../modules/armies/unlockEvaluator.js';
 import { replayAndValidateMoves, validateAndApplyMove, adjudicateTimeout } from '../modules/chess/chessRules.js';
 import { screenMatchForFairPlay } from '../modules/fairplay/fairPlayEngine.js';
+import {
+  generateAiPopulation,
+  type AiIdentityRecord,
+  type AiRatingHistoryRecord,
+} from '../modules/ai/aiPopulation.js';
+import { getCountryByCode, isValidCountryCode } from '../modules/ai/countryCatalog.js';
+import {
+  canSupersedeReview,
+  computeCanonicalPgnHash,
+  pickPreferredReview,
+  type AnalysisJobRecord,
+  type AnalysisLevel,
+  type StoredGameReviewRecord,
+} from '../modules/reviews/reviewService.js';
 import type {
   AppealRecord,
   ApTransactionRecord,
@@ -73,10 +87,25 @@ export class AscendraStore {
   public readonly notifications = new Map<string, NotificationRecord[]>();
   public readonly auditLogs: AuditLogRecord[] = [];
   public readonly onlinePresence = new Set<string>();
+  public readonly aiIdentities = new Map<string, AiIdentityRecord>();
+  public readonly aiRatingHistory: AiRatingHistoryRecord[] = [];
+  public readonly gameReviews = new Map<string, StoredGameReviewRecord>();
+  public readonly analysisJobs = new Map<string, AnalysisJobRecord>();
+  public readonly reviewEntitlements = new Map<string, { userId: string; matchId: string; accessLevel: AnalysisLevel; source: string; grantedAt: string }>();
   public emitToUser?: (userId: string, event: string, payload: unknown) => void;
 
   constructor(public readonly config: AppConfig) {
     this.seedInitialTournament();
+    this.seedAiPopulation();
+  }
+
+  public seedAiPopulation(count = 220) {
+    const generated = generateAiPopulation(count);
+    for (const ai of generated) {
+      if (!this.aiIdentities.has(ai.id)) {
+        this.aiIdentities.set(ai.id, ai);
+      }
+    }
   }
 
   private seedInitialTournament() {
@@ -145,6 +174,16 @@ export class AscendraStore {
       equippedArmyId: 'standard',
       onlineVisualMode: 'classic',
       favoriteArmyIds: new Set<string>(),
+      countryCode: 'UN',
+      favoriteOpening: '',
+      preferredTheme: 'standard',
+      privacySettings: { showCountry: true, showRecentGames: true, allowChallenges: true },
+      aiPracticeRatings: {
+        bullet: createInitialRating(),
+        blitz: createInitialRating(),
+        rapid: createInitialRating(),
+        classical: createInitialRating(),
+      },
     });
 
     this.ratings.set(id, {
@@ -224,6 +263,17 @@ export class AscendraStore {
         equippedArmyId: profile.equippedArmyId,
         onlineVisualMode: profile.onlineVisualMode,
         favoriteArmyIds: [...profile.favoriteArmyIds],
+        countryCode: profile.countryCode ?? 'UN',
+        countryFlag: getCountryByCode(profile.countryCode).flag,
+        favoriteOpening: profile.favoriteOpening ?? '',
+        preferredTheme: profile.preferredTheme ?? 'standard',
+        privacySettings: profile.privacySettings ?? { showCountry: true, showRecentGames: true, allowChallenges: true },
+        aiPracticeRatings: profile.aiPracticeRatings ?? {
+          bullet: createInitialRating(),
+          blitz: createInitialRating(),
+          rapid: createInitialRating(),
+          classical: createInitialRating(),
+        },
       },
       ratings,
       onlineProgression: {
@@ -767,6 +817,7 @@ export class AscendraStore {
       createdAt: new Date().toISOString(),
     };
     this.rewardClaims.set(payload.idempotencyKey, claim);
+    this.ensureAnalysisJob(match, 'normal', 3, userId);
 
     return {
       duplicate: false,
@@ -943,6 +994,21 @@ export class AscendraStore {
     match.outcome = outcome;
     match.terminationReason = terminationReason;
     match.completedAt = new Date().toISOString();
+    match.pgnHash = computeCanonicalPgnHash(match.initialFen, match.moves.map((m) => m.uci));
+    match.durationSeconds = Math.max(0, Math.round((Date.parse(match.completedAt) - Date.parse(match.createdAt)) / 1000));
+    match.matchClassification =
+      match.mode === 'ranked_online'
+        ? 'HUMAN_VS_HUMAN_RANKED'
+        : match.mode === 'casual_online' || match.mode === 'friend_online'
+          ? 'HUMAN_VS_HUMAN_CASUAL'
+          : match.mode === 'bot_campaign'
+            ? 'CAMPAIGN'
+            : 'HUMAN_VS_AI_PRACTICE';
+
+    // Schedule durable automatic Normal Review asynchronously (never blocks completion/ratings/rewards!)
+    if (outcome !== 'aborted' && match.moves.length >= 2) {
+      this.ensureAnalysisJob(match, 'normal', 3, match.whiteUserId);
+    }
 
     const wId = match.whiteUserId;
     const bId = match.blackUserId;
@@ -1464,5 +1530,497 @@ export class AscendraStore {
       match,
     });
     return { room, match };
+  }
+
+  // ---- Profile Extensions & Paginated Match History ----
+  public updateUserProfile(
+    userId: string,
+    patch: {
+      displayName?: string;
+      countryCode?: string;
+      favoriteOpening?: string;
+      preferredTheme?: string;
+      privacySettings?: { showCountry: boolean; showRecentGames: boolean; allowChallenges: boolean };
+    },
+  ) {
+    const profile = this.profiles.get(userId);
+    if (!profile) throw new DomainError(404, 'Profile not found');
+    if (patch.displayName !== undefined) {
+      const clean = patch.displayName.trim();
+      if (clean.length < 2 || clean.length > 32) {
+        throw new DomainError(400, 'Display name must be 2–32 characters');
+      }
+      profile.displayName = clean;
+    }
+    if (patch.countryCode !== undefined) {
+      if (!isValidCountryCode(patch.countryCode)) {
+        throw new DomainError(400, 'Unsupported ISO country code');
+      }
+      profile.countryCode = patch.countryCode.trim().toUpperCase();
+    }
+    if (patch.favoriteOpening !== undefined) {
+      profile.favoriteOpening = patch.favoriteOpening.trim().slice(0, 80);
+    }
+    if (patch.preferredTheme !== undefined) {
+      profile.preferredTheme = patch.preferredTheme.trim().slice(0, 48);
+    }
+    if (patch.privacySettings !== undefined) {
+      profile.privacySettings = {
+        showCountry: Boolean(patch.privacySettings.showCountry),
+        showRecentGames: Boolean(patch.privacySettings.showRecentGames),
+        allowChallenges: Boolean(patch.privacySettings.allowChallenges),
+      };
+    }
+    return this.getUserSummary(userId);
+  }
+
+  public getPublicHumanProfile(userId: string, viewerId?: string | null) {
+    const summary = this.getUserSummary(userId);
+    const privacy = summary.profile.privacySettings;
+    const isSelf = viewerId === userId;
+    const matches = [...this.matches.values()].filter(
+      (m) => (m.whiteUserId === userId || m.blackUserId === userId) && m.status === 'completed',
+    );
+    const whiteGames = matches.filter((m) => m.whiteUserId === userId);
+    const blackGames = matches.filter((m) => m.blackUserId === userId);
+    return {
+      id: summary.id,
+      playerCode: summary.playerCode,
+      username: summary.username,
+      isAi: false,
+      createdAt: summary.createdAt,
+      online: this.onlinePresence.has(userId),
+      profile: {
+        displayName: summary.profile.displayName,
+        totalXp: summary.profile.totalXp,
+        playerLevel: summary.profile.playerLevel,
+        equippedArmyId: summary.profile.equippedArmyId,
+        favoriteOpening: summary.profile.favoriteOpening,
+        countryCode: isSelf || privacy.showCountry ? summary.profile.countryCode : 'UN',
+        countryFlag: isSelf || privacy.showCountry ? summary.profile.countryFlag : getCountryByCode('UN').flag,
+        aiPracticeRatings: summary.profile.aiPracticeRatings,
+      },
+      ratings: summary.ratings,
+      onlineProgression: summary.onlineProgression,
+      ownedKingdomsCount: summary.ownedArmyIds.length,
+      titles: summary.titles,
+      sideStats: {
+        white: {
+          games: whiteGames.length,
+          wins: whiteGames.filter((m) => m.outcome === 'white_win').length,
+          losses: whiteGames.filter((m) => m.outcome === 'black_win').length,
+          draws: whiteGames.filter((m) => m.outcome === 'draw').length,
+        },
+        black: {
+          games: blackGames.length,
+          wins: blackGames.filter((m) => m.outcome === 'black_win').length,
+          losses: blackGames.filter((m) => m.outcome === 'white_win').length,
+          draws: blackGames.filter((m) => m.outcome === 'draw').length,
+        },
+      },
+      canViewRecentGames: isSelf || privacy.showRecentGames,
+      allowChallenges: privacy.allowChallenges,
+    };
+  }
+
+  public getPaginatedMatchesForUser(userId: string, page = 1, limit = 20) {
+    const safePage = Math.max(1, page);
+    const safeLimit = Math.max(1, Math.min(50, limit));
+    const all = [...this.matches.values()]
+      .filter((m) => m.whiteUserId === userId || m.blackUserId === userId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    const start = (safePage - 1) * safeLimit;
+    return {
+      page: safePage,
+      limit: safeLimit,
+      total: all.length,
+      matches: all.slice(start, start + safeLimit),
+    };
+  }
+
+  // ---- Persistent AI Identities & Separate Dynamic AI Ratings ----
+  public listAiOpponents(params: { search?: string; timeCategory?: TimeCategory; page?: number; limit?: number } = {}) {
+    const q = params.search?.trim().toLowerCase() ?? '';
+    const cat = params.timeCategory ?? 'blitz';
+    const all = [...this.aiIdentities.values()]
+      .filter((ai) => ai.active)
+      .filter((ai) =>
+        !q ||
+        ai.displayName.toLowerCase().includes(q) ||
+        ai.personality.toLowerCase().includes(q) ||
+        ai.countryCode.toLowerCase() === q,
+      )
+      .sort((a, b) => (a.ratings[cat]?.rating ?? a.calibratedStrengthElo) - (b.ratings[cat]?.rating ?? b.calibratedStrengthElo));
+    const page = Math.max(1, params.page ?? 1);
+    const limit = Math.max(1, Math.min(100, params.limit ?? 50));
+    const start = (page - 1) * limit;
+    return {
+      total: all.length,
+      page,
+      limit,
+      opponents: all.slice(start, start + limit),
+    };
+  }
+
+  public getAiOpponentProfile(aiId: string) {
+    const ai = this.aiIdentities.get(aiId);
+    if (!ai) throw new DomainError(404, 'AI opponent not found');
+    const history = this.aiRatingHistory
+      .filter((h) => h.aiIdentityId === aiId)
+      .sort((a, b) => b.recordedAt.localeCompare(a.recordedAt))
+      .slice(0, 60);
+    const recentMatches = [...this.matches.values()]
+      .filter((m) => m.aiIdentityId === aiId && m.status === 'completed')
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, 20);
+    return {
+      ...ai,
+      isAi: true,
+      winPercentage: ai.totalGames > 0 ? Math.round((ai.wins / ai.totalGames) * 1000) / 10 : 0,
+      ratingHistory: history,
+      recentMatches,
+    };
+  }
+
+  /**
+   * Completes an AI fallback / AI practice match with legal move replay validation.
+   * STRICT INVARIANT: NEVER touches human ranked ratings, leaderboards, Veteran
+   * 10,000/4,000 counters, online gate counters, or human Relic progress!
+   */
+  public completeAiFallbackMatch(
+    userId: string,
+    payload: {
+      aiIdentityId: string;
+      matchClassification: 'HUMAN_VS_AI_FALLBACK' | 'HUMAN_VS_AI_PRACTICE';
+      timeCategory: TimeCategory;
+      timeControlLabel: string;
+      initialSeconds: number;
+      incrementSeconds: number;
+      playerColor: 'white' | 'black';
+      uciMoves: string[];
+      terminationReason: string;
+      declaredResult: 'win' | 'loss' | 'draw';
+      idempotencyKey: string;
+      openingName?: string | null;
+      ecoCode?: string | null;
+      durationSeconds?: number | null;
+      initialFen?: string;
+    },
+  ) {
+    const existingClaim = this.rewardClaims.get(payload.idempotencyKey);
+    if (existingClaim) {
+      return { duplicate: true, match: existingClaim.matchId ? this.matches.get(existingClaim.matchId) ?? null : null };
+    }
+    const profile = this.profiles.get(userId);
+    const ai = this.aiIdentities.get(payload.aiIdentityId);
+    if (!profile) throw new DomainError(404, 'User profile not found');
+    if (!ai) throw new DomainError(404, 'AI opponent not found');
+
+    const startFen = payload.initialFen ?? START_FEN;
+    const replay = replayAndValidateMoves(startFen, payload.uciMoves);
+    if (!replay.valid) {
+      throw new DomainError(400, `AI match replay failed: ${replay.error}`, 'INVALID_MOVES');
+    }
+    if (payload.terminationReason === 'checkmate' && !replay.isCheckmate) {
+      throw new DomainError(400, 'Claimed checkmate does not match validated board position');
+    }
+
+    const cat = payload.timeCategory;
+    if (!profile.aiPracticeRatings) {
+      profile.aiPracticeRatings = {
+        bullet: createInitialRating(),
+        blitz: createInitialRating(),
+        rapid: createInitialRating(),
+        classical: createInitialRating(),
+      };
+    }
+
+    const humanBefore = profile.aiPracticeRatings[cat];
+    const aiBefore = ai.ratings[cat];
+    const humanScore: 0 | 0.5 | 1 = payload.declaredResult === 'win' ? 1 : payload.declaredResult === 'draw' ? 0.5 : 0;
+    const aiScore: 0 | 0.5 | 1 = payload.declaredResult === 'loss' ? 1 : payload.declaredResult === 'draw' ? 0.5 : 0;
+
+    // Only update shared AI ratings on genuinely completed non-trivial games (>= 4 plies)
+    // and isolate client-submitted unverified results from human competitive ratings.
+    const eligible = payload.uciMoves.length >= 4 && payload.terminationReason !== 'aborted';
+    const matchId = crypto.randomUUID();
+    const nowIso = new Date().toISOString();
+    const outcome: 'white_win' | 'black_win' | 'draw' =
+      payload.declaredResult === 'draw'
+        ? 'draw'
+        : payload.declaredResult === 'win'
+          ? payload.playerColor === 'white'
+            ? 'white_win'
+            : 'black_win'
+          : payload.playerColor === 'white'
+            ? 'black_win'
+            : 'white_win';
+
+    const pgnHash = computeCanonicalPgnHash(startFen, payload.uciMoves);
+    const match: MatchRecord = {
+      id: matchId,
+      mode: 'bot_practice',
+      timeCategory: cat,
+      timeControlLabel: payload.timeControlLabel,
+      initialSeconds: payload.initialSeconds,
+      incrementSeconds: payload.incrementSeconds,
+      whiteUserId: payload.playerColor === 'white' ? userId : null,
+      blackUserId: payload.playerColor === 'black' ? userId : null,
+      botId: null,
+      playerColor: payload.playerColor,
+      initialFen: startFen,
+      currentFen: replay.finalFen,
+      pgn: replay.pgn,
+      whiteTimeMs: payload.initialSeconds * 1000,
+      blackTimeMs: payload.initialSeconds * 1000,
+      lastMoveAtMs: Date.now(),
+      status: 'completed',
+      outcome,
+      terminationReason: payload.terminationReason,
+      isRewardEligible: false,
+      fairPlayStatus: 'clear',
+      drawOfferedBy: null,
+      moves: payload.uciMoves.map((u, idx) => ({
+        ply: idx + 1,
+        san: u,
+        uci: u,
+        fenAfter: idx === payload.uciMoves.length - 1 ? replay.finalFen : startFen,
+        elapsedMs: 0,
+        serverTimestamp: nowIso,
+      })),
+      fenHistory: [startFen, replay.finalFen],
+      ratingDeltaWhite: null,
+      ratingDeltaBlack: null,
+      xpAwardedWhite: 0,
+      xpAwardedBlack: 0,
+      apAwardedWhite: 0,
+      apAwardedBlack: 0,
+      matchClassification: payload.matchClassification,
+      aiIdentityId: ai.id,
+      openingName: payload.openingName ?? null,
+      ecoCode: payload.ecoCode ?? null,
+      pgnHash,
+      durationSeconds: payload.durationSeconds ?? null,
+      whiteCountryCode: payload.playerColor === 'white' ? (profile.countryCode ?? 'UN') : ai.countryCode,
+      blackCountryCode: payload.playerColor === 'black' ? (profile.countryCode ?? 'UN') : ai.countryCode,
+      createdAt: nowIso,
+      completedAt: nowIso,
+    };
+
+    let humanRatingDelta = 0;
+    let aiRatingDelta = 0;
+    if (eligible) {
+      const humanAfter = updateGlicko2(humanBefore, aiBefore, humanScore);
+      const aiAfter = updateGlicko2(aiBefore, humanBefore, aiScore);
+      profile.aiPracticeRatings[cat] = humanAfter;
+      ai.ratings[cat] = aiAfter;
+      ai.peakRatings[cat] = Math.max(ai.peakRatings[cat], aiAfter.rating);
+      humanRatingDelta = Math.round((humanAfter.rating - humanBefore.rating) * 100) / 100;
+      aiRatingDelta = Math.round((aiAfter.rating - aiBefore.rating) * 100) / 100;
+
+      // Gradually drift calibrated strength toward displayed rating (max ±15 Elo per match)
+      const drift = Math.max(-15, Math.min(15, Math.round((aiAfter.rating - ai.calibratedStrengthElo) * 0.15)));
+      ai.calibratedStrengthElo = Math.max(400, Math.min(2800, ai.calibratedStrengthElo + drift));
+
+      const aiRes: 'win' | 'loss' | 'draw' = aiScore === 1 ? 'win' : aiScore === 0 ? 'loss' : 'draw';
+      ai.totalGames += 1;
+      ai.statsByTimeControl[cat].games += 1;
+      if (aiRes === 'win') {
+        ai.wins += 1;
+        ai.statsByTimeControl[cat].wins += 1;
+      } else if (aiRes === 'loss') {
+        ai.losses += 1;
+        ai.statsByTimeControl[cat].losses += 1;
+      } else {
+        ai.draws += 1;
+        ai.statsByTimeControl[cat].draws += 1;
+      }
+      ai.lastMatchAt = nowIso;
+
+      this.aiRatingHistory.push({
+        id: crypto.randomUUID(),
+        aiIdentityId: ai.id,
+        matchId,
+        timeCategory: cat,
+        previousRating: aiBefore.rating,
+        newRating: aiAfter.rating,
+        ratingDelta: aiRatingDelta,
+        ratingDeviation: aiAfter.rd,
+        volatility: aiAfter.volatility,
+        peakRating: ai.peakRatings[cat],
+        result: aiRes,
+        eligibleGameCount: ai.totalGames,
+        recordedAt: nowIso,
+      });
+
+      match.ratingDeltaWhite = payload.playerColor === 'white' ? humanRatingDelta : aiRatingDelta;
+      match.ratingDeltaBlack = payload.playerColor === 'black' ? humanRatingDelta : aiRatingDelta;
+    }
+
+    this.matches.set(match.id, match);
+    this.rewardClaims.set(payload.idempotencyKey, {
+      id: crypto.randomUUID(),
+      idempotencyKey: payload.idempotencyKey,
+      userId,
+      matchId,
+      claimType: 'ai_match_record',
+      xpAmount: 0,
+      apAmount: 0,
+      armyId: null,
+      status: 'granted',
+      createdAt: nowIso,
+    });
+
+    if (eligible) {
+      this.ensureAnalysisJob(match, 'normal', 3, userId);
+    }
+
+    return {
+      duplicate: false,
+      match,
+      humanAiPracticeRating: profile.aiPracticeRatings[cat],
+      humanRatingDelta,
+      aiOpponent: {
+        id: ai.id,
+        displayName: ai.displayName,
+        countryCode: ai.countryCode,
+        countryFlag: ai.countryFlag,
+        rating: ai.ratings[cat],
+        ratingDelta: aiRatingDelta,
+      },
+    };
+  }
+
+  // ---- Permanent Depth-Aware Review Cache & Durable Analysis Jobs ----
+  public ensureAnalysisJob(
+    match: MatchRecord,
+    level: AnalysisLevel,
+    priority: number,
+    requestedByUserId: string | null = null,
+  ): AnalysisJobRecord {
+    const pgnHash = match.pgnHash ?? computeCanonicalPgnHash(match.initialFen, match.moves.map((m) => m.uci));
+    match.pgnHash = pgnHash;
+    const key = `${match.id}:${level}:${pgnHash}`;
+    const existing = this.analysisJobs.get(key);
+    if (existing) {
+      // Reuse existing job; bump priority if user explicitly requested Full Review.
+      if (priority < existing.priority && existing.status !== 'COMPLETED') {
+        existing.priority = priority;
+        existing.updatedAt = new Date().toISOString();
+      }
+      return existing;
+    }
+    const nowIso = new Date().toISOString();
+    const job: AnalysisJobRecord = {
+      id: crypto.randomUUID(),
+      matchId: match.id,
+      pgnHash,
+      analysisLevel: level,
+      priority,
+      status: 'PENDING',
+      workerIdentity: null,
+      leaseExpiresAt: null,
+      attemptCount: 0,
+      maxAttempts: 5,
+      progressPct: 0,
+      completedPositions: 0,
+      totalPositions: match.moves.length,
+      lastCheckpoint: 0,
+      failureReason: null,
+      retryAt: null,
+      requestedByUserId,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    this.analysisJobs.set(key, job);
+    return job;
+  }
+
+  public getReviewsForMatch(matchId: string): {
+    preferred: StoredGameReviewRecord | null;
+    normal: StoredGameReviewRecord | null;
+    full: StoredGameReviewRecord | null;
+    jobs: AnalysisJobRecord[];
+  } {
+    const list = [...this.gameReviews.values()].filter((r) => r.matchId === matchId);
+    const normal = pickPreferredReview(list.filter((r) => r.analysisLevel === 'normal'));
+    const full = pickPreferredReview(list.filter((r) => r.analysisLevel === 'full'));
+    const preferred = pickPreferredReview(list);
+    const jobs = [...this.analysisJobs.values()].filter((j) => j.matchId === matchId);
+    return { preferred, normal, full, jobs };
+  }
+
+  public saveGameReview(
+    matchId: string,
+    userId: string | null,
+    record: Omit<StoredGameReviewRecord, 'id' | 'matchId' | 'submittedByUserId' | 'createdAt' | 'completedAt'>,
+  ): { accepted: boolean; reason: string; review: StoredGameReviewRecord | null } {
+    const match = this.matches.get(matchId);
+    if (!match) throw new DomainError(404, 'Match not found');
+    const expectedHash = match.pgnHash ?? computeCanonicalPgnHash(match.initialFen, match.moves.map((m) => m.uci));
+    if (record.pgnHash !== expectedHash) {
+      throw new DomainError(400, 'Canonical PGN hash mismatch — analysis rejected', 'PGN_HASH_MISMATCH');
+    }
+    if (record.positions.length !== match.moves.length && match.moves.length > 0) {
+      throw new DomainError(400, `Expected ${match.moves.length} analyzed positions, got ${record.positions.length}`, 'POSITION_COUNT_MISMATCH');
+    }
+
+    const existingSameLevel = pickPreferredReview(
+      [...this.gameReviews.values()].filter(
+        (r) => r.matchId === matchId && r.pgnHash === expectedHash && r.analysisLevel === record.analysisLevel,
+      ),
+    );
+    if (!canSupersedeReview(existingSameLevel, record)) {
+      return {
+        accepted: false,
+        reason: 'Existing completed review has equal or higher quality/trust; preserved without overwrite.',
+        review: existingSameLevel,
+      };
+    }
+
+    const nowIso = new Date().toISOString();
+    const saved: StoredGameReviewRecord = {
+      ...record,
+      id: crypto.randomUUID(),
+      matchId,
+      submittedByUserId: userId,
+      createdAt: nowIso,
+      completedAt: nowIso,
+    };
+    this.gameReviews.set(saved.id, saved);
+
+    const jobKey = `${matchId}:${record.analysisLevel}:${expectedHash}`;
+    const job = this.analysisJobs.get(jobKey);
+    if (job) {
+      job.status = 'COMPLETED';
+      job.progressPct = 100;
+      job.completedPositions = record.positions.length;
+      job.lastCheckpoint = record.positions.length;
+      job.leaseExpiresAt = null;
+      job.updatedAt = nowIso;
+    }
+
+    return { accepted: true, reason: 'Saved permanently to review cache.', review: saved };
+  }
+
+  public getPendingAnalysisJobsForUser(userId: string, limit = 10): AnalysisJobRecord[] {
+    const now = Date.now();
+    // Automatically recover stale expired leases
+    for (const j of this.analysisJobs.values()) {
+      if (j.status === 'PROCESSING' && j.leaseExpiresAt && Date.parse(j.leaseExpiresAt) < now) {
+        j.status = j.attemptCount >= j.maxAttempts ? 'FAILED' : 'PENDING';
+        j.workerIdentity = null;
+        j.leaseExpiresAt = null;
+        j.updatedAt = new Date().toISOString();
+      }
+    }
+    return [...this.analysisJobs.values()]
+      .filter((j) => j.status === 'PENDING' || j.status === 'PAUSED' || j.status === 'QUEUED')
+      .filter((j) => {
+        const m = this.matches.get(j.matchId);
+        return m && (m.whiteUserId === userId || m.blackUserId === userId);
+      })
+      .sort((a, b) => a.priority - b.priority || a.createdAt.localeCompare(b.createdAt))
+      .slice(0, limit);
   }
 }

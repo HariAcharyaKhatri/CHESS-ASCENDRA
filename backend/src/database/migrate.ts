@@ -8,16 +8,22 @@ import { buildPgClientConfig } from './postgresConfig.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-function resolveMigrationPath(): string {
-  const candidates = [
-    path.join(__dirname, 'migrations', '001_initial_schema.sql'),
-    path.resolve(__dirname, '../../src/database/migrations/001_initial_schema.sql'),
-    path.resolve(process.cwd(), 'src/database/migrations/001_initial_schema.sql'),
+function resolveMigrationPaths(): string[] {
+  const dirs = [
+    path.join(__dirname, 'migrations'),
+    path.resolve(__dirname, '../../src/database/migrations'),
+    path.resolve(process.cwd(), 'src/database/migrations'),
   ];
-  for (const p of candidates) {
-    if (fs.existsSync(p)) return p;
+  for (const dir of dirs) {
+    if (fs.existsSync(dir)) {
+      return fs
+        .readdirSync(dir)
+        .filter((f) => f.endsWith('.sql'))
+        .sort()
+        .map((f) => path.join(dir, f));
+    }
   }
-  throw new Error('Could not locate 001_initial_schema.sql migration file');
+  throw new Error('Could not locate SQL migrations directory');
 }
 
 async function main() {
@@ -33,10 +39,12 @@ async function main() {
   const client = new pg.Client(buildPgClientConfig(cfg.databaseUrl));
   await client.connect();
   try {
-    const migrationPath = resolveMigrationPath();
-    const sql = fs.readFileSync(migrationPath, 'utf-8');
+    const migrationFiles = resolveMigrationPaths();
     await client.query('BEGIN');
-    await client.query(sql);
+    for (const filePath of migrationFiles) {
+      const sql = fs.readFileSync(filePath, 'utf-8');
+      await client.query(sql);
+    }
 
     // Seed versioned configs
     await client.query(

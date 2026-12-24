@@ -3,7 +3,15 @@ import { Server } from 'socket.io';
 import { verifyAccessToken } from '../auth/authService.js';
 import type { AppConfig, TimeCategory } from '../config/index.js';
 import type { RedisCoordinator } from '../database/redisCoordinator.js';
+import { selectClosestAiOpponent } from '../modules/ai/aiPopulation.js';
 import type { AscendraStore } from '../store/inMemoryStore.js';
+
+export const AI_FALLBACK_SECONDS: Record<TimeCategory, number> = {
+  bullet: 5,
+  blitz: 10,
+  rapid: 15,
+  classical: 30,
+};
 
 interface QueueTicket {
   userId: string;
@@ -14,6 +22,8 @@ interface QueueTicket {
   initialSeconds: number;
   incrementSeconds: number;
   rating: number;
+  humanOnly: boolean;
+  fallbackEmitted: boolean;
   joinedAt: number;
 }
 
@@ -41,14 +51,48 @@ export function attachSocketServer(
 
   const queues = new Map<string, QueueTicket[]>();
 
-  // Proactively flag expired clocks strictly in-memory (ZERO Redis commands per tick!).
+  // Single lightweight 1s tick handles BOTH clock timeout flagging AND human-first AI fallback offers
+  // strictly in memory (ZERO Redis commands per tick!).
   const timeoutSweep = setInterval(() => {
+    const now = Date.now();
     for (const m of store.matches.values()) {
       if (m.status !== 'active' || m.initialSeconds <= 0 || !m.whiteUserId || !m.blackUserId) continue;
       const check = store.claimOnlineTimeout(m.id);
       if (check.timedOut) {
         io.to(`match:${m.id}`).emit('match:ended', check.match);
         deps.onPersist?.(true);
+      }
+    }
+
+    for (const [key, list] of queues.entries()) {
+      for (const ticket of list) {
+        if (ticket.humanOnly || ticket.fallbackEmitted) continue;
+        const waitSec = (now - ticket.joinedAt) / 1000;
+        const threshold = AI_FALLBACK_SECONDS[ticket.timeCategory] ?? 10;
+        if (waitSec >= threshold) {
+          ticket.fallbackEmitted = true;
+          const ai = selectClosestAiOpponent(
+            [...store.aiIdentities.values()],
+            ticket.rating,
+            ticket.timeCategory,
+          );
+          io.to(ticket.socketId).emit('matchmaking:fallback_ready', {
+            key,
+            waitSeconds: Math.round(waitSec),
+            searchRange: Math.round(150 + waitSec * 15),
+            aiOpponent: {
+              id: ai.id,
+              displayName: ai.displayName,
+              countryCode: ai.countryCode,
+              countryFlag: ai.countryFlag,
+              personality: ai.personality,
+              calibratedStrengthElo: ai.calibratedStrengthElo,
+              rating: ai.ratings[ticket.timeCategory].rating,
+              engineConfig: ai.engineConfig,
+              isAi: true,
+            },
+          });
+        }
       }
     }
   }, 1000);
@@ -80,6 +124,14 @@ export function attachSocketServer(
     });
     io.emit('presence:update', { userId, online: true });
 
+    const removeFromAllQueues = (uid: string) => {
+      for (const [qKey, qList] of queues.entries()) {
+        const next = qList.filter((t) => t.userId !== uid);
+        if (next.length === 0) queues.delete(qKey);
+        else queues.set(qKey, next);
+      }
+    };
+
     socket.on(
       'matchmaking:join',
       (payload: {
@@ -88,14 +140,15 @@ export function attachSocketServer(
         timeControlLabel: string;
         initialSeconds: number;
         incrementSeconds: number;
+        humanOnly?: boolean;
       }) => {
+        // Atomic cleanup prevents duplicate queue entries across tabs/controls!
+        removeFromAllQueues(userId);
         const key = `${payload.mode}:${payload.timeCategory}:${payload.timeControlLabel}:${payload.initialSeconds}:${payload.incrementSeconds}`;
         const list = queues.get(key) ?? [];
         const rating = store.ratings.get(userId)?.[payload.timeCategory]?.rating ?? 1200;
 
-        // Avoid duplicate self-enqueue
-        const filtered = list.filter((t) => t.userId !== userId);
-        // Find closest-rated opponent within expanding tolerance window
+        const filtered = list.filter((t) => t.userId !== userId && io.sockets.sockets.has(t.socketId));
         let matchIdx = -1;
         let bestDiff = Number.POSITIVE_INFINITY;
         const now = Date.now();
@@ -113,6 +166,7 @@ export function attachSocketServer(
         if (matchIdx >= 0) {
           const opponent = filtered.splice(matchIdx, 1)[0];
           queues.set(key, filtered);
+          removeFromAllQueues(opponent.userId);
           const swap = Math.random() < 0.5;
           const whiteUserId = swap ? userId : opponent.userId;
           const blackUserId = swap ? opponent.userId : userId;
@@ -136,6 +190,7 @@ export function attachSocketServer(
             color: whiteUserId === userId ? 'white' : 'black',
             timeControlLabel: match.timeControlLabel,
             initialFen: match.initialFen,
+            isAi: false,
             match,
           });
           io.to(opponent.socketId).emit('matchmaking:matched', {
@@ -143,6 +198,7 @@ export function attachSocketServer(
             color: whiteUserId === opponent.userId ? 'white' : 'black',
             timeControlLabel: match.timeControlLabel,
             initialFen: match.initialFen,
+            isAi: false,
             match,
           });
           deps.onPersist?.(false);
@@ -156,21 +212,61 @@ export function attachSocketServer(
             initialSeconds: payload.initialSeconds,
             incrementSeconds: payload.incrementSeconds,
             rating,
+            humanOnly: Boolean(payload.humanOnly),
+            fallbackEmitted: false,
             joinedAt: now,
           });
           queues.set(key, filtered);
-          socket.emit('matchmaking:queued', { key, position: filtered.length });
+          socket.emit('matchmaking:queued', {
+            key,
+            position: filtered.length,
+            fallbackAfterSeconds: payload.humanOnly ? null : (AI_FALLBACK_SECONDS[payload.timeCategory] ?? 10),
+            ratingRange: 150,
+          });
         }
       },
     );
 
-    socket.on('matchmaking:leave', () => {
+    socket.on('matchmaking:accept_ai', ({ aiIdentityId }: { aiIdentityId?: string } = {}) => {
+      // Remove from human queue atomically BEFORE emitting AI match so no race creates dual games.
+      let ticket: QueueTicket | null = null;
       for (const [key, list] of queues.entries()) {
-        queues.set(
-          key,
-          list.filter((t) => t.userId !== userId),
-        );
+        const idx = list.findIndex((t) => t.userId === userId);
+        if (idx >= 0) {
+          ticket = list.splice(idx, 1)[0];
+          if (list.length === 0) queues.delete(key);
+          else queues.set(key, list);
+          break;
+        }
       }
+      if (!ticket) return socket.emit('error', { message: 'No active matchmaking ticket found' });
+      const ai =
+        (aiIdentityId ? store.aiIdentities.get(aiIdentityId) : null) ??
+        selectClosestAiOpponent([...store.aiIdentities.values()], ticket.rating, ticket.timeCategory);
+      const color = Math.random() < 0.5 ? 'white' : 'black';
+      socket.emit('matchmaking:ai_matched', {
+        isAi: true,
+        color,
+        timeCategory: ticket.timeCategory,
+        timeControlLabel: ticket.timeControlLabel,
+        initialSeconds: ticket.initialSeconds,
+        incrementSeconds: ticket.incrementSeconds,
+        aiOpponent: {
+          id: ai.id,
+          displayName: ai.displayName,
+          countryCode: ai.countryCode,
+          countryFlag: ai.countryFlag,
+          personality: ai.personality,
+          calibratedStrengthElo: ai.calibratedStrengthElo,
+          rating: ai.ratings[ticket.timeCategory].rating,
+          engineConfig: ai.engineConfig,
+          isAi: true,
+        },
+      });
+    });
+
+    socket.on('matchmaking:leave', () => {
+      removeFromAllQueues(userId);
     });
 
     socket.on('match:join', ({ matchId }: { matchId: string }) => {

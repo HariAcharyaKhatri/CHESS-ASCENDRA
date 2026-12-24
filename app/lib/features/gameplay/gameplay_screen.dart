@@ -10,6 +10,7 @@ import '../../domain/chess/chess_game_controller.dart';
 import '../../domain/models/bot_model.dart';
 import '../../domain/progression/progression_engine.dart';
 import '../../domain/relics/relic_system.dart';
+import '../../domain/updates/app_update_service.dart';
 import '../../domain/voice/voice_preferences.dart';
 import '../../domain/voice/voice_session_controller.dart';
 import '../../shared/widgets/ascendra_logo.dart';
@@ -236,6 +237,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
   }
 
   void _initMatch() {
+    AppUpdateService.setActiveGame(true);
     _matchId = _uuid.v4();
     _resultShown = false;
     _hintText = null;
@@ -295,6 +297,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
 
   @override
   void dispose() {
+    AppUpdateService.setActiveGame(false);
     WidgetsBinding.instance.removeObserver(this);
     _clockTimer?.cancel();
     _voice?.dispose();

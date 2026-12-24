@@ -1,5 +1,7 @@
+import 'dart:convert';
 import 'package:dartchess/dartchess.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/theme/app_theme.dart';
@@ -936,6 +938,20 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     context,
                     MaterialPageRoute(builder: (_) => const VoiceChessSettingsScreen()),
                   ),
+                ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.backup_outlined, color: AscendraColors.gold),
+                  title: const Text('Export Local Backup (JSON)', style: TextStyle(fontWeight: FontWeight.w700)),
+                  subtitle: const Text('Copy local campaign, kingdoms, settings & PGNs before migrating APK'),
+                  trailing: const Icon(Icons.copy, size: 18),
+                  onTap: () {
+                    final jsonStr = const JsonEncoder.withIndent('  ').convert(notifier.exportLocalBackupJson());
+                    Clipboard.setData(ClipboardData(text: jsonStr));
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Local backup snapshot copied to clipboard.')),
+                    );
+                  },
                 ),
                 ListTile(
                   contentPadding: EdgeInsets.zero,

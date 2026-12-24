@@ -109,10 +109,10 @@ class _MainShellState extends MainShellControllerMixin<MainShell> with WidgetsBi
   }
 
   Future<void> _checkForAppUpdate() async {
-    if (_updateCheckStarted || !mounted) return;
+    if (_updateCheckStarted || !mounted || AppUpdateService.isInActiveGame) return;
     _updateCheckStarted = true;
     final res = await AppUpdateService().checkForUpdates();
-    if (!mounted || res == null || !res.hasUpdate) return;
+    if (!mounted || res == null || !res.hasUpdate || AppUpdateService.isInActiveGame) return;
     if (AppUpdateService.isDismissedThisSession(res.latest.tag)) return;
     await showUpdateDialog(context, update: res);
   }

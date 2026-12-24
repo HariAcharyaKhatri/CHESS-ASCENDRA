@@ -242,6 +242,65 @@ class GameReviewService {
   static const String dartFallbackSource = 'hybrid_local_depth3';
   static const int reviewNodes = 200000;
 
+  /// Documented version tags for analysis provenance and permanent review caching.
+  static const String accuracyFormulaVersion = 'ascendra_lichess_v1';
+  static const String classificationFormulaVersion = 'ascendra_tactical_v2';
+  static const String wdlModelVersion = 'stockfish_wdl_or_logistic_v1';
+  static const int minMovesForPerfEstimate = 10;
+
+  /// Converts a White-perspective centipawn score into calibrated WDL percentages summing to 100.0.
+  static ({double white, double draw, double black}) computeWdlPercentages(int whiteCp) {
+    final winW = winPercentFromCp(whiteCp);
+    final winB = 100.0 - winW;
+    // Calibrated draw share peaks around equal positions (~36%) and decays smoothly at decisive evals.
+    final drawRaw = 38.0 * math.exp(-0.0000045 * whiteCp * whiteCp);
+    final draw = drawRaw.clamp(0.0, math.min(winW, winB) * 1.4).clamp(0.0, 60.0);
+    final white = (winW - draw / 2.0).clamp(0.0, 100.0);
+    final black = (100.0 - white - draw).clamp(0.0, 100.0);
+    double r1(double v) => (v * 10).round() / 10.0;
+    final rw = r1(white);
+    final rd = r1(draw);
+    final rb = r1((100.0 - rw - rd).clamp(0.0, 100.0));
+    return (white: rw, draw: rd, black: rb);
+  }
+
+  /// Experimental single-game empirical performance estimate (reusing Chess-Review v4 formula).
+  /// Returns `null` when fewer than 10 non-forced evaluated moves exist. NEVER an official Elo!
+  static ({int? rating, int? band, bool sufficientData}) estimatePerformance({
+    required double accuracy,
+    required double acpl,
+    required int nonForcedMovesCount,
+    int? opponentRating,
+  }) {
+    if (nonForcedMovesCount < minMovesForPerfEstimate) {
+      return (rating: null, band: null, sufficientData: false);
+    }
+    final intrinsic = 2036.08 + 13.95 * accuracy - 329.38 * math.log(1.0 + math.max(0.0, acpl));
+    final blended = opponentRating != null
+        ? (0.65 * intrinsic + 0.35 * (opponentRating + (accuracy - 70.0) * 12.0))
+        : intrinsic;
+    final clamped = blended.round().clamp(400, 3200);
+    final spread = (1150.0 / math.sqrt(nonForcedMovesCount)).round().clamp(180, 360);
+    return (rating: clamped, band: spread, sufficientData: true);
+  }
+
+  static String identifyEcoCode(List<String> uciMoves) {
+    final prefix = uciMoves.take(6).join(' ');
+    if (prefix.startsWith('e2e4 e7e5 g1f3 b8c6 f1b5')) return 'C60';
+    if (prefix.startsWith('e2e4 e7e5 g1f3 b8c6 f1c4')) return 'C50';
+    if (prefix.startsWith('e2e4 c7c5')) return 'B20';
+    if (prefix.startsWith('e2e4 e7e6')) return 'C00';
+    if (prefix.startsWith('e2e4 c7c6')) return 'B10';
+    if (prefix.startsWith('d2d4 d7d5 c2c4')) return 'D06';
+    if (prefix.startsWith('d2d4 g8f6 c2c4')) return 'A50';
+    if (prefix.startsWith('c2c4')) return 'A10';
+    if (prefix.startsWith('g1f3')) return 'A04';
+    if (prefix.startsWith('e2e4 e7e5')) return 'C20';
+    if (prefix.startsWith('d2d4')) return 'D00';
+    if (prefix.startsWith('e2e4')) return 'B00';
+    return 'A00';
+  }
+
   static int capScoreCp(int rawCp, {bool isMate = false, int? mateIn}) {
     if (isMate || rawCp.abs() >= 29000) {
       if (mateIn != null) return mateIn >= 0 ? maxEvalCp : -maxEvalCp;

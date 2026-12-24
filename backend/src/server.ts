@@ -47,6 +47,7 @@ async function bootstrap() {
         : true;
       return { persistence, realtime, healthy };
     },
+    getStorageStats: postgres ? () => postgres.getStorageStats() : undefined,
   });
 
   const server = http.createServer(app);

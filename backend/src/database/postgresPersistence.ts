@@ -9,16 +9,22 @@ import { buildPgPoolConfig } from './postgresConfig.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-function resolveMigrationPath(): string {
-  const candidates = [
-    path.join(__dirname, 'migrations', '001_initial_schema.sql'),
-    path.resolve(__dirname, '../../src/database/migrations/001_initial_schema.sql'),
-    path.resolve(process.cwd(), 'src/database/migrations/001_initial_schema.sql'),
+function resolveMigrationPaths(): string[] {
+  const dirs = [
+    path.join(__dirname, 'migrations'),
+    path.resolve(__dirname, '../../src/database/migrations'),
+    path.resolve(process.cwd(), 'src/database/migrations'),
   ];
-  for (const p of candidates) {
-    if (fs.existsSync(p)) return p;
+  for (const dir of dirs) {
+    if (fs.existsSync(dir)) {
+      return fs
+        .readdirSync(dir)
+        .filter((f) => f.endsWith('.sql'))
+        .sort()
+        .map((f) => path.join(dir, f));
+    }
   }
-  throw new Error('Could not locate 001_initial_schema.sql migration file');
+  throw new Error('Could not locate SQL migrations directory');
 }
 
 /**
@@ -57,9 +63,11 @@ export class PostgresPersistence {
   }
 
   public async initializeAndHydrate(store: AscendraStore): Promise<void> {
-    const migrationPath = resolveMigrationPath();
-    const sql = fs.readFileSync(migrationPath, 'utf-8');
-    await this.pool.query(sql);
+    const migrationPaths = resolveMigrationPaths();
+    for (const mp of migrationPaths) {
+      const sql = fs.readFileSync(mp, 'utf-8');
+      await this.pool.query(sql);
+    }
 
     await this.pool.query(`
       CREATE TABLE IF NOT EXISTS runtime_state_sync (
@@ -127,13 +135,104 @@ export class PostgresPersistence {
     );
     if (res.rows.length > 0 && res.rows[0].payload) {
       hydrateStoreFromPayload(store, res.rows[0].payload);
+      // Ensure any new AI identities are seeded idempotently without resetting existing ratings!
+      store.seedAiPopulation();
       // Mark already-completed matches so subsequent flushes don't rewrite historical move rows!
       for (const m of store.matches.values()) {
         if (m.status === 'completed') this.persistedCompletedMatchIds.add(m.id);
       }
     }
 
+    // Seed AI identities into normalized table idempotently (never resets existing ratings)
+    await this.syncAiIdentitiesTable(store);
+
     this.connected = true;
+  }
+
+  private async syncAiIdentitiesTable(store: AscendraStore): Promise<void> {
+    const rows = [...store.aiIdentities.values()].map((ai) => ({
+      id: ai.id,
+      handle: ai.handle,
+      display_name: ai.displayName,
+      country_code: ai.countryCode,
+      avatar_id: ai.avatarId,
+      bio: ai.bio,
+      personality: ai.personality,
+      opening_preferences: ai.openingPreferences,
+      engine_config: ai.engineConfig,
+      calibrated_strength_elo: ai.calibratedStrengthElo,
+      ratings: ai.ratings,
+      peak_ratings: ai.peakRatings,
+      stats_by_time_control: ai.statsByTimeControl,
+      total_games: ai.totalGames,
+      wins: ai.wins,
+      losses: ai.losses,
+      draws: ai.draws,
+      active: ai.active,
+      created_at: ai.createdAt,
+      last_match_at: ai.lastMatchAt,
+    }));
+    if (rows.length === 0) return;
+
+    await this.pool.query(
+      `INSERT INTO ai_identities (
+        id, handle, display_name, country_code, avatar_id, bio, personality,
+        opening_preferences, engine_config, calibrated_strength_elo,
+        ratings, peak_ratings, stats_by_time_control, total_games, wins, losses, draws,
+        active, created_at, last_match_at
+      )
+      SELECT
+        r.id, r.handle, r.display_name, r.country_code, r.avatar_id, r.bio, r.personality,
+        r.opening_preferences, r.engine_config, r.calibrated_strength_elo,
+        r.ratings, r.peak_ratings, r.stats_by_time_control, r.total_games, r.wins, r.losses, r.draws,
+        r.active, r.created_at, r.last_match_at
+      FROM jsonb_to_recordset($1::jsonb) AS r(
+        id uuid,
+        handle text,
+        display_name text,
+        country_code text,
+        avatar_id text,
+        bio text,
+        personality text,
+        opening_preferences jsonb,
+        engine_config jsonb,
+        calibrated_strength_elo integer,
+        ratings jsonb,
+        peak_ratings jsonb,
+        stats_by_time_control jsonb,
+        total_games integer,
+        wins integer,
+        losses integer,
+        draws integer,
+        active boolean,
+        created_at timestamptz,
+        last_match_at timestamptz
+      )
+      ON CONFLICT (id) DO NOTHING`,
+      [JSON.stringify(rows)],
+    );
+  }
+
+  public async getStorageStats(): Promise<{ totalBytes: number; tables: Array<{ tableName: string; totalBytes: number; rowEstimate: number }> }> {
+    const res = await this.pool.query<{ table_name: string; total_bytes: string; row_estimate: string }>(`
+      SELECT
+        c.relname AS table_name,
+        pg_total_relation_size(c.oid)::text AS total_bytes,
+        GREATEST(c.reltuples, 0)::bigint::text AS row_estimate
+      FROM pg_class c
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = 'public' AND c.relkind = 'r'
+      ORDER BY pg_total_relation_size(c.oid) DESC
+    `);
+    const tables = res.rows.map((r) => ({
+      tableName: r.table_name,
+      totalBytes: Number(r.total_bytes),
+      rowEstimate: Number(r.row_estimate),
+    }));
+    return {
+      totalBytes: tables.reduce((s, t) => s + t.totalBytes, 0),
+      tables,
+    };
   }
 
   /**
@@ -479,6 +578,11 @@ export interface PersistedStorePayload {
   investigations: Array<[string, unknown]>;
   appeals: Array<[string, unknown]>;
   auditLogs: unknown[];
+  aiIdentities?: Array<[string, unknown]>;
+  aiRatingHistory?: unknown[];
+  gameReviews?: Array<[string, unknown]>;
+  analysisJobs?: Array<[string, unknown]>;
+  reviewEntitlements?: Array<[string, unknown]>;
 }
 
 export function serializeStorePayload(store: AscendraStore): PersistedStorePayload {
@@ -520,6 +624,11 @@ export function serializeStorePayload(store: AscendraStore): PersistedStorePaylo
     investigations: [...store.investigations.entries()],
     appeals: [...store.appeals.entries()],
     auditLogs: [...store.auditLogs],
+    aiIdentities: [...store.aiIdentities.entries()],
+    aiRatingHistory: [...store.aiRatingHistory],
+    gameReviews: [...store.gameReviews.entries()],
+    analysisJobs: [...store.analysisJobs.entries()],
+    reviewEntitlements: [...store.reviewEntitlements.entries()],
   };
 }
 
@@ -595,4 +704,15 @@ export function hydrateStoreFromPayload(store: AscendraStore, data: PersistedSto
   for (const [k, v] of data.appeals) store.appeals.set(k, v as never);
 
   store.auditLogs.splice(0, store.auditLogs.length, ...(data.auditLogs as never[]));
+
+  if (data.aiIdentities && data.aiIdentities.length > 0) {
+    for (const [k, v] of data.aiIdentities) store.aiIdentities.set(k, v as never);
+  }
+  store.aiRatingHistory.splice(0, store.aiRatingHistory.length, ...((data.aiRatingHistory ?? []) as never[]));
+  store.gameReviews.clear();
+  for (const [k, v] of data.gameReviews ?? []) store.gameReviews.set(k, v as never);
+  store.analysisJobs.clear();
+  for (const [k, v] of data.analysisJobs ?? []) store.analysisJobs.set(k, v as never);
+  store.reviewEntitlements.clear();
+  for (const [k, v] of data.reviewEntitlements ?? []) store.reviewEntitlements.set(k, v as never);
 }

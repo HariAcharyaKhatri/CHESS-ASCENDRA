@@ -751,6 +751,25 @@ class AppStateNotifier extends Notifier<AppState> {
     }
   }
 
+  Map<String, dynamic> exportLocalBackupJson() {
+    // Local data backup/export (read-only JSON snapshot before one-time debug->production signing migration)
+    return {
+      'schema': 'chess_ascendra_local_backup_v1',
+      'exportedAt': DateTime.now().toIso8601String(),
+      'username': state.username,
+      'playerCode': state.playerCode,
+      'totalXp': state.totalXp,
+      'apBalance': state.apBalance,
+      'ownedArmies': state.ownedArmies.map((k, v) => MapEntry(k, v.toJson())),
+      'botProgress': state.botProgress.map((k, v) => MapEntry(k, v.toJson())),
+      'cosmetics': state.cosmetics.toJson(),
+      'titles': state.titles,
+      'counters': state.counters.toJson(),
+      'matchCount': state.matchHistory.length,
+      'pgns': state.matchHistory.map((m) => {'id': m.id, 'pgn': m.pgn, 'result': m.result, 'mode': m.mode}).toList(),
+    };
+  }
+
   Future<bool> refreshServerProfile() async {
     try {
       final token = await apiClient.loadToken();

@@ -129,6 +129,31 @@ class AppUpdateService {
 
   static const MethodChannel _channel = MethodChannel('com.haryx.chessascendra/updater');
   static String? _dismissedTagThisSession;
+  static bool _isInActiveGame = false;
+
+  static void setActiveGame(bool active) {
+    _isInActiveGame = active;
+  }
+
+  static bool get isInActiveGame => _isInActiveGame;
+
+  static const Set<String> _allowedHosts = {
+    'github.com',
+    'objects.githubusercontent.com',
+    'release-assets.githubusercontent.com',
+  };
+
+  /// Verifies update asset URL strictly uses HTTPS on the expected GitHub repository hosts.
+  static bool isTrustedDownloadUrl(String rawUrl) {
+    final uri = Uri.tryParse(rawUrl.trim());
+    if (uri == null || uri.scheme.toLowerCase() != 'https') return false;
+    final host = uri.host.toLowerCase();
+    if (!_allowedHosts.contains(host)) return false;
+    if (host == 'github.com') {
+      return uri.path.startsWith('/HariAcharyaKhatri/CHESS-ASCENDRA/');
+    }
+    return true;
+  }
 
   static void dismissForSession(String tag) {
     _dismissedTagThisSession = tag;
@@ -303,6 +328,12 @@ class AppUpdateService {
     required ReleaseAssetInfo asset,
     required void Function(double progress, int received, int total) onProgress,
   }) async {
+    if (!isTrustedDownloadUrl(asset.url)) {
+      throw StateError('Untrusted update download URL rejected.');
+    }
+    if (asset.sha256.trim().length != 64) {
+      throw StateError('Missing verified SHA-256 checksum in release manifest.');
+    }
     if (installed.updatesDir.isEmpty) {
       throw StateError('Update cache directory unavailable');
     }

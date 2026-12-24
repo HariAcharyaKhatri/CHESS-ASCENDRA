@@ -9,6 +9,7 @@ import '../../core/theme/app_theme.dart';
 import '../../domain/chess/chess_game_controller.dart';
 import '../../domain/models/bot_model.dart';
 import '../../domain/relics/relic_system.dart';
+import '../../domain/updates/app_update_service.dart';
 import '../../domain/voice/voice_preferences.dart';
 import '../../domain/voice/voice_session_controller.dart';
 import '../../shared/widgets/ascendra_logo.dart';
@@ -60,6 +61,11 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
   bool _drawOfferedByMe = false;
   bool _drawOfferedByOpponent = false;
   String? _endedBanner;
+  bool _humanOnly = false;
+  int _searchSeconds = 0;
+  int _searchRange = 150;
+  Timer? _searchTimer;
+  Map<String, dynamic>? _aiFallbackOffer;
   VoiceSessionController? _voice;
   bool _creatingVoice = false;
   bool _listenWhenReady = false;
@@ -69,6 +75,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    AppUpdateService.setActiveGame(true);
     _matchId = widget.existingMatchId;
     if (widget.assignedColor == 'black') _mySide = Side.black;
     if (widget.initialFen != null && widget.initialFen!.isNotEmpty) {
@@ -242,7 +249,18 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       } else {
         setState(() {
           _searching = true;
+          _searchSeconds = 0;
+          _searchRange = 150;
+          _aiFallbackOffer = null;
           _status = 'Searching for ${widget.mode} ${widget.timeControl.label} opponent...';
+        });
+        _searchTimer?.cancel();
+        _searchTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+          if (!mounted || !_searching) return;
+          setState(() {
+            _searchSeconds += 1;
+            _searchRange = 150 + _searchSeconds * 15;
+          });
         });
         sock.emit('matchmaking:join', {
           'mode': widget.mode,
@@ -250,6 +268,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
           'timeControlLabel': widget.timeControl.label,
           'initialSeconds': widget.timeControl.initialSeconds,
           'incrementSeconds': widget.timeControl.incrementSeconds,
+          'humanOnly': _humanOnly,
         });
       }
     });
@@ -291,8 +310,40 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       _enterMatchedState(data);
     });
 
+    sock.on('matchmaking:fallback_ready', (data) {
+      if (!mounted || data is! Map || _matchId != null) return;
+      final ai = data['aiOpponent'];
+      if (ai is Map) {
+        setState(() {
+          _aiFallbackOffer = Map<String, dynamic>.from(ai);
+        });
+      }
+    });
+
+    sock.on('matchmaking:ai_matched', (data) {
+      if (!mounted || data is! Map) return;
+      _searchTimer?.cancel();
+      final ai = data['aiOpponent'] as Map?;
+      setState(() {
+        _searching = false;
+        _aiFallbackOffer = null;
+        _status = 'Matched with AI opponent: ${ai?['displayName'] ?? 'AI'} (AI Practice Rating)';
+      });
+      if (ai != null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'AI Opponent ready: ${ai['countryFlag'] ?? ''} ${ai['displayName']} (${ai['personality']}).',
+            ),
+          ),
+        );
+      }
+    });
+
     sock.on('matchmaking:matched', (data) {
       if (!mounted || data is! Map) return;
+      _searchTimer?.cancel();
+      _aiFallbackOffer = null;
       _enterMatchedState(data);
     });
 
@@ -595,9 +646,11 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
 
   @override
   void dispose() {
+    AppUpdateService.setActiveGame(false);
     WidgetsBinding.instance.removeObserver(this);
     _clockTimer?.cancel();
     _roomPollTimer?.cancel();
+    _searchTimer?.cancel();
     _voice?.dispose();
     if (_searching && widget.waitingRoomCode == null) _socket?.emit('matchmaking:leave');
     super.dispose();
@@ -698,12 +751,78 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                             );
                           },
                         ),
-                      ] else
+                      ] else ...[
                         Text(
                           _searching
-                              ? 'Waiting in server queue...'
+                              ? 'Searching human players (${_searchSeconds}s • ±$_searchRange Elo)'
                               : 'Not queued — check account sign-in & server connection.',
+                          textAlign: TextAlign.center,
                         ),
+                        if (_searching) ...[
+                          const SizedBox(height: 8),
+                          FilterChip(
+                            label: const Text('Human only (no AI fallback)'),
+                            selected: _humanOnly,
+                            onSelected: (v) {
+                              setState(() {
+                                _humanOnly = v;
+                                if (v) _aiFallbackOffer = null;
+                              });
+                              _socket?.emit('matchmaking:join', {
+                                'mode': widget.mode,
+                                'timeCategory': widget.timeControl.category.name,
+                                'timeControlLabel': widget.timeControl.label,
+                                'initialSeconds': widget.timeControl.initialSeconds,
+                                'incrementSeconds': widget.timeControl.incrementSeconds,
+                                'humanOnly': _humanOnly,
+                              });
+                            },
+                          ),
+                        ],
+                        if (_aiFallbackOffer != null && !_humanOnly) ...[
+                          const SizedBox(height: 14),
+                          Container(
+                            margin: const EdgeInsets.symmetric(horizontal: 24),
+                            padding: const EdgeInsets.all(14),
+                            decoration: BoxDecoration(
+                              color: Theme.of(context).cardTheme.color,
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(color: AscendraColors.mint.withValues(alpha: 0.55)),
+                            ),
+                            child: Column(
+                              children: [
+                                Text(
+                                  '${_aiFallbackOffer!['countryFlag'] ?? '🏳️'} ${_aiFallbackOffer!['displayName']} (AI)',
+                                  style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15),
+                                ),
+                                Text(
+                                  '${_aiFallbackOffer!['personality']} • Rating ${(_aiFallbackOffer!['rating'] as num?)?.round() ?? 1200} • Separate AI rating',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(fontSize: 12, color: Colors.grey.shade400),
+                                ),
+                                const SizedBox(height: 10),
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 6,
+                                  alignment: WrapAlignment.center,
+                                  children: [
+                                    ElevatedButton(
+                                      onPressed: () => _socket?.emit('matchmaking:accept_ai', {
+                                        'aiIdentityId': _aiFallbackOffer!['id'],
+                                      }),
+                                      child: const Text('Play AI Opponent'),
+                                    ),
+                                    OutlinedButton(
+                                      onPressed: () => setState(() => _aiFallbackOffer = null),
+                                      child: const Text('Continue Searching'),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ],
                       const SizedBox(height: 16),
                       OutlinedButton(
                         onPressed: () {

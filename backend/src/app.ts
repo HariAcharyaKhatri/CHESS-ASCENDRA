@@ -11,6 +11,12 @@ import {
   type AuthTokenPayload,
 } from './auth/authService.js';
 import { AscendraStore, DomainError } from './store/inMemoryStore.js';
+import { SUPPORTED_COUNTRIES } from './modules/ai/countryCatalog.js';
+import {
+  DEFAULT_REVIEW_ACCESS_POLICY,
+  evaluateReviewAccessPolicy,
+  submitReviewSchema,
+} from './modules/reviews/reviewService.js';
 
 interface AuthedRequest extends Request {
   auth?: AuthTokenPayload;
@@ -41,6 +47,7 @@ export interface AppDependencies {
     realtime: string;
     healthy: boolean;
   };
+  getStorageStats?: () => Promise<{ totalBytes: number; tables: Array<{ tableName: string; totalBytes: number; rowEstimate: number }> }>;
 }
 
 export function createApp(store: AscendraStore, config: AppConfig, deps: AppDependencies = {}) {
@@ -764,6 +771,234 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     asyncWrap((req, res) => {
       const mine = [...store.appeals.values()].filter((a) => a.userId === req.auth!.sub);
       res.json({ appeals: mine });
+    }),
+  );
+
+  // ---- Countries & Human/AI Profiles ----
+  app.get('/api/v1/countries', (_req, res) => {
+    res.json({ countries: SUPPORTED_COUNTRIES });
+  });
+
+  app.put(
+    '/api/v1/profiles/me',
+    requireAuth,
+    asyncWrap((req, res) => {
+      const schema = z.object({
+        displayName: z.string().min(2).max(32).optional(),
+        countryCode: z.string().length(2).optional(),
+        favoriteOpening: z.string().max(80).optional(),
+        preferredTheme: z.string().max(48).optional(),
+        privacySettings: z
+          .object({
+            showCountry: z.boolean(),
+            showRecentGames: z.boolean(),
+            allowChallenges: z.boolean(),
+          })
+          .optional(),
+      });
+      const patch = schema.parse(req.body ?? {});
+      res.json({ user: store.updateUserProfile(req.auth!.sub, patch) });
+    }),
+  );
+
+  app.get(
+    '/api/v1/profiles/:userId',
+    asyncWrap((req, res) => {
+      let viewerId: string | null = null;
+      const header = req.headers.authorization;
+      if (header?.startsWith('Bearer ')) {
+        try {
+          viewerId = verifyAccessToken(header.slice('Bearer '.length).trim(), config.jwtSecret).sub;
+        } catch {
+          viewerId = null;
+        }
+      }
+      res.json(store.getPublicHumanProfile(String(req.params.userId), viewerId));
+    }),
+  );
+
+  app.get(
+    '/api/v1/profiles/:userId/matches',
+    requireAuth,
+    asyncWrap((req, res) => {
+      const targetId = String(req.params.userId);
+      const profile = store.getPublicHumanProfile(targetId, req.auth!.sub);
+      if (!profile.canViewRecentGames) {
+        throw new DomainError(403, 'This player keeps recent games private');
+      }
+      const page = Number(req.query.page ?? 1) || 1;
+      const limit = Number(req.query.limit ?? 20) || 20;
+      res.json(store.getPaginatedMatchesForUser(targetId, page, limit));
+    }),
+  );
+
+  // ---- Persistent AI Opponent Population & Separate Dynamic AI Ratings ----
+  app.get(
+    '/api/v1/ai/opponents',
+    asyncWrap((req, res) => {
+      const search = typeof req.query.q === 'string' ? req.query.q : undefined;
+      const catRaw = typeof req.query.timeCategory === 'string' ? req.query.timeCategory : 'blitz';
+      const timeCategory: TimeCategory = ['bullet', 'blitz', 'rapid', 'classical'].includes(catRaw)
+        ? (catRaw as TimeCategory)
+        : 'blitz';
+      const page = Number(req.query.page ?? 1) || 1;
+      const limit = Number(req.query.limit ?? 50) || 50;
+      res.json(store.listAiOpponents({ search, timeCategory, page, limit }));
+    }),
+  );
+
+  app.get(
+    '/api/v1/ai/opponents/:aiId',
+    asyncWrap((req, res) => {
+      res.json(store.getAiOpponentProfile(String(req.params.aiId)));
+    }),
+  );
+
+  app.post(
+    '/api/v1/ai/matches/complete',
+    requireAuth,
+    asyncWrap((req, res) => {
+      const schema = z.object({
+        aiIdentityId: z.string().uuid(),
+        matchClassification: z.enum(['HUMAN_VS_AI_FALLBACK', 'HUMAN_VS_AI_PRACTICE']).default('HUMAN_VS_AI_FALLBACK'),
+        timeCategory: z.enum(['bullet', 'blitz', 'rapid', 'classical']),
+        timeControlLabel: z.string().min(1).max(16),
+        initialSeconds: z.number().int().min(30).max(7200),
+        incrementSeconds: z.number().int().min(0).max(120),
+        playerColor: z.enum(['white', 'black']),
+        uciMoves: z.array(z.string().min(4).max(5)).max(600),
+        terminationReason: z.string().min(1).max(64),
+        declaredResult: z.enum(['win', 'loss', 'draw']),
+        idempotencyKey: z.string().min(8).max(128),
+        openingName: z.string().max(120).nullable().optional(),
+        ecoCode: z.string().max(12).nullable().optional(),
+        durationSeconds: z.number().int().min(0).max(86400).nullable().optional(),
+        initialFen: z.string().optional(),
+      });
+      const body = schema.parse(req.body);
+      res.status(201).json(store.completeAiFallbackMatch(req.auth!.sub, body));
+    }),
+  );
+
+  // ---- Permanent Depth-Aware Game Reviews, Jobs & Future Ad Policy (Ads OFF!) ----
+  app.get('/api/v1/reviews/policy', (_req, res) => {
+    res.json(DEFAULT_REVIEW_ACCESS_POLICY);
+  });
+
+  app.get(
+    '/api/v1/reviews/jobs/pending',
+    requireAuth,
+    asyncWrap((req, res) => {
+      const limit = Number(req.query.limit ?? 10) || 10;
+      res.json({ jobs: store.getPendingAnalysisJobsForUser(req.auth!.sub, limit) });
+    }),
+  );
+
+  app.get(
+    '/api/v1/matches/:matchId/review',
+    requireAuth,
+    asyncWrap((req, res) => {
+      const matchId = String(req.params.matchId);
+      const match = store.matches.get(matchId);
+      if (!match) throw new DomainError(404, 'Match not found');
+      const isParticipant = match.whiteUserId === req.auth!.sub || match.blackUserId === req.auth!.sub;
+      if (!isParticipant && req.auth!.role === 'player') {
+        throw new DomainError(403, 'Not authorized to access this match review');
+      }
+      const policy = evaluateReviewAccessPolicy({
+        level: 'full',
+        alreadyEntitled: true,
+      });
+      res.json({
+        policy,
+        ...store.getReviewsForMatch(matchId),
+      });
+    }),
+  );
+
+  app.post(
+    '/api/v1/matches/:matchId/review/jobs',
+    requireAuth,
+    asyncWrap((req, res) => {
+      const schema = z.object({ analysisLevel: z.enum(['normal', 'full']).default('full') });
+      const { analysisLevel } = schema.parse(req.body ?? {});
+      const matchId = String(req.params.matchId);
+      const match = store.matches.get(matchId);
+      if (!match) throw new DomainError(404, 'Match not found');
+      const isParticipant = match.whiteUserId === req.auth!.sub || match.blackUserId === req.auth!.sub;
+      if (!isParticipant && req.auth!.role === 'player') {
+        throw new DomainError(403, 'Not authorized to schedule review for this match');
+      }
+      const access = evaluateReviewAccessPolicy({
+        level: analysisLevel,
+        alreadyEntitled: store.reviewEntitlements.has(`${req.auth!.sub}:${matchId}:${analysisLevel}`),
+      });
+      if (!access.allowed) {
+        return res.status(402).json({ error: access.reason, access });
+      }
+      const job = store.ensureAnalysisJob(match, analysisLevel, analysisLevel === 'full' ? 2 : 3, req.auth!.sub);
+      return res.status(201).json({ job, access });
+    }),
+  );
+
+  app.post(
+    '/api/v1/matches/:matchId/review/submit',
+    requireAuth,
+    asyncWrap((req, res) => {
+      const matchId = String(req.params.matchId);
+      const match = store.matches.get(matchId);
+      if (!match) throw new DomainError(404, 'Match not found');
+      const isParticipant = match.whiteUserId === req.auth!.sub || match.blackUserId === req.auth!.sub;
+      const isStaff = req.auth!.role === 'moderator' || req.auth!.role === 'admin';
+      if (!isParticipant && !isStaff) {
+        throw new DomainError(403, 'Not authorized to submit review for this match');
+      }
+      const body = submitReviewSchema.parse(req.body);
+      const saved = store.saveGameReview(matchId, req.auth!.sub, {
+        ...body,
+        nnueNetworkId: body.nnueNetworkId ?? null,
+        requestedTargetDepth: body.requestedTargetDepth ?? null,
+        actualMinDepth: body.actualMinDepth ?? null,
+        actualMaxDepth: body.actualMaxDepth ?? null,
+        actualAvgDepth: body.actualAvgDepth ?? null,
+        actualMedianDepth: body.actualMedianDepth ?? null,
+        totalNodes: body.totalNodes ?? null,
+        totalDurationMs: body.totalDurationMs ?? null,
+        threads: body.threads ?? null,
+        hashMb: body.hashMb ?? null,
+        multipv: body.multipv ?? null,
+        whiteAccuracy: body.whiteAccuracy ?? null,
+        blackAccuracy: body.blackAccuracy ?? null,
+        whitePerformanceEstimate: body.whitePerformanceEstimate ?? null,
+        blackPerformanceEstimate: body.blackPerformanceEstimate ?? null,
+        openingName: body.openingName ?? null,
+        ecoCode: body.ecoCode ?? null,
+        provenance: isStaff ? 'server_worker' : 'on_device',
+        // Client-submitted analysis is NEVER marked independently verified!
+        verificationStatus: isStaff ? 'verified' : 'unverified',
+        completionStatus: 'completed',
+      });
+      res.status(saved.accepted ? 201 : 200).json(saved);
+    }),
+  );
+
+  app.get(
+    '/api/v1/admin/storage-stats',
+    requireAuth,
+    requireModerator,
+    asyncWrap(async (_req, res) => {
+      const dbStats = deps.getStorageStats ? await deps.getStorageStats() : null;
+      res.json({
+        memory: process.memoryUsage(),
+        counts: {
+          users: store.users.size,
+          aiIdentities: store.aiIdentities.size,
+          matches: store.matches.size,
+          gameReviews: store.gameReviews.size,
+          analysisJobs: store.analysisJobs.size,
+        },
+        postgres: dbStats,
+      });
     }),
   );
 
