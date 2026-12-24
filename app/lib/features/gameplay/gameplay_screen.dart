@@ -86,6 +86,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
   VoiceSessionController? _voice;
   bool _creatingVoice = false;
   bool _listenWhenReady = false;
+  bool _showVoicePanel = false;
   bool _lowTimeWarnedWhite = false;
   bool _lowTimeWarnedBlack = false;
 
@@ -191,6 +192,19 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
         _voice?.resumeFromBackground();
       }
+    }
+  }
+
+  Future<void> _toggleVoicePanel() async {
+    if (_showVoicePanel) {
+      await _voice?.stopSession();
+      if (!mounted) return;
+      setState(() => _showVoicePanel = false);
+      return;
+    }
+    setState(() => _showVoicePanel = true);
+    if (ref.read(appStateProvider).voicePreferences.isVoiceEnabled && _voice == null) {
+      await _ensureVoiceController();
     }
   }
 
@@ -776,6 +790,15 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
                   : 'Match',
         ),
         actions: [
+          IconButton(
+            tooltip: _showVoicePanel ? 'Hide Voice Controls' : 'Show Voice Controls',
+            icon: Icon(
+              _showVoicePanel ? Icons.mic : Icons.mic_none,
+              size: 20,
+              color: _showVoicePanel ? AscendraColors.mint : null,
+            ),
+            onPressed: _toggleVoicePanel,
+          ),
           if (widget.config.isPractice || (gate != null && gate.isPracticeOnly))
             _ModeBadge('PRACTICE ONLY', AscendraColors.warning)
           else if (widget.config.isRewardEligibleConquest)
@@ -963,17 +986,18 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
                   ],
                 ),
               ),
-            VoiceControlPanel(
-              controller: _voice,
-              prefs: app.voicePreferences,
-              onMicTap: _toggleMic,
-              onOpenSettings: _openVoiceSettings,
-              onToggleRevealBoard: () => ref.read(appStateProvider.notifier).updateVoicePreferences(
-                    app.voicePreferences.copyWith(
-                      boardRevealedTemporarily: !app.voicePreferences.boardRevealedTemporarily,
+            if (_showVoicePanel)
+              VoiceControlPanel(
+                controller: _voice,
+                prefs: app.voicePreferences,
+                onMicTap: _toggleMic,
+                onOpenSettings: _openVoiceSettings,
+                onToggleRevealBoard: () => ref.read(appStateProvider.notifier).updateVoicePreferences(
+                      app.voicePreferences.copyWith(
+                        boardRevealedTemporarily: !app.voicePreferences.boardRevealedTemporarily,
+                      ),
                     ),
-                  ),
-            ),
+              ),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
               decoration: BoxDecoration(

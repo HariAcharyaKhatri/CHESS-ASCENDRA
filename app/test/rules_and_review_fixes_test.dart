@@ -567,6 +567,30 @@ void main() {
       expect(find.text('Draw by agreement'), findsOneWidget);
     });
 
+    testWidgets('VoiceControlPanel stays hidden until small top button is tapped', (tester) async {
+      final boot = makeBoot();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [bootstrapProvider.overrideWithValue(boot)],
+          child: MaterialApp(
+            theme: AscendraTheme.dark(),
+            home: const GameplayScreen(
+              config: GameplayConfig(mode: GameModeType.passAndPlay),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('Voice ready'), findsNothing);
+      await tester.tap(find.byTooltip('Show Voice Controls'));
+      await tester.pump();
+      expect(find.text('Voice ready'), findsOneWidget);
+      await tester.tap(find.byTooltip('Hide Voice Controls'));
+      await tester.pump();
+      expect(find.text('Voice ready'), findsNothing);
+    });
+
     testWidgets('GameReviewScreen hides duplicate best-move line when played move is best and passes board metadata',
         (tester) async {
       final boot = makeBoot();

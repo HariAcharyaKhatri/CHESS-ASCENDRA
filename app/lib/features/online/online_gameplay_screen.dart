@@ -57,6 +57,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
   VoiceSessionController? _voice;
   bool _creatingVoice = false;
   bool _listenWhenReady = false;
+  bool _showVoicePanel = false;
 
   @override
   void initState() {
@@ -160,6 +161,19 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
         _voice?.resumeFromBackground();
       }
+    }
+  }
+
+  Future<void> _toggleVoicePanel() async {
+    if (_showVoicePanel) {
+      await _voice?.stopSession();
+      if (!mounted) return;
+      setState(() => _showVoicePanel = false);
+      return;
+    }
+    setState(() => _showVoicePanel = true);
+    if (ref.read(appStateProvider).voicePreferences.isVoiceEnabled && _voice == null) {
+      await _ensureVoiceController();
     }
   }
 
@@ -477,6 +491,15 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       appBar: AppBar(
         title: Text('${widget.mode.toUpperCase()} • ${widget.timeControl.label}'),
         actions: [
+          IconButton(
+            tooltip: _showVoicePanel ? 'Hide Voice Controls' : 'Show Voice Controls',
+            icon: Icon(
+              _showVoicePanel ? Icons.mic : Icons.mic_none,
+              size: 20,
+              color: _showVoicePanel ? AscendraColors.mint : null,
+            ),
+            onPressed: _toggleVoicePanel,
+          ),
           PopupMenuButton<String>(
             tooltip: 'Appearance & Voice',
             icon: const Icon(Icons.more_vert, size: 20),
@@ -654,17 +677,18 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                   ],
                 ),
               ),
-              VoiceControlPanel(
-                controller: _voice,
-                prefs: app.voicePreferences,
-                onMicTap: _toggleMic,
-                onOpenSettings: _openVoiceSettings,
-                onToggleRevealBoard: () => ref.read(appStateProvider.notifier).updateVoicePreferences(
-                      app.voicePreferences.copyWith(
-                        boardRevealedTemporarily: !app.voicePreferences.boardRevealedTemporarily,
+              if (_showVoicePanel)
+                VoiceControlPanel(
+                  controller: _voice,
+                  prefs: app.voicePreferences,
+                  onMicTap: _toggleMic,
+                  onOpenSettings: _openVoiceSettings,
+                  onToggleRevealBoard: () => ref.read(appStateProvider.notifier).updateVoicePreferences(
+                        app.voicePreferences.copyWith(
+                          boardRevealedTemporarily: !app.voicePreferences.boardRevealedTemporarily,
+                        ),
                       ),
-                    ),
-              ),
+                ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(14, 4, 14, 12),
                 child: Row(
