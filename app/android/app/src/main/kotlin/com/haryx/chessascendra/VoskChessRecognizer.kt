@@ -45,6 +45,9 @@ class VoskChessRecognizer(
     @Volatile
     private var currentGrammar: List<String> = listOf("[unk]")
 
+    @Volatile
+    private var grammarDirty: Boolean = false
+
     private var recognizer: Recognizer? = null
     private var speechService: SpeechService? = null
     private var lastGrammarJson: String? = null
@@ -52,18 +55,11 @@ class VoskChessRecognizer(
     fun updateGrammar(phrases: List<String>) {
         val cleaned = normalizeGrammar(phrases)
         currentGrammar = cleaned
-        val json = JSONArray(cleaned).toString()
-        if (activeId != null) return
-        executor.execute {
-            try {
-                if (activeId == null) {
-                    recognizer?.setGrammar(json)
-                    lastGrammarJson = json
-                }
-            } catch (_: Exception) {
-                lastGrammarJson = null
-            }
-        }
+        grammarDirty = true
+        // Do NOT call recognizer.setGrammar() in place: libvosk's native Recognizer::SetGrm()
+        // can throw an uncatchable C++ kaldi::KaldiFatalError (SIGABRT) when called on a
+        // previously used or concurrently finalized recognizer. Instead, startListening()
+        // safely closes and recreates the Recognizer when the grammar JSON changes.
     }
 
     fun startListening(
@@ -92,10 +88,24 @@ class VoskChessRecognizer(
                 }
                 if (activeId != id) return@execute
 
+                // Always wait for any previous SpeechService thread to stop before resetting/closing Recognizer.
+                stopServiceInternal()
                 val rec = recognizer
-                val activeRec = if (rec != null && lastGrammarJson == grammarJson) {
-                    rec.reset()
-                    rec
+                val activeRec = if (rec != null && !grammarDirty && lastGrammarJson == grammarJson) {
+                    try {
+                        rec.reset()
+                        rec
+                    } catch (_: Exception) {
+                        try {
+                            rec.close()
+                        } catch (_: Exception) {}
+                        Recognizer(loadedModel, SAMPLE_RATE, grammarJson).also {
+                            it.setMaxAlternatives(MAX_ALTERNATIVES)
+                            recognizer = it
+                            lastGrammarJson = grammarJson
+                            grammarDirty = false
+                        }
+                    }
                 } else {
                     try {
                         rec?.close()
@@ -104,6 +114,7 @@ class VoskChessRecognizer(
                         it.setMaxAlternatives(MAX_ALTERNATIVES)
                         recognizer = it
                         lastGrammarJson = grammarJson
+                        grammarDirty = false
                     }
                 }
                 if (activeId != id) return@execute
@@ -257,9 +268,10 @@ class VoskChessRecognizer(
 
     private fun normalizeGrammar(phrases: List<String>): List<String> {
         val out = LinkedHashSet<String>()
+        val allowed = Regex("[^a-z0-9\\s]")
         for (p in phrases) {
-            val cleaned = p.trim().lowercase()
-            if (cleaned.isNotEmpty()) out.add(cleaned)
+            val cleaned = p.trim().lowercase().replace(allowed, " ").replace(Regex("\\s+"), " ").trim()
+            if (cleaned.isNotEmpty() && cleaned != "unk") out.add(cleaned)
         }
         out.add("yes")
         out.add("no")

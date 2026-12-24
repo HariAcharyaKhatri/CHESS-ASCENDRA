@@ -1,8 +1,13 @@
 # CHESS ASCENDRA — Implementation Progress
 
 ## Phase 2 Root Causes & Fixes
-1. **Online 4-move crash / instability (`online_gameplay_screen.dart`):**
-   - Root cause: Shared Socket.IO client listeners were never removed in `dispose()`, handlers mutated `_game` in place without checking `matchId` or deduplicating repeated plies, and `main.dart` lacked global error recovery.
+1. **Online 4-move crash / instability (`VoskChessRecognizer.kt` + `online_gameplay_screen.dart`):**
+   - **Confirmed real-device native crash (from POCO X6 5G `adb logcat -b crash -d`, `2026-12-24 18:07:46`):**
+     - `Fatal signal 6 (SIGABRT)` in `libvosk.so` (`Recognizer::SetGrm(char const*)+768` called via `org.vosk.Recognizer.setGrammar`):
+     - `Abort message: 'terminating due to uncaught exception of type kaldi::KaldiFatalError'`.
+     - Root cause: `VoskChessRecognizer.updateGrammar()` called `recognizer?.setGrammar(json)` in place after moves while Kaldi/Vosk decoder state was finalized/reused, triggering an uncatchable C++ abort killing the whole Android process!
+     - Fix: Removed runtime `recognizer?.setGrammar(json)` completely; `updateGrammar()` now only marks `grammarDirty = true`, and `startListening()` strictly stops any active `SpeechService` before safely closing and recreating `Recognizer(loadedModel, SAMPLE_RATE, grammarJson)` with sanitized `[a-z0-9 ]` grammar phrases + `[unk]`.
+   - **Additional Dart/Socket hardening:** Shared Socket.IO client listeners were never removed in `dispose()`, handlers mutated `_game` in place without checking `matchId` or deduplicating repeated plies, and `main.dart` lacked global error recovery.
    - Fix: Bound/unbound every listener via `_bind`/`_unbindAll`, added `try/catch` guards + `(matchId, ply)` deduplication, immutable `_rebuildGameFromPayload`, and global error handlers in `main.dart`.
 2. **Missing player names (`online_gameplay_screen.dart`, `socketServer.ts`, `inMemoryStore.ts`):**
    - Root cause: UI hardcoded `'Opponent (Black)'` / `'Opponent (White)'`; backend events omitted participant profile metadata.
