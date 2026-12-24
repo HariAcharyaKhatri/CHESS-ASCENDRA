@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:drift/drift.dart';
 import 'package:drift_flutter/drift_flutter.dart';
+import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../domain/models/bot_model.dart';
 
@@ -139,11 +140,31 @@ class LocalPreferences {
     await prefs.setBool(_themeKey, value);
   }
 
+  /// Canonical production backend URL (HTTPS + WSS Socket.IO).
+  static const String productionBackendUrl = String.fromEnvironment(
+    'ASCENDRA_BACKEND_URL',
+    defaultValue: 'https://chess-ascendra.onrender.com',
+  );
+
+  static bool isLocalDevUrl(String url) {
+    final lower = url.trim().toLowerCase();
+    return lower.startsWith('http://127.0.0.1') ||
+        lower.startsWith('http://localhost') ||
+        lower.startsWith('http://10.0.2.2');
+  }
+
   Future<String> getBackendUrl() async {
     final prefs = await SharedPreferences.getInstance();
-    // Default loopback works on physical Android phones via `adb reverse tcp:3000 tcp:3000`
-    // (Settings provides one-tap switch to 10.0.2.2:3000 for emulators).
-    return prefs.getString(_backendUrlKey) ?? 'http://127.0.0.1:3000';
+    final saved = prefs.getString(_backendUrlKey)?.trim();
+    if (saved == null || saved.isEmpty) {
+      return productionBackendUrl;
+    }
+    // Migrate stale local dev URLs automatically to production HTTPS in release builds.
+    if (kReleaseMode && (isLocalDevUrl(saved) || !saved.toLowerCase().startsWith('https://'))) {
+      await prefs.setString(_backendUrlKey, productionBackendUrl);
+      return productionBackendUrl;
+    }
+    return saved;
   }
 
   Future<void> setBackendUrl(String url) async {

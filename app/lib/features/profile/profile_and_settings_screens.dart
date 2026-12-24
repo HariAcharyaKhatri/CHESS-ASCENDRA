@@ -1,4 +1,5 @@
 import 'package:dartchess/dartchess.dart';
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/theme/app_theme.dart';
@@ -885,22 +886,29 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 TextField(
                   controller: _urlCtrl,
                   decoration: const InputDecoration(
-                    labelText: 'Backend Server URL',
-                    hintText: 'http://127.0.0.1:3000',
+                    labelText: 'Backend Server URL (HTTPS)',
+                    hintText: 'https://chess-ascendra.onrender.com',
                   ),
                 ),
                 const SizedBox(height: 8),
                 Wrap(
                   spacing: 8,
+                  runSpacing: 6,
                   children: [
                     ActionChip(
-                      label: const Text('USB Phone (127.0.0.1:3000)'),
-                      onPressed: () => setState(() => _urlCtrl.text = 'http://127.0.0.1:3000'),
+                      label: const Text('Production (Render HTTPS)'),
+                      onPressed: () => setState(() => _urlCtrl.text = 'https://chess-ascendra.onrender.com'),
                     ),
-                    ActionChip(
-                      label: const Text('Emulator (10.0.2.2:3000)'),
-                      onPressed: () => setState(() => _urlCtrl.text = 'http://10.0.2.2:3000'),
-                    ),
+                    if (!kReleaseMode) ...[
+                      ActionChip(
+                        label: const Text('USB Dev (127.0.0.1:3000)'),
+                        onPressed: () => setState(() => _urlCtrl.text = 'http://127.0.0.1:3000'),
+                      ),
+                      ActionChip(
+                        label: const Text('Emulator Dev (10.0.2.2:3000)'),
+                        onPressed: () => setState(() => _urlCtrl.text = 'http://10.0.2.2:3000'),
+                      ),
+                    ],
                   ],
                 ),
                 const SizedBox(height: 8),

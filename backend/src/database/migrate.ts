@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { loadConfig } from '../config/index.js';
+import { buildPgClientConfig } from './postgresConfig.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -29,17 +30,7 @@ async function main() {
     return;
   }
 
-  const isLocal =
-    cfg.databaseUrl.includes('localhost') ||
-    cfg.databaseUrl.includes('127.0.0.1') ||
-    cfg.databaseUrl.includes('@postgres:');
-  const wantsSsl = cfg.databaseUrl.includes('sslmode=') || !isLocal;
-
-  const client = new pg.Client({
-    connectionString: cfg.databaseUrl,
-    ssl: wantsSsl ? { rejectUnauthorized: true } : undefined,
-    connectionTimeoutMillis: 15_000,
-  });
+  const client = new pg.Client(buildPgClientConfig(cfg.databaseUrl));
   await client.connect();
   try {
     const migrationPath = resolveMigrationPath();

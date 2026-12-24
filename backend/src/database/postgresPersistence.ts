@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import type { AscendraStore } from '../store/inMemoryStore.js';
 import type { UserRatingsMap } from '../store/types.js';
+import { buildPgPoolConfig } from './postgresConfig.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -18,21 +19,6 @@ function resolveMigrationPath(): string {
     if (fs.existsSync(p)) return p;
   }
   throw new Error('Could not locate 001_initial_schema.sql migration file');
-}
-
-function buildPoolConfig(databaseUrl: string): pg.PoolConfig {
-  const isLocal =
-    databaseUrl.includes('localhost') ||
-    databaseUrl.includes('127.0.0.1') ||
-    databaseUrl.includes('@postgres:');
-  const wantsSsl = databaseUrl.includes('sslmode=') || !isLocal;
-  return {
-    connectionString: databaseUrl,
-    max: 10,
-    idleTimeoutMillis: 30_000,
-    connectionTimeoutMillis: 15_000,
-    ssl: wantsSsl ? { rejectUnauthorized: true } : undefined,
-  };
 }
 
 /**
@@ -52,9 +38,10 @@ export class PostgresPersistence {
   private dirty = false;
   private connected = false;
   private flushDebounceMs = 2000;
+  private readonly persistedCompletedMatchIds = new Set<string>();
 
   constructor(private readonly databaseUrl: string) {
-    this.pool = new pg.Pool(buildPoolConfig(databaseUrl));
+    this.pool = new pg.Pool(buildPgPoolConfig(databaseUrl));
     this.pool.on('error', (err) => {
       this.connected = false;
       console.error('[PostgresPersistence] idle pool error:', err.message);
@@ -140,6 +127,10 @@ export class PostgresPersistence {
     );
     if (res.rows.length > 0 && res.rows[0].payload) {
       hydrateStoreFromPayload(store, res.rows[0].payload);
+      // Mark already-completed matches so subsequent flushes don't rewrite historical move rows!
+      for (const m of store.matches.values()) {
+        if (m.status === 'completed') this.persistedCompletedMatchIds.add(m.id);
+      }
     }
 
     this.connected = true;
@@ -352,8 +343,10 @@ export class PostgresPersistence {
         }
       }
 
-      // Mirror matches (incl. PGNs) and completed match results into normalized tables
+      // Mirror active or newly-completed matches (skip already-persisted completed history!)
+      const newlyCompletedIds: string[] = [];
       for (const m of store.matches.values()) {
+        if (m.status === 'completed' && this.persistedCompletedMatchIds.has(m.id)) continue;
         await client.query(
           `INSERT INTO matches (
             id, mode, time_category, time_control_label, initial_seconds, increment_seconds,
@@ -430,10 +423,14 @@ export class PostgresPersistence {
               [m.id, mv.ply, mv.san, mv.uci, mv.fenAfter, Math.max(0, Math.round(mv.elapsedMs)), mv.serverTimestamp],
             );
           }
+          newlyCompletedIds.push(m.id);
         }
       }
 
       await client.query('COMMIT');
+      for (const id of newlyCompletedIds) {
+        this.persistedCompletedMatchIds.add(id);
+      }
       this.connected = true;
     } catch (err) {
       await client.query('ROLLBACK');

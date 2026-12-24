@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:dartchess/dartchess.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 import '../core/animation/ascendra_animations.dart';
@@ -672,22 +673,39 @@ class AppStateNotifier extends Notifier<AppState> {
   }
 
   Future<void> setBackendUrl(String url) async {
-    final cleaned = url.trim();
-    apiClient.baseUrl = cleaned;
-    state = state.copyWith(backendUrl: cleaned);
-    await _boot.prefs.setBackendUrl(cleaned);
+    final cleaned = url.trim().replaceAll(RegExp(r'/+$'), '');
+    if (kReleaseMode && cleaned.isNotEmpty && !cleaned.toLowerCase().startsWith('https://')) {
+      state = state.copyWith(
+        backendStatusLabel: 'Production requires an HTTPS backend URL (https://...)',
+      );
+      return;
+    }
+    final target = cleaned.isEmpty ? AscendraApiClient.defaultProductionUrl : cleaned;
+    apiClient.baseUrl = target;
+    state = state.copyWith(backendUrl: target);
+    await _boot.prefs.setBackendUrl(target);
     await pingBackend();
   }
 
   Future<bool> pingBackend() async {
-    final ok = await apiClient.checkHealth();
+    state = state.copyWith(backendStatusLabel: 'Connecting to server...');
+    final ok = await apiClient.checkHealth(
+      onStatus: (msg) {
+        if (ref.mounted) {
+          state = state.copyWith(backendStatusLabel: msg);
+        }
+      },
+    );
     if (!ref.mounted) return ok;
     state = state.copyWith(
       backendOnline: ok,
       backendStatusLabel: ok
           ? 'Connected to authoritative server'
-          : 'Offline — local provisional mode (backend unreachable)',
+          : 'Offline — local provisional mode (server unreachable)',
     );
+    if (ok) {
+      unawaited(refreshServerProfile());
+    }
     return ok;
   }
 
@@ -710,6 +728,8 @@ class AppStateNotifier extends Notifier<AppState> {
       );
       _applyServerUser(res['user'] as Map<String, dynamic>);
       return null;
+    } on TimeoutException {
+      return 'Server is waking up (free tier takes ~30–50s). Please tap again in a moment.';
     } on ApiException catch (e) {
       return e.message;
     } catch (_) {
@@ -722,6 +742,8 @@ class AppStateNotifier extends Notifier<AppState> {
       final res = await apiClient.login(email: email.trim(), password: password);
       _applyServerUser(res['user'] as Map<String, dynamic>);
       return null;
+    } on TimeoutException {
+      return 'Server is waking up (free tier takes ~30–50s). Please tap again in a moment.';
     } on ApiException catch (e) {
       return e.message;
     } catch (_) {

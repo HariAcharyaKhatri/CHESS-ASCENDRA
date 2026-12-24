@@ -48,7 +48,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
   ChessGameController _game = ChessGameController(allowUndo: false, allowHints: false);
   String? _matchId;
   Side _mySide = Side.white;
-  String _status = 'Connecting to authoritative server...';
+  String _status = 'Connecting to server (free tier may take 30–50s to wake)...';
   bool _searching = false;
   bool _connected = false;
   int _whiteMs = 0;
@@ -252,6 +252,25 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
           'incrementSeconds': widget.timeControl.incrementSeconds,
         });
       }
+    });
+
+    sock.onConnectError((err) {
+      if (!mounted) return;
+      setState(() {
+        _connected = false;
+        if (_endedBanner == null) {
+          _status = 'Waking up server or reconnecting...';
+        }
+      });
+    });
+
+    sock.onReconnectAttempt((attempt) {
+      if (!mounted) return;
+      setState(() {
+        if (_endedBanner == null) {
+          _status = 'Reconnecting to server (attempt $attempt)...';
+        }
+      });
     });
 
     sock.onDisconnect((_) {

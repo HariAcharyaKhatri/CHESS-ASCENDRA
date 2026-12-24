@@ -30,6 +30,9 @@ export function attachSocketServer(
 ) {
   const io = new Server(httpServer, {
     cors: { origin: config.corsOrigin },
+    perMessageDeflate: false, // saves CPU & ~15KB RAM/socket on Render Free for tiny UCI messages
+    pingInterval: 25_000,
+    pingTimeout: 20_000,
   });
 
   store.emitToUser = (targetUserId, event, payload) => {

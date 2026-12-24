@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
@@ -11,22 +12,54 @@ class ApiException implements Exception {
   String toString() => 'ApiException($statusCode): $message';
 }
 
-/// Real REST + Socket.IO client for the Chess Ascendra authoritative backend.
-/// Stores JWT tokens in Android Keystore-backed `flutter_secure_storage`.
+/// Real REST + secure Socket.IO client for the Chess Ascendra authoritative backend.
+/// - Defaults to production HTTPS (`https://chess-ascendra.onrender.com`)
+/// - Uses secure WebSocket (`wss://`) automatically for HTTPS endpoints
+/// - Handles Render Free cold starts (~30–50s wake-up) gracefully with retry callbacks
+/// - Stores JWT tokens in Android Keystore-backed `flutter_secure_storage`
 class AscendraApiClient {
+  static const String defaultProductionUrl = String.fromEnvironment(
+    'ASCENDRA_BACKEND_URL',
+    defaultValue: 'https://chess-ascendra.onrender.com',
+  );
   static const _tokenKey = 'ascendra_jwt_token';
+
   final FlutterSecureStorage _secureStorage;
-  String baseUrl;
+  String _baseUrl;
   String? _cachedToken;
   io.Socket? _socket;
 
   AscendraApiClient({
-    this.baseUrl = 'http://10.0.2.2:3000',
+    String baseUrl = defaultProductionUrl,
     FlutterSecureStorage? secureStorage,
-  }) : _secureStorage = secureStorage ?? const FlutterSecureStorage();
+  })  : _baseUrl = _normalizeUrl(baseUrl),
+        _secureStorage = secureStorage ?? const FlutterSecureStorage();
+
+  String get baseUrl => _baseUrl;
+  set baseUrl(String value) => _baseUrl = _normalizeUrl(value);
+
+  static String _normalizeUrl(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return defaultProductionUrl;
+    return trimmed.replaceAll(RegExp(r'/+$'), '');
+  }
+
+  String get realtimeUrl {
+    if (_baseUrl.startsWith('https://')) {
+      return 'wss://${_baseUrl.substring('https://'.length)}';
+    }
+    if (_baseUrl.startsWith('http://')) {
+      return 'ws://${_baseUrl.substring('http://'.length)}';
+    }
+    return _baseUrl;
+  }
 
   Future<String?> loadToken() async {
-    _cachedToken ??= await _secureStorage.read(key: _tokenKey);
+    try {
+      _cachedToken ??= await _secureStorage.read(key: _tokenKey);
+    } catch (_) {
+      return _cachedToken;
+    }
     return _cachedToken;
   }
 
@@ -47,31 +80,45 @@ class AscendraApiClient {
     return map;
   }
 
-  Future<Map<String, dynamic>> getJson(String path) async {
+  Future<Map<String, dynamic>> getJson(
+    String path, {
+    Duration timeout = const Duration(seconds: 25),
+  }) async {
     final res = await http
-        .get(Uri.parse('$baseUrl/api/v1$path'), headers: _headers())
-        .timeout(const Duration(seconds: 6));
+        .get(Uri.parse('$_baseUrl/api/v1$path'), headers: _headers())
+        .timeout(timeout);
     return _decode(res);
   }
 
-  Future<Map<String, dynamic>> postJson(String path, Map<String, dynamic> body) async {
+  Future<Map<String, dynamic>> postJson(
+    String path,
+    Map<String, dynamic> body, {
+    Duration timeout = const Duration(seconds: 30),
+  }) async {
     final res = await http
-        .post(Uri.parse('$baseUrl/api/v1$path'), headers: _headers(), body: jsonEncode(body))
-        .timeout(const Duration(seconds: 8));
+        .post(Uri.parse('$_baseUrl/api/v1$path'), headers: _headers(), body: jsonEncode(body))
+        .timeout(timeout);
     return _decode(res);
   }
 
-  Future<Map<String, dynamic>> putJson(String path, Map<String, dynamic> body) async {
+  Future<Map<String, dynamic>> putJson(
+    String path,
+    Map<String, dynamic> body, {
+    Duration timeout = const Duration(seconds: 30),
+  }) async {
     final res = await http
-        .put(Uri.parse('$baseUrl/api/v1$path'), headers: _headers(), body: jsonEncode(body))
-        .timeout(const Duration(seconds: 8));
+        .put(Uri.parse('$_baseUrl/api/v1$path'), headers: _headers(), body: jsonEncode(body))
+        .timeout(timeout);
     return _decode(res);
   }
 
-  Future<Map<String, dynamic>> deleteJson(String path) async {
+  Future<Map<String, dynamic>> deleteJson(
+    String path, {
+    Duration timeout = const Duration(seconds: 30),
+  }) async {
     final res = await http
-        .delete(Uri.parse('$baseUrl/api/v1$path'), headers: _headers())
-        .timeout(const Duration(seconds: 8));
+        .delete(Uri.parse('$_baseUrl/api/v1$path'), headers: _headers())
+        .timeout(timeout);
     return _decode(res);
   }
 
@@ -85,10 +132,20 @@ class AscendraApiClient {
     return decoded;
   }
 
-  Future<bool> checkHealth() async {
+  /// Fast probe first (6s). If the Render Free instance is sleeping, emits a
+  /// wake-up notice and waits up to 50s for the cold start to complete.
+  Future<bool> checkHealth({void Function(String status)? onStatus}) async {
     try {
-      final res = await getJson('/health');
+      final res = await getJson('/health', timeout: const Duration(seconds: 6));
       return res['status'] == 'ok';
+    } on TimeoutException {
+      onStatus?.call('Waking up server (free tier may take 30–50s)...');
+      try {
+        final retry = await getJson('/health', timeout: const Duration(seconds: 50));
+        return retry['status'] == 'ok';
+      } catch (_) {
+        return false;
+      }
     } catch (_) {
       return false;
     }
@@ -99,11 +156,15 @@ class AscendraApiClient {
     required String email,
     required String password,
   }) async {
-    final res = await postJson('/auth/register', {
-      'username': username,
-      'email': email,
-      'password': password,
-    });
+    final res = await postJson(
+      '/auth/register',
+      {
+        'username': username,
+        'email': email,
+        'password': password,
+      },
+      timeout: const Duration(seconds: 50),
+    );
     await saveToken(res['token'] as String?);
     return res;
   }
@@ -112,16 +173,24 @@ class AscendraApiClient {
     required String email,
     required String password,
   }) async {
-    final res = await postJson('/auth/login', {
-      'email': email,
-      'password': password,
-    });
+    final res = await postJson(
+      '/auth/login',
+      {
+        'email': email,
+        'password': password,
+      },
+      timeout: const Duration(seconds: 50),
+    );
     await saveToken(res['token'] as String?);
     return res;
   }
 
   Future<Map<String, dynamic>> loginGuest() async {
-    final res = await postJson('/auth/guest', {});
+    final res = await postJson(
+      '/auth/guest',
+      {},
+      timeout: const Duration(seconds: 50),
+    );
     await saveToken(res['token'] as String?);
     return res;
   }
@@ -131,10 +200,15 @@ class AscendraApiClient {
     if (token == null || token.isEmpty) return null;
     _socket?.dispose();
     _socket = io.io(
-      baseUrl,
+      realtimeUrl,
       io.OptionBuilder()
           .setTransports(['websocket'])
           .disableAutoConnect()
+          .enableReconnection()
+          .setReconnectionAttempts(10)
+          .setReconnectionDelay(1500)
+          .setReconnectionDelayMax(8000)
+          .setTimeout(45000)
           .setAuth({'token': token})
           .build(),
     );
