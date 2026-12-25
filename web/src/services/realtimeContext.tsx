@@ -1,0 +1,308 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { io, type Socket } from 'socket.io-client';
+import { ACTIVE_MATCH_KEY, API_BASE_URL, apiRequest, getStoredToken } from './api';
+import { useAuth } from './authContext';
+
+export interface IncomingChallengeItem {
+  id: string;
+  challengerId: string;
+  challengerUsername: string;
+  challengerDisplayName: string;
+  challengerRating: number;
+  challengerCountryCode: string;
+  challengerAvatarVersion: number;
+  timeControlLabel: string;
+  initialSeconds: number;
+  incrementSeconds: number;
+  mode: string;
+  expiresAt: string;
+  createdAt: string;
+}
+
+interface RealtimeContextValue {
+  socket: Socket | null;
+  connected: boolean;
+  incomingChallenges: IncomingChallengeItem[];
+  outgoingChallenges: any[];
+  challengeBadgeCount: number;
+  isInActiveGame: boolean;
+  setIsInActiveGame: (active: boolean) => void;
+  lastNotice: string | null;
+  clearLastNotice: () => void;
+  dismissPopup: (challengeId: string) => void;
+  activePopup: IncomingChallengeItem | null;
+  respondChallenge: (challengeId: string, accept: boolean) => Promise<void>;
+  refreshChallenges: () => Promise<void>;
+  lastAbortedMatchId: string | null;
+  clearLastAbortedMatchId: () => void;
+}
+
+const RealtimeContext = createContext<RealtimeContextValue>({
+  socket: null,
+  connected: false,
+  incomingChallenges: [],
+  outgoingChallenges: [],
+  challengeBadgeCount: 0,
+  isInActiveGame: false,
+  setIsInActiveGame: () => {},
+  lastNotice: null,
+  clearLastNotice: () => {},
+  dismissPopup: () => {},
+  activePopup: null,
+  respondChallenge: async () => {},
+  refreshChallenges: async () => {},
+  lastAbortedMatchId: null,
+  clearLastAbortedMatchId: () => {},
+});
+
+function normalizeChallenge(raw: any): IncomingChallengeItem | null {
+  if (!raw?.id) return null;
+  const expiresAt = raw.expiresAt ?? new Date(Date.parse(raw.createdAt ?? new Date().toISOString()) + 30_000).toISOString();
+  if (Date.parse(expiresAt) <= Date.now()) return null;
+  const username = raw.challengerUsername ?? raw.username ?? 'Friend';
+  return {
+    id: String(raw.id),
+    challengerId: String(raw.challengerId ?? ''),
+    challengerUsername: String(username),
+    challengerDisplayName: String(raw.challengerDisplayName ?? raw.displayName ?? username),
+    challengerRating: Math.round(Number(raw.challengerRating ?? raw.rating ?? 1200)),
+    challengerCountryCode: String(raw.challengerCountryCode ?? raw.countryCode ?? 'UN'),
+    challengerAvatarVersion: Number(raw.challengerAvatarVersion ?? raw.avatarVersion ?? 0),
+    timeControlLabel: String(raw.timeControlLabel ?? '5+0'),
+    initialSeconds: Number(raw.initialSeconds ?? 300),
+    incrementSeconds: Number(raw.incrementSeconds ?? 0),
+    mode: String(raw.mode ?? 'friend_online'),
+    expiresAt,
+    createdAt: String(raw.createdAt ?? new Date().toISOString()),
+  };
+}
+
+export const RealtimeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { user } = useAuth();
+  const navigate = useNavigate();
+  const [socket, setSocket] = useState<Socket | null>(null);
+  const [connected, setConnected] = useState(false);
+  const [incomingChallenges, setIncomingChallenges] = useState<IncomingChallengeItem[]>([]);
+  const [outgoingChallenges, setOutgoingChallenges] = useState<any[]>([]);
+  const [popupQueue, setPopupQueue] = useState<string[]>([]);
+  const [isInActiveGame, setIsInActiveGame] = useState(false);
+  const [lastNotice, setLastNotice] = useState<string | null>(null);
+  const [lastAbortedMatchId, setLastAbortedMatchId] = useState<string | null>(null);
+
+  const navigatedMatchesRef = useRef<Set<string>>(new Set());
+  const seenChallengeIdsRef = useRef<Set<string>>(new Set());
+
+  const navigateToMatchOnce = useCallback((matchId: string) => {
+    if (!matchId || navigatedMatchesRef.current.has(matchId)) return;
+    navigatedMatchesRef.current.add(matchId);
+    // Prune guard after 20s so future revisits still work
+    setTimeout(() => navigatedMatchesRef.current.delete(matchId), 20_000);
+    setLastNotice(null);
+    navigate(`/play?matchId=${encodeURIComponent(matchId)}`);
+  }, [navigate]);
+
+  const enqueueChallenge = useCallback((raw: any) => {
+    const norm = normalizeChallenge(raw);
+    if (!norm) return;
+    setIncomingChallenges((prev) => {
+      if (prev.some((c) => c.id === norm.id)) return prev;
+      return [norm, ...prev].slice(0, 10);
+    });
+    if (!seenChallengeIdsRef.current.has(norm.id)) {
+      seenChallengeIdsRef.current.add(norm.id);
+      setPopupQueue((prev) => (prev.includes(norm.id) ? prev : [...prev, norm.id].slice(-5)));
+    }
+  }, []);
+
+  const removeChallenge = useCallback((challengeId: string) => {
+    setIncomingChallenges((prev) => prev.filter((c) => c.id !== challengeId));
+    setOutgoingChallenges((prev) => prev.filter((c) => c.id !== challengeId));
+    setPopupQueue((prev) => prev.filter((id) => id !== challengeId));
+  }, []);
+
+  const refreshChallenges = useCallback(async () => {
+    if (!user) return;
+    try {
+      const data = await apiRequest<{ incoming?: any[]; outgoing?: any[]; recentlyAccepted?: any[] }>('/api/v1/friends/challenges');
+      const now = Date.now();
+      const validIncoming = (data.incoming ?? [])
+        .map(normalizeChallenge)
+        .filter((x): x is IncomingChallengeItem => x !== null && Date.parse(x.expiresAt) > now);
+      setIncomingChallenges(validIncoming);
+      setOutgoingChallenges(data.outgoing ?? []);
+      for (const item of validIncoming) {
+        if (!seenChallengeIdsRef.current.has(item.id)) {
+          seenChallengeIdsRef.current.add(item.id);
+          setPopupQueue((prev) => (prev.includes(item.id) ? prev : [...prev, item.id].slice(-5)));
+        }
+      }
+      // Reconcile missed friend:challenge_accepted event (e.g., PC woken from sleep/reload!)
+      const accepted = (data.recentlyAccepted ?? []).find(
+        (r) => r?.match?.id && (r.match.status === 'waiting_for_players' || r.match.status === 'active'),
+      );
+      if (accepted?.match?.id && accepted.match.status === 'waiting_for_players') {
+        navigateToMatchOnce(String(accepted.match.id));
+      }
+    } catch {
+      // ignore transient network failure
+    }
+  }, [user, navigateToMatchOnce]);
+
+  // Periodically prune expired incoming challenges client-side every 1s (zero network!)
+  useEffect(() => {
+    if (incomingChallenges.length === 0) return;
+    const t = setInterval(() => {
+      const now = Date.now();
+      setIncomingChallenges((prev) => {
+        const next = prev.filter((c) => Date.parse(c.expiresAt) > now);
+        if (next.length !== prev.length) {
+          const validIds = new Set(next.map((c) => c.id));
+          setPopupQueue((q) => q.filter((id) => validIds.has(id)));
+        }
+        return next;
+      });
+    }, 1000);
+    return () => clearInterval(t);
+  }, [incomingChallenges.length]);
+
+  useEffect(() => {
+    const token = getStoredToken();
+    if (!user || !token) {
+      setSocket(null);
+      setConnected(false);
+      setIncomingChallenges([]);
+      setOutgoingChallenges([]);
+      setPopupQueue([]);
+      return;
+    }
+
+    const s = io(API_BASE_URL, {
+      auth: { token },
+      transports: ['websocket', 'polling'],
+      reconnection: true,
+    });
+    setSocket(s);
+
+    const onConnect = () => {
+      setConnected(true);
+      void refreshChallenges();
+    };
+    const onDisconnect = () => setConnected(false);
+    const onChallenge = (payload: any) => enqueueChallenge(payload);
+    const onAccepted = (payload: any) => {
+      if (payload?.challengeId) removeChallenge(String(payload.challengeId));
+      const matchId = payload?.matchId ?? payload?.match?.id;
+      if (matchId) {
+        try { localStorage.setItem(ACTIVE_MATCH_KEY, String(matchId)); } catch {}
+        navigateToMatchOnce(String(matchId));
+      }
+    };
+    const onDeclined = (payload: any) => {
+      if (payload?.challengeId) removeChallenge(String(payload.challengeId));
+      setLastNotice(payload?.status === 'cancelled' ? 'Challenge cancelled.' : 'Challenge declined.');
+    };
+    const onExpired = (payload: any) => {
+      if (payload?.challengeId) removeChallenge(String(payload.challengeId));
+    };
+    const onAborted = (payload: any) => {
+      const mid = payload?.matchId ? String(payload.matchId) : null;
+      if (mid) {
+        setLastAbortedMatchId(mid);
+        try {
+          if (localStorage.getItem(ACTIVE_MATCH_KEY) === mid) {
+            localStorage.removeItem(ACTIVE_MATCH_KEY);
+          }
+        } catch {}
+      }
+      setLastNotice(payload?.abortWarning || 'Game aborted before both sides completed a move. No ratings or history saved.');
+    };
+
+    s.on('connect', onConnect);
+    s.on('disconnect', onDisconnect);
+    s.on('friend:challenge', onChallenge);
+    s.on('friend:challenge_accepted', onAccepted);
+    s.on('friend:challenge_declined', onDeclined);
+    s.on('friend:challenge_expired', onExpired);
+    s.on('match:aborted', onAborted);
+
+    return () => {
+      s.off('connect', onConnect);
+      s.off('disconnect', onDisconnect);
+      s.off('friend:challenge', onChallenge);
+      s.off('friend:challenge_accepted', onAccepted);
+      s.off('friend:challenge_declined', onDeclined);
+      s.off('friend:challenge_expired', onExpired);
+      s.off('match:aborted', onAborted);
+      s.disconnect();
+      setSocket(null);
+      setConnected(false);
+    };
+  }, [user, enqueueChallenge, removeChallenge, refreshChallenges, navigateToMatchOnce]);
+
+  const dismissPopup = useCallback((challengeId: string) => {
+    setPopupQueue((prev) => prev.filter((id) => id !== challengeId));
+  }, []);
+
+  const respondChallenge = useCallback(async (challengeId: string, accept: boolean) => {
+    try {
+      const res = await apiRequest<{ match?: { id?: string } }>(`/api/v1/friends/challenges/${challengeId}/respond`, {
+        method: 'POST',
+        body: { accept },
+      });
+      removeChallenge(challengeId);
+      if (accept && res?.match?.id) {
+        try { localStorage.setItem(ACTIVE_MATCH_KEY, String(res.match.id)); } catch {}
+        navigateToMatchOnce(String(res.match.id));
+      }
+    } catch (err: any) {
+      removeChallenge(challengeId);
+      setLastNotice(err?.message ?? 'Challenge is no longer available.');
+    }
+  }, [removeChallenge, navigateToMatchOnce]);
+
+  const activePopup = useMemo(() => {
+    if (isInActiveGame) return null;
+    for (const id of popupQueue) {
+      const found = incomingChallenges.find((c) => c.id === id);
+      if (found && Date.parse(found.expiresAt) > Date.now()) return found;
+    }
+    return null;
+  }, [isInActiveGame, popupQueue, incomingChallenges]);
+
+  const value = useMemo<RealtimeContextValue>(() => ({
+    socket,
+    connected,
+    incomingChallenges,
+    outgoingChallenges,
+    challengeBadgeCount: incomingChallenges.length,
+    isInActiveGame,
+    setIsInActiveGame,
+    lastNotice,
+    clearLastNotice: () => setLastNotice(null),
+    dismissPopup,
+    activePopup,
+    respondChallenge,
+    refreshChallenges,
+    lastAbortedMatchId,
+    clearLastAbortedMatchId: () => setLastAbortedMatchId(null),
+  }), [
+    socket,
+    connected,
+    incomingChallenges,
+    outgoingChallenges,
+    isInActiveGame,
+    lastNotice,
+    dismissPopup,
+    activePopup,
+    respondChallenge,
+    refreshChallenges,
+    lastAbortedMatchId,
+  ]);
+
+  return <RealtimeContext.Provider value={value}>{children}</RealtimeContext.Provider>;
+};
+
+export function useRealtime() {
+  return useContext(RealtimeContext);
+}

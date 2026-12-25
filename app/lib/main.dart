@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import 'core/config/app_config.dart';
 import 'core/theme/app_theme.dart';
 import 'data/local/app_database.dart';
+import 'data/network/realtime_coordinator.dart';
 import 'domain/services/asset_resolver.dart';
 import 'domain/updates/app_update_service.dart';
 import 'features/armies/army_screens.dart';
@@ -74,6 +75,7 @@ Future<void> main() async {
 }
 
 final _router = GoRouter(
+  navigatorKey: RealtimeCoordinator.rootNavigatorKey,
   initialLocation: '/',
   routes: [
     GoRoute(
@@ -128,12 +130,28 @@ class MainShell extends StatefulWidget {
 class _MainShellState extends MainShellControllerMixin<MainShell> with WidgetsBindingObserver {
   int _index = 0;
   bool _updateCheckStarted = false;
+  RealtimeCoordinator? _realtime;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _checkForAppUpdate());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _checkForAppUpdate();
+      _initRealtime();
+    });
+  }
+
+  void _initRealtime() {
+    if (!mounted || _realtime != null) return;
+    final container = ProviderScope.containerOf(context, listen: false);
+    final api = container.read(appStateProvider.notifier).apiClient;
+    final rt = RealtimeCoordinator(
+      apiClient: api,
+      timeControlsProvider: () => container.read(bootstrapProvider).config.timeControls,
+    );
+    setState(() => _realtime = rt);
+    rt.start();
   }
 
   Future<void> _checkForAppUpdate() async {
@@ -147,6 +165,7 @@ class _MainShellState extends MainShellControllerMixin<MainShell> with WidgetsBi
 
   @override
   void dispose() {
+    _realtime?.dispose();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -157,6 +176,8 @@ class _MainShellState extends MainShellControllerMixin<MainShell> with WidgetsBi
       // Release only unreferenced decoded sheets while keeping active gameplay sheets pinned.
       final boot = ProviderScope.containerOf(context, listen: false).read(bootstrapProvider);
       boot.resolver.atlasCache.evictUnused();
+    } else if (state == AppLifecycleState.resumed) {
+      _realtime?.reconcileState();
     }
   }
 
@@ -179,6 +200,7 @@ class _MainShellState extends MainShellControllerMixin<MainShell> with WidgetsBi
         onOpenKingdoms: () => selectTab(2),
         onOpenSocial: () => selectTab(3),
         onOpenProfile: () => selectTab(4),
+        realtime: _realtime,
       ),
       const PlayModeScreen(),
       const KingdomsScreen(),
@@ -187,7 +209,16 @@ class _MainShellState extends MainShellControllerMixin<MainShell> with WidgetsBi
     ];
 
     return Scaffold(
-      body: IndexedStack(index: _index, children: pages),
+      body: Stack(
+        children: [
+          IndexedStack(index: _index, children: pages),
+          if (_realtime != null)
+            ChallengePopupOverlay(
+              coordinator: _realtime!,
+              onOpenSocial: () => selectTab(3),
+            ),
+        ],
+      ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _index,
         onDestinationSelected: selectTab,

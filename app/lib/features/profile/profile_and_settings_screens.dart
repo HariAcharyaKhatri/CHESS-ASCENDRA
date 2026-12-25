@@ -12,8 +12,10 @@ import '../../domain/models/username_validator.dart';
 import '../../domain/relics/relic_system.dart';
 import '../../domain/updates/app_update_service.dart';
 import '../../shared/widgets/ascendra_logo.dart';
+import '../../shared/widgets/country_flag_widget.dart';
 import '../../shared/widgets/country_picker_sheet.dart';
 import '../../state/app_state.dart';
+import 'avatar_upload_sheet.dart';
 import '../legal/legal_documents_screen.dart';
 import '../review/review_screen.dart';
 import '../social/social_screens.dart';
@@ -87,9 +89,24 @@ class ProfileScreen extends ConsumerWidget {
                           RelicBadgeWidget(tier: equippedRelic, size: 22),
                         ],
                       ),
-                      Text(
-                        '${CountryInfo.byCode(app.countryCode).flag} ${app.playerCode} • ${app.isGuest ? "Guest" : "Online Account"} • ${equippedRelic.name}',
-                        style: const TextStyle(fontSize: 11.5, color: Color(0xFFDDE2EB)),
+                      Row(
+                        children: [
+                          CountryFlagWidget(
+                            countryCode: app.countryCode,
+                            countryName: CountryInfo.byCode(app.countryCode).name,
+                            width: 18,
+                            height: 13,
+                          ),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              '${app.playerCode} • ${app.isGuest ? "Guest" : "Online Account"} • ${equippedRelic.name}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 11.5, color: Color(0xFFDDE2EB)),
+                            ),
+                          ),
+                        ],
                       ),
                       const SizedBox(height: 5),
                       Text(
@@ -227,7 +244,12 @@ class ProfileScreen extends ConsumerWidget {
           const SizedBox(height: 10),
           Card(
             child: ListTile(
-              leading: Text(CountryInfo.byCode(app.countryCode).flag, style: const TextStyle(fontSize: 22)),
+              leading: CountryFlagWidget(
+                countryCode: app.countryCode,
+                countryName: CountryInfo.byCode(app.countryCode).name,
+                width: 26,
+                height: 19,
+              ),
               title: const Text('Country / Region Flag'),
               subtitle: Text('${CountryInfo.byCode(app.countryCode).name} (${CountryInfo.byCode(app.countryCode).code})'),
               trailing: const Icon(Icons.chevron_right),
@@ -237,7 +259,37 @@ class ProfileScreen extends ConsumerWidget {
                   final err = await ref.read(appStateProvider.notifier).updateCountryCode(picked.code);
                   if (context.mounted) {
                     ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text(err ?? 'Country updated to ${picked.flag} ${picked.name}')),
+                      SnackBar(content: Text(err ?? 'Country updated to ${picked.name}')),
+                    );
+                  }
+                }
+              },
+            ),
+          ),
+          const SizedBox(height: 8),
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.add_a_photo_outlined, color: AscendraColors.gold),
+              title: const Text('Profile Photo'),
+              subtitle: const Text('Upload, crop, or remove your custom WebP avatar'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () async {
+                if (app.isGuest) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Sign in with an online account to upload a profile photo.')),
+                  );
+                  return;
+                }
+                final changed = await showAvatarUploadSheet(
+                  context,
+                  apiClient: ref.read(appStateProvider.notifier).apiClient,
+                  hasExistingPhoto: true,
+                );
+                if (changed == true && context.mounted) {
+                  await ref.read(appStateProvider.notifier).refreshServerProfile();
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Profile photo updated.')),
                     );
                   }
                 }

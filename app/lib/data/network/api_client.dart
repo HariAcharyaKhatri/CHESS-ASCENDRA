@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:socket_io_client/socket_io_client.dart' as io;
@@ -112,6 +113,22 @@ class AscendraApiClient {
     return _decode(res);
   }
 
+  Future<Map<String, dynamic>> putBytes(
+    String path,
+    Uint8List bytes, {
+    String contentType = 'image/png',
+    Duration timeout = const Duration(seconds: 35),
+  }) async {
+    final headers = <String, String>{'Content-Type': contentType};
+    if (_cachedToken != null && _cachedToken!.isNotEmpty) {
+      headers['Authorization'] = 'Bearer $_cachedToken';
+    }
+    final res = await http
+        .put(Uri.parse('$_baseUrl/api/v1$path'), headers: headers, body: bytes)
+        .timeout(timeout);
+    return _decode(res);
+  }
+
   Future<Map<String, dynamic>> deleteJson(
     String path, {
     Duration timeout = const Duration(seconds: 30),
@@ -195,17 +212,22 @@ class AscendraApiClient {
     return res;
   }
 
-  Future<io.Socket?> connectRealtime() async {
+  /// Reuses one persistent Socket.IO connection across the global challenge
+  /// coordinator and gameplay screen so opening a match never kills challenge listeners.
+  Future<io.Socket?> ensureRealtimeSocket() async {
     final token = await loadToken();
     if (token == null || token.isEmpty) return null;
-    _socket?.dispose();
+    if (_socket != null) {
+      if (!_socket!.connected) _socket!.connect();
+      return _socket;
+    }
     _socket = io.io(
       realtimeUrl,
       io.OptionBuilder()
           .setTransports(['websocket'])
           .disableAutoConnect()
           .enableReconnection()
-          .setReconnectionAttempts(10)
+          .setReconnectionAttempts(12)
           .setReconnectionDelay(1500)
           .setReconnectionDelayMax(8000)
           .setTimeout(45000)
@@ -215,6 +237,8 @@ class AscendraApiClient {
     _socket!.connect();
     return _socket;
   }
+
+  Future<io.Socket?> connectRealtime() => ensureRealtimeSocket();
 
   io.Socket? get socket => _socket;
 

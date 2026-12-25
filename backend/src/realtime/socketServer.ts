@@ -50,20 +50,81 @@ export function attachSocketServer(
   };
 
   const queues = new Map<string, QueueTicket[]>();
+  const userSockets = new Map<string, Set<string>>();
 
-  // Single lightweight 1s tick handles BOTH clock timeout flagging AND human-first AI fallback offers
-  // strictly in memory (ZERO Redis commands per tick!).
+  const emitAborted = (abortInfo: NonNullable<ReturnType<AscendraStore['abortOnlineMatch']>>) => {
+    const payload = {
+      matchId: abortInfo.matchId,
+      status: 'aborted',
+      outcome: 'aborted',
+      terminationReason: abortInfo.reason,
+      abortedByUserId: abortInfo.abortedByUserId,
+      abortWarning: abortInfo.abortWarning,
+      participants: abortInfo.participants,
+    };
+    io.to(`match:${abortInfo.matchId}`).emit('match:aborted', payload);
+    if (abortInfo.whiteUserId) io.to(`user:${abortInfo.whiteUserId}`).emit('match:aborted', payload);
+    if (abortInfo.blackUserId) io.to(`user:${abortInfo.blackUserId}`).emit('match:aborted', payload);
+    deps.onPersist?.(true);
+  };
+
+  // Single lightweight 1s tick handles clock timeouts, challenge expiry, readiness timeout,
+  // disconnect grace expiry, and human-first AI fallback strictly in memory (ZERO Redis commands per tick!).
   const timeoutSweep = setInterval(() => {
     const now = Date.now();
-    for (const m of store.matches.values()) {
-      if (m.status !== 'active' || m.initialSeconds <= 0 || !m.whiteUserId || !m.blackUserId) continue;
+    store.expirePendingChallenges(now);
+
+    for (const m of [...store.matches.values()]) {
+      if (!m.whiteUserId || !m.blackUserId) continue;
+
+      // 15s readiness handshake timeout
+      if (m.status === 'waiting_for_players' && m.readinessDeadlineMs && now >= m.readinessDeadlineMs) {
+        const aborted = store.abortOnlineMatch(m.id, 'readiness_timeout', null);
+        if (aborted) emitAborted(aborted);
+        continue;
+      }
+
+      if (m.status !== 'active') continue;
+
+      // Disconnect grace period expiry (multi-socket aware!)
+      const graceMs = (m.disconnectGraceSeconds ?? 20) * 1000;
+      const whiteDiscAt = m.disconnectedWhiteAtMs;
+      const blackDiscAt = m.disconnectedBlackAtMs;
+      const whiteExpired = whiteDiscAt != null && now - whiteDiscAt >= graceMs;
+      const blackExpired = blackDiscAt != null && now - blackDiscAt >= graceMs;
+      if (whiteExpired || blackExpired) {
+        if (m.moves.length < 2) {
+          const by = whiteExpired && !blackExpired ? m.whiteUserId : blackExpired && !whiteExpired ? m.blackUserId : null;
+          const aborted = store.abortOnlineMatch(m.id, 'disconnect_abort', by);
+          if (aborted) emitAborted(aborted);
+        } else {
+          const outcome = whiteExpired && blackExpired
+            ? 'draw'
+            : whiteExpired
+              ? 'black_win'
+              : 'white_win';
+          store.finalizeOnlineMatch(m, outcome, 'disconnect_timeout');
+          io.to(`match:${m.id}`).emit('match:ended', {
+            ...m,
+            participants: store.getMatchParticipantsMeta(m),
+          });
+          deps.onPersist?.(true);
+        }
+        continue;
+      }
+
+      if (m.initialSeconds <= 0) continue;
       const check = store.claimOnlineTimeout(m.id);
       if (check.timedOut) {
-        io.to(`match:${m.id}`).emit('match:ended', {
-          ...check.match,
-          participants: store.getMatchParticipantsMeta(check.match),
-        });
-        deps.onPersist?.(true);
+        if (check.aborted && check.abortInfo) {
+          emitAborted(check.abortInfo);
+        } else {
+          io.to(`match:${m.id}`).emit('match:ended', {
+            ...check.match,
+            participants: store.getMatchParticipantsMeta(check.match),
+          });
+          deps.onPersist?.(true);
+        }
       }
     }
 
@@ -148,12 +209,34 @@ export function attachSocketServer(
   io.on('connection', (socket) => {
     const userId: string = socket.data.userId;
     socket.join(`user:${userId}`);
+    const existingSet = userSockets.get(userId) ?? new Set<string>();
+    const wasOffline = existingSet.size === 0;
+    existingSet.add(socket.id);
+    userSockets.set(userId, existingSet);
     store.onlinePresence.add(userId);
-    // Low-frequency presence write: 1 Redis SADD per connection session (never polled).
-    void deps.redis?.setOnline(userId).catch((err) => {
-      console.error('[Redis] setOnline error:', err instanceof Error ? err.message : err);
-    });
-    io.emit('presence:update', { userId, online: true });
+    if (wasOffline) {
+      // Clear active disconnect markers on any ongoing match for this user
+      for (const m of store.matches.values()) {
+        if (m.status !== 'active' && m.status !== 'waiting_for_players') continue;
+        let cleared = false;
+        if (m.whiteUserId === userId && m.disconnectedWhiteAtMs != null) {
+          m.disconnectedWhiteAtMs = null;
+          cleared = true;
+        }
+        if (m.blackUserId === userId && m.disconnectedBlackAtMs != null) {
+          m.disconnectedBlackAtMs = null;
+          cleared = true;
+        }
+        if (cleared) {
+          io.to(`match:${m.id}`).emit('match:opponent_reconnected', { matchId: m.id, userId });
+        }
+      }
+      // Low-frequency presence write: 1 Redis SADD per user online session (multi-socket aware!).
+      void deps.redis?.setOnline(userId).catch((err) => {
+        console.error('[Redis] setOnline error:', err instanceof Error ? err.message : err);
+      });
+      io.emit('presence:update', { userId, online: true });
+    }
 
     const removeFromAllQueues = (uid: string) => {
       for (const [qKey, qList] of queues.entries()) {
@@ -210,6 +293,7 @@ export function attachSocketServer(
             incrementSeconds: payload.incrementSeconds,
             whiteUserId,
             blackUserId,
+            requireReadiness: true,
           });
 
           const roomName = `match:${match.id}`;
@@ -305,21 +389,63 @@ export function attachSocketServer(
 
     socket.on('match:join', ({ matchId }: { matchId: string }) => {
       const m = store.matches.get(matchId);
-      if (!m) return socket.emit('error', { message: 'Match not found' });
+      if (!m) return socket.emit('error', { message: 'Match not found', code: 'MATCH_NOT_FOUND' });
       if (m.whiteUserId !== userId && m.blackUserId !== userId) {
         return socket.emit('error', { message: 'Not a participant in this match' });
       }
       socket.join(`match:${matchId}`);
-      const check = store.claimOnlineTimeout(matchId);
-      const enriched = {
-        ...check.match,
-        participants: store.getMatchParticipantsMeta(check.match),
-      };
-      if (check.timedOut) {
-        io.to(`match:${matchId}`).emit('match:ended', enriched);
-        deps.onPersist?.(true);
+      if (m.status === 'active') {
+        const check = store.claimOnlineTimeout(matchId);
+        if (check.timedOut) {
+          if (check.aborted && check.abortInfo) {
+            emitAborted(check.abortInfo);
+          } else {
+            io.to(`match:${matchId}`).emit('match:ended', {
+              ...check.match,
+              participants: store.getMatchParticipantsMeta(check.match),
+            });
+            deps.onPersist?.(true);
+          }
+          return;
+        }
+        socket.emit('match:state', {
+          ...check.match,
+          participants: store.getMatchParticipantsMeta(check.match),
+        });
       } else {
-        socket.emit('match:state', enriched);
+        socket.emit('match:state', {
+          ...m,
+          participants: store.getMatchParticipantsMeta(m),
+        });
+      }
+      store.logLifecycle('match:join', {
+        matchId,
+        userId,
+        socketId: socket.id,
+        status: m.status,
+        readiness: { white: Boolean(m.readyWhite), black: Boolean(m.readyBlack) },
+        revision: m.revision ?? 1,
+      });
+    });
+
+    socket.on('match:ready', ({ matchId }: { matchId: string }) => {
+      try {
+        socket.join(`match:${matchId}`);
+        const res = store.markMatchPlayerReady(matchId, userId);
+        const enriched = {
+          ...res.match,
+          participants: store.getMatchParticipantsMeta(res.match),
+        };
+        if (res.startedNow) {
+          io.to(`match:${matchId}`).emit('match:started', enriched);
+          if (res.match.whiteUserId) io.to(`user:${res.match.whiteUserId}`).emit('match:started', enriched);
+          if (res.match.blackUserId) io.to(`user:${res.match.blackUserId}`).emit('match:started', enriched);
+          deps.onPersist?.(false);
+        } else if (!res.noChange) {
+          io.to(`match:${matchId}`).emit('match:state', enriched);
+        }
+      } catch (err) {
+        socket.emit('error', { message: err instanceof Error ? err.message : 'Ready failed' });
       }
     });
 
@@ -327,11 +453,15 @@ export function attachSocketServer(
       try {
         const check = store.claimOnlineTimeout(matchId);
         if (check.timedOut) {
-          io.to(`match:${matchId}`).emit('match:ended', {
-            ...check.match,
-            participants: store.getMatchParticipantsMeta(check.match),
-          });
-          deps.onPersist?.(true);
+          if (check.aborted && check.abortInfo) {
+            emitAborted(check.abortInfo);
+          } else {
+            io.to(`match:${matchId}`).emit('match:ended', {
+              ...check.match,
+              participants: store.getMatchParticipantsMeta(check.match),
+            });
+            deps.onPersist?.(true);
+          }
         } else {
           socket.emit('error', { message: 'Opponent still has time on clock' });
         }
@@ -343,6 +473,10 @@ export function attachSocketServer(
     socket.on('match:move', ({ matchId, uci }: { matchId: string; uci: string }) => {
       try {
         const res = store.applyOnlineMove(matchId, userId, uci);
+        if ('aborted' in res && res.aborted && res.abortInfo) {
+          emitAborted(res.abortInfo);
+          return;
+        }
         const participants = store.getMatchParticipantsMeta(res.match);
         io.to(`match:${matchId}`).emit('match:moved', { ...res, participants });
         if (res.match.status !== 'active') {
@@ -359,7 +493,11 @@ export function attachSocketServer(
     socket.on('match:resign', ({ matchId }: { matchId: string }) => {
       try {
         const existing = store.matches.get(matchId);
-        if (existing && existing.status !== 'active') {
+        if (!existing) {
+          socket.emit('match:aborted', { matchId, status: 'aborted', outcome: 'aborted', terminationReason: 'already_aborted' });
+          return;
+        }
+        if (existing.status !== 'active' && existing.status !== 'waiting_for_players') {
           // Idempotent: re-emit ended state so client can never stay stuck in active state!
           socket.emit('match:ended', {
             ...existing,
@@ -368,6 +506,21 @@ export function attachSocketServer(
           return;
         }
         const match = store.resignOnlineMatch(matchId, userId);
+        if (match.status === 'aborted') {
+          io.to(`match:${matchId}`).emit('match:aborted', {
+            matchId,
+            status: 'aborted',
+            outcome: 'aborted',
+            terminationReason: match.terminationReason,
+            abortedByUserId: userId,
+            abortWarning: (match as any).abortWarning ?? null,
+            participants: store.getMatchParticipantsMeta(match),
+          });
+          if (match.whiteUserId) io.to(`user:${match.whiteUserId}`).emit('match:aborted', { matchId, status: 'aborted', outcome: 'aborted', terminationReason: match.terminationReason, abortedByUserId: userId });
+          if (match.blackUserId) io.to(`user:${match.blackUserId}`).emit('match:aborted', { matchId, status: 'aborted', outcome: 'aborted', terminationReason: match.terminationReason, abortedByUserId: userId });
+          deps.onPersist?.(true);
+          return;
+        }
         io.to(`match:${matchId}`).emit('match:ended', {
           ...match,
           participants: store.getMatchParticipantsMeta(match),
@@ -398,6 +551,11 @@ export function attachSocketServer(
       if (!m.drawOfferedBy || m.drawOfferedBy === userId) {
         return socket.emit('error', { message: 'No draw offer to accept' });
       }
+      if (m.moves.length < 2) {
+        const aborted = store.abortOnlineMatch(m.id, 'aborted_agreement', userId);
+        if (aborted) emitAborted(aborted);
+        return;
+      }
       store.finalizeOnlineMatch(m, 'draw', 'agreement');
       io.to(`match:${matchId}`).emit('match:ended', {
         ...m,
@@ -418,17 +576,46 @@ export function attachSocketServer(
     });
 
     socket.on('disconnect', () => {
-      store.onlinePresence.delete(userId);
-      // Low-frequency presence cleanup: 1 Redis SREM per disconnect.
-      void deps.redis?.setOffline(userId).catch((err) => {
-        console.error('[Redis] setOffline error:', err instanceof Error ? err.message : err);
-      });
       for (const [key, list] of queues.entries()) {
         queues.set(
           key,
           list.filter((t) => t.socketId !== socket.id),
         );
       }
+      const sockSet = userSockets.get(userId);
+      sockSet?.delete(socket.id);
+      if (sockSet && sockSet.size > 0) {
+        // User still has another open tab/device — do NOT falsely mark offline!
+        return;
+      }
+      userSockets.delete(userId);
+      store.onlinePresence.delete(userId);
+      const discNow = Date.now();
+      for (const m of store.matches.values()) {
+        if (m.status !== 'active' && m.status !== 'waiting_for_players') continue;
+        const graceSeconds = m.disconnectGraceSeconds ?? 20;
+        if (m.whiteUserId === userId) {
+          m.disconnectedWhiteAtMs = discNow;
+          io.to(`match:${m.id}`).emit('match:opponent_disconnected', {
+            matchId: m.id,
+            userId,
+            graceSeconds,
+            deadlineMs: discNow + graceSeconds * 1000,
+          });
+        } else if (m.blackUserId === userId) {
+          m.disconnectedBlackAtMs = discNow;
+          io.to(`match:${m.id}`).emit('match:opponent_disconnected', {
+            matchId: m.id,
+            userId,
+            graceSeconds,
+            deadlineMs: discNow + graceSeconds * 1000,
+          });
+        }
+      }
+      // Low-frequency presence cleanup: 1 Redis SREM when last socket disconnects.
+      void deps.redis?.setOffline(userId).catch((err) => {
+        console.error('[Redis] setOffline error:', err instanceof Error ? err.message : err);
+      });
       io.emit('presence:update', { userId, online: false });
     });
   });

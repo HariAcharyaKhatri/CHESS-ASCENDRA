@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import '../../core/theme/app_theme.dart';
 import '../../domain/models/country_catalog.dart';
+import '../../shared/widgets/country_flag_widget.dart';
 import '../../state/app_state.dart';
 
 /// Dedicated profile viewer for persistent fictional AI opponents.
@@ -77,7 +78,7 @@ class _AiProfileScreenState extends ConsumerState<AiProfileScreen> {
                         CircleAvatar(
                           radius: 30,
                           backgroundColor: AscendraColors.mint.withValues(alpha: 0.16),
-                          child: Text(country.flag, style: const TextStyle(fontSize: 28)),
+                          child: CountryFlagWidget(countryCode: country.code, countryName: country.name, width: 32, height: 24),
                         ),
                         const SizedBox(width: 14),
                         Expanded(

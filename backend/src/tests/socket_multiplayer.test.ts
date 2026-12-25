@@ -83,6 +83,13 @@ describe('Real Two-Client Socket.IO Multiplayer End-to-End', () => {
     const blackUser = matchA.color === 'white' ? pB : pA;
     const matchId = matchA.matchId;
 
+    // Complete Phase 8 readiness handshake before starting moves
+    const startedW = waitForEvent<{ status: string }>(whiteSock, 'match:started');
+    const startedB = waitForEvent<{ status: string }>(blackSock, 'match:started');
+    whiteSock.emit('match:ready', { matchId });
+    blackSock.emit('match:ready', { matchId });
+    await Promise.all([startedW, startedB]);
+
     // Play real-time Scholar's Mate setup
     const moved1 = waitForEvent<{ match: { currentFen: string; moves: unknown[] } }>(blackSock, 'match:moved');
     whiteSock.emit('match:move', { matchId, uci: 'e2e4' });

@@ -1,10 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { Chess } from 'chess.js';
-import { io, type Socket } from 'socket.io-client';
 import { ChevronDown, Flag, Handshake, RotateCw, SlidersHorizontal, Swords, Users } from 'lucide-react';
-import { ACTIVE_MATCH_KEY, API_BASE_URL, apiRequest, getStoredToken } from '../services/api';
+import { ACTIVE_MATCH_KEY, apiRequest } from '../services/api';
 import { useAuth } from '../services/authContext';
+import { useRealtime } from '../services/realtimeContext';
 import { soundService } from '../services/soundService';
 import { ChessBoard, computeCapturedMaterial, pieceUrl } from '../components/ChessBoard';
 import { CountryFlag } from '../components/CountryFlag';
@@ -48,11 +48,18 @@ function catForSeconds(sec: number): TimeCat {
 
 export const PlayOnlinePage: React.FC = () => {
   const { user, refreshUser } = useAuth();
+  const {
+    socket,
+    connected,
+    setIsInActiveGame,
+    lastAbortedMatchId,
+    clearLastAbortedMatchId,
+  } = useRealtime();
   const [params] = useSearchParams();
   const nav = useNavigate();
-  const socketRef = useRef<Socket | null>(null);
   const sfRef = useRef<StockfishWorkerClient | null>(null);
   const prevPlyRef = useRef<number>(0);
+  const readySentRef = useRef<string | null>(null);
 
   const initialPreset = useMemo(() => {
     const tcParam = params.get('tc');
@@ -69,8 +76,7 @@ export const PlayOnlinePage: React.FC = () => {
     return PRESETS[8]; // 15+10 Rapid default
   }, [params]);
 
-  const [connected, setConnected] = useState(false);
-  const [status, setStatus] = useState<'idle' | 'queued' | 'playing_human' | 'playing_ai' | 'ended'>('idle');
+  const [status, setStatus] = useState<'idle' | 'queued' | 'waiting_ready' | 'playing_human' | 'playing_ai' | 'ended'>('idle');
   const [selectedPreset, setSelectedPreset] = useState<TimePreset>(initialPreset);
   const [showPicker, setShowPicker] = useState(false);
   const [showCustom, setShowCustom] = useState(false);
@@ -79,6 +85,8 @@ export const PlayOnlinePage: React.FC = () => {
   const [mode, setMode] = useState<'ranked' | 'casual'>(params.get('mode') === 'casual' ? 'casual' : 'ranked');
   const [humanOnly, setHumanOnly] = useState(params.get('humanOnly') === '1');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [infoMsg, setInfoMsg] = useState<string | null>(null);
+  const [opponentDiscSeconds, setOpponentDiscSeconds] = useState<number | null>(null);
   const [match, setMatch] = useState<any | null>(null);
   const [aiGame, setAiGame] = useState<{
     opponent: any;
@@ -217,10 +225,39 @@ export const PlayOnlinePage: React.FC = () => {
   };
 
   useEffect(() => {
-    const token = getStoredToken();
-    if (!user || !token) return;
-    const s = io(API_BASE_URL, { auth: { token }, transports: ['websocket', 'polling'] });
-    socketRef.current = s;
+    setIsInActiveGame(status === 'playing_human' || status === 'playing_ai' || status === 'waiting_ready');
+    return () => setIsInActiveGame(false);
+  }, [status, setIsInActiveGame]);
+
+  // Warn player when leaving an active short (<10m) game that cannot be recovered from Home
+  useEffect(() => {
+    if (status !== 'playing_human' || !match || Number(match.initialSeconds ?? 0) >= 600) return;
+    const onUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = 'Short games (<10 min) cannot be resumed from Home after leaving.';
+    };
+    window.addEventListener('beforeunload', onUnload);
+    return () => window.removeEventListener('beforeunload', onUnload);
+  }, [status, match]);
+
+  // React to global abort events received on RealtimeContext
+  useEffect(() => {
+    if (!lastAbortedMatchId) return;
+    if (match?.id === lastAbortedMatchId || params.get('matchId') === lastAbortedMatchId) {
+      setMatch(null);
+      setStatus('idle');
+      setOpponentDiscSeconds(null);
+      setResultOpen(false);
+      setDrawIncoming(false);
+      setDrawSent(false);
+      setInfoMsg('Game aborted before both sides completed a move. No ratings or history saved.');
+      clearLastAbortedMatchId();
+    }
+  }, [lastAbortedMatchId, match?.id, params, clearLastAbortedMatchId]);
+
+  useEffect(() => {
+    if (!user || !socket) return;
+    const s = socket;
 
     const applyMatch = (payload: any, ended = false) => {
       const m = payload.match ?? payload;
@@ -239,38 +276,86 @@ export const PlayOnlinePage: React.FC = () => {
       }
       setAiGame(null);
       setMatch(merged);
+      setErrorMsg(null);
       setWhiteMs(m.whiteTimeMs ?? m.initialSeconds * 1000);
       setBlackMs(m.blackTimeMs ?? m.initialSeconds * 1000);
-      if (ended || m.status !== 'active') {
+      setFlipped(m.blackUserId === user.id);
+
+      if (m.status === 'aborted') {
+        setStatus('idle');
+        setMatch(null);
+        setOpponentDiscSeconds(null);
+        setDrawIncoming(false);
+        setPremove(null);
+        setResultOpen(false);
+        setInfoMsg('Game aborted — no ratings or history recorded.');
+        try { localStorage.removeItem(ACTIVE_MATCH_KEY); } catch {}
+        return;
+      }
+
+      if (ended || m.status === 'completed' || m.status === 'invalidated') {
         setStatus('ended');
+        setOpponentDiscSeconds(null);
         setDrawIncoming(false);
         setPremove(null);
         setResultOpen(true);
         soundService.playGameEnd();
         try { localStorage.removeItem(ACTIVE_MATCH_KEY); } catch {}
         void refreshUser();
+      } else if (m.status === 'waiting_for_players') {
+        setStatus('waiting_ready');
+        setInfoMsg('Waiting for opponent to join… Clocks start once both players are ready.');
+        if (readySentRef.current !== m.id) {
+          readySentRef.current = m.id;
+          s.emit('match:ready', { matchId: m.id });
+        }
       } else {
         setStatus('playing_human');
-        setFlipped(m.blackUserId === user.id);
-        try { localStorage.setItem(ACTIVE_MATCH_KEY, m.id); } catch {}
+        setInfoMsg(null);
+        if (Number(m.initialSeconds ?? 0) >= 600) {
+          try { localStorage.setItem(ACTIVE_MATCH_KEY, m.id); } catch {}
+        }
       }
     };
 
-    s.on('connect', () => {
-      setConnected(true);
+    const joinRequestedMatch = () => {
+      const joinId = params.get('matchId');
+      if (joinId) {
+        s.emit('match:join', { matchId: joinId });
+        if (readySentRef.current !== joinId) {
+          readySentRef.current = joinId;
+          s.emit('match:ready', { matchId: joinId });
+        }
+        apiRequest<any>(`/api/v1/matches/${encodeURIComponent(joinId)}`)
+          .then((res) => {
+            if (res?.id) applyMatch(res, res.status === 'completed');
+          })
+          .catch(() => {});
+      }
+    };
+
+    if (s.connected) joinRequestedMatch();
+
+    const onConnect = () => {
       setErrorMsg(null);
-      const joinId = params.get('matchId') || (() => {
-        try { return localStorage.getItem(ACTIVE_MATCH_KEY); } catch { return null; }
-      })();
-      if (joinId) s.emit('match:join', { matchId: joinId });
-    });
-    s.on('disconnect', () => setConnected(false));
-    s.on('connect_error', (err) => setErrorMsg(`Connection error: ${err.message}`));
-    s.on('error', (err: any) => setErrorMsg(err?.message ?? 'Action rejected by server.'));
-    s.on('matchmaking:queued', () => { setStatus('queued'); setErrorMsg(null); });
-    s.on('matchmaking:matched', (data) => { prevPlyRef.current = 0; applyMatch(data); });
-    // Automatic Human-First -> AI fallback starts seamlessly right inside PlayOnlinePage!
-    s.on('matchmaking:ai_matched', (data) => {
+      readySentRef.current = null;
+      joinRequestedMatch();
+    };
+    const onConnectErr = (err: Error) => setErrorMsg(`Connection error: ${err.message}`);
+    const onErr = (err: any) => setErrorMsg(err?.message ?? 'Action rejected by server.');
+    const onQueued = () => { setStatus('queued'); setErrorMsg(null); setInfoMsg(null); };
+    const onMatched = (data: any) => {
+      prevPlyRef.current = 0;
+      applyMatch(data);
+      const mid = data.matchId ?? data.match?.id;
+      if (mid) s.emit('match:ready', { matchId: mid });
+    };
+    const onStarted = (data: any) => {
+      setInfoMsg(null);
+      setOpponentDiscSeconds(null);
+      applyMatch(data);
+    };
+    const onAiMatched = (data: any) => {
       const preset: TimePreset = {
         label: data.timeControlLabel,
         category: data.timeCategory,
@@ -280,6 +365,7 @@ export const PlayOnlinePage: React.FC = () => {
       const color: 'white' | 'black' = data.color === 'black' ? 'black' : 'white';
       const fresh = new Chess();
       setMatch(null);
+      setInfoMsg(null);
       setWhiteMs(preset.initialSeconds * 1000);
       setBlackMs(preset.initialSeconds * 1000);
       setFlipped(color === 'black');
@@ -287,19 +373,54 @@ export const PlayOnlinePage: React.FC = () => {
       setAiGame({ opponent: data.aiOpponent, color, preset, chess: fresh, uciMoves: [], sanMoves: [], thinking: false, outcome: null, terminationReason: null, savedNote: null });
       setStatus('playing_ai');
       if (color === 'black') void runAiTurn(data.aiOpponent, fresh, [], [], color, preset);
-    });
-    s.on('match:state', (data) => { prevPlyRef.current = (data.moves ?? []).length; applyMatch(data); });
-    s.on('match:moved', (data) => applyMatch(data));
-    s.on('match:ended', (data) => applyMatch(data, true));
-    s.on('match:draw_offered', (data) => { if (data.by !== user.id) setDrawIncoming(true); });
-    s.on('match:draw_declined', () => { setDrawIncoming(false); setDrawSent(false); });
+    };
+    const onState = (data: any) => { prevPlyRef.current = (data.moves ?? []).length; applyMatch(data); };
+    const onMoved = (data: any) => applyMatch(data);
+    const onEnded = (data: any) => applyMatch(data, true);
+    const onDrawOffered = (data: any) => { if (data.by !== user.id) setDrawIncoming(true); };
+    const onDrawDeclined = () => { setDrawIncoming(false); setDrawSent(false); };
+    const onOppDisc = (data: any) => {
+      if (data?.userId && data.userId !== user.id) {
+        const secs = Math.max(1, Math.round((Number(data.deadlineMs ?? Date.now() + 20_000) - Date.now()) / 1000));
+        setOpponentDiscSeconds(secs);
+      }
+    };
+    const onOppReconn = (data: any) => {
+      if (data?.userId && data.userId !== user.id) setOpponentDiscSeconds(null);
+    };
+
+    s.on('connect', onConnect);
+    s.on('connect_error', onConnectErr);
+    s.on('error', onErr);
+    s.on('matchmaking:queued', onQueued);
+    s.on('matchmaking:matched', onMatched);
+    s.on('match:started', onStarted);
+    s.on('matchmaking:ai_matched', onAiMatched);
+    s.on('match:state', onState);
+    s.on('match:moved', onMoved);
+    s.on('match:ended', onEnded);
+    s.on('match:draw_offered', onDrawOffered);
+    s.on('match:draw_declined', onDrawDeclined);
+    s.on('match:opponent_disconnected', onOppDisc);
+    s.on('match:opponent_reconnected', onOppReconn);
 
     return () => {
-      s.removeAllListeners();
-      s.disconnect();
-      socketRef.current = null;
+      s.off('connect', onConnect);
+      s.off('connect_error', onConnectErr);
+      s.off('error', onErr);
+      s.off('matchmaking:queued', onQueued);
+      s.off('matchmaking:matched', onMatched);
+      s.off('match:started', onStarted);
+      s.off('matchmaking:ai_matched', onAiMatched);
+      s.off('match:state', onState);
+      s.off('match:moved', onMoved);
+      s.off('match:ended', onEnded);
+      s.off('match:draw_offered', onDrawOffered);
+      s.off('match:draw_declined', onDrawDeclined);
+      s.off('match:opponent_disconnected', onOppReconn);
+      s.off('match:opponent_reconnected', onOppReconn);
     };
-  }, [user, params, refreshUser]);
+  }, [user, socket, params, refreshUser]);
 
   // Execute premove (human online game only)
   useEffect(() => {
@@ -310,18 +431,27 @@ export const PlayOnlinePage: React.FC = () => {
     try {
       const g = new Chess(fen);
       const mv = g.move({ from: premove.from, to: premove.to, promotion: 'q' });
-      if (mv) socketRef.current?.emit('match:move', { matchId: match.id, uci: `${mv.from}${mv.to}${mv.promotion ?? ''}` });
+      if (mv) socket?.emit('match:move', { matchId: match.id, uci: `${mv.from}${mv.to}${mv.promotion ?? ''}` });
     } catch {}
     setPremove(null);
-  }, [status, match, premove, myColor]);
+  }, [status, match, premove, myColor, socket]);
 
-  // Ticking clocks (human & AI games)
+  // Countdown opponent disconnect grace period
+  useEffect(() => {
+    if (opponentDiscSeconds == null || opponentDiscSeconds <= 0) return;
+    const t = setInterval(() => {
+      setOpponentDiscSeconds((p) => (p != null && p > 0 ? p - 1 : 0));
+    }, 1000);
+    return () => clearInterval(t);
+  }, [opponentDiscSeconds]);
+
+  // Ticking clocks (ONLY when status === 'playing_human' or 'playing_ai' — NEVER during waiting_ready!)
   useEffect(() => {
     if (status === 'playing_human' && match && match.initialSeconds > 0) {
       const turn = (match.currentFen?.split(' ')[1] ?? 'w') as 'w' | 'b';
       const t = setInterval(() => {
-        if (turn === 'w') setWhiteMs((prev) => { const n = Math.max(0, prev - 250); if (n === 0 && prev > 0) socketRef.current?.emit('match:claim_timeout', { matchId: match.id }); return n; });
-        else setBlackMs((prev) => { const n = Math.max(0, prev - 250); if (n === 0 && prev > 0) socketRef.current?.emit('match:claim_timeout', { matchId: match.id }); return n; });
+        if (turn === 'w') setWhiteMs((prev) => { const n = Math.max(0, prev - 250); if (n === 0 && prev > 0) socket?.emit('match:claim_timeout', { matchId: match.id }); return n; });
+        else setBlackMs((prev) => { const n = Math.max(0, prev - 250); if (n === 0 && prev > 0) socket?.emit('match:claim_timeout', { matchId: match.id }); return n; });
       }, 250);
       return () => clearInterval(t);
     }
@@ -349,7 +479,7 @@ export const PlayOnlinePage: React.FC = () => {
       }, 250);
       return () => clearInterval(t);
     }
-  }, [status, match, aiGame]);
+  }, [status, match, aiGame, socket]);
 
   const joinQueue = () => {
     if (!user) {
@@ -357,9 +487,10 @@ export const PlayOnlinePage: React.FC = () => {
       return;
     }
     setErrorMsg(null);
+    setInfoMsg(null);
     setAiGame(null);
     setShowPicker(false);
-    socketRef.current?.emit('matchmaking:join', {
+    socket?.emit('matchmaking:join', {
       mode,
       timeCategory: selectedPreset.category,
       timeControlLabel: selectedPreset.label,
@@ -369,11 +500,11 @@ export const PlayOnlinePage: React.FC = () => {
     });
   };
 
-  const leaveQueue = () => { socketRef.current?.emit('matchmaking:leave'); setStatus('idle'); };
+  const leaveQueue = () => { socket?.emit('matchmaking:leave'); setStatus('idle'); };
 
   const handleMove = (from: string, to: string, promotion?: string) => {
     if (status === 'playing_human' && match) {
-      socketRef.current?.emit('match:move', { matchId: match.id, uci: `${from}${to}${promotion ?? ''}` });
+      socket?.emit('match:move', { matchId: match.id, uci: `${from}${to}${promotion ?? ''}` });
       return;
     }
     if (status === 'playing_ai' && aiGame && !aiGame.thinking) {
@@ -447,6 +578,12 @@ export const PlayOnlinePage: React.FC = () => {
   return (
     <div>
       {errorMsg && <div className="notice notice-error" style={{ marginBottom: 12 }}>{errorMsg}</div>}
+      {infoMsg && <div className="notice" style={{ marginBottom: 10 }}>{infoMsg}</div>}
+      {opponentDiscSeconds != null && status === 'playing_human' && (
+        <div className="notice notice-warn" style={{ marginBottom: 10 }}>
+          Opponent disconnected — {opponentDiscSeconds > 0 ? `${opponentDiscSeconds}s grace remaining.` : 'adjudicating…'}
+        </div>
+      )}
       {aiGame && status === 'playing_ai' && (
         <div className="notice tiny" style={{ marginBottom: 10 }}>
           No human opponent matched within the search window — automatically matched with{' '}
@@ -620,8 +757,8 @@ export const PlayOnlinePage: React.FC = () => {
               <div className="notice">
                 Opponent offered a draw.
                 <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
-                  <button className="btn btn-primary btn-sm" onClick={() => socketRef.current?.emit('match:accept_draw', { matchId: match.id })}>Accept</button>
-                  <button className="btn btn-sm" onClick={() => { socketRef.current?.emit('match:decline_draw', { matchId: match.id }); setDrawIncoming(false); }}>Decline</button>
+                  <button className="btn btn-primary btn-sm" onClick={() => socket?.emit('match:accept_draw', { matchId: match.id })}>Accept</button>
+                  <button className="btn btn-sm" onClick={() => { socket?.emit('match:decline_draw', { matchId: match.id }); setDrawIncoming(false); }}>Decline</button>
                 </div>
               </div>
             )}
@@ -637,11 +774,11 @@ export const PlayOnlinePage: React.FC = () => {
             {isPlaying && (
               <div style={{ display: 'grid', gridTemplateColumns: status === 'playing_human' ? '1fr 1fr' : '1fr', gap: 8 }}>
                 {status === 'playing_human' && (
-                  <button className="btn btn-sm" disabled={drawSent} onClick={() => { socketRef.current?.emit('match:offer_draw', { matchId: match.id }); setDrawSent(true); }}>
+                  <button className="btn btn-sm" disabled={drawSent} onClick={() => { socket?.emit('match:offer_draw', { matchId: match.id }); setDrawSent(true); }}>
                     <Handshake size={15} /> {drawSent ? 'Draw Sent' : 'Draw'}
                   </button>
                 )}
-                <button className="btn btn-danger btn-sm" onClick={() => setResignPrompt(true)}><Flag size={15} /> Resign</button>
+                <button className="btn btn-danger btn-sm" onClick={() => setResignPrompt(true)}><Flag size={15} /> {(match?.moves?.length ?? 0) < 2 && status === 'playing_human' ? 'Abort' : 'Resign'}</button>
               </div>
             )}
             {status === 'ended' && (
@@ -654,19 +791,25 @@ export const PlayOnlinePage: React.FC = () => {
       {resignPrompt && (
         <div className="modal-backdrop" onClick={() => setResignPrompt(false)}>
           <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-            <h3 style={{ marginTop: 0 }}>Confirm Resignation</h3>
-            <p className="secondary small">Are you sure you want to resign this match?</p>
+            <h3 style={{ marginTop: 0 }}>
+              {(match?.moves?.length ?? 0) < 2 && status === 'playing_human' ? 'Abort Game?' : 'Confirm Resignation'}
+            </h3>
+            <p className="secondary small">
+              {(match?.moves?.length ?? 0) < 2 && status === 'playing_human'
+                ? 'Neither player has completed a move yet. Aborting records no win, loss, rating change, or history.'
+                : 'Are you sure you want to resign this match?'}
+            </p>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
               <button className="btn" onClick={() => setResignPrompt(false)}>Cancel</button>
               <button className="btn btn-danger" onClick={() => {
-                if (status === 'playing_human' && match) socketRef.current?.emit('match:resign', { matchId: match.id });
+                if (status === 'playing_human' && match) socket?.emit('match:resign', { matchId: match.id });
                 else if (aiGame) {
                   setAiGame((p) => (p ? { ...p, outcome: p.color === 'white' ? 'black_win' : 'white_win', terminationReason: 'resignation' } : p));
                   setStatus('ended'); setResultOpen(true);
                   void persistAiMatch(aiGame.opponent, aiGame.color, aiGame.preset, aiGame.uciMoves, 'loss', 'resignation');
                 }
                 setResignPrompt(false);
-              }}>Resign Match</button>
+              }}>{(match?.moves?.length ?? 0) < 2 && status === 'playing_human' ? 'Abort Game' : 'Resign Match'}</button>
             </div>
           </div>
         </div>

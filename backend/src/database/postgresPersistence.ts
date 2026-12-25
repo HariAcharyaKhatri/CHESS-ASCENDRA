@@ -715,9 +715,21 @@ export class PostgresPersistence implements AvatarStorageProvider {
         }
       }
 
-      // Mirror active or newly-completed matches (skip already-persisted completed history!)
+      // Clean up any match row that was previously persisted while active and later aborted
+      if (store.abortedMatchIdsToDelete.size > 0) {
+        const idsToDelete = [...store.abortedMatchIdsToDelete];
+        await client.query(`DELETE FROM analysis_jobs WHERE match_id = ANY($1::uuid[])`, [idsToDelete]);
+        await client.query(`DELETE FROM matches WHERE id = ANY($1::uuid[])`, [idsToDelete]);
+        for (const id of idsToDelete) {
+          this.persistedCompletedMatchIds.delete(id);
+        }
+        store.abortedMatchIdsToDelete.clear();
+      }
+
+      // Mirror active or newly-completed matches (skip aborted, waiting_for_players, and already-persisted completed history!)
       const newlyCompletedIds: string[] = [];
       for (const m of store.matches.values()) {
+        if (m.status === 'aborted' || m.status === 'waiting_for_players') continue;
         if (m.status === 'completed' && this.persistedCompletedMatchIds.has(m.id)) continue;
         await client.query(
           `INSERT INTO matches (

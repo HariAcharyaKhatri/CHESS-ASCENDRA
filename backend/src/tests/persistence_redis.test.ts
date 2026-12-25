@@ -46,6 +46,8 @@ describe('Backend Persistence & Redis Coordinator', () => {
     before.resignOnlineMatch(match.id, bob.id);
 
     const room = before.createPrivateRoom(alice.id, '10+5', 600, 5);
+    before.friendships.get(alice.id)!.add(bob.id);
+    before.friendships.get(bob.id)!.add(alice.id);
     const ch = before.createFriendChallenge(alice.id, bob.id, '3+0', 180, 0);
 
     const payload = serializeStorePayload(before);

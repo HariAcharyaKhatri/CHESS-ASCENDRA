@@ -115,7 +115,16 @@ export interface MatchRecord {
   whiteTimeMs: number;
   blackTimeMs: number;
   lastMoveAtMs: number | null;
-  status: 'waiting' | 'active' | 'completed' | 'aborted' | 'invalidated';
+  startedAtMs?: number | null;
+  readinessDeadlineMs?: number | null;
+  readyWhite?: boolean;
+  readyBlack?: boolean;
+  revision?: number;
+  disconnectedWhiteAtMs?: number | null;
+  disconnectedBlackAtMs?: number | null;
+  disconnectGraceSeconds?: number;
+  abortedByUserId?: string | null;
+  status: 'waiting' | 'waiting_for_players' | 'active' | 'completed' | 'aborted' | 'invalidated';
   outcome: 'white_win' | 'black_win' | 'draw' | 'aborted' | null;
   terminationReason: string | null;
   isRewardEligible: boolean;
@@ -194,9 +203,11 @@ export interface FriendChallengeRecord {
   timeControlLabel: string;
   initialSeconds: number;
   incrementSeconds: number;
-  status: 'pending' | 'accepted' | 'declined' | 'cancelled';
+  status: 'pending' | 'accepted' | 'declined' | 'cancelled' | 'expired';
   matchId: string | null;
   createdAt: string;
+  expiresAt?: string;
+  respondedAt?: string | null;
 }
 
 export interface PrivateRoomRecord {

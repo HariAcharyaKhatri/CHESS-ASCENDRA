@@ -1,37 +1,53 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Copy, Check } from 'lucide-react';
+import { Check, Copy, Swords } from 'lucide-react';
 import { apiRequest } from '../services/api';
 import { useAuth } from '../services/authContext';
+import { useRealtime } from '../services/realtimeContext';
+import { CountryFlag } from '../components/CountryFlag';
+import { PlayerAvatar } from '../components/PlayerAvatar';
+
+const CHALLENGE_PRESETS = [
+  { label: '1+0', initialSeconds: 60, incrementSeconds: 0 },
+  { label: '3+2', initialSeconds: 180, incrementSeconds: 2 },
+  { label: '5+0', initialSeconds: 300, incrementSeconds: 0 },
+  { label: '10+0', initialSeconds: 600, incrementSeconds: 0 },
+  { label: '15+10', initialSeconds: 900, incrementSeconds: 10 },
+  { label: '30+0', initialSeconds: 1800, incrementSeconds: 0 },
+];
 
 export const FriendsPage: React.FC = () => {
   const { user } = useAuth();
+  const {
+    incomingChallenges,
+    outgoingChallenges,
+    respondChallenge,
+    refreshChallenges,
+  } = useRealtime();
   const [tab, setTab] = useState<'friends' | 'requests' | 'challenges' | 'alerts'>('friends');
   const [friends, setFriends] = useState<any[]>([]);
   const [incoming, setIncoming] = useState<any[]>([]);
   const [outgoing, setOutgoing] = useState<any[]>([]);
-  const [challenges, setChallenges] = useState<any[]>([]);
   const [alerts, setAlerts] = useState<any[]>([]);
+  const [selectedTc, setSelectedTc] = useState(CHALLENGE_PRESETS[2]);
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<any[]>([]);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const nav = useNavigate();
 
   const loadAll = async () => {
     if (!user) return;
     try {
-      const [f, r, c, n] = await Promise.all([
+      const [f, r, n] = await Promise.all([
         apiRequest('/api/v1/friends'),
         apiRequest('/api/v1/friends/requests'),
-        apiRequest('/api/v1/friends/challenges'),
         apiRequest('/api/v1/notifications'),
       ]);
       setFriends(f.friends ?? []);
       setIncoming(r.incoming ?? []);
       setOutgoing(r.outgoing ?? []);
-      setChallenges(c.incoming ?? c.challenges ?? []);
       setAlerts(n.notifications ?? []);
+      await refreshChallenges();
     } catch (e: any) { setErr(e.message); }
   };
 
@@ -45,38 +61,102 @@ export const FriendsPage: React.FC = () => {
     } catch (e: any) { setErr(e.message); }
   };
 
-  if (!user) return <div className="card" style={{ maxWidth: 460, margin: '24px auto', textAlign: 'center' }}><h2 style={{ marginTop: 0 }}>Social Hub</h2><p className="secondary small">Sign in to manage friends, direct challenges, and alerts.</p><Link to="/login" className="btn btn-primary">Sign In</Link></div>;
+  if (!user) {
+    return (
+      <div className="card" style={{ maxWidth: 460, margin: '24px auto', textAlign: 'center' }}>
+        <h2 style={{ marginTop: 0 }}>Social Hub</h2>
+        <p className="secondary small">Sign in to manage friends, direct challenges, and alerts.</p>
+        <Link to="/login" className="btn btn-primary">Sign In</Link>
+      </div>
+    );
+  }
 
   return (
     <div>
       <div className="page-header">
-        <div><h1>Social</h1><div className="page-sub">Friends, requests, direct challenges &amp; alerts.</div></div>
+        <div>
+          <h1>Social</h1>
+          <div className="page-sub">Friends, requests, direct challenges &amp; alerts.</div>
+        </div>
         <Link to="/rooms" className="btn btn-sm">Private Room</Link>
       </div>
-      <div className="tabs" style={{ marginBottom: 14, flexWrap: 'wrap' }}>
-        <button className={`tab ${tab === 'friends' ? 'active' : ''}`} onClick={() => setTab('friends')}>Friends ({friends.length})</button>
-        <button className={`tab ${tab === 'requests' ? 'active' : ''}`} onClick={() => setTab('requests')}>Requests ({incoming.length})</button>
-        <button className={`tab ${tab === 'challenges' ? 'active' : ''}`} onClick={() => setTab('challenges')}>Challenges ({challenges.length})</button>
-        <button className={`tab ${tab === 'alerts' ? 'active' : ''}`} onClick={() => setTab('alerts')}>Alerts ({alerts.length})</button>
+
+      <div className="tabs social-tabs-row" style={{ marginBottom: 14 }}>
+        <button className={`tab ${tab === 'friends' ? 'active' : ''}`} onClick={() => setTab('friends')}>
+          Friends{friends.length > 0 ? <span className="tab-count">{friends.length}</span> : null}
+        </button>
+        <button className={`tab ${tab === 'requests' ? 'active' : ''}`} onClick={() => setTab('requests')}>
+          Requests{incoming.length > 0 ? <span className="tab-count">{incoming.length}</span> : null}
+        </button>
+        <button className={`tab ${tab === 'challenges' ? 'active' : ''}`} onClick={() => setTab('challenges')}>
+          Challenges{incomingChallenges.length > 0 ? <span className="tab-count">{incomingChallenges.length}</span> : null}
+        </button>
+        <button className={`tab ${tab === 'alerts' ? 'active' : ''}`} onClick={() => setTab('alerts')}>
+          Alerts{alerts.length > 0 ? <span className="tab-count">{alerts.length}</span> : null}
+        </button>
       </div>
+
       {msg && <div className="notice notice-ok" style={{ marginBottom: 10 }}>{msg}</div>}
       {err && <div className="notice notice-error" style={{ marginBottom: 10 }}>{err}</div>}
 
       {tab === 'friends' && (
         <div className="grid grid-2">
           <div className="card">
-            <h3 style={{ marginTop: 0 }}>Your Friends</h3>
-            {friends.length === 0 ? <p className="muted small">No friends added yet.</p> : friends.map((f) => (
-              <div key={f.userId ?? f.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 0', borderBottom: '1px solid var(--border-subtle)' }}>
-                <Link to={`/profile/${f.userId ?? f.id}`}><strong>{f.username}</strong></Link>
-                <button className="btn btn-primary btn-sm" onClick={async () => {
-                  try {
-                    await apiRequest(`/api/v1/friends/${f.userId ?? f.id}/challenge`, { method: 'POST', body: { timeControlLabel: '5+0', initialSeconds: 300, incrementSeconds: 0 } });
-                    setMsg(`Challenge sent to ${f.username} (5+0).`);
-                  } catch (e: any) { setErr(e.message); }
-                }}>Challenge 5+0</button>
-              </div>
-            ))}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 10, flexWrap: 'wrap' }}>
+              <h3 style={{ margin: 0 }}>Your Friends</h3>
+              <select
+                className="select"
+                style={{ width: 'auto', minHeight: 34, padding: '0 8px' }}
+                aria-label="Challenge time control"
+                value={selectedTc.label}
+                onChange={(e) => {
+                  const hit = CHALLENGE_PRESETS.find((p) => p.label === e.target.value);
+                  if (hit) setSelectedTc(hit);
+                }}
+              >
+                {CHALLENGE_PRESETS.map((p) => (
+                  <option key={p.label} value={p.label}>{p.label}</option>
+                ))}
+              </select>
+            </div>
+            {friends.length === 0 ? (
+              <p className="muted small">No friends added yet.</p>
+            ) : friends.map((f) => {
+              const fid = f.userId ?? f.id;
+              return (
+                <div key={fid} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 0', borderBottom: '1px solid var(--border-subtle)', gap: 8 }}>
+                  <Link to={`/profile/${fid}`} style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                    <PlayerAvatar userId={fid} displayName={f.username} size={28} />
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      <strong>{f.username}</strong>{' '}
+                      <span className="tiny muted">{f.online ? '● Online' : 'Offline'}</span>
+                    </span>
+                  </Link>
+                  <button
+                    className="btn btn-primary btn-sm"
+                    onClick={async () => {
+                      setErr(null);
+                      try {
+                        await apiRequest(`/api/v1/friends/${fid}/challenge`, {
+                          method: 'POST',
+                          body: {
+                            timeControlLabel: selectedTc.label,
+                            initialSeconds: selectedTc.initialSeconds,
+                            incrementSeconds: selectedTc.incrementSeconds,
+                          },
+                        });
+                        setMsg(`Challenge sent to ${f.username} (${selectedTc.label}). Expires in 30s.`);
+                        void refreshChallenges();
+                      } catch (e: any) {
+                        setErr(e.message);
+                      }
+                    }}
+                  >
+                    <Swords size={13} /> {selectedTc.label}
+                  </button>
+                </div>
+              );
+            })}
           </div>
           <div className="card">
             <h3 style={{ marginTop: 0 }}>Find Players</h3>
@@ -87,10 +167,21 @@ export const FriendsPage: React.FC = () => {
             {results.map((u) => (
               <div key={u.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '7px 0', borderBottom: '1px solid var(--border-subtle)' }}>
                 <span><strong>{u.username}</strong> <span className="muted tiny">{u.playerCode}</span></span>
-                <button className="btn btn-sm" onClick={async () => {
-                  try { await apiRequest('/api/v1/friends/requests', { method: 'POST', body: { receiverId: u.id } }); setMsg(`Request sent to ${u.username}.`); void loadAll(); }
-                  catch (e: any) { setErr(e.message); }
-                }}>Add</button>
+                <button
+                  className="btn btn-sm"
+                  onClick={async () => {
+                    setErr(null);
+                    try {
+                      await apiRequest('/api/v1/friends/requests', { method: 'POST', body: { receiverId: u.id } });
+                      setMsg(`Request sent to ${u.username}.`);
+                      void loadAll();
+                    } catch (e: any) {
+                      setErr(e.message);
+                    }
+                  }}
+                >
+                  Add
+                </button>
               </div>
             ))}
           </div>
@@ -100,12 +191,25 @@ export const FriendsPage: React.FC = () => {
       {tab === 'requests' && (
         <div className="card">
           <h3 style={{ marginTop: 0 }}>Incoming ({incoming.length})</h3>
-          {incoming.length === 0 ? <p className="muted small">No pending incoming requests.</p> : incoming.map((r) => (
-            <div key={r.id} style={{ display: 'flex', justifyContent: 'space-between', padding: '8px 0', borderBottom: '1px solid var(--border-subtle)' }}>
+          {incoming.length === 0 ? (
+            <p className="muted small">No pending incoming requests.</p>
+          ) : incoming.map((r) => (
+            <div key={r.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 0', borderBottom: '1px solid var(--border-subtle)' }}>
               <strong>{r.username}</strong>
               <div style={{ display: 'flex', gap: 6 }}>
-                <button className="btn btn-primary btn-sm" onClick={async () => { await apiRequest(`/api/v1/friends/requests/${r.id}/respond`, { method: 'POST', body: { action: 'accept' } }); void loadAll(); }}>Accept</button>
-                <button className="btn btn-sm" onClick={async () => { await apiRequest(`/api/v1/friends/requests/${r.id}/respond`, { method: 'POST', body: { action: 'reject' } }); void loadAll(); }}>Decline</button>
+                <button className="btn btn-primary btn-sm" onClick={async () => {
+                  try {
+                    await apiRequest(`/api/v1/friends/requests/${r.id}/respond`, { method: 'POST', body: { accept: true } });
+                    setMsg(`You are now friends with ${r.username}.`);
+                    void loadAll();
+                  } catch (e: any) { setErr(e.message); }
+                }}>Accept</button>
+                <button className="btn btn-sm" onClick={async () => {
+                  try {
+                    await apiRequest(`/api/v1/friends/requests/${r.id}/respond`, { method: 'POST', body: { accept: false } });
+                    void loadAll();
+                  } catch (e: any) { setErr(e.message); }
+                }}>Decline</button>
               </div>
             </div>
           ))}
@@ -115,19 +219,47 @@ export const FriendsPage: React.FC = () => {
       )}
 
       {tab === 'challenges' && (
-        <div className="card">
-          {challenges.length === 0 ? <p className="muted small">No pending direct challenges.</p> : challenges.map((c) => (
-            <div key={c.id} style={{ display: 'flex', justifyContent: 'space-between', padding: '8px 0', borderBottom: '1px solid var(--border-subtle)' }}>
-              <span><strong>{c.challengerUsername ?? 'Player'}</strong> · {c.timeControlLabel}</span>
-              <div style={{ display: 'flex', gap: 6 }}>
-                <button className="btn btn-primary btn-sm" onClick={async () => {
-                  const res = await apiRequest(`/api/v1/friends/challenges/${c.id}/respond`, { method: 'POST', body: { action: 'accept' } });
-                  if (res.match?.id) nav(`/play?matchId=${res.match.id}`); else void loadAll();
-                }}>Accept</button>
-                <button className="btn btn-sm" onClick={async () => { await apiRequest(`/api/v1/friends/challenges/${c.id}/respond`, { method: 'POST', body: { action: 'decline' } }); void loadAll(); }}>Decline</button>
+        <div className="grid grid-2">
+          <div className="card">
+            <h3 style={{ marginTop: 0 }}>Incoming ({incomingChallenges.length})</h3>
+            {incomingChallenges.length === 0 ? (
+              <p className="muted small">No pending incoming challenges.</p>
+            ) : incomingChallenges.map((c) => (
+              <div key={c.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 0', borderBottom: '1px solid var(--border-subtle)', gap: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                  <PlayerAvatar userId={c.challengerId} avatarVersion={c.challengerAvatarVersion} displayName={c.challengerDisplayName} size={30} />
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontWeight: 700 }}>
+                      <CountryFlag code={c.challengerCountryCode} width={16} height={12} />
+                      <span>{c.challengerDisplayName}</span>
+                    </div>
+                    <div className="tiny muted">{c.timeControlLabel} · Rating {c.challengerRating} · Casual</div>
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button className="btn btn-primary btn-sm" onClick={() => void respondChallenge(c.id, true)}>Accept</button>
+                  <button className="btn btn-sm" onClick={() => void respondChallenge(c.id, false)}>Decline</button>
+                </div>
               </div>
-            </div>
-          ))}
+            ))}
+          </div>
+
+          <div className="card">
+            <h3 style={{ marginTop: 0 }}>Outgoing ({outgoingChallenges.length})</h3>
+            {outgoingChallenges.length === 0 ? (
+              <p className="muted small">No outgoing challenges.</p>
+            ) : outgoingChallenges.map((c) => (
+              <div key={c.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 0', borderBottom: '1px solid var(--border-subtle)' }}>
+                <span className="small"><strong>{c.username ?? 'Friend'}</strong> · {c.timeControlLabel} (waiting)</span>
+                <button className="btn btn-sm" onClick={async () => {
+                  try {
+                    await apiRequest(`/api/v1/friends/challenges/${c.id}/respond`, { method: 'POST', body: { accept: false } });
+                    void refreshChallenges();
+                  } catch (e: any) { setErr(e.message); }
+                }}>Cancel</button>
+              </div>
+            ))}
+          </div>
         </div>
       )}
 
@@ -155,13 +287,24 @@ export const PrivateRoomsPage: React.FC = () => {
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
-  if (!user) return <div className="card" style={{ maxWidth: 460, margin: '24px auto', textAlign: 'center' }}><h2 style={{ marginTop: 0 }}>Private Rooms</h2><p className="secondary small">Sign in to create or join a private room with any friend.</p><Link to="/login" className="btn btn-primary">Sign In</Link></div>;
+  if (!user) {
+    return (
+      <div className="card" style={{ maxWidth: 460, margin: '24px auto', textAlign: 'center' }}>
+        <h2 style={{ marginTop: 0 }}>Private Rooms</h2>
+        <p className="secondary small">Sign in to create or join a private room with any friend.</p>
+        <Link to="/login" className="btn btn-primary">Sign In</Link>
+      </div>
+    );
+  }
 
   const createRoom = async () => {
     setBusy(true); setErr(null); setMsg(null);
     try {
       if (room?.roomCode) await apiRequest(`/api/v1/rooms/${room.roomCode}`, { method: 'DELETE' }).catch(() => {});
-      const created = await apiRequest('/api/v1/rooms', { method: 'POST', body: { timeControlLabel: tc.label, initialSeconds: tc.initialSeconds, incrementSeconds: tc.incrementSeconds } });
+      const created = await apiRequest('/api/v1/rooms', {
+        method: 'POST',
+        body: { timeControlLabel: tc.label, initialSeconds: tc.initialSeconds, incrementSeconds: tc.incrementSeconds },
+      });
       setRoom(created);
       setMsg('Room created! Share the code below.');
     } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
@@ -218,9 +361,9 @@ export const PrivateRoomsPage: React.FC = () => {
           )}
         </div>
         <div className="card">
-          <h3 style={{ marginTop: 0 }}>Join with Code</h3>
+          <h3 style={{ marginTop: 0 }}>Join a Room</h3>
           <label className="label">Room Code</label>
-          <input className="input" placeholder="e.g. AB12CD" value={joinCode} onChange={(e) => setJoinCode(e.target.value.toUpperCase())} style={{ marginBottom: 10 }} />
+          <input className="input" placeholder="e.g. A1B2C3" value={joinCode} onChange={(e) => setJoinCode(e.target.value.toUpperCase())} style={{ marginBottom: 10 }} />
           <button className="btn btn-primary btn-block" disabled={busy || !joinCode.trim()} onClick={joinRoom}>Join Match</button>
         </div>
       </div>

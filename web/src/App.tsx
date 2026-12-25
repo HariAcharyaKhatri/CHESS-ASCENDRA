@@ -23,6 +23,8 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from './services/authContext';
+import { RealtimeProvider } from './services/realtimeContext';
+import { ChallengePopup } from './components/ChallengePopup';
 import { soundService } from './services/soundService';
 import { PlayerAvatar } from './components/PlayerAvatar';
 import { HomePage } from './pages/HomePage';
@@ -99,7 +101,9 @@ export const App: React.FC = () => {
   const mCls = ({ isActive }: { isActive: boolean }) => `mobile-nav-item ${isActive ? 'active' : ''}`;
 
   return (
+    <RealtimeProvider>
     <div>
+      <ChallengePopup />
       {/* Mobile Compact Header */}
       <header className="mobile-bar">
         <Link to="/" className="brand-row" style={{ padding: 0 }}>
@@ -218,5 +222,6 @@ export const App: React.FC = () => {
         <NavLink to={user ? `/profile/${user.id}` : '/login'} className={mCls}><User size={19} /><span>{user ? 'Profile' : 'Sign In'}</span></NavLink>
       </nav>
     </div>
+    </RealtimeProvider>
   );
 };

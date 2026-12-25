@@ -120,11 +120,24 @@ describe('Friends, Direct 1v1 Challenges, Private Room Time Controls & Draw Rela
     expect(acceptRes.body.match.initialSeconds).toBe(600);
     expect(acceptRes.body.match.incrementSeconds).toBe(5);
 
-    // Join both sockets to match and verify live draw offer -> decline -> offer -> accept!
+    // Join both sockets to match and complete Phase 8 readiness handshake!
     const matchId = acceptRes.body.match.id;
     sockA.emit('match:join', { matchId });
     sockB.emit('match:join', { matchId });
     await Promise.all([waitForEvent(sockA, 'match:state'), waitForEvent(sockB, 'match:state')]);
+    const startedA = waitForEvent<{ status: string }>(sockA, 'match:started');
+    const startedB = waitForEvent<{ status: string }>(sockB, 'match:started');
+    sockA.emit('match:ready', { matchId });
+    sockB.emit('match:ready', { matchId });
+    await Promise.all([startedA, startedB]);
+
+    // Play 2 plies (1 full move each) so draw agreement records as completed draw instead of abort
+    const mv1 = waitForEvent(sockB, 'match:moved');
+    sockA.emit('match:move', { matchId, uci: 'e2e4' });
+    await mv1;
+    const mv2 = waitForEvent(sockA, 'match:moved');
+    sockB.emit('match:move', { matchId, uci: 'e7e5' });
+    await mv2;
 
     const offerEv = waitForEvent<{ by: string }>(sockB, 'match:draw_offered');
     sockA.emit('match:offer_draw', { matchId });

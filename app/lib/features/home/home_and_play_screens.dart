@@ -1,9 +1,11 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import '../../core/theme/app_theme.dart';
+import '../../data/network/realtime_coordinator.dart';
 import '../../domain/relics/relic_system.dart';
 import '../../shared/widgets/ascendra_logo.dart';
 import '../../shared/widgets/chapter_scenery.dart';
+import '../../shared/widgets/country_flag_widget.dart';
 import '../../shared/widgets/king_picker_widgets.dart';
 import '../../state/app_state.dart';
 import '../armies/army_screens.dart';
@@ -16,6 +18,7 @@ class HomeScreen extends ConsumerWidget {
   final VoidCallback onOpenKingdoms;
   final VoidCallback onOpenSocial;
   final VoidCallback onOpenProfile;
+  final RealtimeCoordinator? realtime;
 
   const HomeScreen({
     super.key,
@@ -23,6 +26,7 @@ class HomeScreen extends ConsumerWidget {
     required this.onOpenKingdoms,
     required this.onOpenSocial,
     required this.onOpenProfile,
+    this.realtime,
   });
 
   @override
@@ -124,6 +128,63 @@ class HomeScreen extends ConsumerWidget {
                     modeLabel: app.lastOnlineMode == 'casual' ? 'Casual' : 'Ranked',
                     onTap: () => showOnlineSetupSheet(context, ref),
                   ),
+                  if (realtime != null)
+                    ListenableBuilder(
+                      listenable: realtime!,
+                      builder: (context, _) {
+                        final m = realtime!.recoverableMatch;
+                        final initSec = (m?['initialSeconds'] as num?)?.toInt() ?? 0;
+                        // Phase 8: Active-game recovery card ONLY for >= 600s (10 min) base time!
+                        if (m == null || initSec < 600) return const SizedBox.shrink();
+                        final parts = m['participants'] as Map?;
+                        final opp = (parts?['black'] is Map ? parts!['black'] : parts?['white']) as Map?;
+                        final oppName = opp?['displayName']?.toString() ?? opp?['username']?.toString() ?? 'Opponent';
+                        final oppCode = opp?['countryCode']?.toString() ?? 'UN';
+                        final tcLabel = m['timeControlLabel']?.toString() ?? '${initSec ~/ 60}+0';
+                        final wSec = ((m['whiteTimeMs'] as num?)?.toInt() ?? initSec * 1000) ~/ 1000;
+                        final bSec = ((m['blackTimeMs'] as num?)?.toInt() ?? initSec * 1000) ~/ 1000;
+                        return Container(
+                          margin: const EdgeInsets.only(top: 8),
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF242C35),
+                            borderRadius: BorderRadius.circular(AscendraRadii.md),
+                            border: Border.all(color: const Color(0xFF70B58B).withValues(alpha: 0.65)),
+                          ),
+                          child: Row(
+                            children: [
+                              CountryFlagWidget(countryCode: oppCode, width: 20, height: 14),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'Ongoing $tcLabel vs $oppName',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
+                                    ),
+                                    Text(
+                                      '${wSec ~/ 60}:${(wSec % 60).toString().padLeft(2, '0')} / ${bSec ~/ 60}:${(bSec % 60).toString().padLeft(2, '0')} • ${realtime!.connected ? "Connected" : "Reconnecting"}',
+                                      style: const TextStyle(fontSize: 11, color: Color(0xFFA8B3C0)),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              ElevatedButton(
+                                style: ElevatedButton.styleFrom(
+                                  minimumSize: const Size(0, 34),
+                                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                                ),
+                                onPressed: realtime!.openRecoverableMatch,
+                                child: const Text('Enter Game', style: TextStyle(fontSize: 12)),
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
                   SizedBox(height: compact ? 10 : 14),
 
                   // Single illustrated Hero Next King banner

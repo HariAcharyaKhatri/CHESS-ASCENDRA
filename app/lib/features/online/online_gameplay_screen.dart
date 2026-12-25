@@ -16,6 +16,7 @@ import '../../domain/voice/voice_preferences.dart';
 import '../../domain/voice/voice_session_controller.dart';
 import '../../shared/widgets/ascendra_logo.dart';
 import '../../shared/widgets/chess_board_widget.dart';
+import '../../shared/widgets/country_flag_widget.dart';
 import '../../shared/widgets/move_strip_widget.dart';
 import '../../shared/widgets/piece_asset_widget.dart';
 import '../../shared/widgets/post_game_result_modal.dart';
@@ -126,6 +127,10 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
   bool _drawOfferedByMe = false;
   bool _drawOfferedByOpponent = false;
   bool _resignInFlight = false;
+  bool _waitingForPlayers = false;
+  String? _readySentForMatchId;
+  int? _opponentDiscSeconds;
+  Timer? _discTimer;
   String? _endedBanner;
   PostGameResultData? _lastResultData;
   StoredMatchSummary? _lastCompletedSummary;
@@ -211,6 +216,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     } else if (state == AppLifecycleState.resumed && ModalRoute.of(context)?.isCurrent == true) {
       if (_matchId != null && _endedBanner == null) {
         _socket?.emit('match:join', {'matchId': _matchId});
+        _socket?.emit('match:ready', {'matchId': _matchId});
       }
     }
   }
@@ -331,9 +337,12 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       if (!mounted) return;
       setState(() => _connected = true);
       if (_matchId != null) {
+        _readySentForMatchId = null;
         sock.emit('match:join', {'matchId': _matchId});
+        _readySentForMatchId = _matchId;
+        sock.emit('match:ready', {'matchId': _matchId});
         if (_endedBanner == null) {
-          setState(() => _status = 'Connected — match synced');
+          setState(() => _status = 'Waiting for opponent to join...');
         }
       } else if (widget.waitingRoomCode != null) {
         setState(() {
@@ -449,6 +458,67 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       _enterMatchedState(data);
     });
 
+    _bind(sock, 'match:started', (data) {
+      if (!mounted || data is! Map) return;
+      final sid = data['id']?.toString();
+      if (_matchId != null && sid != null && sid != _matchId) return;
+      _applyParticipantsMap(data['participants']);
+      setState(() {
+        _waitingForPlayers = false;
+        _opponentDiscSeconds = null;
+        _whiteMs = (data['whiteTimeMs'] as num?)?.toInt() ?? _whiteMs;
+        _blackMs = (data['blackTimeMs'] as num?)?.toInt() ?? _blackMs;
+        _lastClockTickAt = DateTime.now();
+        _matchStartedAt ??= DateTime.now();
+        _status = 'Match live — ${_mySide == Side.white ? "White" : "Black"}';
+      });
+      _startClock();
+      _voice?.onTurnChanged();
+    });
+
+    _bind(sock, 'match:aborted', (data) {
+      if (!mounted || data is! Map) return;
+      final aid = data['matchId']?.toString();
+      if (_matchId != null && aid != null && aid != _matchId) return;
+      _clockTimer?.cancel();
+      _discTimer?.cancel();
+      _resignFallbackTimer?.cancel();
+      _roomPollTimer?.cancel();
+      _searchTimer?.cancel();
+      final msg = data['abortWarning']?.toString() ??
+          'Game aborted before both players moved. No ratings or history saved.';
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+      Navigator.of(context).maybePop();
+    });
+
+    _bind(sock, 'match:opponent_disconnected', (data) {
+      if (!mounted || data is! Map) return;
+      if (_matchId != null && data['matchId']?.toString() != _matchId) return;
+      final deadlineMs = (data['deadlineMs'] as num?)?.toInt();
+      final secs = deadlineMs != null
+          ? ((deadlineMs - DateTime.now().millisecondsSinceEpoch) / 1000).ceil().clamp(1, 120)
+          : ((data['graceSeconds'] as num?)?.toInt() ?? 20);
+      final discUser = data['userId']?.toString();
+      final opp = _mySide == Side.white ? _blackParticipant : _whiteParticipant;
+      if (discUser != null && opp?.id != null && discUser != opp!.id) return;
+      _discTimer?.cancel();
+      setState(() => _opponentDiscSeconds = secs);
+      _discTimer = Timer.periodic(const Duration(seconds: 1), (t) {
+        if (!mounted || _opponentDiscSeconds == null || _opponentDiscSeconds! <= 0) {
+          t.cancel();
+          return;
+        }
+        setState(() => _opponentDiscSeconds = _opponentDiscSeconds! - 1);
+      });
+    });
+
+    _bind(sock, 'match:opponent_reconnected', (data) {
+      if (!mounted || data is! Map) return;
+      if (_matchId != null && data['matchId']?.toString() != _matchId) return;
+      _discTimer?.cancel();
+      setState(() => _opponentDiscSeconds = null);
+    });
+
     _bind(sock, 'match:state', (data) {
       if (!mounted || data is! Map) return;
       try {
@@ -463,23 +533,32 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
             currentFen: fen,
             rawMoves: serverMoves,
           );
+          final waiting = data['status'] == 'waiting_for_players';
           setState(() {
             _game = rebuilt;
             _lastProcessedPly = rebuilt.moves.length;
             _whiteMs = (data['whiteTimeMs'] as num?)?.toInt() ?? _whiteMs;
             _blackMs = (data['blackTimeMs'] as num?)?.toInt() ?? _blackMs;
             _timeoutClaimSent = false;
+            _waitingForPlayers = waiting;
             if (data['drawOfferedBy'] == null) {
               _drawOfferedByMe = false;
               _drawOfferedByOpponent = false;
             }
-            _lastClockTickAt = DateTime.now();
-            _matchStartedAt ??= DateTime.now();
-            if (data['status'] == 'active') {
+            if (!waiting) {
+              _lastClockTickAt = DateTime.now();
+              _matchStartedAt ??= DateTime.now();
+            }
+            if (waiting) {
+              _status = 'Waiting for opponent to join — clocks paused';
+            } else if (data['status'] == 'active') {
               _status = 'Match live — ${_mySide == Side.white ? "White" : "Black"}';
             }
           });
-          if (data['status'] != null && data['status'] != 'active' && data['outcome'] != null) {
+          if (waiting && _matchId != null && _readySentForMatchId != _matchId) {
+            _readySentForMatchId = _matchId;
+            sock.emit('match:ready', {'matchId': _matchId});
+          } else if (data['status'] != null && data['status'] != 'active' && data['outcome'] != null) {
             _handleMatchEnded(data);
           } else {
             _startClock();
@@ -665,6 +744,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
 
     _resignFallbackTimer?.cancel();
     _clockTimer?.cancel();
+    _discTimer?.cancel();
     _roomPollTimer?.cancel();
     _searchTimer?.cancel();
     _resignInFlight = false;
@@ -824,10 +904,10 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
 
   void _startClock() {
     _clockTimer?.cancel();
-    if (widget.timeControl.initialSeconds <= 0 || _endedBanner != null) return;
+    if (_waitingForPlayers || widget.timeControl.initialSeconds <= 0 || _endedBanner != null) return;
     _lastClockTickAt = DateTime.now();
     _clockTimer = Timer.periodic(const Duration(milliseconds: 200), (_) {
-      if (!mounted || _endedBanner != null || _matchId == null) return;
+      if (!mounted || _waitingForPlayers || _endedBanner != null || _matchId == null) return;
       final now = DateTime.now();
       final elapsed = _lastClockTickAt != null
           ? now.difference(_lastClockTickAt!).inMilliseconds.clamp(0, 5000)
@@ -895,14 +975,20 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       _blackMs = (match?['blackTimeMs'] as num?)?.toInt() ?? widget.timeControl.initialSeconds * 1000;
       _drawOfferedByMe = false;
       _drawOfferedByOpponent = false;
-      _matchStartedAt = DateTime.now();
-      _status = 'Match live — you play ${_mySide == Side.white ? "White" : "Black"}';
+      _waitingForPlayers = match?['status'] == 'waiting_for_players';
+      if (!_waitingForPlayers) {
+        _matchStartedAt = DateTime.now();
+        _status = 'Match live — you play ${_mySide == Side.white ? "White" : "Black"}';
+      } else {
+        _status = 'Waiting for opponent to join — clocks paused';
+      }
     });
     _socket?.emit('match:join', {'matchId': id});
+    _socket?.emit('match:ready', {'matchId': id});
     if (_whiteParticipant == null || _blackParticipant == null) {
       unawaited(_fetchMatchParticipantsIfNeeded(id));
     }
-    _startClock();
+    if (!_waitingForPlayers) _startClock();
     _voice?.onTurnChanged();
   }
 
@@ -948,17 +1034,22 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
 
   Future<void> _confirmResign() async {
     if (_matchId == null || _endedBanner != null || _resignInFlight) return;
+    final isAbort = _game.moves.length < 2;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Resign Match?'),
-        content: const Text('Are you sure you want to resign this online game?'),
+        title: Text(isAbort ? 'Abort Game?' : 'Resign Match?'),
+        content: Text(
+          isAbort
+              ? 'Neither player has completed a move yet. Aborting records no win, loss, rating change, or history.'
+              : 'Are you sure you want to resign this online game?',
+        ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
           ElevatedButton(
             style: ElevatedButton.styleFrom(backgroundColor: AscendraColors.danger),
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Resign', style: TextStyle(color: Colors.white)),
+            child: Text(isAbort ? 'Abort' : 'Resign', style: const TextStyle(color: Colors.white)),
           ),
         ],
       ),
@@ -974,7 +1065,17 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       if (!mounted || _endedBanner != null || _matchId != id) return;
       try {
         final res = await ref.read(appStateProvider.notifier).apiClient.postJson('/matches/$id/resign', {});
-        if (mounted && _endedBanner == null) _handleMatchEnded(res);
+        if (!mounted) return;
+        if (res['status'] == 'aborted') {
+          _clockTimer?.cancel();
+          _discTimer?.cancel();
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Game aborted before both players moved. No ratings or history saved.')),
+          );
+          Navigator.of(context).maybePop();
+        } else if (_endedBanner == null) {
+          _handleMatchEnded(res);
+        }
       } catch (_) {
         // Re-fetch match in case the server already ended it on the socket call.
         await _fetchMatchParticipantsIfNeeded(id);
@@ -1010,6 +1111,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     AppUpdateService.setActiveGame(false);
     WidgetsBinding.instance.removeObserver(this);
     _clockTimer?.cancel();
+    _discTimer?.cancel();
     _roomPollTimer?.cancel();
     _searchTimer?.cancel();
     _resignFallbackTimer?.cancel();
@@ -1032,7 +1134,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
   }) {
     final name = participant?.displayName ??
         (isCurrentPlayer ? app.username : 'Loading player...');
-    final flag = participant?.countryFlag ?? (isCurrentPlayer ? CountryInfo.byCode(app.countryCode).flag : '🏳️');
+    final flagCode = participant?.countryCode ?? (isCurrentPlayer ? app.countryCode : 'UN');
     final rating = participant?.rating ??
         (isCurrentPlayer ? (app.ratings[widget.timeControl.category.name]?.round() ?? 1200) : null);
     final isTurn = _game.turn == side && _endedBanner == null;
@@ -1059,8 +1161,8 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
               children: [
                 Row(
                   children: [
-                    Text(flag, style: const TextStyle(fontSize: 13)),
-                    const SizedBox(width: 4),
+                    CountryFlagWidget(countryCode: flagCode, width: 17, height: 12),
+                    const SizedBox(width: 5),
                     Flexible(
                       child: Text(
                         name,
@@ -1154,7 +1256,26 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     final topParticipant = topSide == Side.white ? _whiteParticipant : _blackParticipant;
     final bottomParticipant = bottomSide == Side.white ? _whiteParticipant : _blackParticipant;
 
-    return Scaffold(
+    return PopScope(
+      canPop: _endedBanner != null || _matchId == null || _waitingForPlayers || widget.timeControl.initialSeconds >= 600,
+      onPopInvokedWithResult: (didPop, _) async {
+        if (didPop || !mounted) return;
+        final leave = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Leave Active Match?'),
+            content: const Text(
+              'Games under 10 minutes cannot be resumed from Home after leaving. Your clock keeps running.',
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Stay')),
+              ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Leave')),
+            ],
+          ),
+        );
+        if (leave == true && mounted) Navigator.of(context).pop();
+      },
+      child: Scaffold(
       appBar: AppBar(
         title: Text('${widget.mode.toUpperCase()} • ${widget.timeControl.label}'),
         actions: [
@@ -1196,7 +1317,22 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       body: SafeArea(
         child: Column(
           children: [
-            if (_matchId == null || _endedBanner != null || !_connected)
+            if (_opponentDiscSeconds != null && _endedBanner == null)
+              Container(
+                margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                decoration: BoxDecoration(
+                  color: AscendraColors.gold.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: AscendraColors.gold.withValues(alpha: 0.5)),
+                ),
+                child: Text(
+                  'Opponent disconnected — ${_opponentDiscSeconds! > 0 ? "${_opponentDiscSeconds}s grace remaining" : "adjudicating..."}',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
+                ),
+              ),
+            if (_matchId == null || _endedBanner != null || !_connected || _waitingForPlayers)
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                 child: Row(
@@ -1504,7 +1640,9 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                         OutlinedButton.icon(
                           icon: const Icon(Icons.flag_outlined, color: AscendraColors.danger, size: 18),
                           label: Text(
-                            _resignInFlight ? 'Ending...' : 'Resign',
+                            _resignInFlight
+                                ? 'Ending...'
+                                : (_game.moves.length < 2 ? 'Abort' : 'Resign'),
                             style: const TextStyle(color: AscendraColors.danger),
                           ),
                           onPressed: _endedBanner == null && !_resignInFlight ? _confirmResign : null,
@@ -1518,6 +1656,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
           ],
         ),
       ),
+    ),
     );
   }
 }

@@ -1,0 +1,554 @@
+import 'dart:async';
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:socket_io_client/socket_io_client.dart' as io;
+import '../../core/theme/app_theme.dart';
+import '../../domain/models/bot_model.dart';
+import '../../domain/updates/app_update_service.dart';
+import '../../features/online/online_gameplay_screen.dart';
+import '../../shared/widgets/country_flag_widget.dart';
+import 'api_client.dart';
+
+class IncomingChallenge {
+  final String id;
+  final String challengerId;
+  final String challengerUsername;
+  final String challengerDisplayName;
+  final String countryCode;
+  final int rating;
+  final String timeControlLabel;
+  final int initialSeconds;
+  final int incrementSeconds;
+  final DateTime expiresAt;
+
+  const IncomingChallenge({
+    required this.id,
+    required this.challengerId,
+    required this.challengerUsername,
+    required this.challengerDisplayName,
+    required this.countryCode,
+    required this.rating,
+    required this.timeControlLabel,
+    required this.initialSeconds,
+    required this.incrementSeconds,
+    required this.expiresAt,
+  });
+
+  static IncomingChallenge? tryParse(dynamic raw) {
+    if (raw is! Map) return null;
+    final id = raw['id']?.toString();
+    if (id == null || id.isEmpty) return null;
+    final expStr = raw['expiresAt']?.toString();
+    final createdStr = raw['createdAt']?.toString();
+    final exp = (expStr != null ? DateTime.tryParse(expStr) : null) ??
+        (createdStr != null ? DateTime.tryParse(createdStr)?.add(const Duration(seconds: 30)) : null) ??
+        DateTime.now().add(const Duration(seconds: 30));
+    if (!exp.isAfter(DateTime.now())) return null;
+    final uname = raw['challengerUsername']?.toString() ?? raw['username']?.toString() ?? 'Friend';
+    return IncomingChallenge(
+      id: id,
+      challengerId: raw['challengerId']?.toString() ?? '',
+      challengerUsername: uname,
+      challengerDisplayName: raw['challengerDisplayName']?.toString() ?? raw['displayName']?.toString() ?? uname,
+      countryCode: raw['challengerCountryCode']?.toString() ?? raw['countryCode']?.toString() ?? 'UN',
+      rating: (raw['challengerRating'] as num?)?.round() ?? (raw['rating'] as num?)?.round() ?? 1200,
+      timeControlLabel: raw['timeControlLabel']?.toString() ?? '5+0',
+      initialSeconds: (raw['initialSeconds'] as num?)?.toInt() ?? 300,
+      incrementSeconds: (raw['incrementSeconds'] as num?)?.toInt() ?? 0,
+      expiresAt: exp,
+    );
+  }
+}
+
+/// Global app-wide Socket.IO coordinator for direct challenges, accepted-match navigation,
+/// abort broadcasts, and >=10-minute active-game recovery.
+class RealtimeCoordinator extends ChangeNotifier {
+  static final GlobalKey<NavigatorState> rootNavigatorKey = GlobalKey<NavigatorState>();
+
+  final AscendraApiClient apiClient;
+  final List<TimeControlPreset> Function() timeControlsProvider;
+
+  io.Socket? _socket;
+  bool _connected = false;
+  bool _disposed = false;
+  final List<IncomingChallenge> _incoming = [];
+  final List<String> _popupQueue = [];
+  final Set<String> _seenChallengeIds = {};
+  final Set<String> _navigatedMatchIds = {};
+  Map<String, dynamic>? _recoverableMatch;
+  String? _lastNotice;
+  Timer? _pruneTimer;
+  Timer? _popupTimer;
+  final List<(String event, dynamic handler)> _listeners = [];
+
+  RealtimeCoordinator({
+    required this.apiClient,
+    required this.timeControlsProvider,
+  });
+
+  bool get connected => _connected;
+  List<IncomingChallenge> get incomingChallenges => List.unmodifiable(_incoming);
+  int get pendingCount => _incoming.length;
+  Map<String, dynamic>? get recoverableMatch => _recoverableMatch;
+  String? get lastNotice => _lastNotice;
+
+  IncomingChallenge? get activePopup {
+    if (AppUpdateService.isInActiveGame) return null;
+    final now = DateTime.now();
+    for (final id in _popupQueue) {
+      for (final c in _incoming) {
+        if (c.id == id && c.expiresAt.isAfter(now)) return c;
+      }
+    }
+    return null;
+  }
+
+  void clearNotice() {
+    if (_lastNotice == null) return;
+    _lastNotice = null;
+    if (!_disposed) notifyListeners();
+  }
+
+  void dismissPopup(String challengeId) {
+    _popupTimer?.cancel();
+    _popupQueue.remove(challengeId);
+    _schedulePopupAutoDismiss();
+    if (!_disposed) notifyListeners();
+  }
+
+  void _schedulePopupAutoDismiss() {
+    _popupTimer?.cancel();
+    final cur = activePopup;
+    if (cur == null) return;
+    final leftMs = cur.expiresAt.difference(DateTime.now()).inMilliseconds;
+    final waitMs = leftMs.clamp(1500, 8000);
+    _popupTimer = Timer(Duration(milliseconds: waitMs), () {
+      dismissPopup(cur.id);
+    });
+  }
+
+  Future<void> start() async {
+    final token = await apiClient.loadToken();
+    if (token == null || token.isEmpty || _disposed) return;
+
+    final sock = await apiClient.ensureRealtimeSocket();
+    if (sock == null || _disposed) return;
+    if (!identical(_socket, sock)) {
+      _unbindAll();
+      _socket = sock;
+      _bind(sock, 'connect', (_) {
+        if (_disposed) return;
+        _connected = true;
+        unawaited(reconcileState());
+        notifyListeners();
+      });
+      _bind(sock, 'disconnect', (_) {
+        if (_disposed) return;
+        _connected = false;
+        notifyListeners();
+      });
+      _bind(sock, 'friend:challenge', (data) {
+        if (_disposed) return;
+        _enqueueChallenge(data);
+      });
+      _bind(sock, 'friend:challenge_accepted', (data) {
+        if (_disposed || data is! Map) return;
+        final cid = data['challengeId']?.toString();
+        if (cid != null) _removeChallenge(cid);
+        final mid = data['matchId']?.toString() ??
+            (data['match'] is Map ? (data['match'] as Map)['id']?.toString() : null);
+        if (mid != null && mid.isNotEmpty) {
+          _navigateToMatchOnce(mid, data);
+        }
+      });
+      _bind(sock, 'friend:challenge_declined', (data) {
+        if (_disposed || data is! Map) return;
+        final cid = data['challengeId']?.toString();
+        if (cid != null) _removeChallenge(cid);
+        _lastNotice = data['status'] == 'cancelled' ? 'Challenge cancelled.' : 'Challenge declined.';
+        notifyListeners();
+      });
+      _bind(sock, 'friend:challenge_expired', (data) {
+        if (_disposed || data is! Map) return;
+        final cid = data['challengeId']?.toString();
+        if (cid != null) _removeChallenge(cid);
+      });
+      _bind(sock, 'match:aborted', (data) {
+        if (_disposed || data is! Map) return;
+        final mid = data['matchId']?.toString();
+        if (mid != null && _recoverableMatch?['id']?.toString() == mid) {
+          _recoverableMatch = null;
+        }
+        _lastNotice = data['abortWarning']?.toString() ??
+            'Game aborted before both players moved. No ratings or history saved.';
+        notifyListeners();
+      });
+    }
+
+    _pruneTimer ??= Timer.periodic(const Duration(seconds: 1), (_) {
+      if (_disposed || _incoming.isEmpty) return;
+      final before = _incoming.length;
+      final now = DateTime.now();
+      _incoming.removeWhere((c) => !c.expiresAt.isAfter(now));
+      if (_incoming.length != before) {
+        final valid = _incoming.map((c) => c.id).toSet();
+        _popupQueue.removeWhere((id) => !valid.contains(id));
+        _schedulePopupAutoDismiss();
+        notifyListeners();
+      }
+    });
+
+    if (sock.connected) {
+      _connected = true;
+      await reconcileState();
+    }
+  }
+
+  void _bind(io.Socket sock, String event, dynamic Function(dynamic) handler) {
+    _listeners.add((event, handler));
+    sock.on(event, handler);
+  }
+
+  void _unbindAll() {
+    final s = _socket;
+    if (s != null) {
+      for (final (ev, fn) in _listeners) {
+        try {
+          s.off(ev, fn);
+        } catch (_) {}
+      }
+    }
+    _listeners.clear();
+  }
+
+  void _enqueueChallenge(dynamic raw) {
+    final item = IncomingChallenge.tryParse(raw);
+    if (item == null) return;
+    if (!_incoming.any((c) => c.id == item.id)) {
+      _incoming.insert(0, item);
+      if (_incoming.length > 10) _incoming.removeLast();
+    }
+    if (_seenChallengeIds.add(item.id)) {
+      if (AppUpdateService.isInActiveGame) {
+        HapticFeedback.lightImpact();
+      } else {
+        if (!_popupQueue.contains(item.id)) {
+          _popupQueue.add(item.id);
+          if (_popupQueue.length > 5) _popupQueue.removeAt(0);
+        }
+        _schedulePopupAutoDismiss();
+      }
+    }
+    notifyListeners();
+  }
+
+  void _removeChallenge(String id) {
+    _incoming.removeWhere((c) => c.id == id);
+    _popupQueue.remove(id);
+    _schedulePopupAutoDismiss();
+    notifyListeners();
+  }
+
+  Future<void> reconcileState() async {
+    final token = await apiClient.loadToken();
+    if (token == null || token.isEmpty || _disposed) return;
+    try {
+      final results = await Future.wait([
+        apiClient.getJson('/friends/challenges'),
+        apiClient.getJson('/matches'),
+      ]);
+      if (_disposed) return;
+
+      final incRaw = results[0]['incoming'];
+      if (incRaw is List) {
+        _incoming.clear();
+        for (final r in incRaw) {
+          final parsed = IncomingChallenge.tryParse(r);
+          if (parsed != null) {
+            _incoming.add(parsed);
+            if (_seenChallengeIds.add(parsed.id) && !AppUpdateService.isInActiveGame) {
+              _popupQueue.add(parsed.id);
+            }
+          }
+        }
+        _schedulePopupAutoDismiss();
+      }
+
+      final acceptedRaw = results[0]['recentlyAccepted'];
+      if (acceptedRaw is List) {
+        for (final item in acceptedRaw) {
+          if (item is Map && item['match'] is Map) {
+            final m = item['match'] as Map;
+            final mid = m['id']?.toString();
+            if (mid != null && m['status'] == 'waiting_for_players') {
+              _navigateToMatchOnce(mid, item);
+              break;
+            }
+          }
+        }
+      }
+
+      // Phase 8: Active-game recovery strictly requires base time >= 600s (10 min)!
+      final matchesRaw = results[1]['matches'];
+      Map<String, dynamic>? eligible;
+      if (matchesRaw is List) {
+        for (final item in matchesRaw) {
+          if (item is Map<String, dynamic>) {
+            final status = item['status']?.toString() ?? '';
+            final initSec = (item['initialSeconds'] as num?)?.toInt() ?? 0;
+            if ((status == 'active' || status == 'waiting_for_players') && initSec >= 600) {
+              eligible = item;
+              break;
+            }
+          }
+        }
+      }
+      _recoverableMatch = eligible;
+      notifyListeners();
+    } catch (_) {
+      // Transient cold start / offline — ignore cleanly.
+    }
+  }
+
+  TimeControlPreset _presetFromMatch(Map match) {
+    final initSec = (match['initialSeconds'] as num?)?.toInt() ?? 300;
+    final incSec = (match['incrementSeconds'] as num?)?.toInt() ?? 0;
+    final label = match['timeControlLabel']?.toString() ?? '${initSec ~/ 60}+$incSec';
+    for (final p in timeControlsProvider()) {
+      if (p.label == label && p.initialSeconds == initSec && p.incrementSeconds == incSec) {
+        return p;
+      }
+    }
+    final cat = initSec <= 120
+        ? TimeCategory.bullet
+        : initSec <= 300
+            ? TimeCategory.blitz
+            : initSec <= 900
+                ? TimeCategory.rapid
+                : TimeCategory.classical;
+    return TimeControlPreset(
+      label: label,
+      category: cat,
+      initialSeconds: initSec,
+      incrementSeconds: incSec,
+    );
+  }
+
+  void _navigateToMatchOnce(String matchId, Map payload) {
+    if (_navigatedMatchIds.contains(matchId)) return;
+    final nav = rootNavigatorKey.currentState;
+    if (nav == null) return;
+    _navigatedMatchIds.add(matchId);
+    Timer(const Duration(seconds: 20), () => _navigatedMatchIds.remove(matchId));
+
+    final match = payload['match'] is Map ? Map<String, dynamic>.from(payload['match'] as Map) : <String, dynamic>{};
+    final tc = _presetFromMatch(match.isNotEmpty ? match : payload);
+    final color = payload['color']?.toString() ?? 'white';
+    final parts = payload['participants'] is Map
+        ? Map<String, dynamic>.from(payload['participants'] as Map)
+        : (match['participants'] is Map ? Map<String, dynamic>.from(match['participants'] as Map) : null);
+
+    nav.push(
+      MaterialPageRoute(
+        builder: (_) => OnlineGameplayScreen(
+          mode: 'casual',
+          timeControl: tc,
+          existingMatchId: matchId,
+          assignedColor: color,
+          initialFen: match['currentFen']?.toString() ?? payload['initialFen']?.toString(),
+          initialParticipants: parts,
+        ),
+      ),
+    );
+  }
+
+  Future<void> respondChallenge(String challengeId, bool accept) async {
+    try {
+      final res = await apiClient.postJson(
+        '/friends/challenges/$challengeId/respond',
+        {'accept': accept},
+      );
+      _removeChallenge(challengeId);
+      if (accept && res['match'] is Map) {
+        final m = Map<String, dynamic>.from(res['match'] as Map);
+        final mid = m['id']?.toString();
+        if (mid != null && mid.isNotEmpty) {
+          _navigateToMatchOnce(mid, res);
+        }
+      }
+    } catch (e) {
+      _removeChallenge(challengeId);
+      _lastNotice = 'Challenge unavailable: $e';
+      notifyListeners();
+    }
+  }
+
+  void openRecoverableMatch() {
+    final m = _recoverableMatch;
+    if (m == null) return;
+    final mid = m['id']?.toString();
+    if (mid == null || mid.isEmpty) return;
+    _navigateToMatchOnce(mid, {'match': m, 'color': 'white', 'participants': m['participants']});
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _pruneTimer?.cancel();
+    _popupTimer?.cancel();
+    _unbindAll();
+    super.dispose();
+  }
+}
+
+/// Compact non-stacking floating challenge popup rendered above MainShell.
+class ChallengePopupOverlay extends StatelessWidget {
+  final RealtimeCoordinator coordinator;
+  final VoidCallback onOpenSocial;
+
+  const ChallengePopupOverlay({
+    super.key,
+    required this.coordinator,
+    required this.onOpenSocial,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: coordinator,
+      builder: (context, _) {
+        final ch = coordinator.activePopup;
+        if (AppUpdateService.isInActiveGame && coordinator.pendingCount > 0) {
+          return Positioned(
+            top: 8,
+            right: 12,
+            child: SafeArea(
+              child: GestureDetector(
+                onTap: onOpenSocial,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF2C3540),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(color: AscendraColors.gold),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.sports_esports, size: 14, color: AscendraColors.gold),
+                      const SizedBox(width: 4),
+                      Text(
+                        '${coordinator.pendingCount}',
+                        style: const TextStyle(color: AscendraColors.gold, fontSize: 12, fontWeight: FontWeight.w800),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+        }
+
+        if (ch == null) {
+          final note = coordinator.lastNotice;
+          if (note == null) return const SizedBox.shrink();
+          return Positioned(
+            top: 10,
+            left: 14,
+            right: 14,
+            child: SafeArea(
+              child: Material(
+                color: const Color(0xFF2C3540),
+                elevation: 6,
+                borderRadius: BorderRadius.circular(12),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  child: Row(
+                    children: [
+                      Expanded(child: Text(note, style: const TextStyle(fontSize: 12.5))),
+                      IconButton(
+                        icon: const Icon(Icons.close, size: 18),
+                        onPressed: coordinator.clearNotice,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+        }
+
+        return Positioned(
+          top: 10,
+          left: 14,
+          right: 14,
+          child: SafeArea(
+            child: Material(
+              elevation: 10,
+              color: const Color(0xFF2C3540),
+              borderRadius: BorderRadius.circular(14),
+              child: Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: AscendraColors.gold.withValues(alpha: 0.7)),
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      children: [
+                        CountryFlagWidget(countryCode: ch.countryCode, width: 22, height: 16),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '${ch.challengerDisplayName} challenged you',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5),
+                              ),
+                              Text(
+                                'Rating ${ch.rating} • ${ch.timeControlLabel} • Casual 1v1',
+                                style: const TextStyle(fontSize: 11.5, color: Color(0xFFA8B3C0)),
+                              ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'Dismiss',
+                          icon: const Icon(Icons.close, size: 18),
+                          onPressed: () => coordinator.dismissPopup(ch.id),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: ElevatedButton(
+                            onPressed: () => coordinator.respondChallenge(ch.id, true),
+                            child: const Text('Accept'),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: OutlinedButton(
+                            onPressed: () => coordinator.respondChallenge(ch.id, false),
+                            child: const Text('Decline'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}

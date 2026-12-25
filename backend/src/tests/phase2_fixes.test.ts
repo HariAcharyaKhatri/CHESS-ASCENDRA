@@ -86,6 +86,13 @@ describe('Phase 2 Production Fixes: Online Stability, Names, Resignation, Rooms,
       const blackSock = mA.color === 'white' ? sockB : sockA;
       const matchId = mA.matchId as string;
 
+      // Complete Phase 8 readiness handshake before starting moves
+      const startedA = waitForEvent<any>(sockA, 'match:started');
+      const startedB = waitForEvent<any>(sockB, 'match:started');
+      sockA.emit('match:ready', { matchId });
+      sockB.emit('match:ready', { matchId });
+      await Promise.all([startedA, startedB]);
+
       // Play 8 plies including capture and castling-ready development
       const moves = ['e2e4', 'e7e5', 'g1f3', 'b8c6', 'f1c4', 'g8f6', 'd2d3', 'f8e7'];
       for (let i = 0; i < moves.length; i++) {

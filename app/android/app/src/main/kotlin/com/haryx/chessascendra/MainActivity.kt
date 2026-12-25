@@ -39,7 +39,10 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
     private val methodChannelName = "com.haryx.chessascendra/voice"
     private val eventChannelName = "com.haryx.chessascendra/voice_events"
     private val updaterChannelName = "com.haryx.chessascendra/updater"
+    private val mediaChannelName = "com.haryx.chessascendra/media"
     private val audioPermReqCode = 7401
+    private val pickImageReqCode = 7402
+    private var pendingImageResult: MethodChannel.Result? = null
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var eventSink: EventChannel.EventSink? = null
@@ -199,6 +202,69 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
                     else -> result.notImplemented()
                 }
             }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, mediaChannelName)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "pickImage" -> {
+                        if (pendingImageResult != null) {
+                            result.error("BUSY", "Image picker already open", null)
+                            return@setMethodCallHandler
+                        }
+                        pendingImageResult = result
+                        try {
+                            val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                                type = "image/*"
+                                addCategory(Intent.CATEGORY_OPENABLE)
+                            }
+                            @Suppress("DEPRECATION")
+                            startActivityForResult(Intent.createChooser(intent, "Choose profile photo"), pickImageReqCode)
+                        } catch (e: Exception) {
+                            pendingImageResult = null
+                            result.error("PICK_ERROR", e.message, null)
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    @Deprecated("Deprecated in AndroidX ComponentActivity")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == pickImageReqCode) {
+            val cb = pendingImageResult ?: return
+            pendingImageResult = null
+            if (resultCode != RESULT_OK || data?.data == null) {
+                cb.success(null)
+                return
+            }
+            val uri = data.data!!
+            Thread {
+                try {
+                    val maxBytes = 5 * 1024 * 1024
+                    val bytes = contentResolver.openInputStream(uri)?.use { input ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(16 * 1024)
+                        var total = 0
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            total += n
+                            if (total > maxBytes) {
+                                throw IllegalStateException("Selected image exceeds 5 MB limit")
+                            }
+                            out.write(buf, 0, n)
+                        }
+                        out.toByteArray()
+                    }
+                    mainHandler.post { cb.success(bytes) }
+                } catch (e: Exception) {
+                    mainHandler.post { cb.error("READ_ERROR", e.message, null) }
+                }
+            }.start()
+        }
     }
 
     private fun getInstalledAppVersion(): Map<String, Any> {

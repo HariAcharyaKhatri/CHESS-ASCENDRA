@@ -111,6 +111,10 @@ describe('Rules parity, castling UCI, and clocks from ply 1', () => {
     expect(m.whiteTimeMs).toBeGreaterThan(60000);
     expect(m.whiteTimeMs).toBeLessThan(61000);
 
+    // Complete ply 2 so timeout is a valid completed game (>= 2 plies per Phase 8 abort rule!)
+    store.applyOnlineMove(m.id, b.id, 'e7e5');
+    store.applyOnlineMove(m.id, w.id, 'g1f3');
+
     // Simulate Black running out of time WITHOUT submitting a move
     m.blackTimeMs = 1000;
     m.lastMoveAtMs = Date.now() - 2500;
@@ -126,23 +130,26 @@ describe('Rules parity, castling UCI, and clocks from ply 1', () => {
     expect(res.body.match.outcome).toBe('white_win');
     expect(res.body.match.terminationReason).toBe('timeout');
 
-    // Also test Socket.IO claim_timeout broadcast
+    // Also test Socket.IO claim_timeout broadcast after >= 2 plies
     const w2 = store.createUser({ username: 'SockCW', email: 'scw@test.com', password: 'Password123!' });
     const b2 = store.createUser({ username: 'SockCB', email: 'scb@test.com', password: 'Password123!' });
     const m2 = store.createOnlineMatch({
       mode: 'casual_online',
       timeCategory: 'bullet',
       timeControlLabel: '1+0',
-      initialSeconds: 1,
+      initialSeconds: 60,
       incrementSeconds: 0,
       whiteUserId: w2.id,
       blackUserId: b2.id,
     });
+    store.applyOnlineMove(m2.id, w2.id, 'e2e4');
+    store.applyOnlineMove(m2.id, b2.id, 'e7e5');
     const tokW2 = signAccessToken({ sub: w2.id, username: w2.username, role: 'player', isGuest: false }, jwtSecret);
     const sock = ioClient(`http://127.0.0.1:${port}`, { auth: { token: tokW2 }, transports: ['websocket'] });
     await waitForEvent(sock, 'connect');
     sock.emit('match:join', { matchId: m2.id });
-    m2.lastMoveAtMs = Date.now() - 1500;
+    m2.whiteTimeMs = 1000;
+    m2.lastMoveAtMs = Date.now() - 2500;
     const endedP = waitForEvent<{ outcome: string; terminationReason: string }>(sock, 'match:ended');
     sock.emit('match:claim_timeout', { matchId: m2.id });
     const ended = await endedP;

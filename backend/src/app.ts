@@ -481,7 +481,8 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       const list = [...store.matches.values()]
         .filter((m) => m.whiteUserId === userId || m.blackUserId === userId)
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-        .slice(0, 50);
+        .slice(0, 50)
+        .map((m) => ({ ...m, participants: store.getMatchParticipantsMeta(m) }));
       res.json({ matches: list });
     }),
   );
@@ -502,12 +503,40 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
   );
 
   app.post(
+    '/api/v1/matches/:matchId/ready',
+    requireAuth,
+    asyncWrap((req, res) => {
+      const out = store.markMatchPlayerReady(String(req.params.matchId), req.auth!.sub);
+      const enriched = { ...out.match, participants: store.getMatchParticipantsMeta(out.match) };
+      if (out.startedNow) {
+        if (out.match.whiteUserId) store.emitToUser?.(out.match.whiteUserId, 'match:started', enriched);
+        if (out.match.blackUserId) store.emitToUser?.(out.match.blackUserId, 'match:started', enriched);
+      }
+      res.json({ startedNow: out.startedNow, match: enriched });
+    }),
+  );
+
+  app.post(
     '/api/v1/matches/:matchId/move',
     requireAuth,
     asyncWrap((req, res) => {
       const schema = z.object({ uci: z.string().min(4).max(5) });
       const body = schema.parse(req.body);
       const result = store.applyOnlineMove(String(req.params.matchId), req.auth!.sub, body.uci);
+      if ('aborted' in result && result.aborted && result.abortInfo) {
+        const payload = {
+          matchId: result.abortInfo.matchId,
+          status: 'aborted',
+          outcome: 'aborted',
+          terminationReason: result.abortInfo.reason,
+          abortedByUserId: result.abortInfo.abortedByUserId,
+          abortWarning: result.abortInfo.abortWarning,
+          participants: result.abortInfo.participants,
+        };
+        if (result.abortInfo.whiteUserId) store.emitToUser?.(result.abortInfo.whiteUserId, 'match:aborted', payload);
+        if (result.abortInfo.blackUserId) store.emitToUser?.(result.abortInfo.blackUserId, 'match:aborted', payload);
+        return res.json(payload);
+      }
       res.json({ ...result, participants: store.getMatchParticipantsMeta(result.match) });
     }),
   );
@@ -518,8 +547,9 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     asyncWrap((req, res) => {
       const match = store.resignOnlineMatch(String(req.params.matchId), req.auth!.sub);
       const enriched = { ...match, participants: store.getMatchParticipantsMeta(match) };
-      if (match.whiteUserId) store.emitToUser?.(match.whiteUserId, 'match:ended', enriched);
-      if (match.blackUserId) store.emitToUser?.(match.blackUserId, 'match:ended', enriched);
+      const ev = match.status === 'aborted' ? 'match:aborted' : 'match:ended';
+      if (match.whiteUserId) store.emitToUser?.(match.whiteUserId, ev, enriched);
+      if (match.blackUserId) store.emitToUser?.(match.blackUserId, ev, enriched);
       res.json(enriched);
     }),
   );
@@ -544,6 +574,22 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         return res.json({ status: 'draw_offered', by: userId });
       }
       if (body.action === 'accept' && match.drawOfferedBy && match.drawOfferedBy !== userId) {
+        if (match.moves.length < 2) {
+          const aborted = store.abortOnlineMatch(match.id, 'aborted_agreement', userId);
+          if (aborted) {
+            const payload = {
+              matchId: aborted.matchId,
+              status: 'aborted',
+              outcome: 'aborted',
+              terminationReason: aborted.reason,
+              abortedByUserId: userId,
+              participants: aborted.participants,
+            };
+            if (aborted.whiteUserId) store.emitToUser?.(aborted.whiteUserId, 'match:aborted', payload);
+            if (aborted.blackUserId) store.emitToUser?.(aborted.blackUserId, 'match:aborted', payload);
+            return res.json({ status: 'aborted', match: payload });
+          }
+        }
         store.finalizeOnlineMatch(match, 'draw', 'agreement');
         const enriched = { ...match, participants: store.getMatchParticipantsMeta(match) };
         if (match.whiteUserId) store.emitToUser?.(match.whiteUserId, 'match:ended', enriched);
@@ -560,6 +606,19 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         const check = store.claimOnlineTimeout(match.id);
         if (!check.timedOut) {
           throw new DomainError(400, 'Opponent still has time on clock');
+        }
+        if (check.aborted && check.abortInfo) {
+          const payload = {
+            matchId: check.abortInfo.matchId,
+            status: 'aborted',
+            outcome: 'aborted',
+            terminationReason: check.abortInfo.reason,
+            abortedByUserId: check.abortInfo.abortedByUserId,
+            participants: check.abortInfo.participants,
+          };
+          if (check.abortInfo.whiteUserId) store.emitToUser?.(check.abortInfo.whiteUserId, 'match:aborted', payload);
+          if (check.abortInfo.blackUserId) store.emitToUser?.(check.abortInfo.blackUserId, 'match:aborted', payload);
+          return res.json({ status: 'aborted', match: payload });
         }
         const enriched = { ...check.match, participants: store.getMatchParticipantsMeta(check.match) };
         if (check.match.whiteUserId) store.emitToUser?.(check.match.whiteUserId, 'match:ended', enriched);
@@ -647,8 +706,12 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     '/api/v1/friends/requests/:requestId/respond',
     requireAuth,
     asyncWrap((req, res) => {
-      const schema = z.object({ accept: z.boolean() });
-      const { accept } = schema.parse(req.body);
+      const schema = z.object({
+        accept: z.boolean().optional(),
+        action: z.enum(['accept', 'reject', 'decline']).optional(),
+      });
+      const parsed = schema.parse(req.body ?? {});
+      const accept = typeof parsed.accept === 'boolean' ? parsed.accept : parsed.action === 'accept';
       const fr = store.friendRequests.get(String(req.params.requestId));
       if (!fr || fr.receiverId !== req.auth!.sub) throw new DomainError(404, 'Request not found');
       if (fr.status !== 'pending') throw new DomainError(409, 'Already responded');
@@ -668,6 +731,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       const target = String(req.params.userId);
       store.friendships.get(req.auth!.sub)!.delete(target);
       store.friendships.get(target)?.delete(req.auth!.sub);
+      store.invalidatePendingChallengesBetween(req.auth!.sub, target, 'cancelled');
       res.json({ removed: true });
     }),
   );
@@ -680,6 +744,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       store.blocks.get(req.auth!.sub)!.add(target);
       store.friendships.get(req.auth!.sub)!.delete(target);
       store.friendships.get(target)?.delete(req.auth!.sub);
+      store.invalidatePendingChallengesBetween(req.auth!.sub, target, 'cancelled');
       res.json({ blocked: true });
     }),
   );
@@ -737,8 +802,12 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     '/api/v1/friends/challenges/:challengeId/respond',
     requireAuth,
     asyncWrap((req, res) => {
-      const schema = z.object({ accept: z.boolean() });
-      const { accept } = schema.parse(req.body);
+      const schema = z.object({
+        accept: z.boolean().optional(),
+        action: z.enum(['accept', 'decline', 'cancel']).optional(),
+      });
+      const parsed = schema.parse(req.body ?? {});
+      const accept = typeof parsed.accept === 'boolean' ? parsed.accept : parsed.action === 'accept';
       res.json(
         store.respondToFriendChallenge(String(req.params.challengeId), req.auth!.sub, accept),
       );

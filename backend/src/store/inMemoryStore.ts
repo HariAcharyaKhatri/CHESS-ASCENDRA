@@ -103,6 +103,9 @@ export class AscendraStore {
   public readonly notifications = new Map<string, NotificationRecord[]>();
   public readonly auditLogs: AuditLogRecord[] = [];
   public readonly onlinePresence = new Set<string>();
+  public readonly challengeCooldowns = new Map<string, number>();
+  public readonly userAbortHistory = new Map<string, number[]>();
+  public readonly abortedMatchIdsToDelete = new Set<string>();
   public readonly aiIdentities = new Map<string, AiIdentityRecord>();
   public readonly aiRatingHistory: AiRatingHistoryRecord[] = [];
   public readonly gameReviews = new Map<string, StoredGameReviewRecord>();
@@ -111,6 +114,33 @@ export class AscendraStore {
   public readonly legalAcceptances: LegalAcceptanceRecord[] = [];
   public readonly accountDeletionRequests: AccountDeletionRequestRecord[] = [];
   public emitToUser?: (userId: string, event: string, payload: unknown) => void;
+  public onMatchAborted?: (matchId: string) => void;
+
+  public logLifecycle(event: string, data: Record<string, unknown> = {}) {
+    if (process.env.NODE_ENV === 'test') return;
+    const safe: Record<string, unknown> = { ts: new Date().toISOString(), event };
+    for (const [k, v] of Object.entries(data)) {
+      if (/token|password|secret|authorization/i.test(k)) continue;
+      safe[k] = v;
+    }
+    console.info('[AscendraLifecycle]', JSON.stringify(safe));
+  }
+
+  public getDisconnectGraceSeconds(timeCategory: TimeCategory | 'untimed', initialSeconds: number): number {
+    if (timeCategory === 'bullet' || (initialSeconds > 0 && initialSeconds <= 120)) return 10;
+    if (timeCategory === 'blitz' || (initialSeconds > 120 && initialSeconds <= 300)) return 20;
+    if (timeCategory === 'rapid' || (initialSeconds > 300 && initialSeconds <= 900)) return 30;
+    return 60;
+  }
+
+  public getActiveCompetitiveMatchForUser(userId: string): MatchRecord | null {
+    for (const m of this.matches.values()) {
+      if (!m.whiteUserId || !m.blackUserId) continue;
+      if (m.status !== 'active' && m.status !== 'waiting_for_players') continue;
+      if (m.whiteUserId === userId || m.blackUserId === userId) return m;
+    }
+    return null;
+  }
 
   constructor(public readonly config: AppConfig) {
     this.seedInitialTournament();
@@ -864,7 +894,10 @@ export class AscendraStore {
     incrementSeconds: number;
     whiteUserId: string;
     blackUserId: string;
+    requireReadiness?: boolean;
   }): MatchRecord {
+    const now = Date.now();
+    const waitReady = Boolean(params.requireReadiness);
     const match: MatchRecord = {
       id: crypto.randomUUID(),
       mode: params.mode,
@@ -881,8 +914,17 @@ export class AscendraStore {
       pgn: '',
       whiteTimeMs: params.initialSeconds * 1000,
       blackTimeMs: params.initialSeconds * 1000,
-      lastMoveAtMs: Date.now(),
-      status: 'active',
+      lastMoveAtMs: waitReady ? null : now,
+      startedAtMs: waitReady ? null : now,
+      readinessDeadlineMs: waitReady ? now + 15_000 : null,
+      readyWhite: !waitReady,
+      readyBlack: !waitReady,
+      revision: 1,
+      disconnectedWhiteAtMs: null,
+      disconnectedBlackAtMs: null,
+      disconnectGraceSeconds: this.getDisconnectGraceSeconds(params.timeCategory, params.initialSeconds),
+      abortedByUserId: null,
+      status: waitReady ? 'waiting_for_players' : 'active',
       outcome: null,
       terminationReason: null,
       isRewardEligible: params.mode === 'ranked_online',
@@ -896,16 +938,133 @@ export class AscendraStore {
       xpAwardedBlack: 0,
       apAwardedWhite: 0,
       apAwardedBlack: 0,
-      createdAt: new Date().toISOString(),
+      createdAt: new Date(now).toISOString(),
       completedAt: null,
     };
     this.matches.set(match.id, match);
+    this.logLifecycle('match:created', {
+      matchId: match.id,
+      mode: match.mode,
+      status: match.status,
+      whiteUserId: match.whiteUserId,
+      blackUserId: match.blackUserId,
+      readiness: { white: match.readyWhite, black: match.readyBlack },
+      revision: match.revision,
+    });
     return match;
+  }
+
+  public markMatchPlayerReady(matchId: string, userId: string): { startedNow: boolean; alreadyStarted: boolean; noChange?: boolean; match: MatchRecord } {
+    const match = this.matches.get(matchId);
+    if (!match) throw new DomainError(404, 'Match not found');
+    if (match.whiteUserId !== userId && match.blackUserId !== userId) {
+      throw new DomainError(403, 'Not a participant in this match');
+    }
+    if (match.status === 'active') {
+      return { startedNow: false, alreadyStarted: true, noChange: true, match };
+    }
+    if (match.status !== 'waiting_for_players') {
+      throw new DomainError(409, 'Match is not waiting for players');
+    }
+    const alreadyReady =
+      (match.whiteUserId === userId && Boolean(match.readyWhite)) ||
+      (match.blackUserId === userId && Boolean(match.readyBlack));
+    if (alreadyReady) {
+      return { startedNow: false, alreadyStarted: false, noChange: true, match };
+    }
+    if (match.whiteUserId === userId) match.readyWhite = true;
+    if (match.blackUserId === userId) match.readyBlack = true;
+    match.revision = (match.revision ?? 1) + 1;
+
+    if (match.readyWhite && match.readyBlack) {
+      const now = Date.now();
+      match.status = 'active';
+      match.startedAtMs = now;
+      match.lastMoveAtMs = now;
+      match.readinessDeadlineMs = null;
+      match.revision += 1;
+      this.logLifecycle('match:started', {
+        matchId: match.id,
+        userId,
+        readiness: { white: true, black: true },
+        revision: match.revision,
+      });
+      return { startedNow: true, alreadyStarted: false, match };
+    }
+    this.logLifecycle('match:ready_ack', {
+      matchId: match.id,
+      userId,
+      readiness: { white: Boolean(match.readyWhite), black: Boolean(match.readyBlack) },
+      revision: match.revision,
+    });
+    return { startedNow: false, alreadyStarted: false, match };
+  }
+
+  /**
+   * Aborts an unstarted or <2-ply match cleanly so ZERO permanent history, ratings,
+   * XP/AP, wins/losses/draws, or PostgreSQL rows are created.
+   */
+  public abortOnlineMatch(
+    matchId: string,
+    reason: string,
+    abortedByUserId: string | null = null,
+  ): { matchId: string; reason: string; abortedByUserId: string | null; participants: ReturnType<AscendraStore['getMatchParticipantsMeta']>; whiteUserId: string | null; blackUserId: string | null; abortWarning: string | null } | null {
+    const match = this.matches.get(matchId);
+    if (!match) return null;
+    if (match.status === 'completed' || match.status === 'invalidated') return null;
+
+    const participants = this.getMatchParticipantsMeta(match);
+    const whiteUserId = match.whiteUserId;
+    const blackUserId = match.blackUserId;
+
+    // Lightweight in-memory abort abuse warning (never bans automatically)
+    let abortWarning: string | null = null;
+    if (abortedByUserId) {
+      const now = Date.now();
+      const cutoff = now - 5 * 60_000;
+      const hist = (this.userAbortHistory.get(abortedByUserId) ?? []).filter((ts) => ts >= cutoff);
+      hist.push(now);
+      this.userAbortHistory.set(abortedByUserId, hist);
+      if (hist.length >= 3) {
+        abortWarning = 'Frequent early aborts detected. Repeated aborts may temporarily limit matchmaking.';
+      }
+    }
+
+    // Delete match & any linked analysis jobs / pending challenge refs cleanly
+    this.matches.delete(matchId);
+    for (const [jobId, job] of this.analysisJobs.entries()) {
+      if (job.matchId === matchId) this.analysisJobs.delete(jobId);
+    }
+    for (const ch of this.friendChallenges.values()) {
+      if (ch.matchId === matchId) ch.matchId = null;
+    }
+    this.abortedMatchIdsToDelete.add(matchId);
+    this.onMatchAborted?.(matchId);
+
+    this.logLifecycle('match:aborted', {
+      matchId,
+      reason,
+      abortedByUserId,
+      plyCount: match.moves.length,
+      revision: (match.revision ?? 1) + 1,
+    });
+    return {
+      matchId,
+      reason,
+      abortedByUserId,
+      participants,
+      whiteUserId,
+      blackUserId,
+      abortWarning,
+    };
   }
 
   public applyOnlineMove(matchId: string, userId: string, uci: string) {
     const match = this.matches.get(matchId);
     if (!match) throw new DomainError(404, 'Match not found');
+    if (match.status === 'waiting_for_players') {
+      throw new DomainError(409, 'Waiting for both players to join before starting moves', 'WAITING_FOR_PLAYERS');
+    }
     if (match.status !== 'active') throw new DomainError(409, 'Match is not active');
 
     const activeColor = match.currentFen.split(' ')[1]; // 'w' or 'b'
@@ -923,6 +1082,10 @@ export class AscendraStore {
         match.whiteTimeMs -= elapsedMs;
         if (match.whiteTimeMs <= 0) {
           match.whiteTimeMs = 0;
+          if (match.moves.length < 2) {
+            const aborted = this.abortOnlineMatch(match.id, 'aborted_timeout', match.whiteUserId);
+            return { timeout: true, aborted: true, abortInfo: aborted, match: { ...match, status: 'aborted' as const, outcome: 'aborted' as const, terminationReason: 'aborted_timeout' } };
+          }
           const adj = adjudicateTimeout(match.currentFen, 'w');
           this.finalizeOnlineMatch(match, adj.outcome, adj.terminationReason);
           return { timeout: true, match };
@@ -931,6 +1094,10 @@ export class AscendraStore {
         match.blackTimeMs -= elapsedMs;
         if (match.blackTimeMs <= 0) {
           match.blackTimeMs = 0;
+          if (match.moves.length < 2) {
+            const aborted = this.abortOnlineMatch(match.id, 'aborted_timeout', match.blackUserId);
+            return { timeout: true, aborted: true, abortInfo: aborted, match: { ...match, status: 'aborted' as const, outcome: 'aborted' as const, terminationReason: 'aborted_timeout' } };
+          }
           const adj = adjudicateTimeout(match.currentFen, 'b');
           this.finalizeOnlineMatch(match, adj.outcome, adj.terminationReason);
           return { timeout: true, match };
@@ -953,6 +1120,7 @@ export class AscendraStore {
     match.pgn = result.pgn;
     match.lastMoveAtMs = now;
     match.drawOfferedBy = null;
+    match.revision = (match.revision ?? 1) + 1;
     match.fenHistory.push(result.fenAfter);
     match.moves.push({
       ply: match.moves.length + 1,
@@ -972,9 +1140,9 @@ export class AscendraStore {
 
   /**
    * Computes live elapsed time for the active side without requiring a legal move
-   * and immediately adjudicates timeout if the clock has expired (FIDE Art. 6.9).
+   * and immediately adjudicates timeout (or aborts if < 2 plies!).
    */
-  public claimOnlineTimeout(matchId: string): { timedOut: boolean; remainingMs: number; match: MatchRecord } {
+  public claimOnlineTimeout(matchId: string): { timedOut: boolean; aborted?: boolean; abortInfo?: ReturnType<AscendraStore['abortOnlineMatch']>; remainingMs: number; match: MatchRecord } {
     const match = this.matches.get(matchId);
     if (!match) throw new DomainError(404, 'Match not found');
     if (match.status !== 'active') {
@@ -991,6 +1159,17 @@ export class AscendraStore {
     if (remaining <= 0) {
       if (activeColor === 'w') match.whiteTimeMs = 0;
       else match.blackTimeMs = 0;
+      if (match.moves.length < 2) {
+        const timedOutUser = activeColor === 'w' ? match.whiteUserId : match.blackUserId;
+        const abortInfo = this.abortOnlineMatch(match.id, 'aborted_timeout', timedOutUser);
+        return {
+          timedOut: true,
+          aborted: true,
+          abortInfo,
+          remainingMs: 0,
+          match: { ...match, status: 'aborted', outcome: 'aborted', terminationReason: 'aborted_timeout' },
+        };
+      }
       const adj = adjudicateTimeout(match.currentFen, activeColor);
       this.finalizeOnlineMatch(match, adj.outcome, adj.terminationReason);
       return { timedOut: true, remainingMs: 0, match };
@@ -1001,9 +1180,23 @@ export class AscendraStore {
   public resignOnlineMatch(matchId: string, userId: string) {
     const match = this.matches.get(matchId);
     if (!match) throw new DomainError(404, 'Match not found');
-    if (match.status !== 'active') throw new DomainError(409, 'Match is not active');
+    if (match.status !== 'active' && match.status !== 'waiting_for_players') {
+      throw new DomainError(409, 'Match is not active');
+    }
     if (match.whiteUserId !== userId && match.blackUserId !== userId) {
       throw new DomainError(403, 'Not a participant');
+    }
+    // Mandatory Phase 8 abort rule: < 2 plies (before BOTH sides play 1 legal move) MUST abort!
+    if (match.moves.length < 2) {
+      const abortInfo = this.abortOnlineMatch(match.id, 'aborted_by_player', userId);
+      return {
+        ...match,
+        status: 'aborted' as const,
+        outcome: 'aborted' as const,
+        terminationReason: 'aborted_by_player',
+        abortedByUserId: userId,
+        abortWarning: abortInfo?.abortWarning ?? null,
+      };
     }
     const outcome = match.whiteUserId === userId ? 'black_win' : 'white_win';
     this.finalizeOnlineMatch(match, outcome, 'resignation');
@@ -1562,6 +1755,42 @@ export class AscendraStore {
     return { incoming, outgoing };
   }
 
+  public expirePendingChallenges(nowMs = Date.now()): FriendChallengeRecord[] {
+    const expired: FriendChallengeRecord[] = [];
+    for (const ch of this.friendChallenges.values()) {
+      if (ch.status !== 'pending') continue;
+      const expMs = ch.expiresAt ? Date.parse(ch.expiresAt) : Date.parse(ch.createdAt) + 30_000;
+      if (nowMs >= expMs) {
+        ch.status = 'expired';
+        ch.respondedAt = new Date(nowMs).toISOString();
+        expired.push(ch);
+        this.logLifecycle('challenge:expired', {
+          challengeId: ch.id,
+          challengerId: ch.challengerId,
+          opponentId: ch.opponentId,
+        });
+        this.emitToUser?.(ch.challengerId, 'friend:challenge_expired', { challengeId: ch.id, status: 'expired' });
+        this.emitToUser?.(ch.opponentId, 'friend:challenge_expired', { challengeId: ch.id, status: 'expired' });
+      }
+    }
+    return expired;
+  }
+
+  public invalidatePendingChallengesBetween(userA: string, userB: string, reason: 'cancelled' | 'expired' = 'cancelled') {
+    for (const ch of this.friendChallenges.values()) {
+      if (ch.status !== 'pending') continue;
+      const pair =
+        (ch.challengerId === userA && ch.opponentId === userB) ||
+        (ch.challengerId === userB && ch.opponentId === userA);
+      if (!pair) continue;
+      ch.status = reason;
+      ch.respondedAt = new Date().toISOString();
+      const ev = reason === 'expired' ? 'friend:challenge_expired' : 'friend:challenge_declined';
+      this.emitToUser?.(ch.challengerId, ev, { challengeId: ch.id, status: reason });
+      this.emitToUser?.(ch.opponentId, ev, { challengeId: ch.id, status: reason });
+    }
+  }
+
   public createFriendChallenge(
     challengerId: string,
     opponentId: string,
@@ -1569,13 +1798,52 @@ export class AscendraStore {
     initialSeconds: number,
     incrementSeconds: number,
   ) {
+    this.expirePendingChallenges();
     if (challengerId === opponentId) throw new DomainError(400, 'Cannot challenge yourself');
     const challenger = this.users.get(challengerId);
     const opponent = this.users.get(opponentId);
     if (!challenger || !opponent) throw new DomainError(404, 'User not found');
-    if (this.blocks.get(opponentId)?.has(challengerId) || this.blocks.get(challengerId)?.has(opponentId)) {
-      throw new DomainError(403, 'Cannot challenge this player');
+    if (challenger.status !== 'active' || opponent.status !== 'active') {
+      throw new DomainError(403, 'Cannot challenge an unavailable or suspended account', 'ACCOUNT_UNAVAILABLE');
     }
+    if (this.blocks.get(opponentId)?.has(challengerId) || this.blocks.get(challengerId)?.has(opponentId)) {
+      throw new DomainError(403, 'Cannot challenge this player', 'USER_BLOCKED');
+    }
+    // Phase 8: STRICTLY accepted mutual friends only!
+    const isMutualFriend =
+      Boolean(this.friendships.get(challengerId)?.has(opponentId)) &&
+      Boolean(this.friendships.get(opponentId)?.has(challengerId));
+    if (!isMutualFriend) {
+      throw new DomainError(403, 'Direct challenges are only available between accepted friends.', 'NOT_FRIENDS');
+    }
+    const opponentProfile = this.profiles.get(opponentId);
+    if (opponentProfile?.privacySettings?.allowChallenges === false) {
+      throw new DomainError(403, 'This friend is not accepting challenges right now.', 'CHALLENGES_DISABLED');
+    }
+    // Prevent starting a challenge while already in an active competitive game
+    if (this.getActiveCompetitiveMatchForUser(challengerId)) {
+      throw new DomainError(409, 'Finish your current online match before sending a challenge.', 'ALREADY_IN_MATCH');
+    }
+    if (this.getActiveCompetitiveMatchForUser(opponentId)) {
+      throw new DomainError(409, 'Your friend is currently in an active match.', 'OPPONENT_IN_MATCH');
+    }
+
+    // Deduplicate: at most 1 pending outgoing challenge per sender–recipient pair
+    for (const existing of this.friendChallenges.values()) {
+      if (existing.status === 'pending' && existing.challengerId === challengerId && existing.opponentId === opponentId) {
+        return existing;
+      }
+    }
+
+    // 10-second spam cooldown between challenges for the same pair
+    const pairKey = `${challengerId}:${opponentId}`;
+    const lastSentAt = this.challengeCooldowns.get(pairKey) ?? 0;
+    const now = Date.now();
+    if (now - lastSentAt < 10_000) {
+      const waitSec = Math.ceil((10_000 - (now - lastSentAt)) / 1000);
+      throw new DomainError(429, `Please wait ${waitSec}s before sending another challenge.`, 'CHALLENGE_COOLDOWN');
+    }
+    this.challengeCooldowns.set(pairKey, now);
 
     const challenge: FriendChallengeRecord = {
       id: crypto.randomUUID(),
@@ -1586,32 +1854,66 @@ export class AscendraStore {
       incrementSeconds,
       status: 'pending',
       matchId: null,
-      createdAt: new Date().toISOString(),
+      createdAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + 30_000).toISOString(),
+      respondedAt: null,
     };
     this.friendChallenges.set(challenge.id, challenge);
+    const cProfile = this.profiles.get(challengerId);
+    const cat = this.timeCategoryForSeconds(initialSeconds);
+    const cRating = Math.round(this.ratings.get(challengerId)?.[cat]?.rating ?? 1200);
+    const cCountry = cProfile?.privacySettings?.showCountry !== false ? (cProfile?.countryCode ?? 'UN') : 'UN';
+
     this.pushNotification(
       opponentId,
       'friend_challenge',
       'Friend Challenge',
       `${challenger.username} challenged you to a casual ${timeControlLabel} match.`,
     );
+    this.logLifecycle('challenge:created', {
+      challengeId: challenge.id,
+      challengerId,
+      opponentId,
+      timeControlLabel,
+      expiresAt: challenge.expiresAt,
+    });
     this.emitToUser?.(opponentId, 'friend:challenge', {
       ...challenge,
+      username: challenger.username,
       challengerUsername: challenger.username,
+      challengerDisplayName: cProfile?.displayName ?? challenger.username,
       challengerPlayerCode: challenger.playerCode,
+      challengerRating: cRating,
+      challengerCountryCode: cCountry,
+      challengerAvatarVersion: cProfile?.avatarVersion ?? 0,
+      mode: 'friend_online',
     });
     return challenge;
   }
 
   public listFriendChallenges(userId: string) {
-    const incoming: Array<FriendChallengeRecord & { username: string; playerCode: string; online: boolean }> = [];
+    this.expirePendingChallenges();
+    const incoming: Array<FriendChallengeRecord & {
+      username: string;
+      challengerUsername: string;
+      displayName: string;
+      playerCode: string;
+      countryCode: string;
+      avatarVersion: number;
+      rating: number;
+      online: boolean;
+    }> = [];
     const outgoing: Array<FriendChallengeRecord & { username: string; playerCode: string; online: boolean }> = [];
-    const recentlyAccepted: Array<{ challengeId: string; match: MatchRecord }> = [];
+    const recentlyAccepted: Array<{ challengeId: string; match: MatchRecord; participants: ReturnType<AscendraStore['getMatchParticipantsMeta']> }> = [];
     for (const ch of this.friendChallenges.values()) {
-      if (ch.status === 'accepted' && ch.challengerId === userId && ch.matchId) {
+      if (ch.status === 'accepted' && (ch.challengerId === userId || ch.opponentId === userId) && ch.matchId) {
         const activeMatch = this.matches.get(ch.matchId);
-        if (activeMatch && activeMatch.status === 'active') {
-          recentlyAccepted.push({ challengeId: ch.id, match: activeMatch });
+        if (activeMatch && (activeMatch.status === 'active' || activeMatch.status === 'waiting_for_players')) {
+          recentlyAccepted.push({
+            challengeId: ch.id,
+            match: activeMatch,
+            participants: this.getMatchParticipantsMeta(activeMatch),
+          });
         }
         continue;
       }
@@ -1619,10 +1921,17 @@ export class AscendraStore {
       if (ch.opponentId === userId) {
         const sender = this.users.get(ch.challengerId);
         if (sender) {
+          const sp = this.profiles.get(sender.id);
+          const cat = this.timeCategoryForSeconds(ch.initialSeconds);
           incoming.push({
             ...ch,
             username: sender.username,
+            challengerUsername: sender.username,
+            displayName: sp?.displayName ?? sender.username,
             playerCode: sender.playerCode,
+            countryCode: sp?.privacySettings?.showCountry !== false ? (sp?.countryCode ?? 'UN') : 'UN',
+            avatarVersion: sp?.avatarVersion ?? 0,
+            rating: Math.round(this.ratings.get(sender.id)?.[cat]?.rating ?? 1200),
             online: this.onlinePresence.has(sender.id),
           });
         }
@@ -1642,21 +1951,59 @@ export class AscendraStore {
   }
 
   public respondToFriendChallenge(challengeId: string, userId: string, accept: boolean) {
+    this.expirePendingChallenges();
     const ch = this.friendChallenges.get(challengeId);
     if (!ch || (ch.opponentId !== userId && ch.challengerId !== userId)) {
       throw new DomainError(404, 'Challenge not found');
     }
+    // Idempotent accept: repeated click/retry returns the existing match safely!
+    if (accept && ch.status === 'accepted' && ch.opponentId === userId && ch.matchId) {
+      const existingMatch = this.matches.get(ch.matchId);
+      if (existingMatch) {
+        return {
+          challenge: ch,
+          match: existingMatch,
+          participants: this.getMatchParticipantsMeta(existingMatch),
+          color: 'black' as const,
+          idempotent: true,
+        };
+      }
+    }
+    if (ch.status === 'expired') {
+      throw new DomainError(409, 'Challenge expired', 'CHALLENGE_EXPIRED');
+    }
     if (ch.status !== 'pending') {
-      throw new DomainError(409, 'Challenge already responded');
+      throw new DomainError(409, 'Challenge already responded', 'CHALLENGE_ALREADY_RESPONDED');
     }
     if (accept && ch.opponentId !== userId) {
       throw new DomainError(403, 'Only the challenged player can accept');
     }
     if (!accept) {
       ch.status = userId === ch.challengerId ? 'cancelled' : 'declined';
+      ch.respondedAt = new Date().toISOString();
       const notifyId = userId === ch.challengerId ? ch.opponentId : ch.challengerId;
+      this.logLifecycle('challenge:declined', { challengeId: ch.id, userId, status: ch.status });
       this.emitToUser?.(notifyId, 'friend:challenge_declined', { challengeId: ch.id, status: ch.status });
       return { challenge: ch, match: null, color: null };
+    }
+
+    // Re-verify mutual friendship, blocks, active status, and no concurrent match at accept time
+    const challenger = this.users.get(ch.challengerId);
+    const opponent = this.users.get(ch.opponentId);
+    if (!challenger || !opponent || challenger.status !== 'active' || opponent.status !== 'active') {
+      ch.status = 'cancelled';
+      throw new DomainError(403, 'Player is no longer available');
+    }
+    if (
+      this.blocks.get(ch.opponentId)?.has(ch.challengerId) ||
+      this.blocks.get(ch.challengerId)?.has(ch.opponentId) ||
+      !this.friendships.get(ch.challengerId)?.has(ch.opponentId)
+    ) {
+      ch.status = 'cancelled';
+      throw new DomainError(403, 'Friendship is no longer active');
+    }
+    if (this.getActiveCompetitiveMatchForUser(ch.challengerId) || this.getActiveCompetitiveMatchForUser(ch.opponentId)) {
+      throw new DomainError(409, 'One of the players is already in an active match', 'ALREADY_IN_MATCH');
     }
 
     const match = this.createOnlineMatch({
@@ -1667,21 +2014,32 @@ export class AscendraStore {
       incrementSeconds: ch.incrementSeconds,
       whiteUserId: ch.challengerId,
       blackUserId: ch.opponentId,
+      requireReadiness: true,
     });
     ch.status = 'accepted';
     ch.matchId = match.id;
+    ch.respondedAt = new Date().toISOString();
     const participants = this.getMatchParticipantsMeta(match);
-    this.emitToUser?.(ch.challengerId, 'friend:challenge_accepted', {
+    const sharedPayload = {
       challengeId: ch.id,
       matchId: match.id,
-      color: 'white',
       timeControlLabel: match.timeControlLabel,
       initialSeconds: match.initialSeconds,
       incrementSeconds: match.incrementSeconds,
       initialFen: match.initialFen,
       participants,
       match,
+    };
+    this.logLifecycle('challenge:accepted', {
+      challengeId: ch.id,
+      matchId: match.id,
+      challengerId: ch.challengerId,
+      opponentId: ch.opponentId,
+      revision: match.revision,
     });
+    // Emit to BOTH participants so multi-device/multi-tab sessions sync reliably!
+    this.emitToUser?.(ch.challengerId, 'friend:challenge_accepted', { ...sharedPayload, color: 'white' });
+    this.emitToUser?.(ch.opponentId, 'friend:challenge_accepted', { ...sharedPayload, color: 'black' });
     return { challenge: ch, match, participants, color: 'black' as const };
   }
 
@@ -1908,6 +2266,7 @@ export class AscendraStore {
       incrementSeconds: room.incrementSeconds,
       whiteUserId: room.hostUserId,
       blackUserId: guestUserId,
+      requireReadiness: true,
     });
     room.guestUserId = guestUserId;
     room.matchId = match.id;

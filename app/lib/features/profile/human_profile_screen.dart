@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import '../../core/theme/app_theme.dart';
 import '../../domain/models/country_catalog.dart';
+import '../../shared/widgets/country_flag_widget.dart';
 import '../../state/app_state.dart';
 
 /// Public human player profile viewer respecting server-enforced privacy settings.
@@ -87,7 +88,7 @@ class _HumanProfileScreenState extends ConsumerState<HumanProfileScreen> {
                         CircleAvatar(
                           radius: 28,
                           backgroundColor: AscendraColors.gold.withValues(alpha: 0.16),
-                          child: Text(country.flag, style: const TextStyle(fontSize: 26)),
+                          child: CountryFlagWidget(countryCode: country.code, countryName: country.name, width: 30, height: 22),
                         ),
                         const SizedBox(width: 14),
                         Expanded(

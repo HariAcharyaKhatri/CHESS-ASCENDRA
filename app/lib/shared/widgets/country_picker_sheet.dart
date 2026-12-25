@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import '../../domain/models/country_catalog.dart';
+import 'country_flag_widget.dart';
 
 Future<CountryInfo?> showCountryPickerSheet(
   BuildContext context, {
@@ -64,7 +65,7 @@ class _CountryPickerBodyState extends State<_CountryPickerBody> {
                   final c = filtered[i];
                   final selected = c.code == widget.selectedCode.toUpperCase();
                   return ListTile(
-                    leading: Text(c.flag, style: const TextStyle(fontSize: 22)),
+                    leading: CountryFlagWidget(countryCode: c.code, countryName: c.name, width: 26, height: 19),
                     title: Text(c.name),
                     subtitle: Text(c.code),
                     trailing: selected ? const Icon(Icons.check_circle, color: Color(0xFF38E2BE)) : null,
