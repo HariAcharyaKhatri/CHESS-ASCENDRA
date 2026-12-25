@@ -1260,6 +1260,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       canPop: _endedBanner != null || _matchId == null || _waitingForPlayers || widget.timeControl.initialSeconds >= 600,
       onPopInvokedWithResult: (didPop, _) async {
         if (didPop || !mounted) return;
+        final nav = Navigator.of(context);
         final leave = await showDialog<bool>(
           context: context,
           builder: (ctx) => AlertDialog(
@@ -1273,7 +1274,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
             ],
           ),
         );
-        if (leave == true && mounted) Navigator.of(context).pop();
+        if (leave == true && mounted) nav.pop();
       },
       child: Scaffold(
       appBar: AppBar(
