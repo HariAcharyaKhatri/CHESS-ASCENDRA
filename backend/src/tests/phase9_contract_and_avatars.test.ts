@@ -68,5 +68,23 @@ describe('Phase 9 Canonical Match Contract, Avatars & Profile Bio', () => {
     expect(getRes.body.participants.white.avatarUrl).toBe(`/api/v1/profiles/${w.id}/avatar?size=thumb&v=3`);
     expect(getRes.body.participants.black.avatarVersion).toBe(0);
     expect(getRes.body.participants.black.avatarUrl).toBeNull();
+
+    // Friend challenge acceptance must ALSO return canonical enriched match (whitePlayerId/blackPlayerId/participants.avatarUrl)
+    store.matches.delete(m.id);
+    store.friendships.get(w.id)!.add(b.id);
+    store.friendships.get(b.id)!.add(w.id);
+    const ch = store.createFriendChallenge(w.id, b.id, '5+0', 300, 0);
+    const accRes = await request(app)
+      .post(`/api/v1/friends/challenges/${ch.id}/respond`)
+      .set('Authorization', `Bearer ${tokB}`)
+      .send({ accept: true })
+      .expect(200);
+    expect(accRes.body.match.matchId).toBe(accRes.body.match.id);
+    expect(accRes.body.match.whitePlayerId).toBe(w.id);
+    expect(accRes.body.match.blackPlayerId).toBe(b.id);
+    expect(accRes.body.match.timeControlLabel).toBe('5+0');
+    expect(accRes.body.match.participants.white.avatarVersion).toBe(3);
+    expect(accRes.body.match.participants.white.avatarUrl).toBe(`/api/v1/profiles/${w.id}/avatar?size=thumb&v=3`);
+    expect(accRes.body.match.participants.black.avatarUrl).toBeNull();
   });
 });

@@ -1971,10 +1971,11 @@ export class AscendraStore {
     if (accept && ch.status === 'accepted' && ch.opponentId === userId && ch.matchId) {
       const existingMatch = this.matches.get(ch.matchId);
       if (existingMatch) {
+        const enriched = this.enrichMatchPayload(existingMatch);
         return {
           challenge: ch,
-          match: existingMatch,
-          participants: this.getMatchParticipantsMeta(existingMatch),
+          match: enriched,
+          participants: enriched.participants,
           color: 'black' as const,
           idempotent: true,
         };
@@ -2030,16 +2031,18 @@ export class AscendraStore {
     ch.status = 'accepted';
     ch.matchId = match.id;
     ch.respondedAt = new Date().toISOString();
-    const participants = this.getMatchParticipantsMeta(match);
+    const enriched = this.enrichMatchPayload(match);
     const sharedPayload = {
       challengeId: ch.id,
       matchId: match.id,
+      whitePlayerId: enriched.whitePlayerId,
+      blackPlayerId: enriched.blackPlayerId,
       timeControlLabel: match.timeControlLabel,
       initialSeconds: match.initialSeconds,
       incrementSeconds: match.incrementSeconds,
       initialFen: match.initialFen,
-      participants,
-      match,
+      participants: enriched.participants,
+      match: enriched,
     };
     this.logLifecycle('challenge:accepted', {
       challengeId: ch.id,
@@ -2051,7 +2054,7 @@ export class AscendraStore {
     // Emit to BOTH participants so multi-device/multi-tab sessions sync reliably!
     this.emitToUser?.(ch.challengerId, 'friend:challenge_accepted', { ...sharedPayload, color: 'white' });
     this.emitToUser?.(ch.opponentId, 'friend:challenge_accepted', { ...sharedPayload, color: 'black' });
-    return { challenge: ch, match, participants, color: 'black' as const };
+    return { challenge: ch, match: enriched, participants: enriched.participants, color: 'black' as const };
   }
 
   public checkUsernameAvailability(rawUsername: string) {

@@ -537,7 +537,8 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         if (result.abortInfo.blackUserId) store.emitToUser?.(result.abortInfo.blackUserId, 'match:aborted', payload);
         return res.json(payload);
       }
-      res.json({ ...result, participants: store.getMatchParticipantsMeta(result.match) });
+      const enriched = store.enrichMatchPayload(result.match);
+      res.json({ ...result, match: enriched, participants: enriched.participants });
     }),
   );
 
@@ -822,7 +823,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       if (!room) throw new DomainError(404, 'Room not found');
       const isParticipant = room.hostUserId === req.auth!.sub || room.guestUserId === req.auth!.sub;
       const match = isParticipant && room.matchId ? store.matches.get(room.matchId) ?? null : null;
-      res.json({ room, match });
+      res.json({ room, match: match ? store.enrichMatchPayload(match) : null });
     }),
   );
 

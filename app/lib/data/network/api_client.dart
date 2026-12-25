@@ -28,7 +28,7 @@ class AscendraApiClient {
   final FlutterSecureStorage _secureStorage;
   String _baseUrl;
   String? _cachedToken;
-  int _cachedAvatarVersion = 0;
+  int cachedAvatarVersion = 0;
   io.Socket? _socket;
 
   AscendraApiClient({
@@ -39,9 +39,6 @@ class AscendraApiClient {
 
   String get baseUrl => _baseUrl;
   set baseUrl(String value) => _baseUrl = _normalizeUrl(value);
-
-  int get cachedAvatarVersion => _cachedAvatarVersion;
-  set cachedAvatarVersion(int v) => _cachedAvatarVersion = v;
 
   /// Extracts the authenticated `sub` (user ID) straight from the stored JWT payload
   /// so color derivation NEVER depends on route args or stale SharedPreferences.

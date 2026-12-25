@@ -648,6 +648,34 @@ export const PlayOnlinePage: React.FC = () => {
     }
   };
 
+  const fen = aiGame ? aiGame.chess.fen() : (match?.currentFen || START_FEN);
+  const turn: 'white' | 'black' = fen.split(' ')[1] === 'b' ? 'black' : 'white';
+  const myTurn =
+    (status === 'active' && myColor !== null && turn === myColor) ||
+    (status === 'playing_ai' && Boolean(aiGame && !aiGame.thinking && turn === myColor));
+  const mat = useMemo(() => computeCapturedMaterial(fen), [fen]);
+  const lastMove = useMemo(() => {
+    if (aiGame && aiGame.uciMoves.length) {
+      const u = aiGame.uciMoves[aiGame.uciMoves.length - 1];
+      return { from: u.slice(0, 2), to: u.slice(2, 4) };
+    }
+    const moves = match?.moves ?? [];
+    if (!moves.length) return null;
+    const u = String(moves[moves.length - 1].uci ?? '');
+    return u.length >= 4 ? { from: u.slice(0, 2), to: u.slice(2, 4) } : null;
+  }, [aiGame, match]);
+  const outcomeVal = aiGame?.outcome ?? match?.outcome;
+  const outcomeTitle = useMemo(() => {
+    if (status !== 'ended') return '';
+    if (outcomeVal === 'draw') return 'Draw';
+    const won = (outcomeVal === 'white_win' && myColor === 'white') || (outcomeVal === 'black_win' && myColor === 'black');
+    return won ? 'Victory!' : 'Defeat';
+  }, [status, outcomeVal, myColor]);
+  const moveItems = useMemo(() => {
+    if (aiGame) return aiGame.sanMoves.map((san, idx) => ({ ply: idx + 1, san }));
+    return (match?.moves ?? []).map((m: any, idx: number) => ({ ply: m.ply ?? idx + 1, san: m.san }));
+  }, [aiGame, match]);
+
   // Explicit loading / error state when opening a specific match URL (NEVER flashes 15:00 idle screen!)
   if (status === 'fetching_match' || (requestedMatchId && authLoading)) {
     return (
@@ -665,23 +693,6 @@ export const PlayOnlinePage: React.FC = () => {
       </div>
     );
   }
-
-  const fen = aiGame ? aiGame.chess.fen() : (match?.currentFen || START_FEN);
-  const turn: 'white' | 'black' = fen.split(' ')[1] === 'b' ? 'black' : 'white';
-  const myTurn =
-    (status === 'active' && myColor !== null && turn === myColor) ||
-    (status === 'playing_ai' && Boolean(aiGame && !aiGame.thinking && turn === myColor));
-  const mat = useMemo(() => computeCapturedMaterial(fen), [fen]);
-  const lastMove = useMemo(() => {
-    if (aiGame && aiGame.uciMoves.length) {
-      const u = aiGame.uciMoves[aiGame.uciMoves.length - 1];
-      return { from: u.slice(0, 2), to: u.slice(2, 4) };
-    }
-    const moves = match?.moves ?? [];
-    if (!moves.length) return null;
-    const u = String(moves[moves.length - 1].uci ?? '');
-    return u.length >= 4 ? { from: u.slice(0, 2), to: u.slice(2, 4) } : null;
-  }, [aiGame, match]);
 
   const meMeta = {
     id: user?.id,
@@ -710,18 +721,7 @@ export const PlayOnlinePage: React.FC = () => {
   const botAdv = botSide === 'white' ? mat.whiteAdv : mat.blackAdv;
 
   const isPlaying = status === 'active' || status === 'playing_ai';
-  const outcomeVal = aiGame?.outcome ?? match?.outcome;
-  const outcomeTitle = useMemo(() => {
-    if (status !== 'ended') return '';
-    if (outcomeVal === 'draw') return 'Draw';
-    const won = (outcomeVal === 'white_win' && myColor === 'white') || (outcomeVal === 'black_win' && myColor === 'black');
-    return won ? 'Victory!' : 'Defeat';
-  }, [status, outcomeVal, myColor]);
   const scoreLabel = outcomeVal === 'white_win' ? '1 – 0' : outcomeVal === 'black_win' ? '0 – 1' : '½ – ½';
-  const moveItems = useMemo(() => {
-    if (aiGame) return aiGame.sanMoves.map((san, idx) => ({ ply: idx + 1, san }));
-    return (match?.moves ?? []).map((m: any, idx: number) => ({ ply: m.ply ?? idx + 1, san: m.san }));
-  }, [aiGame, match]);
 
   return (
     <div>
