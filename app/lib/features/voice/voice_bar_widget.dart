@@ -81,7 +81,7 @@ class VoiceControlPanel extends StatelessWidget {
     } else if (isWhichPiece) {
       statusText = ctrl.awaitingPromotion
           ? 'Promote to?'
-          : (ctrl.statusMessage ?? 'Choose move:');
+          : (ctrl.statusMessage ?? (allSameFrom ? 'Choose move:' : 'Which piece?'));
     } else if (isListening) {
       statusText = ctrl.partialText.isNotEmpty ? '"${ctrl.partialText}"' : 'Listening…';
     } else if (isBusy) {
