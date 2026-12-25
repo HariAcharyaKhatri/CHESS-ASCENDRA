@@ -83,7 +83,7 @@ class VoiceControlPanel extends StatelessWidget {
           ? 'Promote to?'
           : (ctrl.statusMessage ?? 'Choose move:');
     } else if (isListening) {
-      statusText = ctrl.partialText.isNotEmpty ? '"${ctrl.partialText}"' : 'Speak now…';
+      statusText = ctrl.partialText.isNotEmpty ? '"${ctrl.partialText}"' : 'Listening…';
     } else if (isBusy) {
       statusText = switch (st) {
         VoiceSessionState.starting => ctrl.statusMessage ?? 'Starting mic…',
@@ -93,7 +93,7 @@ class VoiceControlPanel extends StatelessWidget {
     } else if (isSpeaking) {
       statusText = ctrl.statusMessage ?? 'Speaking…';
     } else if (!isActive) {
-      statusText = 'Voice off';
+      statusText = 'Voice ready';
     } else if (ctrl.lastError != null && ctrl.lastError!.isNotEmpty) {
       statusText = ctrl.lastError!;
     } else {

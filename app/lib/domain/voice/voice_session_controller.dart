@@ -881,14 +881,17 @@ class VoiceSessionController extends ChangeNotifier {
           return;
         }
         if (fresh is ParsedMoveCommand) {
-          final isComplete = fresh.interpretations.any(
-            (it) =>
-                it.isCastleKingside ||
-                it.isCastleQueenside ||
-                it.isCastleAny ||
-                it.isEnPassantOnly ||
-                (it.hasExplicitPieceWord && (it.targetSquare != null || it.sourceSquare != null)),
-          );
+          final lowerCand = cand.toLowerCase();
+          final isSourceClarifyPhrase = RegExp(r'\bfrom\b').hasMatch(lowerCand) || lowerCand.contains('से');
+          final isComplete = !isSourceClarifyPhrase &&
+              fresh.interpretations.any(
+                (it) =>
+                    it.isCastleKingside ||
+                    it.isCastleQueenside ||
+                    it.isCastleAny ||
+                    it.isEnPassantOnly ||
+                    (it.hasExplicitPieceWord && it.targetSquare != null),
+              );
           if (isComplete) {
             _clearClarificationState();
             final res = resolver.resolve(pos: callbacks.currentGame().position, command: fresh);

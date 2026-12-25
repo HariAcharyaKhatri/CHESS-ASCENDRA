@@ -163,12 +163,14 @@ void main() {
     try {
       // Trigger queen destination clarification (d1 -> e2/f3/g4/h5).
       await ctrl.processTranscript('queen');
+      await Future<void>.delayed(Duration.zero);
       expect(ctrl.pendingClarificationMoves.isNotEmpty, isTrue);
       expect(ctrl.lastOutcomeStatus, VoiceOutcomeStatus.clarification);
       expect(ctrl.lastRecognizedText, 'queen');
 
       // Escape with ILLEGAL complete command "Queen a1": must clear clarification, record transcript + rejected!
       await ctrl.processTranscript('Queen a1');
+      await Future<void>.delayed(Duration.zero);
       expect(ctrl.pendingClarificationMoves, isEmpty);
       expect(ctrl.lastRecognizedText, 'Queen a1');
       expect(ctrl.lastInterpretedMove, contains('Queen'));
@@ -177,8 +179,10 @@ void main() {
 
       // Re-enter clarification, then escape with LEGAL complete command "Knight f3"!
       await ctrl.processTranscript('queen');
+      await Future<void>.delayed(Duration.zero);
       expect(ctrl.pendingClarificationMoves.isNotEmpty, isTrue);
       await ctrl.processTranscript('Knight f3');
+      await Future<void>.delayed(Duration.zero);
       expect(ctrl.pendingClarificationMoves, isEmpty);
       expect(played, ['g1f3']);
       expect(ctrl.lastRecognizedText, 'Knight f3');

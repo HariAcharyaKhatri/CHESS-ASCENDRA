@@ -107,14 +107,14 @@ void main() {
         expect(find.text('Play a friend'), findsOneWidget);
         expect(find.text('Pass & Play'), findsOneWidget);
         expect(find.text('Practice'), findsOneWidget);
-        expect(find.text('Puzzles & Training'), findsOneWidget);
+        expect(find.text('Private Room'), findsOneWidget);
 
         // No vertical SingleChildScrollView inside PlayModeScreen at 1.0x text scale!
         final playFinder = find.byType(PlayModeScreen);
         expect(find.descendant(of: playFinder, matching: find.byType(SingleChildScrollView)), findsNothing);
 
         // Verify the very last row is completely inside the safe body above the bottom NavigationBar
-        final lastRowRect = tester.getRect(find.text('Puzzles & Training'));
+        final lastRowRect = tester.getRect(find.text('Private Room'));
         final navRect = tester.getRect(navBar);
         expect(lastRowRect.bottom <= navRect.top, true,
             reason: 'Last row bottom ${lastRowRect.bottom} overlapped nav top ${navRect.top} at $sz');
@@ -148,7 +148,7 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        expect(find.text('Puzzles & Training'), findsOneWidget);
+        expect(find.text('Private Room'), findsOneWidget);
         expect(tester.takeException(), isNull, reason: 'Exception at $sz scale $scale');
       }
       tester.view.resetPhysicalSize();
