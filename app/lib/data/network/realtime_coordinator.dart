@@ -102,8 +102,12 @@ class RealtimeCoordinator extends ChangeNotifier {
   io.Socket? _socket;
   bool _connected = false;
   bool _reconnecting = false;
+  bool _authRejected = false;
   bool _inForeground = true;
+  bool _starting = false;
+  bool _restartRequested = false;
   bool _disposed = false;
+  String? _lastError;
   final Map<String, PresenceInfo> _presence = {};
   final List<IncomingChallenge> _incoming = [];
   final List<String> _popupQueue = [];
@@ -115,6 +119,7 @@ class RealtimeCoordinator extends ChangeNotifier {
   Timer? _heartbeatTimer;
   Timer? _popupTimer;
   final List<(String event, dynamic handler)> _listeners = [];
+  final List<(String event, dynamic handler)> _managerListeners = [];
 
   RealtimeCoordinator({
     required this.apiClient,
@@ -122,6 +127,8 @@ class RealtimeCoordinator extends ChangeNotifier {
   }) {
     apiClient.onTokenChanged = (token) {
       if (_disposed) return;
+      _authRejected = false;
+      _lastError = null;
       if (token == null || token.isEmpty) {
         _connected = false;
         _reconnecting = false;
@@ -142,11 +149,23 @@ class RealtimeCoordinator extends ChangeNotifier {
 
   bool get connected => _connected;
   bool get reconnecting => _reconnecting;
+  bool get authRejected => _authRejected;
+  bool get inForeground => _inForeground;
+  String? get lastError => _lastError;
   String get myPresenceStatus {
     if (_connected) return AppUpdateService.isInActiveGame ? 'in_game' : 'online';
     if (_reconnecting) return 'reconnecting';
     return 'offline';
   }
+
+  /// Pure lifecycle predicate: ignore transient `inactive` (notification shade, dialogs,
+  /// split-screen transitions) so active heartbeats are not torn down unnecessarily.
+  static bool shouldSetForeground(AppLifecycleState state) => state == AppLifecycleState.resumed;
+
+  static bool shouldSetBackground(AppLifecycleState state) =>
+      state == AppLifecycleState.paused ||
+      state == AppLifecycleState.detached ||
+      state == AppLifecycleState.hidden;
 
   PresenceInfo presenceFor(String userId, {bool? fallbackOnline, String? fallbackStatus}) {
     final live = _presence[userId];
@@ -205,6 +224,7 @@ class RealtimeCoordinator extends ChangeNotifier {
   void setForeground(bool inForeground) {
     _inForeground = inForeground;
     if (inForeground) {
+      if (_authRejected) _authRejected = false;
       unawaited(start());
       unawaited(reconcileState());
       _syncHeartbeatTimer();
@@ -268,44 +288,107 @@ class RealtimeCoordinator extends ChangeNotifier {
     });
   }
 
-  Future<void> start() async {
-    final token = await apiClient.loadToken();
-    if (token == null || token.isEmpty || _disposed) return;
+  void _handleConnected(io.Socket sock) {
+    if (_disposed) return;
+    _connected = true;
+    _reconnecting = false;
+    _authRejected = false;
+    _lastError = null;
+    final tr = sock.io.engine?.transport?.name ?? 'unknown';
+    debugPrint('[Realtime] connected sid=${sock.id ?? "n/a"} transport=$tr');
+    _syncHeartbeatTimer();
+    try {
+      sock.emit('presence:heartbeat');
+    } catch (_) {}
+    unawaited(reconcileState());
+    notifyListeners();
+  }
 
-    final sock = await apiClient.ensureRealtimeSocket();
+  Future<void> start() async {
+    if (_disposed) return;
+    if (_starting) {
+      _restartRequested = true;
+      return;
+    }
+    _starting = true;
+    try {
+      do {
+        _restartRequested = false;
+        await _startOnce();
+      } while (_restartRequested && !_disposed);
+    } finally {
+      _starting = false;
+    }
+  }
+
+  Future<void> _startOnce() async {
+    final token = await apiClient.loadToken();
+    if (token == null || token.isEmpty || _disposed) {
+      debugPrint('[Realtime] start skipped: no auth token');
+      return;
+    }
+
+    final sock = await apiClient.ensureRealtimeSocket(connectIfDisconnected: false);
     if (sock == null || _disposed) return;
     if (!identical(_socket, sock)) {
       _unbindAll();
       _socket = sock;
-      _bind(sock, 'connect', (_) {
+      _bind(sock, 'connect', (_) => _handleConnected(sock));
+      _bind(sock, 'disconnect', (reason) {
         if (_disposed) return;
-        _connected = true;
-        _reconnecting = false;
-        _syncHeartbeatTimer();
-        try {
-          sock.emit('presence:heartbeat');
-        } catch (_) {}
-        unawaited(reconcileState());
-        notifyListeners();
-      });
-      _bind(sock, 'disconnect', (_) {
-        if (_disposed) return;
+        final r = AscendraApiClient.redactForLog(reason);
+        debugPrint('[Realtime] disconnected reason=$r');
         _connected = false;
-        _reconnecting = _inForeground && apiClient.authenticatedUserId != null;
+        _reconnecting = !_authRejected && _inForeground && apiClient.authenticatedUserId != null;
         _heartbeatTimer?.cancel();
         _heartbeatTimer = null;
         notifyListeners();
       });
-      _bind(sock, 'connect_error', (_) {
+      _bind(sock, 'connect_error', (err) {
         if (_disposed) return;
+        final redacted = AscendraApiClient.redactForLog(err);
+        final isAuth = AscendraApiClient.isAuthRejectionMessage(redacted);
+        debugPrint('[Realtime] connect_error authRejected=$isAuth err=$redacted');
         _connected = false;
-        _reconnecting = _inForeground && apiClient.authenticatedUserId != null;
+        if (isAuth) {
+          _authRejected = true;
+          _reconnecting = false;
+          _lastError = 'Session expired — please sign in again.';
+          try {
+            sock.io.skipReconnect = true;
+            sock.disconnect();
+          } catch (_) {}
+        } else {
+          _lastError = redacted;
+          _reconnecting = _inForeground && apiClient.authenticatedUserId != null;
+        }
         notifyListeners();
       });
-      _bind(sock, 'reconnect_attempt', (_) {
-        if (_disposed) return;
+      _bindManager(sock, 'reconnect_attempt', (attempt) {
+        if (_disposed || _authRejected) return;
+        debugPrint('[Realtime] reconnect_attempt=$attempt');
         _reconnecting = true;
         notifyListeners();
+      });
+      _bindManager(sock, 'reconnect', (attempt) {
+        if (_disposed) return;
+        debugPrint('[Realtime] reconnected after attempt=$attempt');
+        _handleConnected(sock);
+      });
+      _bindManager(sock, 'reconnect_error', (err) {
+        if (_disposed) return;
+        final redacted = AscendraApiClient.redactForLog(err);
+        debugPrint('[Realtime] reconnect_error err=$redacted');
+        _lastError = redacted;
+        notifyListeners();
+      });
+      _bindManager(sock, 'error', (err) {
+        if (_disposed) return;
+        debugPrint('[Realtime] manager_error err=${AscendraApiClient.redactForLog(err)}');
+      });
+      _bind(sock, 'presence:ack', (data) {
+        if (_disposed) return;
+        debugPrint('[Realtime] presence:ack $data');
       });
       _bind(sock, 'presence:update', (data) {
         if (_disposed || data is! Map) return;
@@ -376,14 +459,23 @@ class RealtimeCoordinator extends ChangeNotifier {
     });
 
     if (sock.connected) {
-      _connected = true;
-      await reconcileState();
+      _handleConnected(sock);
+    } else if (!_authRejected) {
+      _reconnecting = _inForeground;
+      notifyListeners();
+      debugPrint('[Realtime] connecting socket url=${apiClient.socketServerUrl}');
+      sock.connect();
     }
   }
 
   void _bind(io.Socket sock, String event, dynamic Function(dynamic) handler) {
     _listeners.add((event, handler));
     sock.on(event, handler);
+  }
+
+  void _bindManager(io.Socket sock, String event, dynamic Function(dynamic) handler) {
+    _managerListeners.add((event, handler));
+    sock.io.on(event, handler);
   }
 
   void _unbindAll() {
@@ -394,8 +486,14 @@ class RealtimeCoordinator extends ChangeNotifier {
           s.off(ev, fn);
         } catch (_) {}
       }
+      for (final (ev, fn) in _managerListeners) {
+        try {
+          s.io.off(ev, fn);
+        } catch (_) {}
+      }
     }
     _listeners.clear();
+    _managerListeners.clear();
   }
 
   void _enqueueChallenge(dynamic raw) {

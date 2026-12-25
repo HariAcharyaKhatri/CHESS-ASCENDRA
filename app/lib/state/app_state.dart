@@ -909,6 +909,13 @@ class AppStateNotifier extends Notifier<AppState> {
       final summary = await apiClient.getJson('/auth/me');
       _applyServerUser(summary);
       return true;
+    } on ApiException catch (e) {
+      if (e.statusCode == 401 || e.statusCode == 403) {
+        state = state.copyWith(
+          backendStatusLabel: 'Session expired — please sign in again',
+        );
+      }
+      return false;
     } catch (_) {
       return false;
     }

@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:socket_io_client/socket_io_client.dart' as io;
 import '../../core/audio/sound_haptics_service.dart';
 import '../../core/theme/app_theme.dart';
+import '../../data/network/api_client.dart';
 import '../../domain/analysis/game_review_service.dart';
 import '../../domain/chess/chess_game_controller.dart';
 import '../../domain/models/bot_model.dart';
@@ -165,6 +166,8 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
   bool _listenWhenReady = false;
   bool _showVoicePanel = false;
   final List<(String event, dynamic handler)> _socketListeners = [];
+  final List<(String event, dynamic handler)> _managerListeners = [];
+  bool _queueDispatchedForConnection = false;
 
   bool get _voiceEligible => isVoiceEligibleTimeControl(widget.timeControl);
 
@@ -257,6 +260,11 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     sock.on(event, handler);
   }
 
+  void _bindManager(io.Socket sock, String event, dynamic Function(dynamic) handler) {
+    _managerListeners.add((event, handler));
+    sock.io.on(event, handler);
+  }
+
   void _unbindAll() {
     final sock = _socket;
     if (sock != null) {
@@ -265,8 +273,14 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
           sock.off(event, handler);
         } catch (_) {}
       }
+      for (final (event, handler) in _managerListeners) {
+        try {
+          sock.io.off(event, handler);
+        } catch (_) {}
+      }
     }
     _socketListeners.clear();
+    _managerListeners.clear();
   }
 
   @override
@@ -275,9 +289,15 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       _voice?.deactivateSession();
       if (_showVoicePanel && mounted) setState(() => _showVoicePanel = false);
     } else if (state == AppLifecycleState.resumed && ModalRoute.of(context)?.isCurrent == true) {
-      if (_matchId != null && _endedBanner == null) {
-        _socket?.emit('match:join', {'matchId': _matchId});
-        _socket?.emit('match:ready', {'matchId': _matchId});
+      final s = _socket;
+      if (s != null && !s.connected) {
+        s.connect();
+      } else if (_matchId != null && _endedBanner == null) {
+        s?.emit('match:join', {'matchId': _matchId});
+        if (_waitingForPlayers && _identityConfirmed && _readySentForMatchId != _matchId) {
+          _readySentForMatchId = _matchId;
+          s?.emit('match:ready', {'matchId': _matchId, 'revision': _lastRevision});
+        }
       }
     }
   }
@@ -381,6 +401,50 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     await _toggleVoicePanel();
   }
 
+  void _onSocketConnected(io.Socket sock) {
+    if (!mounted) return;
+    setState(() => _connected = true);
+    if (_matchId != null) {
+      _readySentForMatchId = null;
+      sock.emit('match:join', {'matchId': _matchId});
+      if (_endedBanner == null) {
+        setState(() => _status = 'Syncing match state...');
+      }
+    } else if (widget.waitingRoomCode != null) {
+      setState(() {
+        _searching = true;
+        _status = 'Room ${widget.waitingRoomCode} open — waiting for your friend...';
+      });
+      _startWaitingRoomPoll(widget.waitingRoomCode!);
+    } else {
+      if (_queueDispatchedForConnection && _searching) return;
+      _queueDispatchedForConnection = true;
+      setState(() {
+        _searching = true;
+        _searchSeconds = 0;
+        _searchRange = 150;
+        _aiFallbackOffer = null;
+        _status = 'Searching for ${widget.mode} ${widget.timeControl.label} opponent...';
+      });
+      _searchTimer?.cancel();
+      _searchTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (!mounted || !_searching) return;
+        setState(() {
+          _searchSeconds += 1;
+          _searchRange = 150 + _searchSeconds * 15;
+        });
+      });
+      sock.emit('matchmaking:join', {
+        'mode': widget.mode,
+        'timeCategory': widget.timeControl.category.name,
+        'timeControlLabel': widget.timeControl.label,
+        'initialSeconds': widget.timeControl.initialSeconds,
+        'incrementSeconds': widget.timeControl.incrementSeconds,
+        'humanOnly': _humanOnly,
+      });
+    }
+  }
+
   Future<void> _connect() async {
     final notifier = ref.read(appStateProvider.notifier);
     final api = notifier.apiClient;
@@ -392,76 +456,52 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       return;
     }
 
-    final sock = await api.connectRealtime();
+    final sock = await api.connectRealtime(connectIfDisconnected: false);
     if (!mounted || sock == null) return;
     _unbindAll();
     _socket = sock;
+    _queueDispatchedForConnection = false;
 
     if (_matchId != null) {
       unawaited(_fetchMatchParticipantsIfNeeded(_matchId!));
     }
 
-    _bind(sock, 'connect', (_) {
-      if (!mounted) return;
-      setState(() => _connected = true);
-      if (_matchId != null) {
-        _readySentForMatchId = null;
-        sock.emit('match:join', {'matchId': _matchId});
-        if (_endedBanner == null) {
-          setState(() => _status = 'Syncing match state...');
-        }
-      } else if (widget.waitingRoomCode != null) {
-        setState(() {
-          _searching = true;
-          _status = 'Room ${widget.waitingRoomCode} open — waiting for your friend...';
-        });
-        _startWaitingRoomPoll(widget.waitingRoomCode!);
-      } else {
-        setState(() {
-          _searching = true;
-          _searchSeconds = 0;
-          _searchRange = 150;
-          _aiFallbackOffer = null;
-          _status = 'Searching for ${widget.mode} ${widget.timeControl.label} opponent...';
-        });
-        _searchTimer?.cancel();
-        _searchTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-          if (!mounted || !_searching) return;
-          setState(() {
-            _searchSeconds += 1;
-            _searchRange = 150 + _searchSeconds * 15;
-          });
-        });
-        sock.emit('matchmaking:join', {
-          'mode': widget.mode,
-          'timeCategory': widget.timeControl.category.name,
-          'timeControlLabel': widget.timeControl.label,
-          'initialSeconds': widget.timeControl.initialSeconds,
-          'incrementSeconds': widget.timeControl.incrementSeconds,
-          'humanOnly': _humanOnly,
-        });
-      }
-    });
+    _bind(sock, 'connect', (_) => _onSocketConnected(sock));
 
-    _bind(sock, 'connect_error', (_) {
+    _bind(sock, 'connect_error', (err) {
       if (!mounted) return;
+      final redacted = AscendraApiClient.redactForLog(err);
+      final isAuth = AscendraApiClient.isAuthRejectionMessage(redacted);
+      debugPrint('[Realtime][Match] connect_error authRejected=$isAuth err=$redacted');
       setState(() {
         _connected = false;
-        if (_endedBanner == null) _status = 'Waking up server or reconnecting...';
+        _queueDispatchedForConnection = false;
+        if (_endedBanner == null) {
+          _status = isAuth
+              ? 'Session expired — please sign in again from Profile.'
+              : 'Connection error — reconnecting ($redacted)...';
+        }
       });
     });
 
-    _bind(sock, 'reconnect_attempt', (attempt) {
+    _bindManager(sock, 'reconnect_attempt', (attempt) {
       if (!mounted) return;
       setState(() {
         if (_endedBanner == null) _status = 'Reconnecting to server (attempt $attempt)...';
       });
     });
 
-    _bind(sock, 'disconnect', (_) {
+    _bindManager(sock, 'reconnect', (_) {
       if (!mounted) return;
+      _onSocketConnected(sock);
+    });
+
+    _bind(sock, 'disconnect', (reason) {
+      if (!mounted) return;
+      debugPrint('[Realtime][Match] disconnect reason=${AscendraApiClient.redactForLog(reason)}');
       setState(() {
         _connected = false;
+        _queueDispatchedForConnection = false;
         _premoveFrom = null;
         _premoveTo = null;
         _premovePromo = null;
@@ -799,6 +839,15 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
         SnackBar(content: Text(msg ?? 'Server rejected action')),
       );
     });
+
+    // Critical fix: RealtimeCoordinator keeps one persistent socket alive across screens.
+    // When it is already connected before OnlineGameplayScreen opens, `'connect'` will NOT
+    // fire again — dispatch `match:join` / `matchmaking:join` immediately!
+    if (sock.connected) {
+      _onSocketConnected(sock);
+    } else {
+      sock.connect();
+    }
   }
 
   ChessGameController _rebuildGameFromPayload({
@@ -1626,6 +1675,14 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                         ],
                       ],
                       const SizedBox(height: 16),
+                      if (!_connected && _endedBanner == null) ...[
+                        ElevatedButton.icon(
+                          icon: const Icon(Icons.refresh, size: 18),
+                          label: const Text('Retry Connection'),
+                          onPressed: _connect,
+                        ),
+                        const SizedBox(height: 8),
+                      ],
                       OutlinedButton(
                         onPressed: () {
                           _roomPollTimer?.cancel();

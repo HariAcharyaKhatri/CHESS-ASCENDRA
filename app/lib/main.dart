@@ -176,13 +176,13 @@ class _MainShellState extends MainShellControllerMixin<MainShell> with WidgetsBi
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused || state == AppLifecycleState.inactive) {
+    if (RealtimeCoordinator.shouldSetBackground(state)) {
       _realtime?.setForeground(false);
       if (state == AppLifecycleState.paused) {
         final boot = ProviderScope.containerOf(context, listen: false).read(bootstrapProvider);
         boot.resolver.atlasCache.evictUnused();
       }
-    } else if (state == AppLifecycleState.resumed) {
+    } else if (RealtimeCoordinator.shouldSetForeground(state)) {
       _realtime?.setForeground(true);
     }
   }

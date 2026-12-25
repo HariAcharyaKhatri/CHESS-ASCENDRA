@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:socket_io_client/socket_io_client.dart' as io;
@@ -29,6 +30,8 @@ class AscendraApiClient {
   String _baseUrl;
   String? _cachedToken;
   String? _socketToken;
+  String? _socketUrl;
+  Future<io.Socket?>? _socketInFlight;
   int cachedAvatarVersion = 0;
   io.Socket? _socket;
   void Function(String? token)? onTokenChanged;
@@ -85,6 +88,10 @@ class AscendraApiClient {
     return trimmed.replaceAll(RegExp(r'/+$'), '');
   }
 
+  /// Official Socket.IO base URL (`https://` / `http://`), matching the working web client.
+  /// `socket_io_client` derives `wss://` / `ws://` internally for the WebSocket transport.
+  String get socketServerUrl => _baseUrl;
+
   String get realtimeUrl {
     if (_baseUrl.startsWith('https://')) {
       return 'wss://${_baseUrl.substring('https://'.length)}';
@@ -93,6 +100,42 @@ class AscendraApiClient {
       return 'ws://${_baseUrl.substring('http://'.length)}';
     }
     return _baseUrl;
+  }
+
+  /// Redacts any JWT-like substring or bearer header before emitting diagnostic logs.
+  static String redactForLog(Object? raw) {
+    final text = raw?.toString() ?? 'unknown';
+    return text
+        .replaceAll(RegExp(r'Bearer\s+[A-Za-z0-9\-_\.]+', caseSensitive: false), 'Bearer [REDACTED]')
+        .replaceAll(RegExp(r'eyJ[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+'), '[JWT_REDACTED]');
+  }
+
+  /// Pure option builder so unit tests verify `forceNew`, native `websocket` transport,
+  /// `path`, `autoConnect: false`, and token auth without opening a network socket.
+  /// NOTE: `forceNew` avoids `socket_io_client` 3.1.x reusing a disposed cached `Manager`
+  /// when `parsed.path` is empty (`''` vs `'/'` namespace cache mismatch).
+  static Map<String, dynamic> buildSocketOptions(String token) {
+    return io.OptionBuilder()
+        .setPath('/socket.io')
+        .setTransports(['websocket'])
+        .disableAutoConnect()
+        .enableForceNew()
+        .enableReconnection()
+        .setReconnectionAttempts(999999)
+        .setReconnectionDelay(1500)
+        .setReconnectionDelayMax(10000)
+        .setTimeout(45000)
+        .setAuth({'token': token})
+        .build();
+  }
+
+  static bool isAuthRejectionMessage(Object? err) {
+    final msg = (err?.toString() ?? '').toLowerCase();
+    return msg.contains('authentication token') ||
+        msg.contains('session expired') ||
+        msg.contains('account unavailable') ||
+        msg.contains('restricted') ||
+        msg.contains('invalid token');
   }
 
   Future<String?> loadToken() async {
@@ -260,39 +303,61 @@ class AscendraApiClient {
 
   /// Reuses one persistent Socket.IO connection across the global challenge
   /// coordinator and gameplay screen so opening a match never kills challenge listeners.
-  /// Automatically rebuilds if the auth token changed (login, register, account switch).
-  Future<io.Socket?> ensureRealtimeSocket() async {
-    final token = await loadToken();
-    if (token == null || token.isEmpty) {
-      disconnectRealtime(emitLogout: false);
+  /// Automatically rebuilds if the auth token or backend URL changed, and deduplicates
+  /// concurrent callers via `_socketInFlight`.
+  /// When [connectIfDisconnected] is `false`, callers can bind listeners before calling `connect()`.
+  Future<io.Socket?> ensureRealtimeSocket({bool connectIfDisconnected = true}) async {
+    final pending = _socketInFlight;
+    if (pending != null) {
+      final res = await pending;
+      if (connectIfDisconnected && res != null && !res.connected) {
+        res.connect();
+      }
+      return res;
+    }
+    final completer = Completer<io.Socket?>();
+    _socketInFlight = completer.future;
+    try {
+      final token = await loadToken();
+      if (token == null || token.isEmpty) {
+        disconnectRealtime(emitLogout: false);
+        completer.complete(null);
+        return null;
+      }
+      final targetUrl = socketServerUrl;
+      if (_socket != null && _socketToken == token && _socketUrl == targetUrl) {
+        if (connectIfDisconnected && !_socket!.connected) {
+          debugPrint('[Realtime] reconnecting existing socket url=$targetUrl');
+          _socket!.connect();
+        }
+        completer.complete(_socket);
+        return _socket;
+      }
+      if (_socket != null) {
+        debugPrint('[Realtime] rebuilding socket (token/url changed) url=$targetUrl');
+        disconnectRealtime(emitLogout: false);
+      }
+      _socketToken = token;
+      _socketUrl = targetUrl;
+      final s = io.io(targetUrl, buildSocketOptions(token));
+      _socket = s;
+      debugPrint('[Realtime] created socket url=$targetUrl transports=[websocket] forceNew=true');
+      if (connectIfDisconnected) {
+        s.connect();
+      }
+      completer.complete(s);
+      return s;
+    } catch (e) {
+      debugPrint('[Realtime] socket init error: ${redactForLog(e)}');
+      completer.complete(null);
       return null;
+    } finally {
+      _socketInFlight = null;
     }
-    if (_socket != null && _socketToken == token) {
-      if (!_socket!.connected) _socket!.connect();
-      return _socket;
-    }
-    if (_socket != null) {
-      disconnectRealtime(emitLogout: false);
-    }
-    _socketToken = token;
-    _socket = io.io(
-      realtimeUrl,
-      io.OptionBuilder()
-          .setTransports(['websocket', 'polling'])
-          .disableAutoConnect()
-          .enableReconnection()
-          .setReconnectionAttempts(999999)
-          .setReconnectionDelay(1500)
-          .setReconnectionDelayMax(10000)
-          .setTimeout(45000)
-          .setAuth({'token': token})
-          .build(),
-    );
-    _socket!.connect();
-    return _socket;
   }
 
-  Future<io.Socket?> connectRealtime() => ensureRealtimeSocket();
+  Future<io.Socket?> connectRealtime({bool connectIfDisconnected = true}) =>
+      ensureRealtimeSocket(connectIfDisconnected: connectIfDisconnected);
 
   io.Socket? get socket => _socket;
 
@@ -300,7 +365,9 @@ class AscendraApiClient {
     final s = _socket;
     _socket = null;
     _socketToken = null;
+    _socketUrl = null;
     if (s != null) {
+      debugPrint('[Realtime] disconnecting socket emitLogout=$emitLogout connected=${s.connected}');
       if (emitLogout && s.connected) {
         try {
           s.emit('auth:logout');

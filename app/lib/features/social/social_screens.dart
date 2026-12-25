@@ -58,7 +58,10 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
   @override
   void initState() {
     super.initState();
-    Future.microtask(_loadSocialData);
+    Future.microtask(() {
+      widget.realtime?.start();
+      _loadSocialData();
+    });
   }
 
   @override
@@ -167,7 +170,7 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
             mode: 'casual',
             timeControl: tc,
             existingMatchId: matchId,
-            assignedColor: 'white',
+            assignedColor: null,
             initialFen: match['currentFen']?.toString(),
           ),
         ),
@@ -350,7 +353,7 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
               mode: 'casual',
               timeControl: tc,
               existingMatchId: match['id']?.toString(),
-              assignedColor: res['color']?.toString() ?? 'black',
+              assignedColor: null,
               initialFen: match['currentFen']?.toString(),
             ),
           ),
@@ -410,11 +413,18 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
                       final color = isOnline
                           ? AscendraColors.success
                           : (isReconn ? AscendraColors.warning : Theme.of(context).colorScheme.onSurfaceVariant);
+                      final lastErr = widget.realtime!.lastError;
                       final label = switch (status) {
                         'in_game' => 'In Game (connected)',
                         'online' => 'Online (connected)',
                         'reconnecting' => 'Reconnecting…',
-                        _ => app.isGuest ? 'Offline (guest mode)' : 'Offline (server unreachable)',
+                        _ => app.isGuest
+                            ? 'Offline (guest mode)'
+                            : (widget.realtime!.authRejected
+                                ? 'Offline — session expired, sign in again'
+                                : (lastErr != null
+                                    ? 'Offline ($lastErr)'
+                                    : 'Offline (server unreachable)')),
                       };
                       return Card(
                         child: Padding(

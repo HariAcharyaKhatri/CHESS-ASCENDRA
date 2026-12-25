@@ -120,7 +120,7 @@ class _PrivateRoomScreenState extends ConsumerState<PrivateRoomScreen> {
                 mode: 'casual',
                 timeControl: _selectedTc,
                 existingMatchId: match['id']?.toString(),
-                assignedColor: 'white',
+                assignedColor: null,
                 initialFen: match['currentFen']?.toString(),
                 initialParticipants: match['participants'] is Map
                     ? Map<String, dynamic>.from(match['participants'] as Map)
@@ -173,7 +173,7 @@ class _PrivateRoomScreenState extends ConsumerState<PrivateRoomScreen> {
             mode: 'casual',
             timeControl: tc,
             existingMatchId: match['id']?.toString(),
-            assignedColor: 'black',
+            assignedColor: null,
             initialFen: match['currentFen']?.toString(),
             initialParticipants: participants,
           ),

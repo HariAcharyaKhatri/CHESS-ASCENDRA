@@ -153,7 +153,57 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 child: ListView(
                   padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
                   children: [
-                    // Live presence indicator strip (only when signed in online or reconnecting)
+                    // Live presence / error banner (only shown when signed in and disconnected with an error)
+                    if (widget.realtime != null)
+                      ListenableBuilder(
+                        listenable: widget.realtime!,
+                        builder: (context, _) {
+                          final rt = widget.realtime!;
+                          final err = rt.lastError;
+                          if (app.isGuest || rt.connected || err == null) return const SizedBox.shrink();
+                          return Container(
+                            margin: const EdgeInsets.only(bottom: 10),
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                            decoration: BoxDecoration(
+                              color: scheme.surface,
+                              borderRadius: BorderRadius.circular(AscendraRadii.md),
+                              border: Border.all(
+                                color: (rt.authRejected ? AscendraColors.danger : AscendraColors.warning)
+                                    .withValues(alpha: 0.7),
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  rt.authRejected ? Icons.lock_outline : Icons.wifi_off,
+                                  size: 16,
+                                  color: rt.authRejected ? AscendraColors.danger : AscendraColors.warning,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    rt.authRejected ? err : 'Offline — $err',
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
+                                  ),
+                                ),
+                                TextButton(
+                                  onPressed: () {
+                                    if (rt.authRejected) {
+                                      widget.onOpenProfile();
+                                    } else {
+                                      rt.setForeground(true);
+                                    }
+                                  },
+                                  child: Text(rt.authRejected ? 'Sign In' : 'Retry', style: const TextStyle(fontSize: 12)),
+                                ),
+                              ],
+                            ),
+                          );
+                        },
+                      ),
+                    // Active-game recovery strip (only for eligible >=10 min games)
                     if (widget.realtime != null)
                       ListenableBuilder(
                         listenable: widget.realtime!,
