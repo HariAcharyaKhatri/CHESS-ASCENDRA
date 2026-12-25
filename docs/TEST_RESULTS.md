@@ -1,37 +1,27 @@
-# CHESS ASCENDRA — Test Results (Phase 13 Connectivity Fix)
+# CHESS ASCENDRA — Test Results (Phase 14 Security Hardening)
 
-## Automated CI & Backend Verification
-- **Android CI (`161133e`, Run `51788242734`):** **GREEN** (8m45s).
-  - `flutter analyze`: **`No issues found! (ran in 8.1s)`** (initial `3db6161` run `51788006605` flagged 1 `unnecessary_import` of `dart:typed_data`, fixed in `161133e`).
-  - `flutter test`: **`162 tests passed`** (includes 6 new regression tests in `app/test/phase13_realtime_connectivity_test.dart`).
-  - Jobs green: `Detect Changed Areas`, `Flutter Analyze, Test & Signed Release Build`, `Publish Atomic GitHub Release`, `Deploy Playable Website & Download Portal (GitHub Pages)`.
-- **Live Render Socket.IO Verification (`https://chess-ascendra.onrender.com`):**
-  - Disposable account registered, connected over WebSocket (`transport=websocket`), `presence:ack` returned `{ online: true, status: 'online' }`, `GET /api/v1/presence` confirmed `online: true`, `matchmaking:join` returned `matchmaking:queued` (`casual:blitz:5+0:300:0`), disconnect cleared presence to `offline`, disposable account deleted (`200`).
-  - Backend source unchanged since `d6809ba` (`47/47` tests green in prior run).
+## Automated Suites & CI (`804ec89`, Run `51810827587` — ALL 6 JOBS GREEN)
+- **Backend:** `tsc --noEmit` (`0` errors), `npm run build` (`OK`), **`npm test`: `16/16` files, `55/55` tests passed** (includes 8 grouped scenarios covering 22 security checks in `backend/src/tests/phase14_security_hardening.test.ts`), **`npm audit`: `0` vulnerabilities**.
+- **Website:** `tsc --noEmit` (`0` errors), **`npm test`: `7/7` files, `24/24` tests passed**, `vite build` (`OK`, `dist/assets/index-BfMwcMYC.js`). **`npm audit`: `0` runtime vulnerabilities**; 8 dev-only advisories remain tied to `vitest@2.1.9` / `jsdom@25.0.1` (SemVer major upgrade deferred to avoid breaking React 18 / `@vitejs/plugin-react@4` without dedicated test-harness migration).
+- **Android CI:** `flutter analyze` (`No issues found! (ran in 7.4s)`), **`flutter test`: `162 tests passed`**, signed release **`v1.0.78`** published (`app/` unchanged since `v1.0.76`).
+- **Async `crypto.scrypt` local benchmark:** `hashMs: 34`, `verifyMs: 34`, `concurrent6MaxEventLoopLagMs: 13 ms` (non-blocking).
 
-## Signed Release `v1.0.76` (Exact SHA-256)
-- `CHESS-ASCENDRA-arm64.apk`: `64,647,971` B (`versionCode=4076`, SHA-256 `71715483b7ef474a7903e23b5e7c8d3f9fd2d37471ad02f33ed9ad1adb3ee84d`) — local download matched `SHA256SUMS.txt` byte-for-byte.
-- `CHESS-ASCENDRA.apk`: `140,916,133` B (`versionCode=2076`, SHA-256 `a0747bed8cbc7561c18b082577c6dbd0137f0f16b0ee089e037e2810d5c93f6a`).
-- `CHESS-ASCENDRA.aab`: `116,535,805` B (SHA-256 `dd21291ef5d7461025effb3259e4f9831458ac18f7a9944678abe3bae92c00e5`).
+## Read-Only Historical Reward & Database Audit (Neon PostgreSQL)
+- `runtime_state_sync`: `154,343` B payload (`802,816` B total table size).
+- Users: `34` total (`28` non-deleted). Matches table: `12` (`4 bot_practice`, `1 casual_online`, `3 friend_online`, `6 ranked_online`). `runtime_state_sync`: `14` matches, `4` bot matches, `4` reward claims.
+- Suspicious findings: **`0`** zero-move campaign victories, **`0`** custom-FEN campaign wins, **`0`** duplicate reward claims, **`0`** `bot_progression` conquest wins recorded in Postgres at audit time.
+- Schema gap discovered & fixed: `reward_claims`, `xp_transactions`, and `ap_transactions` tables had `0` rows because `PostgresPersistence.flush()` previously only stored them in `runtime_state_sync`; now mirrored idempotently on flush alongside per-user hash diffing.
 
-## Physical Device Verification — POCO X6 5G (`26d538bd`, `v1.0.76`)
-- `adb install -r`: **`Success`**, `versionCode=4076`, `versionName=1.0.76`, `minSdk=24`, `targetSdk=36` (in-place upgrade, data preserved).
-- **Cold launch & live Socket.IO `logcat` (`flutter:V`):**
-  - `18:34:54.981` `[Realtime] created socket url=https://chess-ascendra.onrender.com transports=[websocket] forceNew=true`
-  - `18:34:54.981` `[Realtime] connecting socket url=https://chess-ascendra.onrender.com`
-  - `18:34:55.741` `[Realtime] connected sid=eR8pORUffa8HPrHdAAAA transport=websocket` (760 ms)
-  - `18:34:55.881` `[Realtime] presence:ack {userId: ad9cc5d3-e8c9-4c1e-b07d-00db8c475ed7, online: true, status: online, lastSeenAt: 2026-12-25T13:04:56.413Z}` (140 ms)
-- **30s foreground heartbeat:**
-  - `18:35:25.890` `[Realtime] presence:ack {..., online: true, status: online, lastSeenAt: 2026-12-25T13:05:26.418Z}`
-- **Background (`android.settings.SETTINGS`) → Resume (`com.haryx.chessascendra/.MainActivity`):**
-  - `18:35:39.444` `[Realtime] connected sid=eR8pORUffa8HPrHdAAAA transport=websocket`
-  - `18:35:39.778` `[Realtime] presence:ack {..., online: true, status: online, lastSeenAt: 2026-12-25T13:05:40.308Z}`
-  - Same session ID preserved; `0` Socket.IO or auth errors.
+## Non-Destructive Live Production Verification (`https://chess-ascendra.onrender.com`)
+- `GET /api/v1/health`: `200`, `postgresql_connected`, `redis_connected`, `botsCount: 27`.
+- Cross-user `GET /api/v1/users/:id`: `200`, `emailExposed: false`, `apExposed: false`, `prefsExposed: false`, `privacyExposed: false`.
+- Custom FEN `POST /api/v1/bots/bot_mochi_100/matches`: `201`, `forcedPracticeOnly: true`, `mode: 'bot_practice'`, `isRewardEligible: false`.
+- Server-authoritative `POST /api/v1/bots/bot_mochi_100/matches/:matchId/move`: `200`, `moveOk: true`, `verificationLevel: 'server_authoritative'`.
+- Unauthorized Socket.IO `match:ready`: `{ ok: false, code: 'NOT_PARTICIPANT' }`.
+- Disposable test accounts deleted cleanly (`200`, `200`).
 
-## Honest Limits / Owner On-Device Checks Remaining
-- HyperOS blocks `adb shell input tap` (`SecurityException: INJECT_EVENTS`), so interactive screen taps were not automated on device.
-- Please verify manually on `v1.0.76`:
-  - `Social → Friends` and `Profile` show **Online (connected)** (and stay online across mobile + website).
-  - Ranked matchmaking, Casual matchmaking, Private Room creation/join, and Friend Challenge entry now dispatch immediately over the already-connected socket.
-  - Android↔website live game, network toggle drop/reconnect, game completion, and rating sync.
-- Prior minor note observed: resume fired `_handleConnected` twice (~1.3s apart) under HyperOS window-focus/PiP transitions; idempotent and harmless.
+## Honest Limits / Not Executed
+- Local Docker CLI is not installed in this Windows environment, so `backend/Dockerfile` could not be container-built locally (verified `COPY config /app/config` and `ENV CONFIG_DIR=/app/config` statically).
+- Malformed/flood crash testing was run strictly against isolated local test servers, never against live production.
+- Offline client-replayed campaign completions (`completeBotMatch`) are strictly board-validated and labeled `client_replay_unverified`, because any server cannot mathematically prove an offline player did not use external engine help or control both sides.
+- Automated email delivery for password recovery remains unconfigured on free hosting (honest UI messaging retained; no fake "email sent" claim).
