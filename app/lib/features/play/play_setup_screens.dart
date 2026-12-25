@@ -43,7 +43,7 @@ class _TimeControlSelectionScreenState extends State<TimeControlSelectionScreen>
   }
 
   String _formatTileLabel(TimeControlPreset p) {
-    if (p.isUntimed) return 'No Timer';
+    if (p.initialSeconds <= 0) return 'No Timer';
     if (p.incrementSeconds == 0) return '${p.initialSeconds ~/ 60} min';
     return '${p.initialSeconds ~/ 60} + ${p.incrementSeconds}';
   }
@@ -675,7 +675,7 @@ class _PassAndPlaySetupScreenState extends ConsumerState<PassAndPlaySetupScreen>
                               );
                               if (picked == null || !mounted) return;
                               setState(() {
-                                if (picked.isUntimed) {
+                                if (picked.initialSeconds <= 0) {
                                   _noTimer = true;
                                 } else {
                                   _noTimer = false;
@@ -706,7 +706,7 @@ class _PassAndPlaySetupScreenState extends ConsumerState<PassAndPlaySetupScreen>
                 child: ElevatedButton(
                   onPressed: () {
                     final tc = _noTimer ? TimeControlPreset.untimed : _selectedTc;
-                    ref.read(appStateProvider.notifier).setPassAndPlayTimeControl(tc.isUntimed ? 'Untimed' : tc.label);
+                    ref.read(appStateProvider.notifier).setPassAndPlayTimeControl(tc.initialSeconds <= 0 ? 'Untimed' : tc.label);
                     Navigator.push(
                       context,
                       MaterialPageRoute(

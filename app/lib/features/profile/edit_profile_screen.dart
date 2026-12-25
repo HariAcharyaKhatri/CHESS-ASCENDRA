@@ -5,6 +5,7 @@ import '../../core/theme/app_theme.dart';
 import '../../domain/models/country_catalog.dart';
 import '../../domain/models/username_validator.dart';
 import '../../domain/relics/relic_system.dart';
+import '../../shared/widgets/ascendra_logo.dart';
 import '../../shared/widgets/country_flag_widget.dart';
 import '../../shared/widgets/country_picker_sheet.dart';
 import '../../state/app_state.dart';
@@ -74,10 +75,10 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
       });
       return;
     }
-    final localErr = UsernameValidator.validate(clean);
-    if (localErr != null) {
+    final localCheck = UsernameValidator.validate(clean);
+    if (!localCheck.valid) {
       setState(() {
-        _usernameError = localErr;
+        _usernameError = localCheck.error ?? 'Invalid username.';
         _usernameAvailable = false;
         _checkingUsername = false;
       });

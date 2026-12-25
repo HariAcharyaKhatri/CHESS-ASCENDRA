@@ -310,7 +310,6 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
       );
       if (!mounted) return;
       setState(() {
-        _selectedRoomTc = confirmed;
         _socialStatusNote = 'Challenge sent to ${friend['username']} (${confirmed.label}). Waiting for reply...';
       });
       await _loadSocialData(silent: true);

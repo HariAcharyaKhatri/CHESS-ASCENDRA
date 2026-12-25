@@ -364,7 +364,7 @@ class _LeaderboardScreenState extends ConsumerState<LeaderboardScreen> {
                                     final id = e['id']?.toString() ?? e['userId']?.toString() ?? e['aiId']?.toString() ?? '';
                                     if (id.isEmpty) return;
                                     if (isAi) {
-                                      Navigator.push(context, MaterialPageRoute(builder: (_) => AiProfileScreen(aiId: id, fallbackName: name)));
+                                      Navigator.push(context, MaterialPageRoute(builder: (_) => AiProfileScreen(aiIdentityId: id)));
                                     } else {
                                       Navigator.push(context, MaterialPageRoute(builder: (_) => HumanProfileScreen(userId: id, fallbackUsername: name)));
                                     }
