@@ -1349,6 +1349,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
                       onTap: () {
                         final claimant = widget.config.bot != null ? widget.config.playerSide : _game.turn;
                         if (_serverAuthoritativeActive && _serverMatchId != null && widget.config.bot != null) {
+                          final messenger = ScaffoldMessenger.of(context);
                           unawaited(() async {
                             try {
                               final res = await _campaignClient.claimDraw(
@@ -1363,7 +1364,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
                               );
                             } catch (_) {
                               if (!mounted) return;
-                              ScaffoldMessenger.of(context).showSnackBar(
+                              messenger.showSnackBar(
                                 const SnackBar(content: Text('Could not claim draw on server.')),
                               );
                             }
