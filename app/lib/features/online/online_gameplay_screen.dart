@@ -1664,7 +1664,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                         final confirmMove = _voice?.pendingConfirmMove;
                         final clarifyMoves = (_voice != null && !_voice!.awaitingPromotion)
                             ? _voice!.pendingClarificationMoves
-                            : const [];
+                            : const <ResolvedVoiceMove>[];
                         final sameSrcClarify = VoiceMoveResolver.isSameSourceClarification(clarifyMoves);
                         final numbered = <Square, int>{};
                         for (int i = 0; i < clarifyMoves.length; i++) {

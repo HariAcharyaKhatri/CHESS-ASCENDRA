@@ -261,10 +261,16 @@ class HomeScreen extends ConsumerWidget {
                           style: OutlinedButton.styleFrom(minimumSize: const Size(0, 42), padding: const EdgeInsets.symmetric(horizontal: 8)),
                           icon: const Icon(Icons.meeting_room_outlined, size: 17),
                           label: const Text('Private Room', style: TextStyle(fontSize: 12.5)),
-                          onPressed: () => Navigator.push(
-                            context,
-                            MaterialPageRoute(builder: (_) => const PrivateRoomScreen()),
-                          ),
+                          onPressed: () {
+                            final tcs = boot.config.timeControls;
+                            final preset = tcs.where((t) => t.label == app.lastOnlineTimeControlLabel).firstOrNull ??
+                                tcs.where((t) => t.label == '5+0').firstOrNull ??
+                                tcs.first;
+                            Navigator.push(
+                              context,
+                              MaterialPageRoute(builder: (_) => PrivateRoomScreen(initialTimeControl: preset)),
+                            );
+                          },
                         ),
                       ),
                       const SizedBox(width: 8),
@@ -516,10 +522,16 @@ class PlayModeScreen extends ConsumerWidget {
         icon: Icons.meeting_room_outlined,
         label: 'Private Room',
         minHeight: minH,
-        onTap: () => Navigator.push(
-          context,
-          MaterialPageRoute(builder: (_) => const PrivateRoomScreen()),
-        ),
+        onTap: () {
+          final tcs = ref.read(bootstrapProvider).config.timeControls;
+          final preset = tcs.where((t) => t.label == app.lastOnlineTimeControlLabel).firstOrNull ??
+              tcs.where((t) => t.label == '5+0').firstOrNull ??
+              tcs.first;
+          Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => PrivateRoomScreen(initialTimeControl: preset)),
+          );
+        },
       ),
     ];
   }
