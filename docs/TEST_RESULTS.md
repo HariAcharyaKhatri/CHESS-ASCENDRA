@@ -1,32 +1,22 @@
-# CHESS ASCENDRA — Test Results (Phase 8)
+# CHESS ASCENDRA — Test Results (Phase 9)
 
-- **Backend (`b50bbc0`):** `tsc --noEmit` (0 errors), `npm run build` (OK), **`npm test`: 11/11 files, 39/39 tests passed** (includes new `phase8_multiplayer_lifecycle.test.ts` covering friend-only blocking, dedupe, 10s cooldown, 30s expiry, idempotent accept, unfriend invalidation, `waiting_for_players` + `match:ready` clock pause, 15s readiness timeout, multi-socket disconnect grace, `<2`-ply abort cleanup, and `disconnect_timeout` vs `resignation`). `npm audit --omit=dev`: **0 vulnerabilities**.
-- **Website (`b50bbc0`):** `tsc --noEmit` (0 errors), **`npm test`: 4/4 files, 15/15 tests passed** (includes `phase8.test.ts`), `vite build` clean (`index-BodnyZmF.js` `177.35 kB` / `49.51 kB` gzipped, `index-B4PaGfk1.css` `21.80 kB` / `5.47 kB` gzipped). `npm audit --omit=dev`: **0 vulnerabilities**.
-- **Android CI (`e1e318c`, Run `51744012567`):** `flutter analyze` (0 issues), **`flutter test`: 144/144 passed** (includes `phase8_multiplayer_and_recovery_test.dart`), signed **`v1.0.56`** release published atomically (`CHESS-ASCENDRA-arm64.apk` `64,253,069` B, SHA-256 `8f4bfc0e518b97542d975249db43aef3f313cd85091e91dac66cc40a5fd8cc49`).
-- **Real-Device Install (`POCO X6 5G / 26d538bd`):** `adb install -r` **Success**, `versionCode=4056`, `versionName=1.0.56`, zero new crashes (only historical `12-24 18:07:47` pre-`4ab57c1` `libvosk.so` crash line remains in ring buffer).
-- **Local 2-Client Playwright E2E (`phase8_e2e_local.mjs`):**
-  - `popupSeen: true` (opaque `#222B35` popup verified visually in `challenge_popup_1280.png`).
-  - `sameMatchId: true` (both clients auto-navigated to `/play?matchId=...` from different routes).
-  - `match:ready` loop guard verified: single `revision: 1 -> 2 -> 4 -> 6` sequence (caught & eliminated ping-pong loop!).
-  - `recoveryCard10MinVisible: true` (real opponent name + SVG flag verified visually in `recovery_card_mobile_360.png`).
-  - `shortGameRecoveryCardCount: 0` (`3+0` games correctly excluded).
-  - `socialMobile360OverflowPx: 0` (all 4 tab labels fit without ellipsis at `360px`).
-  - `matchesAfterAbort: 0`, `recordedGamesAAfterAbort: 0`, `errors: []`.
-- **Live Render + Neon Phase 8 E2E (`phase8_live_prod_e2e.mjs`):**
-  - Non-friend challenge rejected: `403 NOT_FRIENDS`.
-  - Mutual friend request accept (`{ accept: true }`): OK.
-  - Challenge received & deduped, both sockets received `friend:challenge_accepted`, initial status `waiting_for_players` with `lastMoveAtMs: null`.
-  - `match:ready` handshake emitted `match:started` to both.
-  - 1-ply resign emitted `match:aborted` to both; `GET /matches/:id` returned `404`.
-  - Neon DB before/after: `matches_total: 10 -> 10`, `matches_aborted: 0 -> 0`, `jobs_total: 3 -> 3` (**`zeroDbPollution: true`**). Disposable accounts deleted.
-- **Neon Storage Footprint Audit (`phase8_neon_audit.mjs`):** `matches_total: 10`, `matches_aborted: 0`, `analysis_jobs_total: 3`, `game_reviews_total: 2`, `runtime_state_sync`: `529,125` B raw JSON (`2,072,576` B total relation size including TOAST/indexes/dead tuples — `<1%` of 512 MB cap).
-- **LIVE Full Stockfish 18 NNUE Browser Execution (`phase8_full_sf_only.mjs`):**
-  - `unpkg` `stockfish@18.0.5` HEAD: JS `200`, WASM `200`, `ACAO: *` (`Content-Length: null` gzipped stream).
-  - Downloaded **`107.76 MB`** in `184.8s`.
-  - Chromium Web Worker result: **`ok: true`**, `idName: "Stockfish 18 WASM"`, `sawUciOk: true`, **`maxDepth: 19`**, **`nodes: 1,085,956`**, **`multipvCount: 2`**, **`bestMove: "g1f3"`** (`3,217 ms`).
-- **Controlled Local 100-Player Bullet Load Test (`loadtest_100_local.mjs` with `match:ready`):**
-  - `100` players (`50` matches), paired in `26 ms`, `100` moves ACKed in `85 ms`.
-  - Latency: `p50: 28.21 ms`, `p95: 30.48 ms`, `p99: 30.61 ms`, `max: 30.61 ms`.
-  - Memory: `+28.32 MB` RSS delta, `39.04 MB` heap used, `111.38 MB` total RSS.
-- **Live GitHub Pages 6-Viewport Audit (`phase8_live_site_audit.mjs`):** `1920`, `1440`, `1280`, `768`, `390`, `360` — `0` overflows, `0` console errors, `0` failed requests; Quick Start `Game Review` button centering visually confirmed.
-- **Honest Limits / Not Executed Live:** Interactive human PC-browser ↔ physical POCO X6 5G cross-device match (requires two live human-operated accounts/sessions simultaneously; verified backend-live via dual Socket.IO clients + local Web↔Web Playwright + Android app installed on `26d538bd`); physical Android gallery photo picker round-trip (requires manual tap on phone); spoken-audio Voice Chess mic test; Maia-3; COOP/COEP multithread WASM on GitHub Pages Free; SMTP password-reset emails.
+- **Backend (`d5048f3`):** `tsc --noEmit` (0 errors), `npm run build` (OK), **`npm test`: 12/12 files, 40/40 tests passed** (includes `phase9_contract_and_avatars.test.ts` verifying canonical match contract, `bio`, `avatarVersion`/`avatarUrl`, and enriched friend-challenge accept response). `npm audit --omit=dev`: **0 vulnerabilities**.
+- **Website (`d5048f3`):** `tsc --noEmit` (0 errors), **`npm test`: 5/5 files, 19/19 tests passed** (includes `phase9.test.ts`), `vite build` clean (`index-Djo4Jd83.js` `195.00 kB` / `53.29 kB` gzipped, `index-URxcqMel.css` `23.72 kB` / `5.82 kB` gzipped). `npm audit --omit=dev`: **0 vulnerabilities**.
+- **Android CI (`d5048f3`, Run `51752540356`):** **6/6 jobs green.** `flutter analyze` (`No issues found! (ran in 7.6s)`), **`flutter test`: 147 tests passed** (includes `phase9_sync_and_avatars_test.dart`). Signed **`v1.0.59`** published atomically:
+  - `CHESS-ASCENDRA-arm64.apk`: `64,253,072` B (`versionCode=4059`, SHA-256 `d303ec35397bec98f6615cef4c33accbe4637269ef830c1f3dcca326bf630150` — local hash exact match)
+  - `CHESS-ASCENDRA.apk`: `139,767,562` B (`versionCode=2059`, SHA-256 `2b8617cb366a115b644900516b1f56d9adc5e6fe7b4e3dff472cea16021455aa`)
+  - `CHESS-ASCENDRA.aab`: `115,693,040` B (SHA-256 `d7af97c2755dc13e1863d4ae8186b4cf7b58ac8d90ac347b90e056a9b4fc9e42`)
+- **Real-Device Install (`POCO X6 5G / 26d538bd`):** `adb install -r` **Success**, `versionCode=4059`, `versionName=1.0.59`. Screenshot `phone_phase9_home.png` visually confirmed owner's custom profile photo rendered inside circular crop, SVG neutral globe icon, and preserved data (`Highest Bot Defeated: 400 ELO`, `Kingdoms Owned: 1 / 27`, `Total Recorded Games: 2`). Zero new crashes (only historical pre-`4ab57c1` `12-24 18:07:47` `libvosk.so` trace remains in ring buffer).
+- **Phase 9 Dual-Browser Playwright E2E (`phase9_e2e_verify.mjs`):**
+  - Caught & resolved React Error `#310` (`useMemo` after early returns in `PlayOnlinePage.tsx`).
+  - Post-fix: `wHeader: "5+0 · You play White"`, `bHeader: "5+0 · You play Black"`, `colorsOpposite: true`, `wClocks: ["5:00","4:56"]`, `bClocks: ["4:56","5:00"]`, `bothShow5Min: true`, `rowH2Plies: [30, 30]`, `rowH14Plies: { count: 14, minH: 30, maxH: 30 }`, `reviewHasZeroDevControls: true`, `profileMobile390OverflowPx: 0`.
+  - Screenshots visually verified: `play_5plus0_white_2plies.png`, `play_5plus0_white_14plies.png`, `play_5plus0_black.png`, `game_review_clean_1280.png`, `profile_desktop_1280.png`, `profile_mobile_390.png` (single-row tabs, zero clipping).
+- **MoveList `0..200`-Ply DOM Matrix (`phase9_movelist_matrix.mjs`):** At `0, 1, 5, 10, 30, 60, 100, 200` plies: `boxH: 240`, `minRowH: 30`, `maxRowH: 30`, `firstRowTopOffset: 5`.
+- **Live Render + Neon Phase 9 E2E (`phase9_live_prod_e2e.mjs` against `d5048f3`):**
+  - First run caught un-enriched `respondToFriendChallenge` payload on `476b294` (fixed in `d5048f3`).
+  - Second run caught brand-new-account FK flush race (`PUT /profiles/me/avatar` returned `500` within ~2s of `POST /auth/register` before debounced PG snapshot flush wrote `users`).
+  - With flush settle (`4s`): **`bioStatus: 200`**, **`bioPersisted: true`**, **`avatarUploadStatus: 200`**, **`avatarVersion: 1`**, **`avatarGetStatus: 200` (`image/webp`)**, **`challengeHasAvatarUrl: true`**, **`canonicalContractOk: true`**, **`whiteVsBlackDistinct: true`**, **`timeControl5Plus0: "5+0/300s"`**, **`bothStartedActive: true`**, **`bothReceivedAborted: true`**, **`matchGetAfterAbortStatus: 404`**, **`zeroDbPollution: true`** (`matches_total: 11 -> 11`, `matches_aborted: 0 -> 0`, `jobs_total: 4 -> 4`). Disposable accounts deleted.
+- **Live GitHub Pages 6-Viewport Audit (`phase8_live_site_audit.mjs`):** `1920`, `1440`, `1280`, `768`, `390`, `360` — `0` overflows, `0` console errors, `0` failed requests.
+- **Local 100-Player Bullet Load Test (`loadtest_100_local.mjs` post-Phase 9):** `100` players (`50` matches), paired in `28 ms`, `100` moves ACKed in `90 ms`, `p50: 28.78 ms`, `p95: 31.5 ms`, `p99: 31.87 ms`, RSS delta `+27.65 MB` (`112.06 MB` total RSS). Strictly local loopback (excludes Render/Redis/Neon RTT).
+- **Prior Retained Benchmarks (Phase 8):** Live Full Stockfish 18 NNUE Chromium Worker (`107.76 MB` downloaded, `maxDepth: 19`, `nodes: 1,085,956`, `MultiPV 2`, `bestMove: "g1f3"`, `3,217 ms`); Neon `runtime_state_sync`: `529 KB` raw JSON (`2.07 MB` relation size).
+- **Honest Limits / Not Executed Live:** Interactive human **PC-browser ↔ physical POCO X6 5G** cross-platform match (requires two live human-operated accounts simultaneously; must be tested interactively on both devices before declaring physical PC↔Android verified); physical Android gallery picker upload round-trip; spoken-audio Voice Chess mic test; Maia-3; COOP/COEP multithread WASM on GitHub Pages Free; SMTP password-reset emails.
