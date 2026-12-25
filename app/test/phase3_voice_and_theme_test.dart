@@ -282,15 +282,15 @@ void main() {
     expect(picked.singleMove?.uci, 'e1c1');
   });
 
-  test('Midnight Slate & Emerald unified Phase 6 design tokens and ineligible Blitz UI gating', () {
-    expect(AscendraColors.bgDark, const Color(0xFF191E25));
-    expect(AscendraColors.surfaceDark, const Color(0xFF242C35));
-    expect(AscendraColors.cardElevatedDark, const Color(0xFF2C3540));
-    expect(AscendraColors.sage, const Color(0xFF70B58B));
-    expect(AscendraColors.sageButton, const Color(0xFF397C59));
-    expect(AscendraColors.boardLightDefault, const Color(0xFFDCE3D5));
-    expect(AscendraColors.boardDarkDefault, const Color(0xFF789587));
-    expect(AscendraColors.gold, const Color(0xFFC8AB72));
+  test('Obsidian & Emerald unified Phase 10 design tokens and ineligible Blitz UI gating', () {
+    expect(AscendraColors.bgDark, const Color(0xFF171B22));
+    expect(AscendraColors.surfaceDark, const Color(0xFF222A34));
+    expect(AscendraColors.cardElevatedDark, const Color(0xFF303B48));
+    expect(AscendraColors.sage, const Color(0xFF6FAD83));
+    expect(AscendraColors.sageButton, const Color(0xFF3C936B));
+    expect(AscendraColors.boardLightDefault, const Color(0xFFDCE5D8));
+    expect(AscendraColors.boardDarkDefault, const Color(0xFF5D816B));
+    expect(AscendraColors.gold, const Color(0xFFE7BD76));
   });
 
   testWidgets('Ineligible 5+0 game completely hides the Voice Chess mic button', (tester) async {

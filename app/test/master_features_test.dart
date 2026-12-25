@@ -137,7 +137,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Victory!'), findsOneWidget);
-    expect(find.text('AI'), findsOneWidget);
+    expect(find.text('AI · Fixed'), findsOneWidget);
     expect(find.text('Italian Game'), findsOneWidget);
     expect(find.text('Game Review'), findsOneWidget);
     expect(find.text('Copy PGN'), findsOneWidget);
