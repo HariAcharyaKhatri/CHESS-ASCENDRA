@@ -112,9 +112,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         title: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const AscendraLogoMark(size: 24),
-            const SizedBox(width: 7),
-            Text('Ascendra', style: AscendraTheme.serifStyle(context, fontSize: 21)),
+            const AscendraLogoMark(size: 22),
+            const SizedBox(width: 6),
+            Flexible(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text('Ascendra', style: AscendraTheme.serifStyle(context, fontSize: 20)),
+              ),
+            ),
           ],
         ),
         actions: [
@@ -545,7 +551,7 @@ class _PlayModeScreenState extends ConsumerState<PlayModeScreen> {
       appBar: AppBar(title: const Text('New Game')),
       body: SafeArea(
         child: ListView(
-          padding: const EdgeInsets.all(14),
+          padding: const EdgeInsets.fromLTRB(14, 4, 14, 6),
           children: [
             // Selected Time Control button
             Material(
@@ -565,8 +571,8 @@ class _PlayModeScreenState extends ConsumerState<PlayModeScreen> {
                   }
                 },
                 child: Container(
-                  height: 58,
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  height: 48,
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
                   decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(AscendraRadii.lg),
                     border: Border.all(color: scheme.outline),
@@ -587,7 +593,7 @@ class _PlayModeScreenState extends ConsumerState<PlayModeScreen> {
                           selectedTc.incrementSeconds == 0
                               ? '${selectedTc.initialSeconds ~/ 60} min (${selectedTc.category.name[0].toUpperCase()}${selectedTc.category.name.substring(1)})'
                               : '${selectedTc.label} (${selectedTc.category.name[0].toUpperCase()}${selectedTc.category.name.substring(1)})',
-                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                          style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700),
                         ),
                       ),
                       Icon(Icons.chevron_right_rounded, color: scheme.onSurfaceVariant),
@@ -596,7 +602,7 @@ class _PlayModeScreenState extends ConsumerState<PlayModeScreen> {
                 ),
               ),
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 6),
             Row(
               children: [
                 Expanded(
@@ -620,15 +626,15 @@ class _PlayModeScreenState extends ConsumerState<PlayModeScreen> {
                 ),
               ],
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 6),
             SizedBox(
-              height: 54,
+              height: 48,
               child: ElevatedButton(
                 onPressed: () => _startOnline(context, selectedTc, mode),
-                child: const Text('Start Game', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
+                child: const Text('Start Game', style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800)),
               ),
             ),
-            const SizedBox(height: 18),
+            const SizedBox(height: 10),
             _ModeButton(
               icon: Icons.group_outlined,
               label: 'Play a Friend',
@@ -637,7 +643,7 @@ class _PlayModeScreenState extends ConsumerState<PlayModeScreen> {
                 MaterialPageRoute(builder: (_) => PlayFriendScreen(realtime: widget.realtime)),
               ),
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 6),
             _ModeButton(
               icon: Icons.smart_toy_outlined,
               label: 'Play Bots',
@@ -646,7 +652,7 @@ class _PlayModeScreenState extends ConsumerState<PlayModeScreen> {
                 MaterialPageRoute(builder: (_) => const BotPickerScreen()),
               ),
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 6),
             _ModeButton(
               icon: Icons.meeting_room_outlined,
               label: 'Private Room',
@@ -655,7 +661,7 @@ class _PlayModeScreenState extends ConsumerState<PlayModeScreen> {
                 MaterialPageRoute(builder: (_) => PrivateRoomScreen(initialTimeControl: selectedTc)),
               ),
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 6),
             _ModeButton(
               icon: Icons.smartphone_rounded,
               label: 'Pass & Play',
@@ -784,8 +790,8 @@ class _ModeButton extends StatelessWidget {
         borderRadius: BorderRadius.circular(AscendraRadii.lg),
         onTap: onTap,
         child: Container(
-          height: 54,
-          padding: const EdgeInsets.symmetric(horizontal: 16),
+          height: 48,
+          padding: const EdgeInsets.symmetric(horizontal: 14),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(AscendraRadii.lg),
             border: Border.all(color: scheme.outline),

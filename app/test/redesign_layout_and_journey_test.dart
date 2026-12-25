@@ -143,6 +143,11 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
+        await tester.scrollUntilVisible(
+          find.text('Private Room'),
+          120,
+          scrollable: find.byType(Scrollable).first,
+        );
         expect(find.text('Private Room'), findsOneWidget);
         expect(tester.takeException(), isNull, reason: 'Exception at $sz scale $scale');
       }
@@ -226,7 +231,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('5+0 (Blitz)'));
+      await tester.tap(find.text('5 min (Blitz)'));
       await tester.pumpAndSettle();
       for (final p in ['1 min', '1 + 1', '2 + 1', '3 min', '3 + 2', '5 min', '5 + 3', '10 min', '10 + 5', '15 + 10', '30 min', '30 + 20', '60 min']) {
         expect(find.text(p), findsOneWidget, reason: 'Missing online preset $p');

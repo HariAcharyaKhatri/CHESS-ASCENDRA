@@ -78,7 +78,7 @@ class _RatingsStatsScreenState extends ConsumerState<RatingsStatsScreen> {
             crossAxisCount: 2,
             mainAxisSpacing: 8,
             crossAxisSpacing: 8,
-            childAspectRatio: 2.05,
+            childAspectRatio: 2.35,
             children: cats.map((c) {
               final selected = _selectedCat == c.$1;
               return InkWell(

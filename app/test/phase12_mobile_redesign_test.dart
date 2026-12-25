@@ -81,6 +81,12 @@ void main() {
   });
 
   testWidgets('SettingsHomeScreen, EditProfileScreen, and RatingsStatsScreen render cleanly', (tester) async {
+    tester.view.physicalSize = const Size(412, 915) * 2;
+    tester.view.devicePixelRatio = 2.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
     await tester.pumpWidget(
       ProviderScope(
         overrides: [bootstrapProvider.overrideWithValue(_boot())],

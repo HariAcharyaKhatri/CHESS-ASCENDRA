@@ -227,7 +227,7 @@ class _BotPickerScreenState extends ConsumerState<BotPickerScreen> {
                               crossAxisCount: cols,
                               crossAxisSpacing: 8,
                               mainAxisSpacing: 10,
-                              childAspectRatio: 0.78,
+                              childAspectRatio: 0.66,
                             ),
                             itemCount: entry.value.length,
                             itemBuilder: (_, idx) {
@@ -253,7 +253,7 @@ class _BotPickerScreenState extends ConsumerState<BotPickerScreen> {
                                       KingMedallionAvatar(
                                         resolver: boot.resolver,
                                         armyId: b.armyId,
-                                        size: 50,
+                                        size: 44,
                                         state: !bProg.unlocked
                                             ? MedallionState.locked
                                             : (bProg.defeatedOnce ? MedallionState.defeated : MedallionState.current),
