@@ -282,12 +282,12 @@ void main() {
     expect(picked.singleMove?.uci, 'e1c1');
   });
 
-  test('Ascendra Graphite & Sage design tokens and ineligible Blitz UI gating', () {
-    expect(AscendraColors.bgDark, const Color(0xFF1C2024));
-    expect(AscendraColors.surfaceDark, const Color(0xFF282E34));
-    expect(AscendraColors.cardElevatedDark, const Color(0xFF343B41));
-    expect(AscendraColors.sage, const Color(0xFF779E8C));
-    expect(AscendraColors.sageButton, const Color(0xFF426C59));
+  test('Midnight Slate & Emerald unified Phase 6 design tokens and ineligible Blitz UI gating', () {
+    expect(AscendraColors.bgDark, const Color(0xFF191E25));
+    expect(AscendraColors.surfaceDark, const Color(0xFF242C35));
+    expect(AscendraColors.cardElevatedDark, const Color(0xFF2C3540));
+    expect(AscendraColors.sage, const Color(0xFF70B58B));
+    expect(AscendraColors.sageButton, const Color(0xFF397C59));
     expect(AscendraColors.boardLightDefault, const Color(0xFFDCE3D5));
     expect(AscendraColors.boardDarkDefault, const Color(0xFF789587));
     expect(AscendraColors.gold, const Color(0xFFC8AB72));
