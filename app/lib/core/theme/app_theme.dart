@@ -255,6 +255,30 @@ class AscendraTheme {
     );
   }
 
+  static ThemeData fromPaletteId(AscendraThemeId id, {bool highContrast = false}) {
+    final p = AscendraThemePalette.byId(id);
+    if (highContrast) {
+      return p.brightness == Brightness.light ? light(highContrast: true) : dark(highContrast: true);
+    }
+    return _buildTheme(
+      brightness: p.brightness,
+      bg: p.bg,
+      navBg: p.nav,
+      surface: p.surface,
+      card: p.surface,
+      elevated: p.elevated,
+      border: p.border,
+      primary: p.primary,
+      onPrimary: p.onPrimary,
+      secondary: p.gold,
+      onSecondary: p.brightness == Brightness.light ? Colors.white : const Color(0xFF181308),
+      textPrimary: p.textPrimary,
+      textSecondary: p.textSecondary,
+      outlineButtonColor: p.textPrimary,
+      borderWidth: 1.0,
+    );
+  }
+
   static ThemeData dark({bool highContrast = false}) {
     if (highContrast) {
       return _buildTheme(

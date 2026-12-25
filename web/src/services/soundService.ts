@@ -1,5 +1,8 @@
+import { type SoundPackId } from '../utils/themeSystem';
+
 // Lightweight synthesized Web Audio chess cues (zero extra asset downloads, user-mutable).
 const MUTE_KEY = 'ascendra_web_muted';
+const PACK_KEY = 'ascendra_web_sound_pack';
 
 class WebSoundService {
   private ctx: AudioContext | null = null;
@@ -12,8 +15,22 @@ class WebSoundService {
     try { localStorage.setItem(MUTE_KEY, muted ? '1' : '0'); } catch {}
   }
 
+  getPack(): SoundPackId {
+    try {
+      const v = localStorage.getItem(PACK_KEY);
+      if (v === 'wood' || v === 'soft' || v === 'silent') return v;
+      return 'classic';
+    } catch {
+      return 'classic';
+    }
+  }
+
+  setPack(pack: SoundPackId): void {
+    try { localStorage.setItem(PACK_KEY, pack); } catch {}
+  }
+
   private ensureCtx(): AudioContext | null {
-    if (this.isMuted() || typeof window === 'undefined') return null;
+    if (this.isMuted() || this.getPack() === 'silent' || typeof window === 'undefined') return null;
     try {
       if (!this.ctx) {
         const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
@@ -44,8 +61,18 @@ class WebSoundService {
     osc.stop(now + durMs / 1000 + 0.02);
   }
 
-  playMove() { this.tone(360, 55, 'triangle', 0.07); }
-  playCapture() { this.tone(240, 75, 'sawtooth', 0.08); this.tone(180, 60, 'triangle', 0.06, 25); }
+  playMove() {
+    const p = this.getPack();
+    if (p === 'wood') { this.tone(210, 60, 'sine', 0.11); this.tone(140, 45, 'triangle', 0.06, 8); }
+    else if (p === 'soft') { this.tone(320, 45, 'sine', 0.045); }
+    else { this.tone(360, 55, 'triangle', 0.07); }
+  }
+  playCapture() {
+    const p = this.getPack();
+    if (p === 'wood') { this.tone(175, 85, 'triangle', 0.12); this.tone(120, 60, 'sine', 0.08, 18); }
+    else if (p === 'soft') { this.tone(260, 65, 'sine', 0.06); }
+    else { this.tone(240, 75, 'sawtooth', 0.08); this.tone(180, 60, 'triangle', 0.06, 25); }
+  }
   playCastle() { this.tone(340, 50, 'triangle', 0.07); this.tone(440, 60, 'triangle', 0.07, 70); }
   playCheck() { this.tone(620, 95, 'sine', 0.09); this.tone(760, 95, 'sine', 0.06, 75); }
   playGameEnd() {

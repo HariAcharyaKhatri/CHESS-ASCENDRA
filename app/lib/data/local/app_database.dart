@@ -124,6 +124,7 @@ class LocalDriftDatabase extends GeneratedDatabase {
 /// Safe lightweight preference persistence wrapper for non-sensitive UI settings.
 class LocalPreferences {
   static const _themeKey = 'ascendra_dark_mode';
+  static const _appThemeIdKey = 'ascendra_app_theme_id';
   static const _backendUrlKey = 'ascendra_backend_url';
   static const _onboardedKey = 'ascendra_onboarded';
   static const _autoRotateKey = 'ascendra_auto_rotate_pnp';
@@ -138,6 +139,20 @@ class LocalPreferences {
   Future<void> setDarkMode(bool value) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_themeKey, value);
+  }
+
+  Future<String> getAppThemeId() async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = prefs.getString(_appThemeIdKey);
+    if (saved != null && saved.isNotEmpty) return saved;
+    final legacyDark = prefs.getBool(_themeKey) ?? true;
+    return legacyDark ? 'obsidian_emerald' : 'ivory_light';
+  }
+
+  Future<void> setAppThemeId(String value) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_appThemeIdKey, value);
+    await prefs.setBool(_themeKey, value != 'ivory_light');
   }
 
   /// Canonical production backend URL (HTTPS + WSS Socket.IO).

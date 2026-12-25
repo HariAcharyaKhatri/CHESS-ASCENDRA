@@ -53,12 +53,14 @@ Future<void> main() async {
   final prefs = LocalPreferences();
   final database = LocalDriftDatabase();
 
+  final savedThemeId = await prefs.getAppThemeId();
   final boot = AppBootstrapData(
     config: config,
     resolver: resolver,
     database: database,
     prefs: prefs,
-    darkMode: await prefs.getDarkMode(),
+    darkMode: savedThemeId != 'ivory_light',
+    appThemeId: AscendraThemeIdMeta.fromKey(savedThemeId),
     onboarded: await prefs.getOnboarded(),
     autoRotate: await prefs.getAutoRotatePassAndPlay(),
     soundEnabled: await prefs.getSoundEnabled(),
@@ -105,15 +107,16 @@ class ChessAscendraApp extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final darkMode = ref.watch(appStateProvider.select((s) => s.darkMode));
+    final appThemeId = ref.watch(appStateProvider.select((s) => s.appThemeId));
     final highContrast = ref.watch(appStateProvider.select((s) => s.highContrast));
     final animPolicy = ref.watch(appStateProvider.select((s) => s.animationPolicy));
+    final activeTheme = AscendraTheme.fromPaletteId(appThemeId, highContrast: highContrast);
     return MaterialApp.router(
       title: 'Chess Ascendra',
       debugShowCheckedModeBanner: false,
-      theme: AscendraTheme.light(highContrast: highContrast),
-      darkTheme: AscendraTheme.dark(highContrast: highContrast),
-      themeMode: darkMode ? ThemeMode.dark : ThemeMode.light,
+      theme: activeTheme,
+      darkTheme: activeTheme,
+      themeMode: appThemeId.isLight ? ThemeMode.light : ThemeMode.dark,
       themeAnimationDuration: animPolicy.normal,
       routerConfig: _router,
     );

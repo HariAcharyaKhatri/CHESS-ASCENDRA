@@ -15,12 +15,12 @@ describe('Phase 6 — Navigation, External Imports Removal, Flags & Branding', (
     expect(countryName(null)).toBe('International / Unspecified');
   });
 
-  it('removes Play Computer (220 AI) from Home, Play Online, and main navigation', () => {
+  it('keeps legacy /computer route redirected cleanly and omits Play Computer (220 AI)', () => {
     expect(src('pages/HomePage.tsx')).not.toContain('Play Computer');
     expect(src('pages/HomePage.tsx')).not.toContain('220 AI');
     expect(src('pages/PlayOnlinePage.tsx')).not.toContain('Play Computer');
     expect(src('App.tsx')).not.toContain('>/computer<');
-    expect(src('App.tsx')).toContain('Navigate to="/play"');
+    expect(src('App.tsx')).toContain('Navigate to="/bots"');
   });
 
   it('removes external Chess.com / Lichess username imports from GameReviewPage and AnalysisPage', () => {

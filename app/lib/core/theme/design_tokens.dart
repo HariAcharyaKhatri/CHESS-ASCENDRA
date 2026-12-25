@@ -46,6 +46,202 @@ class AscendraTypography {
   static const List<String> fallback = ['Noto Sans Devanagari', 'sans-serif'];
 }
 
+/// Shared cross-platform application themes (Phase 11 — matches Web `themeSystem.ts`).
+enum AscendraThemeId {
+  obsidianEmerald,
+  classicOlive,
+  midnightBlue,
+  royalGold,
+  graphite,
+  ivoryLight,
+}
+
+extension AscendraThemeIdMeta on AscendraThemeId {
+  String get key => switch (this) {
+        AscendraThemeId.obsidianEmerald => 'obsidian_emerald',
+        AscendraThemeId.classicOlive => 'classic_olive',
+        AscendraThemeId.midnightBlue => 'midnight_blue',
+        AscendraThemeId.royalGold => 'royal_gold',
+        AscendraThemeId.graphite => 'graphite',
+        AscendraThemeId.ivoryLight => 'ivory_light',
+      };
+
+  String get displayName => switch (this) {
+        AscendraThemeId.obsidianEmerald => 'Obsidian Emerald',
+        AscendraThemeId.classicOlive => 'Classic Olive',
+        AscendraThemeId.midnightBlue => 'Midnight Blue',
+        AscendraThemeId.royalGold => 'Royal Gold',
+        AscendraThemeId.graphite => 'Graphite',
+        AscendraThemeId.ivoryLight => 'Ivory Light',
+      };
+
+  String get description => switch (this) {
+        AscendraThemeId.obsidianEmerald => 'Deep charcoal with calm emerald accents.',
+        AscendraThemeId.classicOlive => 'Warm espresso-charcoal with tournament olive.',
+        AscendraThemeId.midnightBlue => 'Crisp navy surfaces with restrained cobalt.',
+        AscendraThemeId.royalGold => 'Obsidian bronze paired with antique gold.',
+        AscendraThemeId.graphite => 'Neutral steel slate for distraction-free focus.',
+        AscendraThemeId.ivoryLight => 'High-readability daylight ivory with forest green.',
+      };
+
+  bool get isLight => this == AscendraThemeId.ivoryLight;
+
+  static AscendraThemeId fromKey(String? raw) => switch (raw?.trim().toLowerCase()) {
+        'classic_olive' || 'classic' => AscendraThemeId.classicOlive,
+        'midnight_blue' => AscendraThemeId.midnightBlue,
+        'royal_gold' => AscendraThemeId.royalGold,
+        'graphite' => AscendraThemeId.graphite,
+        'ivory_light' || 'light' => AscendraThemeId.ivoryLight,
+        _ => AscendraThemeId.obsidianEmerald,
+      };
+}
+
+class AscendraThemePalette {
+  final AscendraThemeId id;
+  final Brightness brightness;
+  final Color bg;
+  final Color nav;
+  final Color surface;
+  final Color elevated;
+  final Color border;
+  final Color primary;
+  final Color onPrimary;
+  final Color accent;
+  final Color gold;
+  final Color textPrimary;
+  final Color textSecondary;
+
+  const AscendraThemePalette({
+    required this.id,
+    required this.brightness,
+    required this.bg,
+    required this.nav,
+    required this.surface,
+    required this.elevated,
+    required this.border,
+    required this.primary,
+    required this.onPrimary,
+    required this.accent,
+    required this.gold,
+    required this.textPrimary,
+    required this.textSecondary,
+  });
+
+  static const AscendraThemePalette obsidianEmerald = AscendraThemePalette(
+    id: AscendraThemeId.obsidianEmerald,
+    brightness: Brightness.dark,
+    bg: Color(0xFF171B22),
+    nav: Color(0xFF12161C),
+    surface: Color(0xFF222A34),
+    elevated: Color(0xFF303B48),
+    border: Color(0xFF394655),
+    primary: Color(0xFF3C936B),
+    onPrimary: Color(0xFFF1F4F8),
+    accent: Color(0xFF6FAD83),
+    gold: Color(0xFFE7BD76),
+    textPrimary: Color(0xFFF1F4F8),
+    textSecondary: Color(0xFFA5B1C0),
+  );
+
+  static const AscendraThemePalette classicOlive = AscendraThemePalette(
+    id: AscendraThemeId.classicOlive,
+    brightness: Brightness.dark,
+    bg: Color(0xFF302E2B),
+    nav: Color(0xFF262522),
+    surface: Color(0xFF262421),
+    elevated: Color(0xFF3C3A36),
+    border: Color(0xFF4A4741),
+    primary: Color(0xFF81B64C),
+    onPrimary: Color(0xFF141B0D),
+    accent: Color(0xFF9FD16B),
+    gold: Color(0xFFE3B341),
+    textPrimary: Color(0xFFF5F3EF),
+    textSecondary: Color(0xFFBEB9B1),
+  );
+
+  static const AscendraThemePalette midnightBlue = AscendraThemePalette(
+    id: AscendraThemeId.midnightBlue,
+    brightness: Brightness.dark,
+    bg: Color(0xFF111827),
+    nav: Color(0xFF0B1120),
+    surface: Color(0xFF1A2438),
+    elevated: Color(0xFF25334F),
+    border: Color(0xFF334466),
+    primary: Color(0xFF3B82F6),
+    onPrimary: Colors.white,
+    accent: Color(0xFF7AB2FF),
+    gold: Color(0xFFE7BD76),
+    textPrimary: Color(0xFFF1F5FB),
+    textSecondary: Color(0xFFA3B3CC),
+  );
+
+  static const AscendraThemePalette royalGold = AscendraThemePalette(
+    id: AscendraThemeId.royalGold,
+    brightness: Brightness.dark,
+    bg: Color(0xFF181613),
+    nav: Color(0xFF110F0D),
+    surface: Color(0xFF24201A),
+    elevated: Color(0xFF322C23),
+    border: Color(0xFF4A4131),
+    primary: Color(0xFFB58A32),
+    onPrimary: Color(0xFF181308),
+    accent: Color(0xFFE3BE6A),
+    gold: Color(0xFFF0CE7D),
+    textPrimary: Color(0xFFF7F2E8),
+    textSecondary: Color(0xFFC2B7A3),
+  );
+
+  static const AscendraThemePalette graphite = AscendraThemePalette(
+    id: AscendraThemeId.graphite,
+    brightness: Brightness.dark,
+    bg: Color(0xFF1C1E21),
+    nav: Color(0xFF141618),
+    surface: Color(0xFF26292E),
+    elevated: Color(0xFF32363D),
+    border: Color(0xFF434952),
+    primary: Color(0xFF5C6F82),
+    onPrimary: Color(0xFFF8FAFC),
+    accent: Color(0xFF90A8BF),
+    gold: Color(0xFFDEC07C),
+    textPrimary: Color(0xFFF2F3F5),
+    textSecondary: Color(0xFFB0B6BF),
+  );
+
+  static const AscendraThemePalette ivoryLight = AscendraThemePalette(
+    id: AscendraThemeId.ivoryLight,
+    brightness: Brightness.light,
+    bg: Color(0xFFF3F1EC),
+    nav: Color(0xFFE9E6DE),
+    surface: Color(0xFFFFFFFF),
+    elevated: Color(0xFFF4F2ED),
+    border: Color(0xFFCFCAC0),
+    primary: Color(0xFF3C7A57),
+    onPrimary: Colors.white,
+    accent: Color(0xFF2D6646),
+    gold: Color(0xFF9A6E1C),
+    textPrimary: Color(0xFF1D2125),
+    textSecondary: Color(0xFF4E565E),
+  );
+
+  static const List<AscendraThemePalette> all = [
+    obsidianEmerald,
+    classicOlive,
+    midnightBlue,
+    royalGold,
+    graphite,
+    ivoryLight,
+  ];
+
+  static AscendraThemePalette byId(AscendraThemeId id) => switch (id) {
+        AscendraThemeId.obsidianEmerald => obsidianEmerald,
+        AscendraThemeId.classicOlive => classicOlive,
+        AscendraThemeId.midnightBlue => midnightBlue,
+        AscendraThemeId.royalGold => royalGold,
+        AscendraThemeId.graphite => graphite,
+        AscendraThemeId.ivoryLight => ivoryLight,
+      };
+}
+
 class AscendraColors {
   // Obsidian & Emerald (Phase 10 unified cross-platform Dark — Default)
   static const Color bgDark = Color(0xFF171B22);

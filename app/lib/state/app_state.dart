@@ -6,6 +6,7 @@ import 'package:uuid/uuid.dart';
 import '../core/animation/ascendra_animations.dart';
 import '../core/audio/sound_haptics_service.dart';
 import '../core/config/app_config.dart';
+import '../core/theme/design_tokens.dart';
 import '../data/local/app_database.dart';
 import '../data/network/api_client.dart';
 import '../domain/cosmetics/cosmetics_models.dart';
@@ -23,6 +24,7 @@ class AppBootstrapData {
   final LocalDriftDatabase database;
   final LocalPreferences prefs;
   final bool darkMode;
+  final AscendraThemeId appThemeId;
   final bool onboarded;
   final bool autoRotate;
   final bool soundEnabled;
@@ -35,6 +37,7 @@ class AppBootstrapData {
     required this.database,
     required this.prefs,
     required this.darkMode,
+    this.appThemeId = AscendraThemeId.obsidianEmerald,
     required this.onboarded,
     required this.autoRotate,
     required this.soundEnabled,
@@ -49,6 +52,7 @@ final bootstrapProvider = Provider<AppBootstrapData>((ref) {
 
 class AppState {
   final bool darkMode;
+  final AscendraThemeId appThemeId;
   final bool highContrast;
   final bool reducedMotion;
   final double animationSpeed;
@@ -101,6 +105,7 @@ class AppState {
 
   const AppState({
     required this.darkMode,
+    this.appThemeId = AscendraThemeId.obsidianEmerald,
     this.highContrast = false,
     this.reducedMotion = false,
     this.animationSpeed = 1.0,
@@ -208,6 +213,7 @@ class AppState {
 
   AppState copyWith({
     bool? darkMode,
+    AscendraThemeId? appThemeId,
     bool? highContrast,
     bool? reducedMotion,
     double? animationSpeed,
@@ -260,6 +266,7 @@ class AppState {
   }) {
     return AppState(
       darkMode: darkMode ?? this.darkMode,
+      appThemeId: appThemeId ?? this.appThemeId,
       highContrast: highContrast ?? this.highContrast,
       reducedMotion: reducedMotion ?? this.reducedMotion,
       animationSpeed: animationSpeed ?? this.animationSpeed,
@@ -339,6 +346,7 @@ class AppStateNotifier extends Notifier<AppState> {
 
     return AppState(
       darkMode: _boot.darkMode,
+      appThemeId: _boot.appThemeId,
       onboarded: _boot.onboarded,
       sessionActive: false,
       isGuest: true,
@@ -414,6 +422,9 @@ class AppStateNotifier extends Notifier<AppState> {
             ? AudioSettings.fromJson(saved['audioSettings'] as Map<String, dynamic>)
             : AudioSettings(activeSoundPackId: hydratedCosmetics.soundPackId);
         state = state.copyWith(
+          appThemeId: saved['appThemeId'] != null
+              ? AscendraThemeIdMeta.fromKey(saved['appThemeId'].toString())
+              : state.appThemeId,
           sessionActive: saved['sessionActive'] as bool? ?? false,
           isGuest: saved['isGuest'] as bool? ?? true,
           username: saved['username'] as String? ?? state.username,
@@ -472,6 +483,7 @@ class AppStateNotifier extends Notifier<AppState> {
   Future<void> _persistState() async {
     try {
       await _boot.database.putJson('player_state_v1', {
+        'appThemeId': state.appThemeId.key,
         'sessionActive': state.sessionActive,
         'isGuest': state.isGuest,
         'username': state.username,
@@ -512,8 +524,30 @@ class AppStateNotifier extends Notifier<AppState> {
   }
 
   Future<void> setDarkMode(bool value) async {
-    state = state.copyWith(darkMode: value);
+    final nextTheme = value ? AscendraThemeId.obsidianEmerald : AscendraThemeId.ivoryLight;
+    state = state.copyWith(darkMode: value, appThemeId: nextTheme);
     await _boot.prefs.setDarkMode(value);
+    await _boot.prefs.setAppThemeId(nextTheme.key);
+    await _persistState();
+  }
+
+  Future<void> setAppThemeId(AscendraThemeId themeId, {bool syncServer = true}) async {
+    final isDark = !themeId.isLight;
+    state = state.copyWith(appThemeId: themeId, darkMode: isDark);
+    await _boot.prefs.setAppThemeId(themeId.key);
+    await _persistState();
+    if (syncServer && !state.isGuest && state.sessionActive) {
+      unawaited(
+        apiClient.putJson('/profiles/me/preferences', {
+          'appTheme': themeId.key,
+          'showCoordinates': state.showCoordinates,
+          'showLegalHighlights': state.showLegalHighlights,
+          'highContrast': state.highContrast,
+          'reducedMotion': state.reducedMotion,
+          'animationSpeed': state.animationSpeed,
+        }).then((_) {}, onError: (_) {}),
+      );
+    }
   }
 
   void setHighContrast(bool value) {

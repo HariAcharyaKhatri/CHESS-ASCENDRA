@@ -68,7 +68,7 @@ export const MoveList: React.FC<MoveListProps> = ({
           const w = moves[i * 2];
           const b = moves[i * 2 + 1];
           return (
-            <React.Fragment key={i}>
+            <React.Fragment key={`m-${i + 1}-${w.ply}-${w.san}`}>
               <div className="move-num">{i + 1}.</div>
               <button
                 type="button"

@@ -9,6 +9,7 @@ export interface UserSummary {
   isGuest: boolean;
   role: string;
   status: string;
+  createdAt?: string;
   profile: {
     displayName: string;
     totalXp: number;
@@ -21,6 +22,9 @@ export interface UserSummary {
     countryFlag: string;
     favoriteOpening: string;
     preferredTheme: string;
+    bio?: string;
+    avatarVersion?: number;
+    preferences?: Record<string, unknown>;
     privacySettings: { showCountry: boolean; showRecentGames: boolean; allowChallenges: boolean };
     aiPracticeRatings?: Record<string, { rating: number; rd: number; gamesPlayed: number; provisional: boolean }>;
   };

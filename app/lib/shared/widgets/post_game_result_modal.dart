@@ -105,10 +105,12 @@ Future<void> showPostGameResultModal(
   final draw = data.isDraw ?? data.title.toLowerCase().contains('draw');
   final abort = data.isAbort || data.title.toLowerCase().contains('abort');
   final victory = !draw && !abort && (data.isVictory ?? data.title.toLowerCase().contains('vict'));
+  final scheme = Theme.of(context).colorScheme;
+  final mutedColor = scheme.onSurfaceVariant;
   final accentColor = abort
-      ? AscendraColors.slate
+      ? mutedColor
       : draw
-          ? AscendraColors.ivory
+          ? scheme.onSurface
           : victory
               ? AscendraColors.success
               : AscendraColors.danger;
@@ -124,7 +126,7 @@ Future<void> showPostGameResultModal(
     context: context,
     isScrollControlled: true,
     showDragHandle: true,
-    backgroundColor: AscendraColors.surfaceDark,
+    backgroundColor: scheme.surface,
     builder: (ctx) => SafeArea(
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 0, 16, 18),
@@ -179,7 +181,7 @@ Future<void> showPostGameResultModal(
                     end: Alignment.bottomRight,
                     colors: [
                       accentColor.withValues(alpha: 0.16),
-                      AscendraColors.cardElevatedDark,
+                      scheme.surfaceContainerHighest,
                     ],
                   ),
                   borderRadius: BorderRadius.circular(14),
@@ -399,56 +401,51 @@ class _ResultPlayerCell extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
     final avatar = CircleAvatar(
-      radius: 17,
-      backgroundColor: AscendraColors.sageButton.withValues(alpha: 0.35),
+      radius: 20,
+      backgroundColor: scheme.primary.withValues(alpha: 0.25),
       child: avatarUrl != null && avatarUrl!.isNotEmpty
           ? ClipOval(
               child: Image.network(
                 avatarUrl!,
-                width: 34,
-                height: 34,
+                width: 40,
+                height: 40,
                 fit: BoxFit.cover,
-                errorBuilder: (_, _, _) => const Icon(Icons.person, size: 18, color: AscendraColors.ivory),
+                errorBuilder: (_, _, _) => Icon(Icons.person, size: 20, color: scheme.onSurface),
               ),
             )
-          : const Icon(Icons.person, size: 18, color: AscendraColors.ivory),
+          : Icon(Icons.person, size: 20, color: scheme.onSurface),
     );
-    final info = Expanded(
-      child: Column(
-        crossAxisAlignment: alignEnd ? CrossAxisAlignment.end : CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: alignEnd ? MainAxisAlignment.end : MainAxisAlignment.start,
-            children: [
-              if (!alignEnd) ...[
-                CountryFlagWidget(countryCode: countryCode, width: 15, height: 11),
-                const SizedBox(width: 4),
-              ],
-              Flexible(
-                child: Text(
-                  name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5),
-                ),
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        avatar,
+        const SizedBox(height: 5),
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            CountryFlagWidget(countryCode: countryCode, width: 14, height: 10),
+            const SizedBox(width: 4),
+            Flexible(
+              child: Text(
+                name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+                style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12, color: scheme.onSurface),
               ),
-              if (alignEnd) ...[
-                const SizedBox(width: 4),
-                CountryFlagWidget(countryCode: countryCode, width: 15, height: 11),
-              ],
-            ],
-          ),
-          if (ratingText != null)
-            Text(
-              ratingText!,
-              style: const TextStyle(fontSize: 10.5, color: AscendraColors.slate, fontFeatures: [FontFeature.tabularFigures()]),
             ),
-        ],
-      ),
-    );
-    return Row(
-      children: alignEnd ? [info, const SizedBox(width: 6), avatar] : [avatar, const SizedBox(width: 6), info],
+          ],
+        ),
+        if (ratingText != null)
+          Text(
+            ratingText!,
+            style: TextStyle(fontSize: 10.5, color: scheme.onSurfaceVariant, fontFeatures: const [FontFeature.tabularFigures()]),
+          ),
+      ],
     );
   }
 }
@@ -459,14 +456,15 @@ class _MiniMeta extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(
-        color: AscendraColors.navDark.withValues(alpha: 0.65),
+        color: scheme.surface.withValues(alpha: 0.72),
         borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: AscendraColors.borderDark),
+        border: Border.all(color: scheme.outline),
       ),
-      child: Text(text, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: AscendraColors.slate)),
+      child: Text(text, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: scheme.onSurfaceVariant)),
     );
   }
 }

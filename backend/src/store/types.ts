@@ -56,6 +56,7 @@ export interface ProfileRecord {
     showRecentGames: boolean;
     allowChallenges: boolean;
   };
+  preferences?: Record<string, unknown>;
   aiPracticeRatings?: UserRatingsMap;
 }
 

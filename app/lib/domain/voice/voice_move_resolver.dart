@@ -464,7 +464,37 @@ class VoiceMoveResolver {
     );
   }
 
-  /// Resolves a follow-up source clarification (`"d"`, `"2"`, `"d2"`, `"option 1"`, `"left"`, `"kingside"`).
+  /// Returns true when multiple ambiguous candidates share the exact same source square
+  /// (e.g. a queen on d1 with six legal destinations).
+  static bool isSameSourceClarification(List<ResolvedVoiceMove> candidates) {
+    if (candidates.length <= 1) return false;
+    final firstFrom = candidates.first.from;
+    return candidates.every((m) => m.from == firstFrom);
+  }
+
+  /// Generates a unique, human-readable clarification chip label.
+  /// Never produces duplicate `D1` labels when candidates share a source square.
+  static String clarificationChipLabel(
+    ResolvedVoiceMove mv, {
+    required int index,
+    required bool allSameFrom,
+    required bool awaitingPromotion,
+  }) {
+    if (awaitingPromotion && mv.promotion != null) {
+      final name = mv.promotion!.name;
+      return '${index + 1} · ${name[0].toUpperCase()}${name.substring(1)}';
+    }
+    if (mv.isCastle) {
+      return mv.isCastleQueenside ? '${index + 1} · O-O-O' : '${index + 1} · O-O';
+    }
+    if (allSameFrom) {
+      return '${index + 1} · ${mv.san}';
+    }
+    return '${index + 1} · ${mv.from.name.toUpperCase()}';
+  }
+
+  /// Resolves a follow-up source (or destination, when all candidates share one source square)
+  /// clarification (`"d"`, `"2"`, `"d2"`, `"option 1"`, `"left"`, `"kingside"`).
   VoiceMoveResolution resolveClarification({
     required List<ResolvedVoiceMove> pending,
     required ParsedClarificationSource clarification,
@@ -486,18 +516,23 @@ class VoiceMoveResolver {
             allowMissingPromotionSplit: false);
       }
       if (hint == 'left' || hint == 'right') {
-        final files = pending.map((m) => m.from.file.value).toSet().toList()..sort();
+        final sameFrom = isSameSourceClarification(pending);
+        final files = pending.map((m) => (sameFrom ? m.to : m.from).file.value).toSet().toList()..sort();
         if (files.length >= 2) {
           final targetFile = hint == 'left' ? files.first : files.last;
-          return _finalize(pending.where((m) => m.from.file.value == targetFile).toList(),
-              allowMissingPromotionSplit: false);
+          return _finalize(
+            pending.where((m) => (sameFrom ? m.to : m.from).file.value == targetFile).toList(),
+            allowMissingPromotionSplit: false,
+          );
         }
       }
     }
+    final sameFrom = isSameSourceClarification(pending);
     final filtered = pending.where((mv) {
-      if (clarification.sourceSquare != null) return mv.from == clarification.sourceSquare;
-      if (clarification.sourceFile != null) return mv.from.name[0] == clarification.sourceFile;
-      if (clarification.sourceRank != null) return (mv.from.rank.value + 1) == clarification.sourceRank;
+      final sq = sameFrom ? mv.to : mv.from;
+      if (clarification.sourceSquare != null) return sq == clarification.sourceSquare;
+      if (clarification.sourceFile != null) return sq.name[0] == clarification.sourceFile;
+      if (clarification.sourceRank != null) return (sq.rank.value + 1) == clarification.sourceRank;
       if (clarification.promotion != null) return mv.promotion == clarification.promotion;
       return false;
     }).toList();
@@ -644,10 +679,15 @@ class VoiceMoveResolver {
       );
     }
 
-    // Ambiguous between two distinct legal moves -> build clear spoken clarification question!
+    // Ambiguous between two distinct legal moves -> NEVER repeat the same source square!
     final distinctRoles = matched.map((m) => m.movedRole).toSet();
     if (distinctRoles.length > 1) {
-      final labels = matched.map((m) {
+      final seenFrom = <Square>{};
+      final deduped = <ResolvedVoiceMove>[];
+      for (final m in matched) {
+        if (seenFrom.add(m.from)) deduped.add(m);
+      }
+      final labels = deduped.map((m) {
         if (m.movedRole == Role.pawn) {
           return '${m.from.name[0].toUpperCase()}-file pawn';
         }
@@ -655,16 +695,53 @@ class VoiceMoveResolver {
       }).toSet();
       return VoiceMoveResolution(
         status: VoiceMoveResolutionStatus.ambiguous,
-        candidates: matched,
+        candidates: deduped,
         message: 'Which piece? ${labels.join(" or ")}?',
       );
     }
 
     final roleName = _roleWord(matched.first.movedRole);
-    final sqLabels = matched.map((m) => _spokenSquare(m.from)).toSet().toList();
+    final distinctFromSquares = matched.map((m) => m.from).toSet();
+    final distinctToSquares = matched.map((m) => m.to).toSet();
+
+    // Case A: ONE piece (e.g. Queen on D1) with multiple legal destinations (never repeat D1!).
+    if (distinctFromSquares.length == 1 && distinctToSquares.length > 1) {
+      final seenTo = <Square>{};
+      final uniqueDest = <ResolvedVoiceMove>[];
+      for (final m in matched) {
+        if (seenTo.add(m.to)) uniqueDest.add(m);
+      }
+      uniqueDest.sort((a, b) => a.to.file.value != b.to.file.value
+          ? a.to.file.value.compareTo(b.to.file.value)
+          : a.to.rank.value.compareTo(b.to.rank.value));
+      final fromLabel = matched.first.from.name.toUpperCase();
+      return VoiceMoveResolution(
+        status: VoiceMoveResolutionStatus.ambiguous,
+        candidates: uniqueDest,
+        message: 'Where should the $roleName on $fromLabel go?',
+      );
+    }
+
+    // Case B: MULTIPLE distinct source squares -> deduplicate strictly by source square!
+    final byFrom = <Square, ResolvedVoiceMove>{};
+    for (final m in matched) {
+      byFrom.putIfAbsent(m.from, () => m);
+    }
+    final uniqueSources = byFrom.values.toList()
+      ..sort((a, b) => a.from.file.value != b.from.file.value
+          ? a.from.file.value.compareTo(b.from.file.value)
+          : a.from.rank.value.compareTo(b.from.rank.value));
+    if (uniqueSources.length == 1) {
+      return VoiceMoveResolution(
+        status: VoiceMoveResolutionStatus.resolved,
+        candidates: uniqueSources,
+        message: uniqueSources.first.san,
+      );
+    }
+    final sqLabels = uniqueSources.map((m) => _spokenSquare(m.from)).toList();
     return VoiceMoveResolution(
       status: VoiceMoveResolutionStatus.ambiguous,
-      candidates: matched,
+      candidates: uniqueSources,
       message: 'Which $roleName? ${sqLabels.join(" or ")}?',
     );
   }

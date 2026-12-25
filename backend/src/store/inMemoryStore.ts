@@ -326,6 +326,7 @@ export class AscendraStore {
         avatarVersion: profile.avatarVersion ?? 0,
         avatarUrl: (profile.avatarVersion ?? 0) > 0 ? `/api/v1/profiles/${user.id}/avatar?size=master&v=${profile.avatarVersion}` : null,
         privacySettings: profile.privacySettings ?? { showCountry: true, showRecentGames: true, allowChallenges: true },
+        preferences: profile.preferences ?? {},
         aiPracticeRatings: profile.aiPracticeRatings ?? {
           bullet: createInitialRating(),
           blitz: createInitialRating(),
@@ -2439,6 +2440,87 @@ export class AscendraStore {
     return this.getUserSummary(userId);
   }
 
+  public updateUserPreferences(userId: string, patch: Record<string, unknown>) {
+    const profile = this.profiles.get(userId);
+    if (!profile) throw new DomainError(404, 'Profile not found');
+    const prev = (profile.preferences ?? {}) as Record<string, unknown>;
+    const next: Record<string, unknown> = { ...prev, ...patch };
+    profile.preferences = next;
+    if (typeof patch.appTheme === 'string' && patch.appTheme.trim().length > 0) {
+      profile.preferredTheme = patch.appTheme.trim().slice(0, 48);
+    }
+    return { preferences: profile.preferences, preferredTheme: profile.preferredTheme ?? 'obsidian_emerald' };
+  }
+
+  public computeEquippedRelic(verifiedRankedWins: number): { id: string; name: string; minWins: number } {
+    if (verifiedRankedWins >= 500) return { id: 'ascendant', name: 'Ascendant Relic', minWins: 500 };
+    if (verifiedRankedWins >= 250) return { id: 'obsidian', name: 'Obsidian Relic', minWins: 250 };
+    if (verifiedRankedWins >= 100) return { id: 'gold', name: 'Gold Relic', minWins: 100 };
+    if (verifiedRankedWins >= 50) return { id: 'silver', name: 'Silver Relic', minWins: 50 };
+    if (verifiedRankedWins >= 10) return { id: 'bronze', name: 'Bronze Relic', minWins: 10 };
+    return { id: 'unranked', name: 'Unranked', minWins: 0 };
+  }
+
+  public getReviewStatusForMatch(matchId: string): 'completed' | 'pending' | 'none' {
+    for (const rev of this.gameReviews.values()) {
+      if (rev.matchId === matchId) return 'completed';
+    }
+    for (const job of this.analysisJobs.values()) {
+      if (job.matchId === matchId && (job.status === 'PENDING' || job.status === 'QUEUED' || job.status === 'PROCESSING')) {
+        return 'pending';
+      }
+    }
+    return 'none';
+  }
+
+  public getRatingHistoryForUser(userId: string) {
+    const summary = this.getUserSummary(userId);
+    const series: Record<'bullet' | 'blitz' | 'rapid' | 'classical' | 'ai_competitive', Array<{ matchId: string; timestamp: string; rating: number; delta: number; outcome: string }>> = {
+      bullet: [],
+      blitz: [],
+      rapid: [],
+      classical: [],
+      ai_competitive: [],
+    };
+    const completed = [...this.matches.values()]
+      .filter((m) => (m.whiteUserId === userId || m.blackUserId === userId) && m.status === 'completed')
+      .sort((a, b) => (a.completedAt ?? a.createdAt).localeCompare(b.completedAt ?? b.createdAt));
+
+    for (const m of completed) {
+      const isWhite = m.whiteUserId === userId;
+      const ratingAfter = isWhite ? m.whiteRatingAfter : m.blackRatingAfter;
+      const delta = isWhite ? m.ratingDeltaWhite : m.ratingDeltaBlack;
+      if (ratingAfter == null || !Number.isFinite(ratingAfter)) continue;
+      const isWin = (isWhite && m.outcome === 'white_win') || (!isWhite && m.outcome === 'black_win');
+      const isDraw = m.outcome === 'draw';
+      const outcome = isWin ? 'win' : isDraw ? 'draw' : 'loss';
+      const point = {
+        matchId: m.id,
+        timestamp: m.completedAt ?? m.createdAt,
+        rating: Math.round(ratingAfter),
+        delta: Math.round(delta ?? 0),
+        outcome,
+      };
+      if (m.ratingScope === 'ai_competitive' || m.matchClassification === 'HUMAN_VS_AI_FALLBACK' || m.matchClassification === 'HUMAN_VS_AI_PRACTICE') {
+        series.ai_competitive.push(point);
+      } else if (m.timeCategory === 'bullet' || m.timeCategory === 'blitz' || m.timeCategory === 'rapid' || m.timeCategory === 'classical') {
+        series[m.timeCategory].push(point);
+      }
+    }
+
+    return {
+      userId,
+      currentRatings: {
+        bullet: Math.round(summary.ratings.bullet.rating),
+        blitz: Math.round(summary.ratings.blitz.rating),
+        rapid: Math.round(summary.ratings.rapid.rating),
+        classical: Math.round(summary.ratings.classical.rating),
+        ai_competitive: Math.round(summary.profile.aiPracticeRatings.rapid.rating),
+      },
+      series,
+    };
+  }
+
   public getPublicHumanProfile(userId: string, viewerId?: string | null) {
     const summary = this.getUserSummary(userId);
     const profRec = this.profiles.get(userId);
@@ -2451,6 +2533,18 @@ export class AscendraStore {
     );
     const whiteGames = matches.filter((m) => m.whiteUserId === userId);
     const blackGames = matches.filter((m) => m.blackUserId === userId);
+    const aiMatches = matches.filter(
+      (m) => m.aiIdentityId || m.botId || m.matchClassification === 'HUMAN_VS_AI_FALLBACK' || m.matchClassification === 'HUMAN_VS_AI_PRACTICE' || m.matchClassification === 'CAMPAIGN',
+    );
+    let aiWins = 0;
+    let aiLosses = 0;
+    let aiDraws = 0;
+    for (const m of aiMatches) {
+      const isWhite = m.whiteUserId === userId;
+      if (m.outcome === 'draw') aiDraws++;
+      else if ((isWhite && m.outcome === 'white_win') || (!isWhite && m.outcome === 'black_win')) aiWins++;
+      else if (m.outcome === 'white_win' || m.outcome === 'black_win') aiLosses++;
+    }
     const isFriend = Boolean(viewerId && viewerId !== userId && this.friendships.get(viewerId)?.has(userId));
     const hasPendingRequest = Boolean(
       viewerId &&
@@ -2464,6 +2558,7 @@ export class AscendraStore {
     );
     const isBlocked = Boolean(viewerId && this.blocks.get(viewerId)?.has(userId));
     const countryCode = isSelf || privacy.showCountry ? summary.profile.countryCode : 'UN';
+    const equippedRelic = this.computeEquippedRelic(summary.onlineProgression.verifiedRankedWins);
     return {
       id: summary.id,
       userId: summary.id,
@@ -2477,6 +2572,7 @@ export class AscendraStore {
       countryFlag: isSelf || privacy.showCountry ? summary.profile.countryFlag : getCountryByCode('UN').flag,
       playerLevel: summary.profile.playerLevel,
       favoriteOpening: summary.profile.favoriteOpening,
+      equippedRelic,
       isAi: false,
       createdAt: summary.createdAt,
       online: this.onlinePresence.has(userId),
@@ -2492,9 +2588,16 @@ export class AscendraStore {
         countryCode,
         countryFlag: isSelf || privacy.showCountry ? summary.profile.countryFlag : getCountryByCode('UN').flag,
         aiPracticeRatings: summary.profile.aiPracticeRatings,
+        ...(isSelf ? { preferences: profRec?.preferences ?? {} } : {}),
       },
       ratings: summary.ratings,
       onlineProgression: summary.onlineProgression,
+      aiPracticeStats: {
+        games: aiMatches.length,
+        wins: aiWins,
+        losses: aiLosses,
+        draws: aiDraws,
+      },
       ownedKingdomsCount: summary.ownedArmyIds.length,
       ownedArmyIds: summary.ownedArmyIds,
       titles: summary.titles,
@@ -2521,18 +2624,54 @@ export class AscendraStore {
     };
   }
 
-  public getPaginatedMatchesForUser(userId: string, page = 1, limit = 20) {
+  public getPaginatedMatchesForUser(
+    userId: string,
+    page = 1,
+    limit = 20,
+    filters: {
+      opponentType?: 'human' | 'ai';
+      timeCategory?: string;
+      rated?: boolean;
+      result?: 'win' | 'loss' | 'draw';
+    } = {},
+  ) {
     const safePage = Math.max(1, page);
     const safeLimit = Math.max(1, Math.min(50, limit));
     const all = [...this.matches.values()]
       .filter((m) => m.whiteUserId === userId || m.blackUserId === userId)
+      .filter((m) => {
+        const isAiMatch = Boolean(
+          m.aiIdentityId ||
+            m.botId ||
+            m.matchClassification === 'HUMAN_VS_AI_FALLBACK' ||
+            m.matchClassification === 'HUMAN_VS_AI_PRACTICE' ||
+            m.matchClassification === 'CAMPAIGN',
+        );
+        if (filters.opponentType === 'ai' && !isAiMatch) return false;
+        if (filters.opponentType === 'human' && isAiMatch) return false;
+        if (filters.timeCategory && m.timeCategory !== filters.timeCategory) return false;
+        const isRated = m.ratingScope === 'human_competitive' || m.ratingScope === 'ai_competitive' || m.mode === 'ranked_online';
+        if (typeof filters.rated === 'boolean' && isRated !== filters.rated) return false;
+        if (filters.result) {
+          const isWhite = m.whiteUserId === userId;
+          if (filters.result === 'draw' && m.outcome !== 'draw') return false;
+          if (filters.result === 'win' && !((isWhite && m.outcome === 'white_win') || (!isWhite && m.outcome === 'black_win'))) return false;
+          if (filters.result === 'loss' && !((isWhite && m.outcome === 'black_win') || (!isWhite && m.outcome === 'white_win'))) return false;
+        }
+        return true;
+      })
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     const start = (safePage - 1) * safeLimit;
+    const sliced = all.slice(start, start + safeLimit).map((m) => ({
+      ...this.enrichMatchPayload(m),
+      totalPlies: m.moves.length,
+      reviewStatus: this.getReviewStatusForMatch(m.id),
+    }));
     return {
       page: safePage,
       limit: safeLimit,
       total: all.length,
-      matches: all.slice(start, start + safeLimit),
+      matches: sliced,
     };
   }
 

@@ -10,7 +10,7 @@ import '../../shared/widgets/king_picker_widgets.dart';
 import '../../state/app_state.dart';
 import '../armies/army_screens.dart';
 import '../campaign/bot_picker_screen.dart';
-import '../puzzles/puzzles_screen.dart';
+import '../online/private_room_screen.dart';
 import '../review/review_screen.dart';
 
 class HomeScreen extends ConsumerWidget {
@@ -228,6 +228,57 @@ class HomeScreen extends ConsumerWidget {
                     ),
                   ),
 
+                  // Compact 2x2 quick action buttons (zero-scroll, real working routes!)
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(minimumSize: const Size(0, 42), padding: const EdgeInsets.symmetric(horizontal: 8)),
+                          icon: const Icon(Icons.smart_toy_outlined, size: 17),
+                          label: const Text('Play Bots', style: TextStyle(fontSize: 12.5)),
+                          onPressed: () => Navigator.push(
+                            context,
+                            MaterialPageRoute(builder: (_) => const BotPickerScreen(practiceMode: true)),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(minimumSize: const Size(0, 42), padding: const EdgeInsets.symmetric(horizontal: 8)),
+                          icon: const Icon(Icons.group_outlined, size: 17),
+                          label: const Text('Play a Friend', style: TextStyle(fontSize: 12.5)),
+                          onPressed: onOpenSocial,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(minimumSize: const Size(0, 42), padding: const EdgeInsets.symmetric(horizontal: 8)),
+                          icon: const Icon(Icons.meeting_room_outlined, size: 17),
+                          label: const Text('Private Room', style: TextStyle(fontSize: 12.5)),
+                          onPressed: () => Navigator.push(
+                            context,
+                            MaterialPageRoute(builder: (_) => const PrivateRoomScreen()),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(minimumSize: const Size(0, 42), padding: const EdgeInsets.symmetric(horizontal: 8)),
+                          icon: const Icon(Icons.smartphone_rounded, size: 17),
+                          label: const Text('Pass & Play', style: TextStyle(fontSize: 12.5)),
+                          onPressed: () => showPassAndPlaySetupSheet(context, ref),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
                   // Compact full-width rows with clean separators
                   Expanded(
                     child: Column(
@@ -244,22 +295,6 @@ class HomeScreen extends ConsumerWidget {
                         ),
                         const Divider(height: 1),
                         _HubRow(
-                          icon: Icons.extension_outlined,
-                          label: 'Daily puzzle',
-                          trailingText: '${app.puzzleRating}',
-                          onTap: () => Navigator.push(
-                            context,
-                            MaterialPageRoute(builder: (_) => const PuzzlesScreen()),
-                          ),
-                        ),
-                        const Divider(height: 1),
-                        _HubRow(
-                          icon: Icons.group_outlined,
-                          label: 'Challenge a friend',
-                          onTap: onOpenSocial,
-                        ),
-                        const Divider(height: 1),
-                        _HubRow(
                           icon: Icons.shield_outlined,
                           label: 'Kingdoms collection',
                           trailingText: '$ownedCount / 27',
@@ -268,7 +303,7 @@ class HomeScreen extends ConsumerWidget {
                         const Divider(height: 1),
                         _HubRow(
                           icon: Icons.history_rounded,
-                          label: 'Recent games',
+                          label: 'Recent games & review',
                           trailingText: app.matchHistory.isEmpty ? null : '${app.matchHistory.length}',
                           onTap: () => Navigator.push(
                             context,
@@ -478,12 +513,12 @@ class PlayModeScreen extends ConsumerWidget {
       ),
       const Divider(height: 1),
       _HubRow(
-        icon: Icons.extension_outlined,
-        label: 'Puzzles & Training',
+        icon: Icons.meeting_room_outlined,
+        label: 'Private Room',
         minHeight: minH,
         onTap: () => Navigator.push(
           context,
-          MaterialPageRoute(builder: (_) => const PuzzlesScreen()),
+          MaterialPageRoute(builder: (_) => const PrivateRoomScreen()),
         ),
       ),
     ];

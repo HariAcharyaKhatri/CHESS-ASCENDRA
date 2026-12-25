@@ -486,7 +486,11 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         .filter((m) => m.whiteUserId === userId || m.blackUserId === userId)
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
         .slice(0, 50)
-        .map((m) => store.enrichMatchPayload(m));
+        .map((m) => ({
+          ...store.enrichMatchPayload(m),
+          totalPlies: m.moves.length,
+          reviewStatus: store.getReviewStatusForMatch(m.id),
+        }));
       res.json({ matches: list });
     }),
   );
@@ -1056,6 +1060,94 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
   );
 
   app.get(
+    '/api/v1/profiles/me/preferences',
+    requireAuth,
+    asyncWrap((req, res) => {
+      const profile = store.profiles.get(req.auth!.sub);
+      if (!profile) throw new DomainError(404, 'Profile not found');
+      res.json({
+        preferences: profile.preferences ?? {},
+        preferredTheme: profile.preferredTheme ?? 'obsidian_emerald',
+      });
+    }),
+  );
+
+  app.put(
+    '/api/v1/profiles/me/preferences',
+    requireAuth,
+    asyncWrap(async (req, res) => {
+      const prefsSchema = z.object({
+        appTheme: z
+          .enum(['obsidian_emerald', 'classic_olive', 'midnight_blue', 'royal_gold', 'graphite', 'ivory_light'])
+          .optional(),
+        boardTheme: z.string().min(1).max(48).optional(),
+        pieceSet: z.string().min(1).max(48).optional(),
+        opponentPieceSet: z.string().min(1).max(48).optional(),
+        soundPack: z.string().min(1).max(48).optional(),
+        showCoordinates: z.boolean().optional(),
+        showLegalHighlights: z.boolean().optional(),
+        animateMoves: z.boolean().optional(),
+        animationSpeed: z.number().min(0.5).max(2.0).optional(),
+        interactionMode: z.enum(['both', 'tap', 'drag']).optional(),
+        enablePremoves: z.boolean().optional(),
+        autoQueen: z.boolean().optional(),
+        showPlayerRatings: z.boolean().optional(),
+        showRelicBadges: z.boolean().optional(),
+        notifyChallenges: z.boolean().optional(),
+        notifyFriendRequests: z.boolean().optional(),
+        notifyGameOver: z.boolean().optional(),
+        notifyLowTime: z.boolean().optional(),
+        directMessagesScope: z.enum(['everyone', 'friends', 'nobody']).optional(),
+        gameChatScope: z.enum(['everyone', 'friends', 'nobody']).optional(),
+        reviewAutoStart: z.boolean().optional(),
+        reviewShowEvalBar: z.boolean().optional(),
+        reviewShowBestArrow: z.boolean().optional(),
+        highContrast: z.boolean().optional(),
+        reducedMotion: z.boolean().optional(),
+      });
+      const patch = prefsSchema.parse(req.body ?? {});
+      const out = store.updateUserPreferences(req.auth!.sub, patch);
+      await deps.ensurePersisted?.();
+      res.json(out);
+    }),
+  );
+
+  app.get(
+    '/api/v1/profiles/:userId/rating-history',
+    asyncWrap((req, res) => {
+      res.json(store.getRatingHistoryForUser(String(req.params.userId)));
+    }),
+  );
+
+  app.get(
+    '/api/v1/profiles/:userId/friends',
+    asyncWrap((req, res) => {
+      const targetId = String(req.params.userId);
+      if (!store.users.has(targetId)) throw new DomainError(404, 'User not found');
+      const ids = store.friendships.get(targetId) ?? new Set<string>();
+      const friends = [...ids]
+        .map((id) => {
+          const u = store.users.get(id);
+          const p = store.profiles.get(id);
+          if (!u || !p || u.status === 'deleted') return null;
+          const av = p.avatarVersion ?? 0;
+          return {
+            id: u.id,
+            username: u.username,
+            displayName: p.displayName,
+            countryCode: p.privacySettings?.showCountry === false ? 'UN' : (p.countryCode ?? 'UN'),
+            avatarVersion: av,
+            avatarUrl: av > 0 ? `/api/v1/profiles/${u.id}/avatar?size=thumb&v=${av}` : null,
+            online: store.onlinePresence.has(u.id),
+          };
+        })
+        .filter((f): f is NonNullable<typeof f> => Boolean(f))
+        .slice(0, 50);
+      res.json({ friends, total: ids.size });
+    }),
+  );
+
+  app.get(
     '/api/v1/profiles/:userId/matches',
     requireAuth,
     asyncWrap((req, res) => {
@@ -1066,7 +1158,23 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       }
       const page = Number(req.query.page ?? 1) || 1;
       const limit = Number(req.query.limit ?? 20) || 20;
-      res.json(store.getPaginatedMatchesForUser(targetId, page, limit));
+      const oppRaw = String(req.query.opponentType ?? '').toLowerCase();
+      const opponentType = oppRaw === 'human' || oppRaw === 'ai' ? oppRaw : undefined;
+      const timeCategory = typeof req.query.timeCategory === 'string' && req.query.timeCategory !== 'all'
+        ? req.query.timeCategory
+        : undefined;
+      const ratedRaw = String(req.query.rated ?? '').toLowerCase();
+      const rated = ratedRaw === 'true' ? true : ratedRaw === 'false' ? false : undefined;
+      const resRaw = String(req.query.result ?? '').toLowerCase();
+      const result = resRaw === 'win' || resRaw === 'loss' || resRaw === 'draw' ? resRaw : undefined;
+      res.json(
+        store.getPaginatedMatchesForUser(targetId, page, limit, {
+          opponentType,
+          timeCategory,
+          rated,
+          result,
+        }),
+      );
     }),
   );
 

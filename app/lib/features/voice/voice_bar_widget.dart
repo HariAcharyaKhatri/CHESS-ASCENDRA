@@ -4,13 +4,13 @@ import '../../domain/voice/voice_move_resolver.dart';
 import '../../domain/voice/voice_preferences.dart';
 import '../../domain/voice/voice_session_controller.dart';
 
-/// Compact, professional Phase 3 Voice Chess status strip.
+/// Compact, professional Voice Chess control & diagnostics panel.
 ///
-/// - Shown ONLY when the user has explicitly activated Voice Chess on an eligible game
-///   (`isUntimed || initialBaseTimeSeconds > 600`).
-/// - Completely hidden (0 px reserved) when Voice Chess is OFF.
-/// - Displays recognition state, heard phrase, compact clarification chips (supports >2
-///   candidates with clean horizontal wrap/scroll), Settings gear, and explicit Mic-Off button.
+/// - Hidden (0 px reserved) when Voice Chess is OFF.
+/// - Always separates: (1) Recognizer heard transcript, (2) Parser interpretation,
+///   and (3) Execution status badge (`Executed` / `Clarify` / `Confirm` / `Rejected`).
+/// - Deduplicates clarification chips (never repeats `1 · D1`, `2 · D1` when one queen
+///   has multiple destinations — shows `1 · Qe2`, `2 · Qf3`, etc.).
 class VoiceControlPanel extends StatelessWidget {
   static const double panelHeight = 56.0;
   static const double minActionButtonHeight = 36.0;
@@ -43,8 +43,10 @@ class VoiceControlPanel extends StatelessWidget {
   }
 
   Widget _buildStrip(BuildContext context, VoiceSessionController? ctrl) {
+    final scheme = Theme.of(context).colorScheme;
     final isActive = ctrl != null && ctrl.sessionConsentActive;
     final st = ctrl?.state ?? VoiceSessionState.idle;
+    final outcome = ctrl?.lastOutcomeStatus ?? VoiceOutcomeStatus.none;
     final isConfirm = isActive && ctrl.hasPendingConfirmation;
     final isWhichPiece = isActive && !isConfirm && ctrl.pendingClarificationMoves.isNotEmpty;
     final isListening = isActive && st == VoiceSessionState.listening;
@@ -53,18 +55,23 @@ class VoiceControlPanel extends StatelessWidget {
             st == VoiceSessionState.recognizing ||
             st == VoiceSessionState.resolving);
     final isSpeaking = isActive && st == VoiceSessionState.speaking;
+    final allSameFrom = isWhichPiece &&
+        !ctrl.awaitingPromotion &&
+        VoiceMoveResolver.isSameSourceClarification(ctrl.pendingClarificationMoves);
 
     final Color accent;
-    if (isListening) {
+    if (isListening || outcome == VoiceOutcomeStatus.executed) {
       accent = AscendraColors.success;
-    } else if (isConfirm || isWhichPiece) {
-      accent = AscendraColors.sage;
+    } else if (isConfirm || isWhichPiece || outcome == VoiceOutcomeStatus.clarification) {
+      accent = AscendraColors.warning;
+    } else if (outcome == VoiceOutcomeStatus.rejected || outcome == VoiceOutcomeStatus.error) {
+      accent = AscendraColors.danger;
     } else if (isSpeaking) {
       accent = AscendraColors.warning;
     } else if (isBusy) {
-      accent = AscendraColors.gold;
+      accent = scheme.secondary;
     } else {
-      accent = AscendraColors.slate;
+      accent = scheme.onSurfaceVariant;
     }
 
     final String statusText;
@@ -74,41 +81,59 @@ class VoiceControlPanel extends StatelessWidget {
     } else if (isWhichPiece) {
       statusText = ctrl.awaitingPromotion
           ? 'Promote to?'
-          : (ctrl.statusMessage ?? 'Which piece?');
+          : (ctrl.statusMessage ?? 'Choose move:');
     } else if (isListening) {
-      statusText = ctrl.partialText.isNotEmpty ? 'Heard: "${ctrl.partialText}"' : 'Listening…';
+      statusText = ctrl.partialText.isNotEmpty ? '"${ctrl.partialText}"' : 'Speak now…';
     } else if (isBusy) {
       statusText = switch (st) {
         VoiceSessionState.starting => ctrl.statusMessage ?? 'Starting mic…',
-        VoiceSessionState.recognizing => ctrl.partialText.isNotEmpty ? '"${ctrl.partialText}"' : 'Processing…',
-        _ => 'Processing…',
+        VoiceSessionState.recognizing => ctrl.partialText.isNotEmpty ? '"${ctrl.partialText}"' : 'Listening…',
+        _ => 'Resolving…',
       };
     } else if (isSpeaking) {
       statusText = ctrl.statusMessage ?? 'Speaking…';
     } else if (!isActive) {
-      statusText = 'Voice ready';
+      statusText = 'Voice off';
     } else if (ctrl.lastError != null && ctrl.lastError!.isNotEmpty) {
       statusText = ctrl.lastError!;
-    } else if (ctrl.lastRecognizedText.isNotEmpty) {
-      statusText = 'Heard: ${ctrl.lastRecognizedText}';
     } else {
       statusText = st == VoiceSessionState.waitingForOpponent
-          ? 'Hands-Free · Waiting'
+          ? 'Waiting for opponent'
           : 'Voice ready';
     }
+
+    final String? badgeLabel = isListening
+        ? 'LISTENING'
+        : isConfirm
+            ? 'CONFIRM'
+            : isWhichPiece
+                ? 'CLARIFY'
+                : switch (outcome) {
+                    VoiceOutcomeStatus.executed => 'EXECUTED',
+                    VoiceOutcomeStatus.rejected => 'REJECTED',
+                    VoiceOutcomeStatus.clarification => 'CLARIFY',
+                    VoiceOutcomeStatus.confirmation => 'CONFIRM',
+                    VoiceOutcomeStatus.error => 'ERROR',
+                    _ => null,
+                  };
+
+    final heardText = ctrl?.lastRecognizedText ?? '';
+    final parsedText = ctrl?.lastInterpretedMove ?? '';
+    final showReadout = isActive && (heardText.isNotEmpty || parsedText.isNotEmpty);
 
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       decoration: BoxDecoration(
-        color: AscendraColors.surfaceDark,
+        color: scheme.surface,
         border: Border(
-          top: BorderSide(color: accent.withValues(alpha: isListening ? 0.75 : 0.35)),
-          bottom: const BorderSide(color: AscendraColors.borderDark),
+          top: BorderSide(color: accent.withValues(alpha: isListening ? 0.8 : 0.4)),
+          bottom: BorderSide(color: scheme.outline),
         ),
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Row(
             children: [
@@ -125,7 +150,7 @@ class VoiceControlPanel extends StatelessWidget {
                       shape: BoxShape.circle,
                       color: isListening
                           ? AscendraColors.success.withValues(alpha: 0.2)
-                          : AscendraColors.cardElevatedDark,
+                          : scheme.surfaceContainerHighest,
                       border: Border.all(color: accent, width: 1.5),
                     ),
                     child: Icon(
@@ -153,20 +178,34 @@ class VoiceControlPanel extends StatelessWidget {
                   style: TextStyle(
                     fontSize: 12.5,
                     fontWeight: isListening || isConfirm || isWhichPiece ? FontWeight.w700 : FontWeight.w600,
-                    color: isListening ? AscendraColors.success : AscendraColors.ivory,
+                    color: isListening ? AscendraColors.success : scheme.onSurface,
                   ),
                 ),
               ),
+              if (badgeLabel != null)
+                Container(
+                  margin: const EdgeInsets.only(left: 6),
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: accent.withValues(alpha: 0.16),
+                    borderRadius: BorderRadius.circular(4),
+                    border: Border.all(color: accent.withValues(alpha: 0.5)),
+                  ),
+                  child: Text(
+                    badgeLabel,
+                    style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w800, color: accent),
+                  ),
+                ),
               if (prefs.mode == VoiceMode.blindfold && onToggleRevealBoard != null)
                 IconButton(
                   tooltip: prefs.boardRevealedTemporarily ? 'Hide Board' : 'Reveal Board',
                   visualDensity: VisualDensity.compact,
                   padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                  constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
                   icon: Icon(
                     prefs.boardRevealedTemporarily ? Icons.visibility_off_outlined : Icons.visibility_outlined,
-                    size: 18,
-                    color: AscendraColors.amber,
+                    size: 17,
+                    color: scheme.secondary,
                   ),
                   onPressed: onToggleRevealBoard,
                 ),
@@ -174,20 +213,46 @@ class VoiceControlPanel extends StatelessWidget {
                 tooltip: 'Voice Settings',
                 visualDensity: VisualDensity.compact,
                 padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                icon: const Icon(Icons.settings_outlined, size: 18, color: AscendraColors.slate),
+                constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+                icon: Icon(Icons.settings_outlined, size: 17, color: scheme.onSurfaceVariant),
                 onPressed: onOpenSettings,
               ),
               IconButton(
                 tooltip: 'Turn off Voice Chess',
                 visualDensity: VisualDensity.compact,
                 padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                icon: const Icon(Icons.close, size: 18, color: AscendraColors.slate),
+                constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+                icon: Icon(Icons.close, size: 17, color: scheme.onSurfaceVariant),
                 onPressed: onMicTap,
               ),
             ],
           ),
+          if (showReadout) ...[
+            const SizedBox(height: 3),
+            Row(
+              children: [
+                if (heardText.isNotEmpty)
+                  Expanded(
+                    child: Text(
+                      'Heard: "$heardText"',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 10.5, color: scheme.onSurfaceVariant),
+                    ),
+                  ),
+                if (heardText.isNotEmpty && parsedText.isNotEmpty) const SizedBox(width: 8),
+                if (parsedText.isNotEmpty)
+                  Flexible(
+                    child: Text(
+                      'Parsed: $parsedText',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: accent),
+                    ),
+                  ),
+              ],
+            ),
+          ],
           if (isConfirm) ...[
             const SizedBox(height: 6),
             Row(
@@ -209,10 +274,9 @@ class VoiceControlPanel extends StatelessWidget {
                     style: ElevatedButton.styleFrom(
                       minimumSize: const Size(0, minActionButtonHeight),
                       padding: const EdgeInsets.symmetric(horizontal: 10),
-                      backgroundColor: AscendraColors.sageButton,
                     ),
                     onPressed: ctrl.confirmPending,
-                    child: const Text('Confirm', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: AscendraColors.ivory)),
+                    child: const Text('Confirm', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700)),
                   ),
                 ),
               ],
@@ -229,28 +293,29 @@ class VoiceControlPanel extends StatelessWidget {
                     for (int index = 0; index < ctrl.pendingClarificationMoves.length; index++)
                       () {
                         final ResolvedVoiceMove mv = ctrl.pendingClarificationMoves[index];
-                        final label = ctrl.awaitingPromotion && mv.promotion != null
-                            ? '${index + 1} · ${mv.promotion!.name[0].toUpperCase()}${mv.promotion!.name.substring(1)}'
-                            : (mv.isCastle
-                                ? (mv.isCastleQueenside ? '${index + 1} · O-O-O' : '${index + 1} · O-O')
-                                : '${index + 1} · ${mv.from.name.toUpperCase()}');
+                        final label = VoiceMoveResolver.clarificationChipLabel(
+                          mv,
+                          index: index,
+                          allSameFrom: allSameFrom,
+                          awaitingPromotion: ctrl.awaitingPromotion,
+                        );
                         return ActionChip(
                           visualDensity: VisualDensity.compact,
-                          backgroundColor: AscendraColors.cardElevatedDark,
-                          side: const BorderSide(color: AscendraColors.sage),
+                          backgroundColor: scheme.surfaceContainerHighest,
+                          side: BorderSide(color: scheme.primary),
                           label: Text(
                             label,
-                            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AscendraColors.ivory),
+                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: scheme.onSurface),
                           ),
                           onPressed: () => ctrl.chooseClarificationCandidate(mv),
                         );
                       }(),
                     ActionChip(
                       visualDensity: VisualDensity.compact,
-                      backgroundColor: AscendraColors.cardElevatedDark,
+                      backgroundColor: scheme.surfaceContainerHighest,
                       side: const BorderSide(color: AscendraColors.danger),
                       label: const Text(
-                        'Cancel Selection',
+                        'Cancel',
                         style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AscendraColors.danger),
                       ),
                       onPressed: () => ctrl.cancelSelectionAndResume(),

@@ -22,6 +22,18 @@ enum VoiceFlowState {
   error,
 }
 
+enum VoiceOutcomeStatus {
+  none,
+  listening,
+  processing,
+  executed,
+  rejected,
+  clarification,
+  confirmation,
+  waiting,
+  error,
+}
+
 /// Voice chess session, from mic startup through move submission.
 enum VoiceSessionState {
   idle,
@@ -115,6 +127,9 @@ class VoiceSessionController extends ChangeNotifier {
   VoiceSessionState _state = VoiceSessionState.idle;
   String _partialText = '';
   String _lastRecognizedText = '';
+  String _lastInterpretedMove = '';
+  VoiceOutcomeStatus _lastOutcomeStatus = VoiceOutcomeStatus.none;
+  String _lastOutcomeReason = '';
   String? _statusMessage;
   String? _lastError;
   String? _lastAnnouncement;
@@ -288,6 +303,9 @@ class VoiceSessionController extends ChangeNotifier {
   VoiceSessionState get state => _state;
   String get partialText => _partialText;
   String get lastRecognizedText => _lastRecognizedText;
+  String get lastInterpretedMove => _lastInterpretedMove;
+  VoiceOutcomeStatus get lastOutcomeStatus => _lastOutcomeStatus;
+  String get lastOutcomeReason => _lastOutcomeReason;
   String? get statusMessage => _statusMessage;
   String? get lastError => _lastError;
   String? get lastAnnouncement => _lastAnnouncement;
@@ -836,6 +854,75 @@ class VoiceSessionController extends ChangeNotifier {
     })>[];
 
     final hadPendingClarification = _pendingClarificationMoves.isNotEmpty || _awaitingPromotion;
+
+    // Phase 11 (Critical Fix — Never get trapped in clarification!):
+    // If clarification is active and the user speaks a NEW complete move command
+    // (e.g. "Queen A1", "Knight F3", "Bishop E3", "Queen H8"), process that new command
+    // immediately against the current legal position BEFORE treating any alternative as a
+    // source-square clarification token!
+    if (hadPendingClarification) {
+      for (int i = 0; i < allCandidates.length; i++) {
+        final cand = allCandidates[i];
+        final fresh = parser.parse(cand, awaitingClarification: false, awaitingPromotion: false);
+        if (fresh is ParsedUtilityCommand) {
+          _lastRecognizedText = cand;
+          _lastInterpretedMove = 'Command: ${fresh.command.name}';
+          _lastOutcomeStatus = fresh.command.requiresConfirmation
+              ? VoiceOutcomeStatus.confirmation
+              : VoiceOutcomeStatus.executed;
+          _lastOutcomeReason = 'Command: ${fresh.command.name}';
+          attemptLog.record(
+            engine: activeEngineLabel,
+            alternatives: rawAlts,
+            chosenMove: fresh.command.name,
+            result: fresh.command.requiresConfirmation ? 'confirm_utility' : 'utility',
+          );
+          await _handleUtility(fresh.command);
+          return;
+        }
+        if (fresh is ParsedMoveCommand) {
+          final isComplete = fresh.interpretations.any(
+            (it) =>
+                it.isCastleKingside ||
+                it.isCastleQueenside ||
+                it.isCastleAny ||
+                it.isEnPassantOnly ||
+                (it.hasExplicitPieceWord && (it.targetSquare != null || it.sourceSquare != null)),
+          );
+          if (isComplete) {
+            _clearClarificationState();
+            final res = resolver.resolve(pos: callbacks.currentGame().position, command: fresh);
+            final interpLabel = _describeInterpretation(fresh);
+            _lastRecognizedText = cand;
+            _lastInterpretedMove = interpLabel;
+            if (res.status == VoiceMoveResolutionStatus.notFound) {
+              _lastOutcomeStatus = VoiceOutcomeStatus.rejected;
+              _lastOutcomeReason = res.message;
+              _lastError = res.message;
+              attemptLog.record(
+                engine: activeEngineLabel,
+                alternatives: rawAlts,
+                chosenMove: interpLabel,
+                result: 'clarification_escaped_illegal',
+              );
+              _setState(VoiceSessionState.idle, message: res.message);
+              await _speakInternal(res.message, reopenMicOnce: true);
+              return;
+            }
+            await _applyResolution(
+              res,
+              confidence: i == 0 ? confidence : 0.65,
+              wasClarified: false,
+              forceConfirm: fresh.interpretations.any((it) => it.hasUnknownWord || it.usedUncertainAlias),
+              logEngine: activeEngineLabel,
+              logAlternatives: rawAlts,
+            );
+            return;
+          }
+        }
+      }
+    }
+
     for (int i = 0; i < allCandidates.length; i++) {
       final candidate = allCandidates[i];
       ParsedVoiceInput parsed = parser.parse(
@@ -846,6 +933,11 @@ class VoiceSessionController extends ChangeNotifier {
 
       if (parsed is ParsedUtilityCommand) {
         _lastRecognizedText = candidate;
+        _lastInterpretedMove = 'Command: ${parsed.command.name}';
+        _lastOutcomeStatus = parsed.command.requiresConfirmation
+            ? VoiceOutcomeStatus.confirmation
+            : VoiceOutcomeStatus.executed;
+        _lastOutcomeReason = 'Command: ${parsed.command.name}';
         attemptLog.record(
           engine: activeEngineLabel,
           alternatives: rawAlts,
@@ -871,6 +963,7 @@ class VoiceSessionController extends ChangeNotifier {
         if (res != null && res.status != VoiceMoveResolutionStatus.notFound) {
           _clarificationTimer?.cancel();
           _lastRecognizedText = candidate;
+          _lastInterpretedMove = res.singleMove != null ? res.singleMove!.san : candidate;
           await _applyResolution(
             res,
             confidence: i == 0 ? confidence : 0.65,
@@ -880,10 +973,7 @@ class VoiceSessionController extends ChangeNotifier {
           );
           return;
         }
-        // CRITICAL (Phase 4 — Fix Clarification Lock):
-        // Never swallow a new full move command (e.g. "Knight F3", "Pawn E4", "Nf3",
-        // "Rook C1", "Kingside castle", "e2 e4") while clarification is active!
-        // Re-parse the utterance cleanly with normal move context.
+        // Re-parse cleanly as a normal move so nothing stays trapped in clarification.
         parsed = parser.parse(
           candidate,
           awaitingClarification: false,
@@ -891,6 +981,7 @@ class VoiceSessionController extends ChangeNotifier {
         );
         if (parsed is ParsedUtilityCommand) {
           _lastRecognizedText = candidate;
+          _lastInterpretedMove = 'Command: ${parsed.command.name}';
           await _handleUtility(parsed.command);
           return;
         }
@@ -898,6 +989,9 @@ class VoiceSessionController extends ChangeNotifier {
 
       if (parsed is ParsedMoveCommand) {
         if (!callbacks.isMyTurn()) {
+          _lastInterpretedMove = _describeInterpretation(parsed);
+          _lastOutcomeStatus = VoiceOutcomeStatus.waiting;
+          _lastOutcomeReason = 'Not your turn';
           attemptLog.record(
             engine: activeEngineLabel,
             alternatives: rawAlts,
@@ -921,17 +1015,15 @@ class VoiceSessionController extends ChangeNotifier {
         } else {
           tier = 1;
         }
-        // CRITICAL (Phase 3): If the PRIMARY transcript explicitly named a piece/castle/en-passant
-        // (tier 3) and it is ILLEGAL in the current position (e.g. "Knight H4"), NEVER silently
-        // discard it and fall through to a bare-square alternative ("h4" pawn move)!
-        // If user spoke a brand-new complete legal command while clarifying,
-        // cancel the stale clarification automatically (no lock!).
         if (hadPendingClarification && res.status != VoiceMoveResolutionStatus.notFound) {
           _clearClarificationState();
         }
         if (i == 0 && tier == 3 && res.status == VoiceMoveResolutionStatus.notFound) {
           _clearClarificationState();
           _lastRecognizedText = candidate;
+          _lastInterpretedMove = _describeInterpretation(parsed);
+          _lastOutcomeStatus = VoiceOutcomeStatus.rejected;
+          _lastOutcomeReason = res.message;
           _lastError = res.message;
           attemptLog.record(
             engine: activeEngineLabel,
@@ -957,6 +1049,13 @@ class VoiceSessionController extends ChangeNotifier {
     }
 
     if (moveMatches.isEmpty) {
+      _lastRecognizedText = primary;
+      final parsedPrimary = parser.parse(primary);
+      _lastInterpretedMove = parsedPrimary is ParsedMoveCommand
+          ? _describeInterpretation(parsedPrimary)
+          : 'Unrecognized';
+      _lastOutcomeStatus = VoiceOutcomeStatus.rejected;
+      _lastOutcomeReason = 'No legal move matched "$primary"';
       _lastError = 'Could not match a legal move from "$primary".';
       attemptLog.record(
         engine: activeEngineLabel,
@@ -1019,6 +1118,8 @@ class VoiceSessionController extends ChangeNotifier {
     switch (res.status) {
       case VoiceMoveResolutionStatus.notFound:
         _clearClarificationState();
+        _lastOutcomeStatus = VoiceOutcomeStatus.rejected;
+        _lastOutcomeReason = res.message;
         _lastError = res.message;
         attemptLog.record(
           engine: engineLabel,
@@ -1030,6 +1131,11 @@ class VoiceSessionController extends ChangeNotifier {
       case VoiceMoveResolutionStatus.needsPromotionChoice:
         _pendingClarificationMoves = res.candidates;
         _awaitingPromotion = true;
+        _lastInterpretedMove = res.candidates.isNotEmpty
+            ? 'Promotion → ${res.candidates.first.to.name.toUpperCase()}'
+            : 'Promotion';
+        _lastOutcomeStatus = VoiceOutcomeStatus.clarification;
+        _lastOutcomeReason = 'Choose promotion piece';
         _armClarificationTimer();
         attemptLog.record(
           engine: engineLabel,
@@ -1044,6 +1150,11 @@ class VoiceSessionController extends ChangeNotifier {
       case VoiceMoveResolutionStatus.ambiguous:
         _pendingClarificationMoves = res.candidates;
         _awaitingPromotion = false;
+        _lastInterpretedMove = res.candidates.isNotEmpty
+            ? '${_capitalizedRoleName(res.candidates.first.movedRole)} (${res.candidates.length} options)'
+            : 'Ambiguous move';
+        _lastOutcomeStatus = VoiceOutcomeStatus.clarification;
+        _lastOutcomeReason = res.message;
         _armClarificationTimer();
         attemptLog.record(
           engine: engineLabel,
@@ -1055,6 +1166,7 @@ class VoiceSessionController extends ChangeNotifier {
         await _speakInternal(res.message, reopenMicOnce: true);
       case VoiceMoveResolutionStatus.resolved:
         final mv = res.singleMove!;
+        _lastInterpretedMove = '${mv.san} (${mv.uci})';
         _clearClarificationState();
         final needsConfirm = forceConfirm ||
             switch (_prefs.confirmPolicy) {
@@ -1064,6 +1176,8 @@ class VoiceSessionController extends ChangeNotifier {
               VoiceConfirmPolicy.instant => false,
             };
         if (needsConfirm) {
+          _lastOutcomeStatus = VoiceOutcomeStatus.confirmation;
+          _lastOutcomeReason = 'Confirm ${mv.san}';
           attemptLog.record(
             engine: engineLabel,
             alternatives: logAlternatives,
@@ -1096,6 +1210,8 @@ class VoiceSessionController extends ChangeNotifier {
             await _speakInternal('Confirm $phrase? Say confirm or cancel.', reopenMicOnce: true);
           }
         } else {
+          _lastOutcomeStatus = VoiceOutcomeStatus.executed;
+          _lastOutcomeReason = 'Executed ${mv.san}';
           attemptLog.record(
             engine: engineLabel,
             alternatives: logAlternatives,
@@ -1105,6 +1221,22 @@ class VoiceSessionController extends ChangeNotifier {
           await _submitResolvedMove(mv);
         }
     }
+  }
+
+  static String _describeInterpretation(ParsedMoveCommand cmd) {
+    if (cmd.interpretations.isEmpty) return 'None';
+    final it = cmd.interpretations.first;
+    if (it.isCastleQueenside) return 'Castle queenside (O-O-O)';
+    if (it.isCastleKingside) return 'Castle kingside (O-O)';
+    if (it.isCastleAny) return 'Castle';
+    if (it.isEnPassantOnly) return 'En passant';
+    final role = it.role != null ? _capitalizedRoleName(it.role!) : 'Piece';
+    final src = it.sourceSquare?.name.toUpperCase() ?? (it.sourceFile?.toUpperCase() ?? '');
+    final dst = it.targetSquare?.name.toUpperCase() ?? '';
+    final cap = it.requiresCapture ? 'x' : '→ ';
+    if (src.isNotEmpty && dst.isNotEmpty) return '$role $src $cap$dst';
+    if (dst.isNotEmpty) return '$role $cap$dst';
+    return role;
   }
 
   static String _capitalizedRoleName(Role role) => switch (role) {

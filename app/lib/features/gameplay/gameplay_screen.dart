@@ -13,6 +13,7 @@ import '../../domain/models/country_catalog.dart';
 import '../../domain/progression/progression_engine.dart';
 import '../../domain/relics/relic_system.dart';
 import '../../domain/updates/app_update_service.dart';
+import '../../domain/voice/voice_move_resolver.dart';
 import '../../domain/voice/voice_preferences.dart';
 import '../../domain/voice/voice_session_controller.dart';
 import '../../shared/widgets/ascendra_logo.dart';
@@ -668,6 +669,10 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       isDraw: isDrawRes,
       isWin: isWinRes,
     );
+    final api = ref.read(appStateProvider.notifier).apiClient;
+    final myAvatarUrl = app.isGuest
+        ? null
+        : api.avatarUrlForUser(api.authenticatedUserId, api.cachedAvatarVersion, thumb: false);
     final resultData = PostGameResultData(
       title: title,
       score: _game.resultString(),
@@ -683,6 +688,8 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       blackFlag: blackFlag,
       whiteCountryCode: whiteCode,
       blackCountryCode: blackCode,
+      whiteAvatarUrl: widget.config.playerSide == Side.white ? myAvatarUrl : null,
+      blackAvatarUrl: widget.config.playerSide == Side.black ? myAvatarUrl : null,
       whiteRatingText: widget.config.bot != null
           ? (widget.config.playerSide == Side.white ? null : '${widget.config.bot!.targetElo} Elo')
           : null,
@@ -854,16 +861,18 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
             Expanded(
               child: Center(
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
+                  padding: EdgeInsets.zero,
                   child: () {
                     Widget buildBoard() {
                       final confirmMove = _voice?.pendingConfirmMove;
                       final clarifyMoves = (_voice != null && !_voice!.awaitingPromotion)
                           ? _voice!.pendingClarificationMoves
                           : const [];
+                      final sameSrcClarify = VoiceMoveResolver.isSameSourceClarification(clarifyMoves);
                       final numbered = <Square, int>{};
                       for (int i = 0; i < clarifyMoves.length; i++) {
-                        numbered.putIfAbsent(clarifyMoves[i].from, () => i + 1);
+                        final sq = sameSrcClarify ? clarifyMoves[i].to : clarifyMoves[i].from;
+                        numbered.putIfAbsent(sq, () => i + 1);
                       }
                       final arrows = confirmMove != null
                           ? [BoardArrow(from: confirmMove.from, to: confirmMove.to, color: const Color(0xCC1ECAD3))]
@@ -898,7 +907,9 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
                         confirmTo: confirmMove?.to,
                         numberedSquares: numbered,
                         onNumberedSquareTap: (sq) {
-                          final match = clarifyMoves.where((m) => m.from == sq).firstOrNull;
+                          final match = clarifyMoves
+                              .where((m) => (sameSrcClarify ? m.to : m.from) == sq)
+                              .firstOrNull;
                           if (match != null) {
                             _voice?.chooseClarificationCandidate(match);
                           }

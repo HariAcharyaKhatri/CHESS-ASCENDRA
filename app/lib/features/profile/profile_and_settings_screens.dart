@@ -16,6 +16,7 @@ import '../../shared/widgets/country_flag_widget.dart';
 import '../../shared/widgets/country_picker_sheet.dart';
 import '../../state/app_state.dart';
 import 'avatar_upload_sheet.dart';
+import 'settings_theme_picker.dart';
 import '../legal/legal_documents_screen.dart';
 import '../review/review_screen.dart';
 import '../social/social_screens.dart';
@@ -898,8 +899,21 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       body: ListView(
         padding: const EdgeInsets.all(14),
         children: [
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.color_lens_outlined, color: AscendraColors.gold),
+              title: const Text('Interface Theme (6 Themes)', style: TextStyle(fontWeight: FontWeight.w700)),
+              subtitle: Text('${app.appThemeId.displayName} · Live preview, Apply / Cancel / Reset'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const ThemePickerScreen()),
+              ),
+            ),
+          ),
+          const SizedBox(height: 6),
           SwitchListTile(
-            title: const Text('Dark Theme (Graphite & Sage)'),
+            title: const Text('Dark Theme (Quick Toggle)'),
             value: app.darkMode,
             onChanged: (v) => notifier.setDarkMode(v),
           ),
