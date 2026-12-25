@@ -211,6 +211,7 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> with TickerProvider
       widget.onNumberedSquareTap!(sq);
       return;
     }
+    final piece = widget.board.pieceAt(sq);
     if (!widget.interactive) {
       if (!widget.allowPremove || widget.onPremove == null) return;
       if ((widget.premoveFrom == sq || widget.premoveTo == sq) && _selectedSquare == null) {
@@ -248,7 +249,6 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> with TickerProvider
       return;
     }
 
-    final piece = widget.board.pieceAt(sq);
     if (_selectedSquare != null && _legalTargets.contains(sq)) {
       _executeMove(_selectedSquare!, sq);
       return;
