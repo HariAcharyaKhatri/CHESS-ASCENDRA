@@ -31,7 +31,7 @@ export const DownloadPage: React.FC = () => {
     <div style={{ maxWidth: 880 }}>
       <div className="page-header" style={{ alignItems: 'center' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
-          <img src="./brand/logo-full.png" alt="CHESS ASCENDRA" style={{ width: 68, height: 68, borderRadius: 14, border: '1px solid rgba(24, 180, 212, 0.28)', flexShrink: 0 }} />
+          <img src="./brand/logo-dark.png" alt="" style={{ width: 60, height: 60, borderRadius: 14, border: '1px solid rgba(24, 180, 212, 0.28)', boxShadow: '0 6px 16px rgba(0,0,0,0.28)', flexShrink: 0 }} />
           <div>
             <h1>Download Android App</h1>
             <div className="page-sub">Production-signed APK · 27 fantasy armies · Custom sound packs · Hands-Free Voice Chess</div>

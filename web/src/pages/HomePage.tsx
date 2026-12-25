@@ -1,10 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { BarChart3, Cpu, Crown, Download, Swords, Trophy, Users } from 'lucide-react';
+import { BarChart3, BookOpen, Crown, Download, Swords, Trophy, Users } from 'lucide-react';
 import { Chess } from 'chess.js';
 import { ACTIVE_MATCH_KEY, apiRequest } from '../services/api';
 import { useAuth } from '../services/authContext';
 import { ChessBoard } from '../components/ChessBoard';
+import { CountryFlag } from '../components/CountryFlag';
+import { PlayerAvatar } from '../components/PlayerAvatar';
 
 const START_FEN = new Chess().fen();
 
@@ -49,7 +51,7 @@ export const HomePage: React.FC = () => {
 
           <div className="player-bar">
             <div className="player-meta">
-              <div className="player-avatar">♔</div>
+              <PlayerAvatar displayName="Opponent" size={34} />
               <div className="player-name">Opponent <span className="muted" style={{ fontWeight: 600 }}>· Ready</span></div>
             </div>
             <div className="player-clock">15:00</div>
@@ -59,9 +61,16 @@ export const HomePage: React.FC = () => {
 
           <div className="player-bar">
             <div className="player-meta">
-              <div className="player-avatar me">{user ? (user.profile.countryFlag || '♟') : '♟'}</div>
-              <div className="player-name">
-                {user ? user.profile.displayName : 'Your Profile'}{' '}
+              <PlayerAvatar
+                userId={user?.id}
+                avatarVersion={(user?.profile as any)?.avatarVersion}
+                displayName={user?.profile.displayName ?? 'Your Profile'}
+                size={34}
+                isMe
+              />
+              <div className="player-name" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                {user && <CountryFlag code={user.profile.countryCode} width={18} height={13} />}
+                <span>{user ? user.profile.displayName : 'Your Profile'}</span>
                 <span className="muted" style={{ fontWeight: 600 }}>
                   · {user ? Math.round(user.ratings.rapid.rating) : 1200}
                 </span>
@@ -75,7 +84,7 @@ export const HomePage: React.FC = () => {
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div className="side-panel">
             <div style={{ fontSize: '1.15rem', fontWeight: 800, marginBottom: 2 }}>
-              {user ? 'Quick Start' : 'New Game'}
+              Quick Start
             </div>
 
             {activeMatchId && user && (
@@ -87,14 +96,15 @@ export const HomePage: React.FC = () => {
             <Link to="/play" className={`btn ${activeMatchId && user ? '' : 'btn-primary btn-lg'} btn-block`}>
               <Swords size={19} /> Play Online
             </Link>
-            <Link to="/computer" className="btn btn-block">
-              <Cpu size={17} /> Play Computer (220 AI)
-            </Link>
             <Link to="/rooms" className="btn btn-block">
               <Users size={17} /> Play a Friend
             </Link>
-            <Link to="/review" className="btn btn-block">
-              <BarChart3 size={17} /> Game Review {pendingJobsCount > 0 ? `(${pendingJobsCount} pending)` : ''}
+            <Link to="/review" className="btn btn-block" style={{ justifyContent: 'space-between' }}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}><BarChart3 size={17} /> Game Review</span>
+              {pendingJobsCount > 0 && <span className="badge badge-gold">{pendingJobsCount}</span>}
+            </Link>
+            <Link to="/analysis" className="btn btn-block">
+              <BookOpen size={17} /> Analysis Board
             </Link>
           </div>
 
@@ -109,7 +119,7 @@ export const HomePage: React.FC = () => {
                     <div className="tiny muted">{cat[0].toUpperCase() + cat.slice(1)}</div>
                     <div style={{ fontSize: '1.15rem', fontWeight: 800 }}>
                       {Math.round(user.ratings[cat].rating)}
-                      {user.ratings[cat].provisional && <span className="muted tiny"> ?</span>}
+                      {user.ratings[cat].provisional && <span className="muted tiny" title="Provisional rating"> ?</span>}
                     </div>
                   </div>
                 ))}
@@ -136,7 +146,7 @@ export const HomePage: React.FC = () => {
               <div className="action-icon"><Trophy size={18} /></div>
               <div>
                 <div style={{ fontWeight: 700, fontSize: '0.9rem' }}>Leaderboards</div>
-                <div className="tiny muted">Humans · 220 AI · Combined</div>
+                <div className="tiny muted">Humans · AI · Combined</div>
               </div>
             </Link>
             <Link to="/download" className="action-tile">

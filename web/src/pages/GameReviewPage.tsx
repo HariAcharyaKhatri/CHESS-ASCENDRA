@@ -1,9 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Chess } from 'chess.js';
-import { Play, RotateCw, Square as StopIcon, Upload } from 'lucide-react';
+import { Copy, Download, Play, RotateCw, Square as StopIcon, Upload } from 'lucide-react';
 import { ChessBoard } from '../components/ChessBoard';
-import { StockfishWorkerClient } from '../engine/stockfishWorker';
+import { StockfishWorkerClient, type AnalysisMode } from '../engine/stockfishWorker';
 import { formatWhiteScore, LABEL_META } from '../chess/classifier';
 import { estimatePerformanceRatingDetails, scoreToCentipawns } from '../chess/accuracyCore.mjs';
 import { apiRequest } from '../services/api';
@@ -15,15 +15,25 @@ import {
   type FullReviewedPly,
 } from '../services/reviewSync';
 
+const MODE_CFG: Record<AnalysisMode, { label: string; variant: 'lite' | 'full'; defaultDepth: number; defaultMultipv: number; hashMb: number; hint: string }> = {
+  quick: { label: 'Quick (Lite)', variant: 'lite', defaultDepth: 10, defaultMultipv: 1, hashMb: 16, hint: 'Bundled Stockfish 18 Lite (7.3 MB) · fast local/background review.' },
+  full: { label: 'Full (NNUE)', variant: 'full', defaultDepth: 22, defaultMultipv: 2, hashMb: 64, hint: 'Lazy-loads Stockfish 18 Full NNUE (~113 MB, cached once) with automatic Lite fallback.' },
+  maximum: { label: 'Maximum (d30+)', variant: 'full', defaultDepth: 30, defaultMultipv: 3, hashMb: 96, hint: 'Manual deep search targeting d30+ (Stop anytime). Actual achieved depth is always reported.' },
+};
+
 export const GameReviewPage: React.FC = () => {
   const { user } = useAuth();
   const [params] = useSearchParams();
   const matchId = params.get('matchId');
 
   const [pgn, setPgn] = useState('1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 4. Ba4 Nf6 5. O-O Be7 6. Re1 b5 7. Bb3 O-O 8. c3 d5');
-  const [mode, setMode] = useState<'standard' | 'balanced' | 'lichess'>('standard');
+  const [accMode, setAccMode] = useState<'standard' | 'balanced' | 'lichess'>('standard');
+  const [engineMode, setEngineMode] = useState<AnalysisMode>('quick');
   const [targetDepth, setTargetDepth] = useState(10);
+  const [multipv, setMultipv] = useState(1);
   const [running, setRunning] = useState(false);
+  const [loadMsg, setLoadMsg] = useState('');
+  const [loadPct, setLoadPct] = useState<number | null>(null);
   const [progress, setProgress] = useState('');
   const [progressPct, setProgressPct] = useState(0);
   const [err, setErr] = useState<string | null>(null);
@@ -36,18 +46,21 @@ export const GameReviewPage: React.FC = () => {
   const [blackPerf, setBlackPerf] = useState<number | null>(null);
   const [openingInfo, setOpeningInfo] = useState<{ eco: string; name: string } | null>(null);
   const [engineMeta, setEngineMeta] = useState('');
+  const [activeVariant, setActiveVariant] = useState<'lite' | 'full'>('lite');
   const [cacheNotice, setCacheNotice] = useState<string | null>(null);
   const [pendingJobs, setPendingJobs] = useState<any[]>([]);
   const [runningJobId, setRunningJobId] = useState<string | null>(null);
 
-  // External imports (strictly isolated from Ascendra competitive ratings!)
-  const [extSource, setExtSource] = useState<'lichess' | 'chesscom'>('lichess');
-  const [extUser, setExtUser] = useState('');
-  const [extGames, setExtGames] = useState<Array<{ title: string; pgn: string; source: string }>>([]);
-  const [extBusy, setExtBusy] = useState(false);
-
   const sfRef = useRef<StockfishWorkerClient | null>(null);
+  const sfVariantRef = useRef<'lite' | 'full' | null>(null);
   const cancelRef = useRef(false);
+
+  const selectEngineMode = (next: AnalysisMode) => {
+    setEngineMode(next);
+    const c = MODE_CFG[next];
+    setTargetDepth(c.defaultDepth);
+    setMultipv(c.defaultMultipv);
+  };
 
   const loadPendingJobs = () => {
     if (!user) return;
@@ -70,6 +83,7 @@ export const GameReviewPage: React.FC = () => {
             setWhiteAcc(pref.whiteAccuracy ?? null);
             setBlackAcc(pref.blackAccuracy ?? null);
             setOpeningInfo(pref.openingName ? { eco: pref.ecoCode ?? '', name: pref.openingName } : null);
+            setEngineMeta(`${pref.engineVersion} · avg d${pref.actualAvgDepth ?? '—'} · ${pref.totalNodes?.toLocaleString?.() ?? '—'} nodes`);
             setCacheNotice(`Loaded cached ${pref.analysisLevel} review (avg d${pref.actualAvgDepth ?? '—'} · ${pref.provenance} / ${pref.verificationStatus}).`);
           }
         })
@@ -90,68 +104,50 @@ export const GameReviewPage: React.FC = () => {
     file.text().then((t) => setPgn(t)).catch(() => setErr('Could not read PGN file.'));
   };
 
-  const fetchExternal = async () => {
-    const u = extUser.trim();
-    if (!u) return;
-    setExtBusy(true); setErr(null); setExtGames([]);
-    try {
-      if (extSource === 'lichess') {
-        const res = await fetch(`https://lichess.org/api/games/user/${encodeURIComponent(u)}?max=8&pgnInJson=true`, {
-          headers: { Accept: 'application/x-ndjson' },
-        });
-        if (!res.ok) throw new Error(`Lichess HTTP ${res.status}`);
-        const text = await res.text();
-        setExtGames(text.split('\n').filter(Boolean).slice(0, 8).map((line) => JSON.parse(line)).filter((g) => g.pgn).map((g) => ({
-          title: `${g.players?.white?.user?.name ?? 'White'} vs ${g.players?.black?.user?.name ?? 'Black'} (${g.speed ?? 'game'})`,
-          pgn: g.pgn as string,
-          source: 'Lichess (external · unranked)',
-        })));
-      } else {
-        const arch = await fetch(`https://api.chess.com/pub/player/${encodeURIComponent(u.toLowerCase())}/games/archives`);
-        if (!arch.ok) throw new Error(`Chess.com HTTP ${arch.status}`);
-        const { archives } = await arch.json();
-        const latest = archives?.[archives.length - 1];
-        if (!latest) return;
-        const { games } = await (await fetch(latest)).json();
-        setExtGames((games ?? []).slice(-8).reverse().filter((g: any) => g.pgn).map((g: any) => ({
-          title: `${g.white?.username ?? 'White'} vs ${g.black?.username ?? 'Black'} (${g.time_class ?? 'game'})`,
-          pgn: g.pgn as string,
-          source: 'Chess.com (external · unranked)',
-        })));
-      }
-    } catch (e: any) {
-      setErr(`External import failed: ${e.message}`);
-    } finally {
-      setExtBusy(false);
-    }
+  const exportPgn = () => {
+    const blob = new Blob([pgn], { type: 'text/plain;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'chess-ascendra-game.pgn';
+    a.click();
+    URL.revokeObjectURL(a.href);
   };
 
   const runReview = async () => {
     setErr(null); setRows([]); setWhiteAcc(null); setBlackAcc(null); setCacheNotice(null);
     cancelRef.current = false;
-    setRunning(true); setProgressPct(0);
+    setRunning(true); setProgressPct(0); setLoadMsg(''); setLoadPct(null);
     try {
-      if (!sfRef.current) sfRef.current = new StockfishWorkerClient();
+      const cfg = MODE_CFG[engineMode];
+      if (!sfRef.current || sfVariantRef.current !== cfg.variant) {
+        sfRef.current?.dispose();
+        sfRef.current = new StockfishWorkerClient(cfg.variant, {
+          hashMb: cfg.hashMb,
+          onLoadProgress: (msg, pct) => { setLoadMsg(msg); setLoadPct(pct); },
+        });
+        sfVariantRef.current = cfg.variant;
+      }
       const res = await runPositionByPositionAnalysis({
         uciOrPgnMoves: { pgn },
         targetDepth,
-        multipv: targetDepth >= 16 ? 2 : 1,
-        mode,
+        multipv,
+        mode: accMode,
         worker: sfRef.current,
         onProgress: (msg, pct) => { setProgress(msg); setProgressPct(pct); },
         isCancelled: () => cancelRef.current,
       });
+      setActiveVariant(sfRef.current.engineVariant);
       setRows(res.rows);
       setWhiteAcc(res.whiteAccuracy);
       setBlackAcc(res.blackAccuracy);
       setOpeningInfo(res.opening);
-      setEngineMeta(`${res.engineVersion} · avg d${res.avgDepth} (${res.minDepth}–${res.maxDepth}) · ${res.totalNodes.toLocaleString()} nodes`);
+      setEngineMeta(`${res.engineVersion} (${sfRef.current.engineVariant === 'full' ? 'Full NNUE' : 'Lite'}) · avg d${res.avgDepth} (${res.minDepth}–${res.maxDepth}) · ${res.totalNodes.toLocaleString()} nodes`);
       const wCpl = res.rows.filter((r) => r.side === 'w').map((r) => r.cpl);
       const bCpl = res.rows.filter((r) => r.side === 'b').map((r) => r.cpl);
       const wAcpl = wCpl.length ? wCpl.reduce((a, b) => a + b, 0) / wCpl.length : null;
       const bAcpl = bCpl.length ? bCpl.reduce((a, b) => a + b, 0) / bCpl.length : null;
-      setWhitePerf(estimatePerformanceRatingDetails({ accuracy: res.whiteAccuracy, acpl: wAcpl, evaluatedMoveCount: wCpl.length, accuracyMode: mode }).rating);
-      setBlackPerf(estimatePerformanceRatingDetails({ accuracy: res.blackAccuracy, acpl: bAcpl, evaluatedMoveCount: bCpl.length, accuracyMode: mode }).rating);
+      setWhitePerf(estimatePerformanceRatingDetails({ accuracy: res.whiteAccuracy, acpl: wAcpl, evaluatedMoveCount: wCpl.length, accuracyMode: accMode }).rating);
+      setBlackPerf(estimatePerformanceRatingDetails({ accuracy: res.blackAccuracy, acpl: bAcpl, evaluatedMoveCount: bCpl.length, accuracyMode: accMode }).rating);
       setSelPly(0);
       setProgress(`Complete · ${res.rows.length} ply analyzed.`);
 
@@ -159,10 +155,10 @@ export const GameReviewPage: React.FC = () => {
         try {
           const saved = await submitReviewToServer({
             matchId,
-            analysisLevel: targetDepth >= 16 ? 'full' : 'normal',
+            analysisLevel: engineMode === 'quick' && targetDepth < 16 ? 'normal' : 'full',
             targetDepth,
-            multipv: targetDepth >= 16 ? 2 : 1,
-            mode,
+            multipv,
+            mode: accMode,
             result: res,
           });
           setCacheNotice(saved.accepted ? 'Saved permanently to PostgreSQL shared review cache.' : saved.reason);
@@ -208,32 +204,41 @@ export const GameReviewPage: React.FC = () => {
     <div>
       <div className="page-header">
         <div>
-          <h1>Game Review (Web Stockfish WASM)</h1>
-          <div className="page-sub">Reused MIT Chess-Review accuracy core · Independent estimates (not official Chess.com scores).</div>
+          <h1>Game Review</h1>
+          <div className="page-sub">Native Chess Ascendra games &amp; PGN review · Independent accuracy estimates (ads disabled).</div>
         </div>
-        <span className="badge badge-ai">FREE · Ads Disabled</span>
+        <span className="badge badge-ai">{activeVariant === 'full' ? 'FULL NNUE' : 'LITE WASM'} · FREE</span>
       </div>
 
       {err && <div className="notice notice-error" style={{ marginBottom: 12 }}>{err}</div>}
       {cacheNotice && <div className="notice notice-ok" style={{ marginBottom: 12 }}>{cacheNotice}</div>}
 
-      {/* Controls */}
       <div className="card" style={{ marginBottom: 14 }}>
+        {/* 3 Analysis Modes */}
+        <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 10, marginBottom: 10 }}>
+          <div className="tabs">
+            {(['quick', 'full', 'maximum'] as const).map((m) => (
+              <button key={m} className={`tab ${engineMode === m ? 'active' : ''}`} disabled={running} onClick={() => selectEngineMode(m)}>
+                {MODE_CFG[m].label}
+              </button>
+            ))}
+          </div>
+          <span className="tiny muted">{MODE_CFG[engineMode].hint}</span>
+        </div>
+
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginBottom: 8 }}>
-          <select className="select" style={{ width: 170 }} value={mode} onChange={(e) => setMode(e.target.value as any)}>
+          <select className="select" style={{ width: 170 }} value={accMode} onChange={(e) => setAccMode(e.target.value as any)}>
             <option value="standard">Standard Accuracy</option>
             <option value="balanced">Balanced Accuracy</option>
             <option value="lichess">Lichess-style</option>
           </select>
-          <select className="select" style={{ width: 185 }} value={targetDepth} onChange={(e) => setTargetDepth(Number(e.target.value))}>
-            <option value={8}>Fast Normal (d8)</option>
-            <option value={10}>Normal (d10)</option>
-            <option value={12}>Strong Normal (d12)</option>
-            <option value={16}>Full Web (d16)</option>
-          </select>
+          <label className="tiny muted">Depth <input className="input" type="number" min={6} max={36} value={targetDepth} onChange={(e) => setTargetDepth(Math.max(6, Math.min(36, Number(e.target.value))))} style={{ width: 64, display: 'inline-block', padding: '5px 6px' }} /></label>
+          <label className="tiny muted">Lines <input className="input" type="number" min={1} max={4} value={multipv} onChange={(e) => setMultipv(Math.max(1, Math.min(4, Number(e.target.value))))} style={{ width: 56, display: 'inline-block', padding: '5px 6px' }} /></label>
           <label className="btn btn-sm" style={{ cursor: 'pointer' }}>
             <Upload size={14} /> Upload .pgn <input type="file" accept=".pgn,.txt" onChange={handleFile} hidden />
           </label>
+          <button className="btn btn-sm" onClick={() => navigator.clipboard?.writeText(pgn)}><Copy size={14} /> Copy</button>
+          <button className="btn btn-sm" onClick={exportPgn}><Download size={14} /> Export</button>
           {running ? (
             <button className="btn btn-danger btn-sm" onClick={() => { cancelRef.current = true; sfRef.current?.stop(); setRunning(false); }}>
               <StopIcon size={14} /> Stop
@@ -241,19 +246,21 @@ export const GameReviewPage: React.FC = () => {
           ) : (
             <button className="btn btn-primary btn-sm" onClick={runReview}><Play size={14} /> Analyze Game</button>
           )}
-          <span className="tiny muted">{progress || engineMeta}</span>
         </div>
-        {running && (
-          <div style={{ height: 6, background: 'var(--sidebar)', borderRadius: 99, overflow: 'hidden', marginBottom: 8 }}>
-            <div style={{ width: `${progressPct}%`, height: '100%', background: 'var(--accent)', transition: 'width 180ms' }} />
+
+        {(running || loadMsg) && (
+          <div style={{ marginBottom: 8 }}>
+            <div className="tiny muted" style={{ marginBottom: 4 }}>{loadMsg && loadPct !== 100 ? loadMsg : (progress || engineMeta)}</div>
+            <div style={{ height: 6, background: 'var(--sidebar)', borderRadius: 99, overflow: 'hidden' }}>
+              <div style={{ width: `${loadPct !== null && loadPct < 100 ? loadPct : progressPct}%`, height: '100%', background: 'var(--accent)', transition: 'width 180ms' }} />
+            </div>
           </div>
         )}
         <textarea className="textarea" rows={3} value={pgn} onChange={(e) => setPgn(e.target.value)} placeholder="Paste PGN here…" />
       </div>
 
-      {/* Analysis Workspace */}
       {rows.length > 0 && (
-        <div className="play-layout" style={{ gridTemplateColumns: 'minmax(290px, min(68vh, 520px)) minmax(280px, 1fr)', marginBottom: 16 }}>
+        <div className="play-layout play-layout-wide" style={{ marginBottom: 16 }}>
           <div className="board-col">
             <ChessBoard fen={activeFen} flipped={flipped} interactive={false} lastMove={activeRow ? { from: activeRow.uci.slice(0, 2), to: activeRow.uci.slice(2, 4) } : null} bestMoveArrow={activeArrow} />
             <div style={{ display: 'flex', gap: 6 }}>
@@ -350,12 +357,11 @@ export const GameReviewPage: React.FC = () => {
         </div>
       )}
 
-      {/* Automatic Pending Normal Analysis Worker Queue */}
       {user && pendingJobs.length > 0 && (
-        <div className="card" style={{ marginBottom: 14 }}>
+        <div className="card">
           <h3 style={{ marginTop: 0, fontSize: '1rem' }}>Pending Automatic Analysis Jobs ({pendingJobs.length})</h3>
           <div className="tiny muted" style={{ marginBottom: 8 }}>
-            Your browser can execute pending low-resource normal-analysis jobs (d10, MultiPV 1) and persist verified results to PostgreSQL.
+            Your browser can execute pending low-resource Quick analysis jobs (Stockfish 18 Lite d10, MultiPV 1) and persist results permanently to PostgreSQL.
           </div>
           {pendingJobs.map((j) => (
             <div key={j.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '7px 0', borderBottom: '1px solid var(--border-subtle)' }} className="small">
@@ -367,25 +373,6 @@ export const GameReviewPage: React.FC = () => {
           ))}
         </div>
       )}
-
-      {/* External Imports */}
-      <div className="card">
-        <h3 style={{ marginTop: 0, fontSize: '1rem' }}>Import Public Games (Isolated from Ascendra Ratings)</h3>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
-          <select className="select" style={{ width: 140 }} value={extSource} onChange={(e) => setExtSource(e.target.value as any)}>
-            <option value="lichess">Lichess</option>
-            <option value="chesscom">Chess.com</option>
-          </select>
-          <input className="input" style={{ width: 220 }} value={extUser} onChange={(e) => setExtUser(e.target.value)} placeholder="Public username" />
-          <button className="btn btn-sm" disabled={extBusy} onClick={fetchExternal}>{extBusy ? 'Loading…' : 'Fetch Recent'}</button>
-        </div>
-        {extGames.map((g, i) => (
-          <div key={i} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '7px 0', borderBottom: '1px solid var(--border-subtle)' }} className="small">
-            <span><strong>{g.title}</strong> · <span className="muted">{g.source}</span></span>
-            <button className="btn btn-sm" onClick={() => setPgn(g.pgn)}>Load PGN</button>
-          </div>
-        ))}
-      </div>
     </div>
   );
 };

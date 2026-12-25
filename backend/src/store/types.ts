@@ -49,6 +49,7 @@ export interface ProfileRecord {
   countryCode?: string;
   favoriteOpening?: string;
   preferredTheme?: string;
+  avatarVersion?: number;
   privacySettings?: {
     showCountry: boolean;
     showRecentGames: boolean;

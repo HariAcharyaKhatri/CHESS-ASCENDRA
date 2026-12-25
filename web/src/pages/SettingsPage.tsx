@@ -1,7 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import { Camera } from 'lucide-react';
 import { apiRequest } from '../services/api';
 import { useAuth } from '../services/authContext';
+import { CountryFlag } from '../components/CountryFlag';
+import { PlayerAvatar } from '../components/PlayerAvatar';
+import { AvatarUploadModal } from '../components/AvatarUploadModal';
 
 export const SettingsPage: React.FC = () => {
   const { user, refreshUser, logout } = useAuth();
@@ -17,6 +21,7 @@ export const SettingsPage: React.FC = () => {
   const [delPw, setDelPw] = useState('');
   const [delText, setDelText] = useState('');
   const [showDelete, setShowDelete] = useState(false);
+  const [avatarOpen, setAvatarOpen] = useState(false);
 
   useEffect(() => {
     apiRequest('/api/v1/countries', { auth: false }).then((d) => setCountries(d.countries ?? [])).catch(() => {});
@@ -51,13 +56,15 @@ export const SettingsPage: React.FC = () => {
       <div style={{ maxWidth: 680 }}>
         <div className="page-header"><h1>Settings</h1></div>
         <div className="card" style={{ marginBottom: 14 }}>
-          <p className="secondary small" style={{ marginTop: 0 }}>Sign in to edit your profile, country, privacy settings, or delete your account.</p>
+          <p className="secondary small" style={{ marginTop: 0 }}>Sign in to edit your profile, photo, country, privacy settings, or delete your account.</p>
           <Link to="/login" className="btn btn-primary btn-sm">Sign In</Link>
         </div>
         {legalLinks}
       </div>
     );
   }
+
+  const avatarVersion = (user.profile as any).avatarVersion ?? 0;
 
   const saveProfile = async () => {
     setErr(null); setMsg(null);
@@ -90,15 +97,28 @@ export const SettingsPage: React.FC = () => {
       <div className="page-header"><h1>Settings &amp; Privacy</h1></div>
       {msg && <div className="notice notice-ok" style={{ marginBottom: 10 }}>{msg}</div>}
       {err && <div className="notice notice-error" style={{ marginBottom: 10 }}>{err}</div>}
+
       <div className="card" style={{ marginBottom: 14 }}>
-        <h3 style={{ marginTop: 0 }}>Profile</h3>
+        <h3 style={{ marginTop: 0 }}>Profile &amp; Photo</h3>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 14, marginBottom: 14, flexWrap: 'wrap' }}>
+          <PlayerAvatar userId={user.id} avatarVersion={avatarVersion} displayName={user.profile.displayName} size={72} isMe />
+          <div>
+            <button className="btn btn-sm" onClick={() => setAvatarOpen(true)}>
+              <Camera size={14} /> {avatarVersion > 0 ? 'Change Photo' : 'Upload Photo'}
+            </button>
+            <div className="tiny muted" style={{ marginTop: 4 }}>256×256 WebP (max 40 KB) · EXIF/GPS stripped · Shared across Android &amp; Web.</div>
+          </div>
+        </div>
         <div className="grid">
           <div><label className="label">Display Name</label><input className="input" value={displayName} onChange={(e) => setDisplayName(e.target.value)} /></div>
           <div>
             <label className="label">Country (optional — never inferred from GPS or IP)</label>
-            <select className="select" value={countryCode} onChange={(e) => setCountryCode(e.target.value)}>
-              {countries.map((c) => <option key={c.code} value={c.code}>{c.flag} {c.name} ({c.code})</option>)}
-            </select>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <CountryFlag code={countryCode} width={26} height={19} />
+              <select className="select" value={countryCode} onChange={(e) => setCountryCode(e.target.value)}>
+                {countries.map((c) => <option key={c.code} value={c.code}>{c.name} ({c.code})</option>)}
+              </select>
+            </div>
           </div>
           <div><label className="label">Favorite Opening</label><input className="input" value={favOpening} onChange={(e) => setFavOpening(e.target.value)} placeholder="e.g. Sicilian Defense" /></div>
           <label className="small secondary"><input type="checkbox" checked={showCountry} onChange={(e) => setShowCountry(e.target.checked)} /> Show country flag publicly</label>
@@ -106,10 +126,12 @@ export const SettingsPage: React.FC = () => {
           <div><button className="btn btn-primary btn-sm" onClick={saveProfile}>Save Profile</button></div>
         </div>
       </div>
+
       {legalLinks}
+
       <div className="card">
         <h3 style={{ marginTop: 0, color: 'var(--danger)' }}>Account Deletion</h3>
-        <p className="secondary small">Permanently removes your email, password hash, social links, country, and identifiers. Completed game PGNs remain anonymized.</p>
+        <p className="secondary small">Permanently removes your email, password hash, profile photo, social links, country, and identifiers. Completed game PGNs remain anonymized.</p>
         {!showDelete ? (
           <button className="btn btn-danger btn-sm" onClick={() => setShowDelete(true)}>Delete My Account…</button>
         ) : (
@@ -123,6 +145,18 @@ export const SettingsPage: React.FC = () => {
           </div>
         )}
       </div>
+
+      <AvatarUploadModal
+        open={avatarOpen}
+        hasCustomAvatar={avatarVersion > 0}
+        onClose={() => setAvatarOpen(false)}
+        onUpdated={async (info) => {
+          await refreshUser();
+          setMsg(info.avatarVersion > 0
+            ? `Profile photo saved (${((info.masterSizeBytes ?? 0) / 1024).toFixed(1)} KB master, ${((info.thumbSizeBytes ?? 0) / 1024).toFixed(1)} KB thumb).`
+            : 'Profile photo removed.');
+        }}
+      />
     </div>
   );
 };

@@ -5,17 +5,23 @@ import '../../domain/relics/relic_system.dart';
 import '../../domain/services/asset_resolver.dart';
 import 'piece_asset_widget.dart';
 
-/// Official Chess Ascendra brand logo mark (owner-supplied emblem).
+/// Official Chess Ascendra symbol-only brand mark (zero text inside logo).
 /// Falls back cleanly to the procedural vector crest if the bitmap is missing.
 class AscendraLogoMark extends StatelessWidget {
   final double size;
   final bool showWordmark;
-  const AscendraLogoMark({super.key, this.size = 44, this.showWordmark = false});
+  final bool onLightSurface;
+  const AscendraLogoMark({
+    super.key,
+    this.size = 44,
+    this.showWordmark = false,
+    this.onLightSurface = false,
+  });
 
   @override
   Widget build(BuildContext context) {
-    final assetPath = showWordmark
-        ? 'assets/icons/ascendra_logo_full.png'
+    final assetPath = onLightSurface
+        ? 'assets/icons/ascendra_logo_light.png'
         : 'assets/icons/ascendra_logo_mark.png';
     return ClipRRect(
       borderRadius: BorderRadius.circular((size * 0.22).clamp(4.0, 20.0)),
@@ -103,6 +109,55 @@ class _AscendraLogoPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+/// Lightweight GPU-composited 2.5D perspective bob for Kingdom King portraits.
+/// Automatically pauses when reduced-motion / disableAnimations is enabled.
+class KingdomDepthEntrance extends StatefulWidget {
+  final Widget child;
+  final bool enabled;
+  const KingdomDepthEntrance({super.key, required this.child, this.enabled = true});
+
+  @override
+  State<KingdomDepthEntrance> createState() => _KingdomDepthEntranceState();
+}
+
+class _KingdomDepthEntranceState extends State<KingdomDepthEntrance>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 3600),
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.enabled) _ctrl.repeat(reverse: true);
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final reduced = !widget.enabled || (MediaQuery.maybeDisableAnimationsOf(context) ?? false);
+    if (reduced) return widget.child;
+    return AnimatedBuilder(
+      animation: _ctrl,
+      builder: (_, child) {
+        final t = (_ctrl.value - 0.5) * 2.0;
+        final m = Matrix4.identity()
+          ..setEntry(3, 2, 0.0014)
+          ..rotateY(t * 0.055)
+          ..setTranslationRaw(0.0, t * -2.8, 0.0);
+        return Transform(alignment: Alignment.center, transform: m, child: child);
+      },
+      child: widget.child,
+    );
+  }
 }
 
 /// Compact Relic emblem recognizable at 16–24 dp with optional tooltip/details trigger.

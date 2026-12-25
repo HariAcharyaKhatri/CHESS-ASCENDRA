@@ -1,6 +1,15 @@
 import type { EngineScore } from '../chess/classifier';
 import { normalizeWdlFromPerMille, type WdlProbability } from '../chess/wdlUtils';
 
+export type EngineVariant = 'lite' | 'full';
+export type AnalysisMode = 'quick' | 'full' | 'maximum';
+
+export const FULL_ENGINE_URLS = {
+  js: 'https://unpkg.com/stockfish@18.0.5/bin/stockfish-18-single.js',
+  wasm: 'https://unpkg.com/stockfish@18.0.5/bin/stockfish-18-single.wasm',
+  cacheName: 'ascendra-stockfish-full-v18',
+};
+
 export interface EngineLine {
   multipv: number;
   depth: number;
@@ -20,34 +29,123 @@ export interface SearchResult {
 }
 
 /**
- * Single-thread Stockfish WASM Web Worker wrapper.
- * Runs universally on GitHub Pages without COOP/COEP (`SharedArrayBuffer` not required).
- * NEVER instantiated or queried during active competitive online games!
+ * Dual-variant Stockfish 18 WASM Web Worker wrapper.
+ * - `lite`: Local bundled Stockfish 18 Lite single-thread (7.29 MB, instant, zero external download).
+ * - `full`: Lazy-loaded Stockfish 18 Full NNUE (~113 MB via CORS-enabled unpkg CDN + CacheStorage),
+ *   gracefully falls back to `lite` if unavailable/offline/blocked/OOM.
+ * NEVER downloaded on homepage load and NEVER used during active competitive games.
  */
 export class StockfishWorkerClient {
   private worker: Worker | null = null;
+  private blobUrl: string | null = null;
   private readyPromise: Promise<void> | null = null;
-  private version = 'Stockfish WASM (single-thread)';
+  private variant: EngineVariant;
+  private activeVariant: EngineVariant = 'lite';
+  private version = 'Stockfish 18 Lite WASM';
+  private nnueId = 'stockfish-18-lite-single-embedded';
   private pendingResolve: ((res: SearchResult) => void) | null = null;
   private linesByPv = new Map<number, EngineLine>();
   private currentTurn: 'w' | 'b' = 'w';
   private searchStart = 0;
   private onLineCallback?: (lines: EngineLine[]) => void;
+  private onLoadProgress?: (msg: string, pct: number | null) => void;
+  private hashMb = 16;
 
-  get engineVersion(): string {
-    return this.version;
+  constructor(variant: EngineVariant = 'lite', opts?: { hashMb?: number; onLoadProgress?: (msg: string, pct: number | null) => void }) {
+    this.variant = variant;
+    this.hashMb = opts?.hashMb ?? (variant === 'full' ? 64 : 16);
+    this.onLoadProgress = opts?.onLoadProgress;
+  }
+
+  get engineVersion(): string { return this.version; }
+  get engineVariant(): EngineVariant { return this.activeVariant; }
+  get nnueNetworkId(): string { return this.nnueId; }
+
+  private async spawnWorker(useFull: boolean): Promise<Worker> {
+    if (!useFull) {
+      this.activeVariant = 'lite';
+      this.nnueId = 'stockfish-18-lite-single-embedded';
+      return new Worker('./engines/stockfish.js');
+    }
+
+    this.onLoadProgress?.('Downloading Stockfish 18 Full NNUE (cached after first load)…', 5);
+    const cache = typeof caches !== 'undefined' ? await caches.open(FULL_ENGINE_URLS.cacheName).catch(() => null) : null;
+
+    const loadBytes = async (url: string, label: string): Promise<ArrayBuffer> => {
+      if (cache) {
+        const hit = await cache.match(url);
+        if (hit) {
+          this.onLoadProgress?.(`Loaded cached ${label}`, 50);
+          return hit.arrayBuffer();
+        }
+      }
+      const res = await fetch(url, { mode: 'cors' });
+      if (!res.ok) throw new Error(`${label} HTTP ${res.status}`);
+      const total = Number(res.headers.get('content-length') || 0);
+      if (!res.body || total <= 0) {
+        const buf = await res.arrayBuffer();
+        if (cache) await cache.put(url, new Response(buf.slice(0), { headers: { 'Content-Type': res.headers.get('content-type') || 'application/octet-stream' } })).catch(() => {});
+        return buf;
+      }
+      const reader = res.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let received = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          chunks.push(value);
+          received += value.byteLength;
+          this.onLoadProgress?.(`Downloading ${label}: ${(received / 1048576).toFixed(1)} MB`, Math.min(95, Math.round((received / total) * 90)));
+        }
+      }
+      const merged = new Uint8Array(received);
+      let off = 0;
+      for (const c of chunks) { merged.set(c, off); off += c.byteLength; }
+      if (cache) {
+        await cache.put(url, new Response(merged.buffer.slice(0), { headers: { 'Content-Type': res.headers.get('content-type') || 'application/octet-stream' } })).catch(() => {});
+      }
+      return merged.buffer;
+    };
+
+    const [jsBuf, wasmBuf] = await Promise.all([
+      loadBytes(FULL_ENGINE_URLS.js, 'engine script'),
+      loadBytes(FULL_ENGINE_URLS.wasm, 'Full NNUE WASM'),
+    ]);
+    const jsText = new TextDecoder().decode(jsBuf);
+    const wasmBlobUrl = URL.createObjectURL(new Blob([wasmBuf], { type: 'application/wasm' }));
+    // Override locateFile cleanly inside a same-origin Blob worker so cross-origin unpkg WASM boots offline from memory.
+    const bootstrap = `self.Module = Object.assign(self.Module || {}, { locateFile: function(p){ if (p.endsWith('.wasm')) return '${wasmBlobUrl}'; return p; } });\n${jsText}`;
+    const workerBlobUrl = URL.createObjectURL(new Blob([bootstrap], { type: 'application/javascript' }));
+    this.blobUrl = workerBlobUrl;
+    this.activeVariant = 'full';
+    this.nnueId = 'stockfish-18-full-nnue-single';
+    this.onLoadProgress?.('Initializing Stockfish 18 Full NNUE…', 98);
+    return new Worker(workerBlobUrl);
   }
 
   async init(): Promise<void> {
     if (this.readyPromise) return this.readyPromise;
     this.readyPromise = new Promise<void>((resolve, reject) => {
-      try {
-        const w = new Worker('./engines/stockfish.js');
+      const boot = async (tryFull: boolean) => {
+        let w: Worker;
+        try {
+          w = await this.spawnWorker(tryFull);
+        } catch (err) {
+          if (tryFull) {
+            this.onLoadProgress?.('Full NNUE unavailable — falling back to Stockfish 18 Lite.', null);
+            return boot(false);
+          }
+          return reject(err);
+        }
         this.worker = w;
         let readySeen = false;
         const timeout = setTimeout(() => {
-          if (!readySeen) reject(new Error('Stockfish WASM initialization timed out.'));
-        }, 18000);
+          if (!readySeen) {
+            if (tryFull) { w.terminate(); this.onLoadProgress?.('Full NNUE timed out — falling back to Lite.', null); void boot(false); }
+            else reject(new Error('Stockfish WASM initialization timed out.'));
+          }
+        }, tryFull ? 35000 : 18000);
 
         w.onmessage = (ev: MessageEvent) => {
           const line = typeof ev.data === 'string' ? ev.data : String(ev.data ?? '');
@@ -55,11 +153,13 @@ export class StockfishWorkerClient {
             this.version = line.slice(8).trim();
           }
           if (line === 'uciok') {
+            w.postMessage(`setoption name Hash value ${this.hashMb}`);
             w.postMessage('setoption name UCI_ShowWDL value true');
             w.postMessage('isready');
           } else if (line === 'readyok' && !readySeen) {
             readySeen = true;
             clearTimeout(timeout);
+            this.onLoadProgress?.(`${this.version} ready (${this.activeVariant === 'full' ? 'Full NNUE' : 'Lite'})`, 100);
             resolve();
           } else if (line.startsWith('info ')) {
             this.handleInfo(line);
@@ -82,12 +182,14 @@ export class StockfishWorkerClient {
         };
         w.onerror = (e) => {
           clearTimeout(timeout);
-          if (!readySeen) reject(new Error(e.message || 'Stockfish worker error'));
+          if (!readySeen) {
+            if (tryFull) { w.terminate(); this.onLoadProgress?.('Full NNUE worker error — falling back to Lite.', null); void boot(false); }
+            else reject(new Error(e.message || 'Stockfish worker error'));
+          }
         };
         w.postMessage('uci');
-      } catch (err) {
-        reject(err);
-      }
+      };
+      void boot(this.variant === 'full');
     });
     return this.readyPromise;
   }
@@ -112,7 +214,6 @@ export class StockfishWorkerClient {
         const type = tokens[++i];
         const val = parseInt(tokens[++i], 10);
         if ((type === 'cp' || type === 'mate') && Number.isFinite(val)) {
-          // Convert side-to-move UCI score into fixed White-POV score!
           const povVal = this.currentTurn === 'w' ? val : -val;
           score = { type, value: povVal };
         }
@@ -166,11 +267,8 @@ export class StockfishWorkerClient {
         w.postMessage('setoption name Skill Level value 20');
       }
       w.postMessage(`position fen ${params.fen}`);
-      if (params.movetimeMs) {
-        w.postMessage(`go movetime ${params.movetimeMs}`);
-      } else {
-        w.postMessage(`go depth ${params.depth ?? 10}`);
-      }
+      if (params.movetimeMs) w.postMessage(`go movetime ${params.movetimeMs}`);
+      else w.postMessage(`go depth ${params.depth ?? 10}`);
     });
   }
 
@@ -185,6 +283,7 @@ export class StockfishWorkerClient {
     this.stop();
     this.worker?.terminate();
     this.worker = null;
+    if (this.blobUrl) { URL.revokeObjectURL(this.blobUrl); this.blobUrl = null; }
     this.readyPromise = null;
   }
 }

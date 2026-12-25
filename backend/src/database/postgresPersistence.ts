@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import type { AscendraStore } from '../store/inMemoryStore.js';
 import type { UserRatingsMap } from '../store/types.js';
+import type { AvatarStorageProvider, StoredAvatarRecord } from '../modules/avatars/avatarService.js';
 import { buildPgPoolConfig } from './postgresConfig.js';
 import { loadLegalCatalog } from '../modules/legal/legalService.js';
 
@@ -38,7 +39,7 @@ function resolveMigrationPaths(): string[] {
  *   atomic transaction as `runtime_state_sync`
  * - Zero idle writes (allows Neon Free compute to scale to zero cleanly)
  */
-export class PostgresPersistence {
+export class PostgresPersistence implements AvatarStorageProvider {
   private pool: pg.Pool;
   private flushTimer: NodeJS.Timeout | null = null;
   private isFlushing = false;
@@ -402,6 +403,74 @@ export class PostgresPersistence {
     };
   }
 
+  public async put(record: StoredAvatarRecord): Promise<void> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        `INSERT INTO user_avatars (
+           user_id, mime_type, width, height, master_bytes, thumb_bytes,
+           master_size_bytes, thumb_size_bytes, version, storage_backend, updated_at
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NOW())
+         ON CONFLICT (user_id) DO UPDATE SET
+           mime_type = EXCLUDED.mime_type,
+           width = EXCLUDED.width,
+           height = EXCLUDED.height,
+           master_bytes = EXCLUDED.master_bytes,
+           thumb_bytes = EXCLUDED.thumb_bytes,
+           master_size_bytes = EXCLUDED.master_size_bytes,
+           thumb_size_bytes = EXCLUDED.thumb_size_bytes,
+           version = EXCLUDED.version,
+           storage_backend = EXCLUDED.storage_backend,
+           updated_at = NOW()`,
+        [
+          record.userId, record.mimeType, record.width, record.height,
+          record.masterBytes, record.thumbBytes, record.masterSizeBytes,
+          record.thumbSizeBytes, record.version, record.storageBackend,
+        ],
+      );
+      await client.query(`UPDATE profiles SET avatar_version = $2, updated_at = NOW() WHERE user_id = $1`, [
+        record.userId,
+        record.version,
+      ]);
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  public async get(userId: string): Promise<StoredAvatarRecord | null> {
+    const res = await this.pool.query(
+      `SELECT user_id, mime_type, width, height, master_bytes, thumb_bytes,
+              master_size_bytes, thumb_size_bytes, version, storage_backend, updated_at
+       FROM user_avatars WHERE user_id = $1`,
+      [userId],
+    );
+    const r = res.rows[0];
+    if (!r) return null;
+    return {
+      userId: r.user_id,
+      mimeType: r.mime_type,
+      width: r.width,
+      height: r.height,
+      masterBytes: r.master_bytes,
+      thumbBytes: r.thumb_bytes,
+      masterSizeBytes: r.master_size_bytes,
+      thumbSizeBytes: r.thumb_size_bytes,
+      version: r.version,
+      storageBackend: r.storage_backend,
+      updatedAt: r.updated_at instanceof Date ? r.updated_at.toISOString() : String(r.updated_at),
+    };
+  }
+
+  public async delete(userId: string): Promise<void> {
+    await this.pool.query(`DELETE FROM user_avatars WHERE user_id = $1`, [userId]);
+    await this.pool.query(`UPDATE profiles SET avatar_version = 0, updated_at = NOW() WHERE user_id = $1`, [userId]);
+  }
+
   /**
    * Schedules a durable flush.
    * - `immediate = true` (completed matches, resignations, draws, account registration, purchases)
@@ -486,9 +555,9 @@ export class PostgresPersistence {
           await client.query(
             `INSERT INTO profiles (
               user_id, display_name, total_xp, player_level, ap_balance, puzzle_rating, highest_defeated_bot_elo,
-              country_code, favorite_opening, preferred_theme, privacy_settings, ai_practice_ratings
+              country_code, favorite_opening, preferred_theme, avatar_version, privacy_settings, ai_practice_ratings
             )
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12::jsonb)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13::jsonb)
              ON CONFLICT (user_id) DO UPDATE SET
                display_name = EXCLUDED.display_name,
                total_xp = EXCLUDED.total_xp,
@@ -499,6 +568,7 @@ export class PostgresPersistence {
                country_code = EXCLUDED.country_code,
                favorite_opening = EXCLUDED.favorite_opening,
                preferred_theme = EXCLUDED.preferred_theme,
+               avatar_version = EXCLUDED.avatar_version,
                privacy_settings = EXCLUDED.privacy_settings,
                ai_practice_ratings = EXCLUDED.ai_practice_ratings,
                updated_at = NOW()`,
@@ -513,6 +583,7 @@ export class PostgresPersistence {
               profile.countryCode ?? 'UN',
               profile.favoriteOpening ?? '',
               profile.preferredTheme ?? 'standard',
+              profile.avatarVersion ?? 0,
               JSON.stringify(profile.privacySettings ?? { showCountry: true, showRecentGames: true, allowChallenges: true }),
               JSON.stringify(profile.aiPracticeRatings ?? {}),
             ],

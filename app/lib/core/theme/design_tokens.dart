@@ -47,27 +47,27 @@ class AscendraTypography {
 }
 
 class AscendraColors {
-  // Ascendra Graphite & Sage (Dark — Default)
-  static const Color bgDark = Color(0xFF1C2024);
-  static const Color navDark = Color(0xFF20252A);
-  static const Color surfaceDark = Color(0xFF282E34);
-  static const Color panelDark = Color(0xFF242A30);
-  static const Color cardDark = Color(0xFF282E34);
-  static const Color cardElevatedDark = Color(0xFF343B41);
-  static const Color borderDark = Color(0xFF3A4248);
+  // Midnight Slate & Emerald (Phase 6 unified cross-platform Dark — Default)
+  static const Color bgDark = Color(0xFF191E25);
+  static const Color navDark = Color(0xFF13171D);
+  static const Color surfaceDark = Color(0xFF242C35);
+  static const Color panelDark = Color(0xFF1F262E);
+  static const Color cardDark = Color(0xFF242C35);
+  static const Color cardElevatedDark = Color(0xFF2C3540);
+  static const Color borderDark = Color(0xFF39434F);
 
-  // Primary interactive accent (Sage) & primary CTA button
-  static const Color sage = Color(0xFF779E8C);
-  static const Color sageButton = Color(0xFF426C59);
+  // Primary interactive accent (Emerald) & selectively raised primary CTA
+  static const Color sage = Color(0xFF70B58B);
+  static const Color sageButton = Color(0xFF397C59);
   static const Color mint = sage;
-  static const Color mintBright = Color(0xFF8DB5A2);
-  static const Color onMint = Color(0xFF111815);
+  static const Color mintBright = Color(0xFF82C49C);
+  static const Color onMint = Color(0xFF0E1612);
 
   // Kingdom gold — reserved selectively for Campaign, Kingdoms & Relics
   static const Color amber = Color(0xFFC8AB72);
   static const Color onAmber = Color(0xFF1B160B);
-  static const Color ivory = Color(0xFFE9ECEF);
-  static const Color slate = Color(0xFFA5AEB5);
+  static const Color ivory = Color(0xFFF1F5F9);
+  static const Color slate = Color(0xFFA8B3C0);
 
   // Compatibility aliases
   static const Color gold = amber;

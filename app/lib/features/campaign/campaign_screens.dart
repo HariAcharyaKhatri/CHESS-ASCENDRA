@@ -88,12 +88,15 @@ class _BotDetailScreenState extends ConsumerState<BotDetailScreen> {
                             style: TextStyle(fontWeight: FontWeight.w900, fontSize: 18, color: AscendraColors.gold),
                           ),
                         ),
-                        KingAvatarWidget(
-                          resolver: boot.resolver,
-                          armyId: widget.bot.armyId,
-                          frameColor: theme.accentColor,
-                          backdropColor: theme.primaryColor,
-                          size: 56,
+                        KingdomDepthEntrance(
+                          enabled: !app.reducedMotion,
+                          child: KingAvatarWidget(
+                            resolver: boot.resolver,
+                            armyId: widget.bot.armyId,
+                            frameColor: theme.accentColor,
+                            backdropColor: theme.primaryColor,
+                            size: 56,
+                          ),
                         ),
                       ],
                     ),

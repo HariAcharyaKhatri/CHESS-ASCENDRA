@@ -1,19 +1,26 @@
 {
-  "schemaVersion": "1.1.0",
+  "schemaVersion": "2.0.0",
   "brandName": "Chess Ascendra",
   "tagline": "Defeat. Unlock. Ascend.",
   "packageId": "com.haryx.chessascendra",
-  "logoStatus": "official_owner_logo",
+  "logoStatus": "official_symbol_only",
+  "containsTextInSymbol": false,
   "palette": {
     "deepNavy": "#0B0E18",
-    "midnightSurface": "#13171D",
-    "cyanAccent": "#18B4D4",
-    "royalGold": "#F4B43B",
+    "navigationBg": "#13171D",
+    "mainBg": "#191E25",
+    "primarySurface": "#242C35",
+    "elevatedSurface": "#2C3540",
+    "primaryAccent": "#397C59",
+    "accentHighlight": "#70B58B",
+    "kingdomGold": "#C8AB72",
     "ivory": "#F1F5F9"
   },
   "flutterAssets": {
-    "logoMark": "app/assets/icons/ascendra_logo_mark.png",
-    "logoFull": "app/assets/icons/ascendra_logo_full.png"
+    "symbolTransparent": "app/assets/icons/ascendra_logo_mark.png",
+    "symbolDark": "app/assets/icons/ascendra_logo_dark.png",
+    "symbolLight": "app/assets/icons/ascendra_logo_light.png",
+    "symbolMonochrome": "app/assets/icons/ascendra_logo_mono.png"
   },
   "androidIcons": {
     "adaptiveIconXml": "app/android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml",
@@ -24,10 +31,14 @@
     "notificationIcon": "app/android/app/src/main/res/drawable/ic_notification.xml"
   },
   "webAssets": {
-    "logoMark": "web/public/brand/logo-mark.png",
-    "logoFull": "web/public/brand/logo-full.png",
+    "symbolMaster": "web/public/brand/symbol-master.png",
+    "symbolTransparent": "web/public/brand/logo-mark.png",
+    "symbolDark": "web/public/brand/logo-dark.png",
+    "symbolLight": "web/public/brand/logo-light.png",
+    "symbolMonochrome": "web/public/brand/logo-mono.png",
+    "symbolMonoSvg": "web/public/brand/symbol-mono.svg",
     "favicon": "web/public/brand/favicon-64.png",
     "appleTouchIcon": "web/public/brand/apple-touch-icon.png"
   },
-  "notes": "Official Chess Ascendra logo supplied by the owner (blue/cyan/gold ascending triangle, chess King, stairs, and chevrons)."
+  "notes": "Symbol-only ascending triangle, chess King, stairs, and chevrons emblem (zero text inside logo). Wordmark is rendered separately via typography."
 }

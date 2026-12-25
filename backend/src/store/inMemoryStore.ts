@@ -292,6 +292,7 @@ export class AscendraStore {
         countryFlag: getCountryByCode(profile.countryCode).flag,
         favoriteOpening: profile.favoriteOpening ?? '',
         preferredTheme: profile.preferredTheme ?? 'standard',
+        avatarVersion: profile.avatarVersion ?? 0,
         privacySettings: profile.privacySettings ?? { showCountry: true, showRecentGames: true, allowChallenges: true },
         aiPracticeRatings: profile.aiPracticeRatings ?? {
           bullet: createInitialRating(),
@@ -1838,6 +1839,7 @@ export class AscendraStore {
         countryCode,
         countryFlag: getCountryByCode(countryCode).flag,
         rating: Math.round(r?.[cat]?.rating ?? 1200),
+        avatarVersion: p.avatarVersion ?? 0,
         isAi: false,
         online: this.onlinePresence.has(uid),
       };
@@ -2582,6 +2584,7 @@ export class AscendraStore {
       profile.countryCode = 'UN';
       profile.favoriteOpening = '';
       profile.preferredTheme = 'standard';
+      profile.avatarVersion = 0;
       profile.privacySettings = { showCountry: false, showRecentGames: false, allowChallenges: false };
     }
 

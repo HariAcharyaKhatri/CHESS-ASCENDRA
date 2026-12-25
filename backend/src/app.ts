@@ -20,6 +20,12 @@ import {
   submitReviewSchema,
 } from './modules/reviews/reviewService.js';
 import { loadLegalCatalog, PILOT_AI_HANDLES } from './modules/legal/legalService.js';
+import {
+  AVATAR_MAX_INPUT_BYTES,
+  MemoryAvatarStorage,
+  processAvatarUpload,
+  type AvatarStorageProvider,
+} from './modules/avatars/avatarService.js';
 
 interface AuthedRequest extends Request {
   auth?: AuthTokenPayload;
@@ -51,6 +57,7 @@ export interface AppDependencies {
     healthy: boolean;
   };
   getStorageStats?: () => Promise<{ totalBytes: number; tables: Array<{ tableName: string; totalBytes: number; rowEstimate: number }> }>;
+  avatarStorage?: AvatarStorageProvider;
 }
 
 export function createApp(store: AscendraStore, config: AppConfig, deps: AppDependencies = {}) {
@@ -110,6 +117,9 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       const payload = verifyAccessToken(token, config.jwtSecret);
       const user = store.users.get(payload.sub);
       if (!user) return res.status(401).json({ error: 'Account no longer exists' });
+      if (user.status === 'deleted' || user.status === 'banned') {
+        return res.status(401).json({ error: 'Account unavailable or restricted' });
+      }
       if ((payload.tv ?? 1) !== (user.tokenVersion ?? 1)) {
         return res.status(401).json({ error: 'Session expired after password change. Please sign in again.' });
       }
@@ -1234,7 +1244,68 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     }),
   );
 
-  const handleAccountDelete = asyncWrap((req, res) => {
+  const avatarStore: AvatarStorageProvider = deps.avatarStorage ?? new MemoryAvatarStorage();
+  const avatarUploadLimiter = createRateLimiter(8, 10 * 60_000);
+
+  app.put(
+    '/api/v1/profiles/me/avatar',
+    requireAuth,
+    avatarUploadLimiter,
+    express.raw({ type: ['image/*', 'application/octet-stream'], limit: AVATAR_MAX_INPUT_BYTES }),
+    asyncWrap(async (req, res) => {
+      const userId = req.auth!.sub;
+      const profile = store.profiles.get(userId);
+      if (!profile) throw new DomainError(404, 'Profile not found');
+      const rawBuf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      const nextVersion = (profile.avatarVersion ?? 0) + 1;
+      const processed = await processAvatarUpload(rawBuf, userId, nextVersion);
+      await avatarStore.put(processed);
+      profile.avatarVersion = nextVersion;
+      res.json({
+        avatarVersion: nextVersion,
+        mimeType: processed.mimeType,
+        width: processed.width,
+        height: processed.height,
+        masterSizeBytes: processed.masterSizeBytes,
+        thumbSizeBytes: processed.thumbSizeBytes,
+      });
+    }),
+  );
+
+  app.delete(
+    '/api/v1/profiles/me/avatar',
+    requireAuth,
+    asyncWrap(async (req, res) => {
+      const userId = req.auth!.sub;
+      const profile = store.profiles.get(userId);
+      await avatarStore.delete(userId);
+      if (profile) profile.avatarVersion = 0;
+      res.json({ removed: true, avatarVersion: 0 });
+    }),
+  );
+
+  app.get(
+    '/api/v1/profiles/:userId/avatar',
+    asyncWrap(async (req, res) => {
+      const userId = String(req.params.userId ?? '');
+      const user = store.users.get(userId);
+      if (!user || user.status === 'deleted') return res.status(404).end();
+      const avatar = await avatarStore.get(userId);
+      if (!avatar) return res.status(404).end();
+      const wantThumb = req.query.size === 'thumb';
+      const bytes = wantThumb ? avatar.thumbBytes : avatar.masterBytes;
+      res.setHeader('Content-Type', avatar.mimeType);
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader(
+        'Cache-Control',
+        req.query.v ? 'public, max-age=31536000, immutable' : 'public, max-age=300',
+      );
+      return res.send(bytes);
+    }),
+  );
+
+  const handleAccountDelete = asyncWrap(async (req, res) => {
     const schema = z.object({
       password: z.string().optional(),
       confirmText: z.string(),
@@ -1242,6 +1313,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     });
     const body = schema.parse(req.body ?? {});
     const receipt = store.deleteAndAnonymizeAccount(req.auth!.sub, body);
+    await avatarStore.delete(req.auth!.sub).catch(() => {});
     res.json({ deleted: true, receipt });
   });
   app.delete('/api/v1/account', requireAuth, handleAccountDelete);

@@ -237,14 +237,18 @@ describe('Master Production Features: AI Population, Dynamic Ratings, Profiles, 
     expect(fallback.source).toBe('free_fallback');
   });
 
-  it('supports human-first matchmaking with AI fallback offer after wait timeout and atomic accept', async () => {
+  it('supports human-first automatic matchmaking transitioning to AI after search window', async () => {
     const solo = store.createUser({ username: 'SoloBullet', email: 'solo@test.com', password: 'Password123!' });
     const tok = signAccessToken({ sub: solo.id, username: solo.username, role: 'player', isGuest: false }, jwtSecret);
     const sock = ioClient(`http://127.0.0.1:${port}`, { auth: { token: tok }, transports: ['websocket'] });
     await waitForEvent(sock, 'connect');
 
     const queuedP = waitForEvent<{ fallbackAfterSeconds: number }>(sock, 'matchmaking:queued');
-    const fallbackP = waitForEvent<{ aiOpponent: { id: string; isAi: boolean } }>(sock, 'matchmaking:fallback_ready', 8000);
+    const aiMatchP = waitForEvent<{ autoFallback: boolean; isAi: boolean; aiOpponent: { id: string; isAi: boolean } }>(
+      sock,
+      'matchmaking:ai_matched',
+      8000,
+    );
     sock.emit('matchmaking:join', {
       mode: 'ranked',
       timeCategory: 'bullet',
@@ -255,14 +259,10 @@ describe('Master Production Features: AI Population, Dynamic Ratings, Profiles, 
     });
     const queued = await queuedP;
     expect(queued.fallbackAfterSeconds).toBe(5);
-    const fallback = await fallbackP;
-    expect(fallback.aiOpponent.isAi).toBe(true);
-
-    const aiMatchP = waitForEvent<{ isAi: boolean; aiOpponent: { id: string } }>(sock, 'matchmaking:ai_matched');
-    sock.emit('matchmaking:accept_ai', { aiIdentityId: fallback.aiOpponent.id });
     const aiMatch = await aiMatchP;
+    expect(aiMatch.autoFallback).toBe(true);
     expect(aiMatch.isAi).toBe(true);
-    expect(aiMatch.aiOpponent.id).toBe(fallback.aiOpponent.id);
+    expect(aiMatch.aiOpponent.isAi).toBe(true);
     sock.disconnect();
   }, 12000);
 });

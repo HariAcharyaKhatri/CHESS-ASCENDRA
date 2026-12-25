@@ -1,11 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Chess } from 'chess.js';
-import { Cpu, RotateCw } from 'lucide-react';
+import { Copy, Cpu, Download, RotateCw, Upload } from 'lucide-react';
 import { ChessBoard } from '../components/ChessBoard';
-import { StockfishWorkerClient, type EngineLine } from '../engine/stockfishWorker';
+import { StockfishWorkerClient, type AnalysisMode, type EngineLine } from '../engine/stockfishWorker';
 import { detectOpeningFromSan, formatWhiteScore, loadOpenings } from '../chess/classifier';
 import { estimateWdlFromCp } from '../chess/wdlUtils';
 import { scoreToCentipawns } from '../chess/accuracyCore.mjs';
+
+const ENGINE_CFG: Record<AnalysisMode, { label: string; variant: 'lite' | 'full'; depth: number; multipv: number; hashMb: number }> = {
+  quick: { label: 'Quick (Lite)', variant: 'lite', depth: 12, multipv: 2, hashMb: 16 },
+  full: { label: 'Full (NNUE)', variant: 'full', depth: 22, multipv: 3, hashMb: 64 },
+  maximum: { label: 'Maximum (d30+)', variant: 'full', depth: 30, multipv: 3, hashMb: 96 },
+};
 
 export const AnalysisPage: React.FC = () => {
   const [fenInput, setFenInput] = useState(new Chess().fen());
@@ -14,13 +20,16 @@ export const AnalysisPage: React.FC = () => {
   const [historySans, setHistorySans] = useState<string[]>([]);
   const [plyIdx, setPlyIdx] = useState(0);
   const [flipped, setFlipped] = useState(false);
-  const [multipv, setMultipv] = useState(3);
-  const [depth, setDepth] = useState(14);
+  const [mode, setMode] = useState<AnalysisMode>('quick');
+  const [multipv, setMultipv] = useState(2);
+  const [depth, setDepth] = useState(12);
   const [engineOn, setEngineOn] = useState(false);
+  const [engineStatus, setEngineStatus] = useState('');
   const [engineErr, setEngineErr] = useState<string | null>(null);
   const [lines, setLines] = useState<EngineLine[]>([]);
   const [openings, setOpenings] = useState<Array<{ eco: string; name: string; norm: string }>>([]);
   const sfRef = useRef<StockfishWorkerClient | null>(null);
+  const sfVariantRef = useRef<'lite' | 'full' | null>(null);
 
   const curFen = historyFens[plyIdx] ?? new Chess().fen();
 
@@ -33,13 +42,21 @@ export const AnalysisPage: React.FC = () => {
     if (!engineOn) { sfRef.current?.stop(); return; }
     let cancelled = false;
     setEngineErr(null);
-    if (!sfRef.current) sfRef.current = new StockfishWorkerClient();
+    const cfg = ENGINE_CFG[mode];
+    if (!sfRef.current || sfVariantRef.current !== cfg.variant) {
+      sfRef.current?.dispose();
+      sfRef.current = new StockfishWorkerClient(cfg.variant, {
+        hashMb: cfg.hashMb,
+        onLoadProgress: (m) => { if (!cancelled) setEngineStatus(m); },
+      });
+      sfVariantRef.current = cfg.variant;
+    }
     sfRef.current
       .analyze({ fen: curFen, depth, multipv, onLine: (next) => { if (!cancelled) setLines(next); } })
       .then((res) => { if (!cancelled) setLines(res.lines); })
       .catch((e: any) => { if (!cancelled) setEngineErr(e.message); });
     return () => { cancelled = true; };
-  }, [engineOn, curFen, depth, multipv]);
+  }, [engineOn, curFen, depth, multipv, mode]);
 
   const opening = useMemo(() => detectOpeningFromSan(historySans.slice(0, plyIdx), openings), [historySans, plyIdx, openings]);
   const topLine = lines[0];
@@ -76,12 +93,25 @@ export const AnalysisPage: React.FC = () => {
     } catch { setEngineErr('Could not parse PGN.'); }
   };
 
+  const handleFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    if (f.size > 512 * 1024) { setEngineErr('PGN file exceeds 512 KB.'); return; }
+    f.text().then((t) => setPgnInput(t)).catch(() => setEngineErr('Could not read file.'));
+  };
+
+  const buildPgn = () => {
+    const g = new Chess();
+    for (const s of historySans) { try { g.move(s); } catch { break; } }
+    return g.pgn();
+  };
+
   return (
     <div>
       <div className="page-header">
         <div>
           <h1>Analysis Board</h1>
-          <div className="page-sub">Interactive Stockfish 18 Lite WASM worker · Strictly separated from active competitive play.</div>
+          <div className="page-sub">PGN &amp; FEN position analysis · Strictly separated from active competitive play.</div>
         </div>
         <button className={`btn ${engineOn ? 'btn-primary' : ''}`} onClick={() => setEngineOn(!engineOn)}>
           <Cpu size={16} /> {engineOn ? 'Stop Engine' : 'Start Stockfish'}
@@ -90,7 +120,7 @@ export const AnalysisPage: React.FC = () => {
 
       {engineErr && <div className="notice notice-error" style={{ marginBottom: 12 }}>{engineErr}</div>}
 
-      <div className="play-layout" style={{ gridTemplateColumns: 'minmax(290px, min(72vh, 560px)) minmax(280px, 1fr)' }}>
+      <div className="play-layout play-layout-wide">
         <div className="board-col">
           <div className="board-shell">
             <div className="eval-bar" title={`Eval: ${formatWhiteScore(topLine?.score ?? null)}`}>
@@ -109,19 +139,31 @@ export const AnalysisPage: React.FC = () => {
             <button className="btn btn-sm" onClick={() => setPlyIdx(Math.min(historyFens.length - 1, plyIdx + 1))}>&gt;</button>
             <button className="btn btn-sm" onClick={() => setPlyIdx(historyFens.length - 1)}>&gt;|</button>
             <button className="btn btn-sm btn-ghost" onClick={() => setFlipped(!flipped)}><RotateCw size={14} /></button>
+            <button className="btn btn-sm" onClick={() => navigator.clipboard?.writeText(curFen)}><Copy size={13} /> Copy FEN</button>
+            <button className="btn btn-sm" onClick={() => {
+              const b = new Blob([buildPgn()], { type: 'text/plain' });
+              const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = 'analysis.pgn'; a.click(); URL.revokeObjectURL(a.href);
+            }}><Download size={13} /> PGN</button>
             <button className="btn btn-sm" onClick={() => { const s = new Chess().fen(); setHistoryFens([s]); setHistorySans([]); setPlyIdx(0); setFenInput(s); }}>Reset</button>
           </div>
         </div>
 
         <div className="grid" style={{ gap: 12 }}>
           <div className="card card-tight">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-              <strong className="small">Engine Lines (MultiPV)</strong>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, gap: 6, flexWrap: 'wrap' }}>
+              <div className="tabs">
+                {(['quick', 'full', 'maximum'] as const).map((m) => (
+                  <button key={m} className={`tab ${mode === m ? 'active' : ''}`} style={{ padding: '4px 10px', fontSize: '0.78rem' }} onClick={() => { setMode(m); setDepth(ENGINE_CFG[m].depth); setMultipv(ENGINE_CFG[m].multipv); }}>
+                    {ENGINE_CFG[m].label}
+                  </button>
+                ))}
+              </div>
               <span className="tiny muted">{opening ? `${opening.eco} · ${opening.name}` : 'Start / Custom'}</span>
             </div>
-            <div style={{ display: 'flex', gap: 10, marginBottom: 8 }}>
-              <label className="tiny muted">Depth <input type="number" min={6} max={24} value={depth} onChange={(e) => setDepth(Number(e.target.value))} className="input" style={{ width: 64, display: 'inline-block', padding: '4px 6px' }} /></label>
-              <label className="tiny muted">Lines <input type="number" min={1} max={4} value={multipv} onChange={(e) => setMultipv(Number(e.target.value))} className="input" style={{ width: 58, display: 'inline-block', padding: '4px 6px' }} /></label>
+            <div style={{ display: 'flex', gap: 10, marginBottom: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <label className="tiny muted">Depth <input type="number" min={6} max={36} value={depth} onChange={(e) => setDepth(Math.max(6, Math.min(36, Number(e.target.value))))} className="input" style={{ width: 64, display: 'inline-block', padding: '4px 6px' }} /></label>
+              <label className="tiny muted">Lines <input type="number" min={1} max={4} value={multipv} onChange={(e) => setMultipv(Math.max(1, Math.min(4, Number(e.target.value))))} className="input" style={{ width: 58, display: 'inline-block', padding: '4px 6px' }} /></label>
+              {engineStatus && <span className="tiny muted">{engineStatus}</span>}
             </div>
             <div className="wdl-bar" style={{ marginBottom: 4 }}>
               <div style={{ width: `${wdl.white}%`, background: '#E2E8F0' }} />
@@ -135,7 +177,8 @@ export const AnalysisPage: React.FC = () => {
               <div className="muted tiny">{engineOn ? 'Calculating…' : 'Press Start Stockfish for live evaluation & best-move arrows.'}</div>
             ) : lines.map((ln) => (
               <div key={ln.multipv} className="card-elevated tiny" style={{ marginBottom: 5, padding: '7px 10px' }}>
-                <strong style={{ color: 'var(--accent)' }}>{formatWhiteScore(ln.score)}</strong> <span className="muted">d{ln.depth}</span>{' '}
+                <strong style={{ color: 'var(--accent)' }}>{formatWhiteScore(ln.score)}</strong>{' '}
+                <span className="muted">d{ln.depth}{ln.nodes ? ` · ${ln.nodes.toLocaleString()}n` : ''}</span>{' '}
                 <code>{ln.pv.slice(0, 8).join(' ')}</code>
               </div>
             ))}
@@ -143,7 +186,7 @@ export const AnalysisPage: React.FC = () => {
 
           <div className="card card-tight">
             <strong className="small">Moves</strong>
-            <div className="move-strip" style={{ maxHeight: 150, marginTop: 6 }}>
+            <div className="move-strip" style={{ maxHeight: 140, marginTop: 6 }}>
               {Array.from({ length: Math.ceil(historySans.length / 2) }).map((_, i) => (
                 <React.Fragment key={i}>
                   <div className="muted">{i + 1}.</div>
@@ -160,9 +203,14 @@ export const AnalysisPage: React.FC = () => {
               <input className="input" value={fenInput} onChange={(e) => setFenInput(e.target.value)} />
               <button className="btn btn-sm" onClick={loadFen}>Load</button>
             </div>
-            <label className="label">Import PGN</label>
+            <label className="label">Load PGN</label>
             <textarea className="textarea" rows={2} value={pgnInput} onChange={(e) => setPgnInput(e.target.value)} placeholder="1. e4 e5 2. Nf3 Nc6…" />
-            <button className="btn btn-sm" style={{ marginTop: 6 }} onClick={loadPgn}>Import PGN</button>
+            <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+              <button className="btn btn-sm" onClick={loadPgn}>Load PGN</button>
+              <label className="btn btn-sm" style={{ cursor: 'pointer' }}>
+                <Upload size={13} /> Upload .pgn <input type="file" accept=".pgn,.txt" onChange={handleFile} hidden />
+              </label>
+            </div>
           </div>
         </div>
       </div>

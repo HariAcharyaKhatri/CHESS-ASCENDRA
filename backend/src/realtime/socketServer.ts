@@ -68,21 +68,41 @@ export function attachSocketServer(
     }
 
     for (const [key, list] of queues.entries()) {
-      for (const ticket of list) {
+      for (let i = list.length - 1; i >= 0; i--) {
+        const ticket = list[i];
         if (ticket.humanOnly || ticket.fallbackEmitted) continue;
         const waitSec = (now - ticket.joinedAt) / 1000;
         const threshold = AI_FALLBACK_SECONDS[ticket.timeCategory] ?? 10;
         if (waitSec >= threshold) {
+          // Atomic human-first transition: remove from human queue BEFORE emitting AI match
+          // so no race can ever create simultaneous human and AI games!
+          list.splice(i, 1);
           ticket.fallbackEmitted = true;
+          if (list.length === 0) queues.delete(key);
+
+          const recentAiIds = new Set(
+            [...store.matches.values()]
+              .filter((m) => (m.whiteUserId === ticket.userId || m.blackUserId === ticket.userId) && m.aiIdentityId)
+              .slice(-5)
+              .map((m) => m.aiIdentityId as string),
+          );
+          const candidates = [...store.aiIdentities.values()].filter((a) => !recentAiIds.has(a.id));
           const ai = selectClosestAiOpponent(
-            [...store.aiIdentities.values()],
+            candidates.length > 0 ? candidates : [...store.aiIdentities.values()],
             ticket.rating,
             ticket.timeCategory,
           );
-          io.to(ticket.socketId).emit('matchmaking:fallback_ready', {
-            key,
+          const color = Math.random() < 0.5 ? 'white' : 'black';
+          const aiPayload = {
+            autoFallback: true,
             waitSeconds: Math.round(waitSec),
             searchRange: Math.round(150 + waitSec * 15),
+            isAi: true,
+            color,
+            timeCategory: ticket.timeCategory,
+            timeControlLabel: ticket.timeControlLabel,
+            initialSeconds: ticket.initialSeconds,
+            incrementSeconds: ticket.incrementSeconds,
             aiOpponent: {
               id: ai.id,
               displayName: ai.displayName,
@@ -94,7 +114,8 @@ export function attachSocketServer(
               engineConfig: ai.engineConfig,
               isAi: true,
             },
-          });
+          };
+          io.to(ticket.socketId).emit('matchmaking:ai_matched', aiPayload);
         }
       }
     }

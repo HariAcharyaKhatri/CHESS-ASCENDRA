@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Link, NavLink, Route, Routes, useLocation } from 'react-router-dom';
+import { Link, NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import {
   BarChart3,
   BookOpen,
@@ -21,14 +21,13 @@ import {
   Volume2,
   VolumeX,
   X,
-  Cpu,
 } from 'lucide-react';
 import { useAuth } from './services/authContext';
 import { soundService } from './services/soundService';
+import { PlayerAvatar } from './components/PlayerAvatar';
 import { HomePage } from './pages/HomePage';
 import { LoginPage, RegisterPage } from './pages/AuthPages';
 import { PlayOnlinePage } from './pages/PlayOnlinePage';
-import { PlayComputerPage } from './pages/PlayComputerPage';
 import { AnalysisPage } from './pages/AnalysisPage';
 import { GameReviewPage } from './pages/GameReviewPage';
 import { LeaderboardsPage } from './pages/LeaderboardsPage';
@@ -46,10 +45,9 @@ const PrimaryNav: React.FC<{ onNavigate?: () => void }> = ({ onNavigate }) => {
     <>
       <NavLink to="/" end className={cls} onClick={onNavigate}><Home size={18} /><span className="nav-label">Home</span></NavLink>
       <NavLink to="/play" className={cls} onClick={onNavigate}><Swords size={18} /><span className="nav-label">Play Online</span></NavLink>
-      <NavLink to="/computer" className={cls} onClick={onNavigate}><Cpu size={18} /><span className="nav-label">Computer</span></NavLink>
       <NavLink to="/analysis" className={cls} onClick={onNavigate}><BookOpen size={18} /><span className="nav-label">Analysis</span></NavLink>
       <NavLink to="/review" className={cls} onClick={onNavigate}><BarChart3 size={18} /><span className="nav-label">Game Review</span></NavLink>
-      <NavLink to="/history" className={cls} onClick={onNavigate}><History size={18} /><span className="nav-label">History</span></NavLink>
+      <NavLink to="/history" className={cls} onClick={onNavigate}><History size={18} /><span className="nav-label">Game History</span></NavLink>
       <NavLink to="/ranks" className={cls} onClick={onNavigate}><Trophy size={18} /><span className="nav-label">Leaderboard</span></NavLink>
       <NavLink to="/friends" className={cls} onClick={onNavigate}><Users size={18} /><span className="nav-label">Social</span></NavLink>
       <NavLink to="/campaign" className={cls} onClick={onNavigate}><Crown size={18} /><span className="nav-label">Kingdoms</span></NavLink>
@@ -57,16 +55,18 @@ const PrimaryNav: React.FC<{ onNavigate?: () => void }> = ({ onNavigate }) => {
   );
 };
 
-const SecondaryNav: React.FC<{ onNavigate?: () => void }> = ({ onNavigate }) => {
+const SecondaryNav: React.FC<{ onNavigate?: () => void; userId?: string }> = ({ onNavigate, userId }) => {
   const cls = ({ isActive }: { isActive: boolean }) => `nav-link ${isActive ? 'active' : ''}`;
   return (
     <>
       <div className="nav-section">More</div>
-      <NavLink to="/rooms" className={cls} onClick={onNavigate}><Swords size={16} /><span className="nav-label">Private Room</span></NavLink>
-      <NavLink to="/download" className={cls} onClick={onNavigate}><Download size={16} /><span className="nav-label">Download App</span></NavLink>
+      {userId && (
+        <NavLink to={`/profile/${userId}`} className={cls} onClick={onNavigate}><User size={16} /><span className="nav-label">Profile</span></NavLink>
+      )}
       <NavLink to="/settings" className={cls} onClick={onNavigate}><Settings size={16} /><span className="nav-label">Settings</span></NavLink>
-      <NavLink to="/legal/terms_of_service" className={cls} onClick={onNavigate}><Scale size={16} /><span className="nav-label">Legal</span></NavLink>
+      <NavLink to="/download" className={cls} onClick={onNavigate}><Download size={16} /><span className="nav-label">Download App</span></NavLink>
       <NavLink to="/help" className={cls} onClick={onNavigate}><HelpCircle size={16} /><span className="nav-label">Help</span></NavLink>
+      <NavLink to="/legal/terms_of_service" className={cls} onClick={onNavigate}><Scale size={16} /><span className="nav-label">Legal</span></NavLink>
     </>
   );
 };
@@ -103,7 +103,7 @@ export const App: React.FC = () => {
       {/* Mobile Compact Header */}
       <header className="mobile-bar">
         <Link to="/" className="brand-row" style={{ padding: 0 }}>
-          <span className="brand-mark" style={{ width: 30, height: 30 }}><img src="./brand/logo-mark.png" alt="Chess Ascendra" /></span>
+          <span className="brand-mark" style={{ width: 30, height: 30 }}><img src="./brand/logo-mark.png" alt="" /></span>
           <span>ASCENDRA</span>
         </Link>
         <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
@@ -121,13 +121,13 @@ export const App: React.FC = () => {
         <div className="mobile-drawer-inner" onClick={(e) => e.stopPropagation()}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
             <Link to="/" className="brand-row" style={{ padding: 0 }}>
-              <span className="brand-mark"><img src="./brand/logo-mark.png" alt="Chess Ascendra" /></span>
+              <span className="brand-mark"><img src="./brand/logo-mark.png" alt="" /></span>
               <span>ASCENDRA</span>
             </Link>
             <button className="btn btn-ghost btn-icon" onClick={() => setDrawerOpen(false)} aria-label="Close menu"><X size={18} /></button>
           </div>
           <PrimaryNav onNavigate={() => setDrawerOpen(false)} />
-          <SecondaryNav onNavigate={() => setDrawerOpen(false)} />
+          <SecondaryNav userId={user?.id} onNavigate={() => setDrawerOpen(false)} />
           <div className="sidebar-footer">
             {user ? (
               <button className="btn btn-sm btn-block" onClick={() => { logout(); setDrawerOpen(false); }}>Sign Out (@{user.username})</button>
@@ -145,19 +145,19 @@ export const App: React.FC = () => {
       <div className="app-shell">
         <aside className={`sidebar ${collapsed ? 'collapsed' : ''}`} aria-label="Main navigation">
           <Link to="/" className="brand-row" title="CHESS ASCENDRA">
-            <span className="brand-mark"><img src="./brand/logo-mark.png" alt="Chess Ascendra" /></span>
+            <span className="brand-mark"><img src="./brand/logo-mark.png" alt="" /></span>
             <span className="brand-text">ASCENDRA</span>
           </Link>
 
           <PrimaryNav />
-          <SecondaryNav />
+          <SecondaryNav userId={user?.id} />
 
           <div className="sidebar-footer">
             {user ? (
               <Link to={`/profile/${user.id}`} className="nav-link" title={user.profile.displayName}>
-                <User size={17} />
+                <PlayerAvatar userId={user.id} avatarVersion={(user.profile as any).avatarVersion} displayName={user.profile.displayName} size={22} isMe />
                 <span className="nav-label sidebar-user-meta" style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                  {user.profile.countryFlag} {user.username}
+                  {user.username}
                 </span>
               </Link>
             ) : (
@@ -182,7 +182,7 @@ export const App: React.FC = () => {
           <Routes>
             <Route path="/" element={<HomePage />} />
             <Route path="/play" element={<PlayOnlinePage />} />
-            <Route path="/computer" element={<PlayComputerPage />} />
+            <Route path="/computer" element={<Navigate to="/play" replace />} />
             <Route path="/analysis" element={<AnalysisPage />} />
             <Route path="/review" element={<GameReviewPage />} />
             <Route path="/history" element={<GameHistoryPage />} />

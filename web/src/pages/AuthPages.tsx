@@ -1,23 +1,37 @@
 import React, { useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { apiRequest } from '../services/api';
 import { useAuth } from '../services/authContext';
+
+function buildReturnUrl(params: URLSearchParams): string {
+  const next = params.get('next');
+  if (!next || !next.startsWith('/')) return '/';
+  const carry = new URLSearchParams();
+  for (const k of ['tc', 'mode', 'humanOnly']) {
+    const v = params.get(k);
+    if (v) carry.set(k, v);
+  }
+  const qs = carry.toString();
+  return qs ? `${next}${next.includes('?') ? '&' : '?'}${qs}` : next;
+}
 
 export const LoginPage: React.FC = () => {
   const { setSession } = useAuth();
   const nav = useNavigate();
+  const [params] = useSearchParams();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [forgotMsg, setForgotMsg] = useState<string | null>(null);
+  const registerHref = params.toString() ? `/register?${params.toString()}` : '/register';
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault(); setErr(null); setBusy(true);
     try {
       const data = await apiRequest('/api/v1/auth/login', { method: 'POST', auth: false, body: { email: email.trim(), password } });
       setSession(data.token, data.user);
-      nav('/');
+      nav(buildReturnUrl(params));
     } catch (e: any) { setErr(e.message || 'Sign in failed.'); } finally { setBusy(false); }
   };
 
@@ -34,7 +48,8 @@ export const LoginPage: React.FC = () => {
     <div style={{ maxWidth: 420, margin: '28px auto' }}>
       <div className="card">
         <div style={{ textAlign: 'center', marginBottom: 14 }}>
-          <img src="./brand/logo-full.png" alt="CHESS ASCENDRA" style={{ width: 92, height: 92, borderRadius: 16, margin: '0 auto 10px', display: 'block', border: '1px solid rgba(24, 180, 212, 0.25)' }} />
+          <img src="./brand/logo-dark.png" alt="" style={{ width: 68, height: 68, borderRadius: 15, margin: '0 auto 8px', display: 'block', border: '1px solid rgba(24, 180, 212, 0.28)', boxShadow: '0 6px 18px rgba(0,0,0,0.3)' }} />
+          <div style={{ fontSize: '0.72rem', fontWeight: 800, letterSpacing: '0.14em', color: 'var(--accent)', marginBottom: 4 }}>CHESS ASCENDRA</div>
           <h1 style={{ margin: 0, fontSize: '1.35rem' }}>Sign In</h1>
           <p className="secondary small" style={{ margin: '4px 0 0' }}>Same account across Android &amp; Web.</p>
         </div>
@@ -53,7 +68,7 @@ export const LoginPage: React.FC = () => {
         </form>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 14 }} className="small">
           <button type="button" className="btn btn-ghost btn-sm" onClick={handleForgot}>Forgot password?</button>
-          <Link to="/register">Create account</Link>
+          <Link to={registerHref}>Create account</Link>
         </div>
       </div>
     </div>
@@ -63,6 +78,7 @@ export const LoginPage: React.FC = () => {
 export const RegisterPage: React.FC = () => {
   const { setSession } = useAuth();
   const nav = useNavigate();
+  const [params] = useSearchParams();
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -106,7 +122,7 @@ export const RegisterPage: React.FC = () => {
           }).catch(() => {});
         }
       }
-      nav('/');
+      nav(buildReturnUrl(params));
     } catch (e: any) { setErr(e.message || 'Registration failed.'); } finally { setBusy(false); }
   };
 
@@ -114,7 +130,8 @@ export const RegisterPage: React.FC = () => {
     <div style={{ maxWidth: 460, margin: '20px auto' }}>
       <div className="card">
         <div style={{ textAlign: 'center', marginBottom: 10 }}>
-          <img src="./brand/logo-full.png" alt="CHESS ASCENDRA" style={{ width: 84, height: 84, borderRadius: 14, margin: '0 auto 8px', display: 'block', border: '1px solid rgba(24, 180, 212, 0.25)' }} />
+          <img src="./brand/logo-dark.png" alt="" style={{ width: 62, height: 62, borderRadius: 14, margin: '0 auto 8px', display: 'block', border: '1px solid rgba(24, 180, 212, 0.28)', boxShadow: '0 6px 16px rgba(0,0,0,0.28)' }} />
+          <div style={{ fontSize: '0.7rem', fontWeight: 800, letterSpacing: '0.14em', color: 'var(--accent)', marginBottom: 2 }}>CHESS ASCENDRA</div>
           <h1 style={{ margin: 0, fontSize: '1.35rem' }}>Create Account</h1>
         </div>
         <p className="secondary small" style={{ textAlign: 'center', marginTop: 0 }}>3–24 characters: letters (A–Z, a–z), numbers (0–9), and underscores (_). No spaces.</p>

@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { Search } from 'lucide-react';
 import { apiRequest } from '../services/api';
 import { useAuth } from '../services/authContext';
+import { CountryFlag } from '../components/CountryFlag';
 
 interface LeaderboardRow {
   rank: number;
@@ -10,7 +11,6 @@ interface LeaderboardRow {
   handle: string;
   displayName: string;
   countryCode: string;
-  countryFlag: string;
   rating: number;
   gamesPlayed: number;
   wins: number;
@@ -60,7 +60,7 @@ export const LeaderboardsPage: React.FC = () => {
       <div className="page-header">
         <div>
           <h1>Leaderboard</h1>
-          <div className="page-sub">Official Human rankings (default) · 220 Fictional AI Opponents · Combined view.</div>
+          <div className="page-sub">Official Human rankings (default) · Fictional AI Opponents · Combined view.</div>
         </div>
         {data?.currentUserRank && (
           <span className="badge badge-gold">Your Rank #{data.currentUserRank.rank} · {data.currentUserRank.rating}</span>
@@ -114,9 +114,7 @@ export const LeaderboardsPage: React.FC = () => {
             </tr>
           </thead>
           <tbody>
-            {loading && (
-              <tr><td colSpan={6}><div className="skeleton" style={{ width: '75%' }} /></td></tr>
-            )}
+            {loading && <tr><td colSpan={6}><div className="skeleton" style={{ width: '75%' }} /></td></tr>}
             {!loading && (!data || data.entries.length === 0) && (
               <tr><td colSpan={6} className="muted" style={{ textAlign: 'center', padding: 24 }}>No ranked entries match this filter yet.</td></tr>
             )}
@@ -124,22 +122,21 @@ export const LeaderboardsPage: React.FC = () => {
               <tr key={`${r.isAi ? 'ai' : 'u'}-${r.id}`} className={!r.isAi && user?.id === r.id ? 'me-row' : ''}>
                 <td style={{ fontWeight: 800, width: 64 }}>#{r.rank}</td>
                 <td>
-                  <Link to={r.isAi ? `/ai/${r.id}` : `/profile/${r.id}`} style={{ color: 'var(--text)', fontWeight: 700 }}>
-                    <span title={r.countryCode}>{r.countryFlag}</span> {r.displayName}
-                  </Link>{' '}
-                  {r.isAi && <span className="badge badge-ai">AI</span>}{' '}
-                  {r.provisional && <span className="muted tiny" title="Provisional rating">?</span>}
-                  <div className="tiny muted">{r.handle}</div>
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                    <CountryFlag code={r.countryCode} width={20} height={15} />
+                    <Link to={r.isAi ? `/ai/${r.id}` : `/profile/${r.id}`} style={{ color: 'var(--text)', fontWeight: 700 }}>
+                      {r.displayName}
+                    </Link>
+                    {r.isAi && <span className="badge badge-ai">AI</span>}
+                    {r.provisional && <span className="muted tiny" title="Provisional rating">?</span>}
+                  </div>
+                  <div className="tiny muted" style={{ paddingLeft: 27 }}>{r.handle}</div>
                 </td>
                 <td style={{ fontWeight: 800, fontVariantNumeric: 'tabular-nums' }}>{r.rating}</td>
                 <td>{r.gamesPlayed}</td>
                 <td className="secondary">{r.wins} / {r.losses} / {r.draws}</td>
                 <td>
-                  {r.isAi ? (
-                    <Link to={`/computer?aiId=${r.id}`} className="btn btn-primary btn-sm">Challenge</Link>
-                  ) : (
-                    <Link to={`/profile/${r.id}`} className="btn btn-sm">Profile</Link>
-                  )}
+                  <Link to={r.isAi ? `/ai/${r.id}` : `/profile/${r.id}`} className="btn btn-sm">Profile</Link>
                 </td>
               </tr>
             ))}

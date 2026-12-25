@@ -127,7 +127,8 @@ class AscendraTheme {
       ),
       cardTheme: CardThemeData(
         color: card,
-        elevation: 0,
+        elevation: brightness == Brightness.dark ? 1.5 : 1.0,
+        shadowColor: Colors.black.withValues(alpha: 0.34),
         margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(AscendraRadii.lg),
@@ -164,7 +165,9 @@ class AscendraTheme {
           foregroundColor: onPrimary,
           disabledBackgroundColor: elevated,
           disabledForegroundColor: textSecondary,
-          elevation: 0,
+          // Subtle 2.1D elevation reserved for primary actions only
+          elevation: 2,
+          shadowColor: Colors.black.withValues(alpha: 0.42),
           minimumSize: const Size(48, 49),
           padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
           textStyle: textTheme.labelLarge?.copyWith(
@@ -174,6 +177,10 @@ class AscendraTheme {
           ),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(AscendraRadii.lg),
+            side: BorderSide(
+              color: Colors.white.withValues(alpha: brightness == Brightness.dark ? 0.14 : 0.25),
+              width: 0.8,
+            ),
           ),
         ),
       ),
