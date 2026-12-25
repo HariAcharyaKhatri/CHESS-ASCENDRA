@@ -6,6 +6,8 @@ import { useAuth } from '../services/authContext';
 import { CountryFlag } from '../components/CountryFlag';
 import { PlayerAvatar } from '../components/PlayerAvatar';
 import { AvatarUploadModal } from '../components/AvatarUploadModal';
+import { suggestCountryFromLocale } from '../utils/countrySuggest';
+import { loadGameplayPrefs, saveGameplayPrefs, type GameplayPrefs } from '../utils/gameplayPrefs';
 
 export const SettingsPage: React.FC = () => {
   const { user, refreshUser, logout } = useAuth();
@@ -22,6 +24,14 @@ export const SettingsPage: React.FC = () => {
   const [delText, setDelText] = useState('');
   const [showDelete, setShowDelete] = useState(false);
   const [avatarOpen, setAvatarOpen] = useState(false);
+  const [gPrefs, setGPrefs] = useState<GameplayPrefs>(() => loadGameplayPrefs());
+  const [countrySuggestion, setCountrySuggestion] = useState<{ code: string; name: string } | null>(() => suggestCountryFromLocale());
+
+  const updateGPrefs = (patch: Partial<GameplayPrefs>) => {
+    const next = { ...gPrefs, ...patch };
+    setGPrefs(next);
+    saveGameplayPrefs(next);
+  };
 
   useEffect(() => {
     apiRequest('/api/v1/countries', { auth: false }).then((d) => setCountries(d.countries ?? [])).catch(() => {});
@@ -59,7 +69,24 @@ export const SettingsPage: React.FC = () => {
           <p className="secondary small" style={{ marginTop: 0 }}>Sign in to edit your profile, photo, country, privacy settings, or delete your account.</p>
           <Link to="/login" className="btn btn-primary btn-sm">Sign In</Link>
         </div>
-        {legalLinks}
+        <div className="card" style={{ marginBottom: 14 }}>
+        <h3 style={{ marginTop: 0 }}>Board &amp; Gameplay Preferences</h3>
+        <div className="grid" style={{ gap: 10 }}>
+          <div>
+            <label className="label">Piece Interaction</label>
+            <select className="select" value={gPrefs.interactionMode} onChange={(e) => updateGPrefs({ interactionMode: e.target.value as GameplayPrefs['interactionMode'] })}>
+              <option value="both">Tap and Drag (Default)</option>
+              <option value="tap">Tap Only</option>
+              <option value="drag">Drag Only</option>
+            </select>
+          </div>
+          <label className="small secondary"><input type="checkbox" checked={gPrefs.enablePremoves} onChange={(e) => updateGPrefs({ enablePremoves: e.target.checked })} /> Enable Single Premove while waiting</label>
+          <label className="small secondary"><input type="checkbox" checked={gPrefs.autoQueen} onChange={(e) => updateGPrefs({ autoQueen: e.target.checked })} /> Auto-Queen on pawn promotion</label>
+          <label className="small secondary"><input type="checkbox" checked={gPrefs.animateMoves} onChange={(e) => updateGPrefs({ animateMoves: e.target.checked })} /> Smooth piece move animations (125 ms)</label>
+        </div>
+      </div>
+
+      {legalLinks}
       </div>
     );
   }
@@ -112,7 +139,19 @@ export const SettingsPage: React.FC = () => {
         <div className="grid">
           <div><label className="label">Display Name</label><input className="input" value={displayName} onChange={(e) => setDisplayName(e.target.value)} /></div>
           <div>
-            <label className="label">Country (optional — never inferred from GPS or IP)</label>
+            <label className="label">Country (optional — never inferred from GPS or names)</label>
+            {countryCode === 'UN' && countrySuggestion && (
+              <div className="notice tiny" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 8 }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <CountryFlag code={countrySuggestion.code} width={16} height={12} />
+                  Suggested from browser locale: <strong>{countrySuggestion.name}</strong>
+                </span>
+                <span style={{ display: 'flex', gap: 6 }}>
+                  <button type="button" className="btn btn-primary btn-sm" onClick={() => { setCountryCode(countrySuggestion.code); setCountrySuggestion(null); }}>Use</button>
+                  <button type="button" className="btn btn-sm" onClick={() => setCountrySuggestion(null)}>Dismiss</button>
+                </span>
+              </div>
+            )}
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <CountryFlag code={countryCode} width={26} height={19} />
               <select className="select" value={countryCode} onChange={(e) => setCountryCode(e.target.value)}>
@@ -124,6 +163,23 @@ export const SettingsPage: React.FC = () => {
           <label className="small secondary"><input type="checkbox" checked={showCountry} onChange={(e) => setShowCountry(e.target.checked)} /> Show country flag publicly</label>
           <label className="small secondary"><input type="checkbox" checked={showRecent} onChange={(e) => setShowRecent(e.target.checked)} /> Show recent games on profile</label>
           <div><button className="btn btn-primary btn-sm" onClick={saveProfile}>Save Profile</button></div>
+        </div>
+      </div>
+
+      <div className="card" style={{ marginBottom: 14 }}>
+        <h3 style={{ marginTop: 0 }}>Board &amp; Gameplay Preferences</h3>
+        <div className="grid" style={{ gap: 10 }}>
+          <div>
+            <label className="label">Piece Interaction</label>
+            <select className="select" value={gPrefs.interactionMode} onChange={(e) => updateGPrefs({ interactionMode: e.target.value as GameplayPrefs['interactionMode'] })}>
+              <option value="both">Tap and Drag (Default)</option>
+              <option value="tap">Tap Only</option>
+              <option value="drag">Drag Only</option>
+            </select>
+          </div>
+          <label className="small secondary"><input type="checkbox" checked={gPrefs.enablePremoves} onChange={(e) => updateGPrefs({ enablePremoves: e.target.checked })} /> Enable Single Premove while waiting</label>
+          <label className="small secondary"><input type="checkbox" checked={gPrefs.autoQueen} onChange={(e) => updateGPrefs({ autoQueen: e.target.checked })} /> Auto-Queen on pawn promotion</label>
+          <label className="small secondary"><input type="checkbox" checked={gPrefs.animateMoves} onChange={(e) => updateGPrefs({ animateMoves: e.target.checked })} /> Smooth piece move animations (125 ms)</label>
         </div>
       </div>
 

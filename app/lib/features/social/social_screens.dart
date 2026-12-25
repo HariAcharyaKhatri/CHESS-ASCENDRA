@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/theme/app_theme.dart';
 import '../../domain/models/bot_model.dart';
+import '../../shared/widgets/country_flag_widget.dart';
 import '../../state/app_state.dart';
 import '../online/online_gameplay_screen.dart';
 import '../online/private_room_screen.dart';
@@ -55,7 +56,9 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
   List<Map<String, dynamic>> _outgoingChallenges = [];
   List<Map<String, dynamic>> _recentlyAcceptedChallenges = [];
   Timer? _challengePollTimer;
+  Timer? _challengeTickTimer;
   String _selectedCat = 'blitz';
+  String _rankCategory = 'humans'; // 'humans' | 'ai_competitive' | 'ai'
   bool _loadingSocial = false;
 
   @override
@@ -67,9 +70,66 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
   @override
   void dispose() {
     _challengePollTimer?.cancel();
+    _challengeTickTimer?.cancel();
     _roomCodeCtrl.dispose();
     _searchCtrl.dispose();
     super.dispose();
+  }
+
+  List<Map<String, dynamic>> _dedupeAndPruneChallenges(
+    List<Map<String, dynamic>> raw, {
+    required bool incoming,
+  }) {
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final seenIds = <String>{};
+    final seenPairs = <String>{};
+    final out = <Map<String, dynamic>>[];
+    for (final ch in raw) {
+      if (ch['status']?.toString() != null && ch['status'].toString() != 'pending') continue;
+      final id = ch['id']?.toString() ?? '';
+      if (id.isEmpty || seenIds.contains(id)) continue;
+      final expRaw = ch['expiresAt']?.toString();
+      if (expRaw != null && expRaw.isNotEmpty) {
+        final exp = DateTime.tryParse(expRaw)?.millisecondsSinceEpoch;
+        if (exp != null && nowMs >= exp) continue;
+      }
+      final pairKey = incoming
+          ? (ch['challengerId']?.toString() ?? ch['username']?.toString() ?? id)
+          : (ch['opponentId']?.toString() ?? ch['username']?.toString() ?? id);
+      if (seenPairs.contains(pairKey)) continue;
+      seenIds.add(id);
+      seenPairs.add(pairKey);
+      out.add(ch);
+    }
+    return out;
+  }
+
+  int _remainingSeconds(Map<String, dynamic> ch) {
+    final exp = DateTime.tryParse(ch['expiresAt']?.toString() ?? '');
+    if (exp == null) return 0;
+    return ((exp.millisecondsSinceEpoch - DateTime.now().millisecondsSinceEpoch) / 1000).ceil().clamp(0, 999);
+  }
+
+  void _syncChallengeTicker() {
+    final activeAny = _incomingChallenges.isNotEmpty || _outgoingChallenges.isNotEmpty;
+    if (!activeAny) {
+      _challengeTickTimer?.cancel();
+      _challengeTickTimer = null;
+      return;
+    }
+    _challengeTickTimer ??= Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      final nextIn = _dedupeAndPruneChallenges(_incomingChallenges, incoming: true);
+      final nextOut = _dedupeAndPruneChallenges(_outgoingChallenges, incoming: false);
+      setState(() {
+        _incomingChallenges = nextIn;
+        _outgoingChallenges = nextOut;
+      });
+      if (nextIn.isEmpty && nextOut.isEmpty) {
+        _challengeTickTimer?.cancel();
+        _challengeTickTimer = null;
+      }
+    });
   }
 
   TimeControlPreset _currentTc(List<TimeControlPreset> presets) {
@@ -153,13 +213,20 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
       setState(() {
         _friends = (results[0]['friends'] as List<dynamic>? ?? const []).cast<Map<String, dynamic>>();
         _incomingRequests = (results[1]['incoming'] as List<dynamic>? ?? const []).cast<Map<String, dynamic>>();
-        _incomingChallenges = (results[2]['incoming'] as List<dynamic>? ?? const []).cast<Map<String, dynamic>>();
-        _outgoingChallenges = (results[2]['outgoing'] as List<dynamic>? ?? const []).cast<Map<String, dynamic>>();
+        _incomingChallenges = _dedupeAndPruneChallenges(
+          (results[2]['incoming'] as List<dynamic>? ?? const []).cast<Map<String, dynamic>>(),
+          incoming: true,
+        );
+        _outgoingChallenges = _dedupeAndPruneChallenges(
+          (results[2]['outgoing'] as List<dynamic>? ?? const []).cast<Map<String, dynamic>>(),
+          incoming: false,
+        );
         _recentlyAcceptedChallenges =
             (results[2]['recentlyAccepted'] as List<dynamic>? ?? const []).cast<Map<String, dynamic>>();
         _loadingSocial = false;
       });
       _syncChallengePoll();
+      _syncChallengeTicker();
     } catch (_) {
       if (!silent && mounted) setState(() => _loadingSocial = false);
     }
@@ -167,11 +234,14 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
 
   Future<void> _loadLeaderboard() async {
     try {
-      final res = await ref.read(appStateProvider.notifier).apiClient.getJson('/leaderboards/$_selectedCat');
+      final res = await ref
+          .read(appStateProvider.notifier)
+          .apiClient
+          .getJson('/leaderboards/$_selectedCat?category=$_rankCategory');
       if (!mounted) return;
       setState(() {
         _leaderboard = (res['entries'] as List<dynamic>).cast<Map<String, dynamic>>();
-        _leaderboardStatusNote = null;
+        _leaderboardStatusNote = res['disclaimer']?.toString();
       });
     } catch (_) {
       if (!mounted) return;
@@ -450,42 +520,6 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
                     ),
                   ),
                 ),
-                if (_incomingChallenges.isNotEmpty) ...[
-                  const SizedBox(height: 12),
-                  Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(14),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text('Incoming Challenges', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
-                          const SizedBox(height: 6),
-                          ..._incomingChallenges.map(
-                            (ch) => ListTile(
-                              dense: true,
-                              contentPadding: EdgeInsets.zero,
-                              title: Text('${ch['username']} (${ch['timeControlLabel']})'),
-                              subtitle: const Text('Casual 1v1 friend match'),
-                              trailing: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  TextButton(
-                                    onPressed: () => _respondChallenge(ch, false, presets),
-                                    child: const Text('Decline'),
-                                  ),
-                                  ElevatedButton(
-                                    onPressed: () => _respondChallenge(ch, true, presets),
-                                    child: const Text('Accept'),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
                 if (_incomingRequests.isNotEmpty) ...[
                   const SizedBox(height: 12),
                   Card(
@@ -568,21 +602,6 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
                               ),
                             ),
                           ),
-                        if (_outgoingChallenges.isNotEmpty) ...[
-                          const Divider(height: 14),
-                          ..._outgoingChallenges.map(
-                            (ch) => ListTile(
-                              dense: true,
-                              contentPadding: EdgeInsets.zero,
-                              title: Text('Sent: ${ch['username']} (${ch['timeControlLabel']})'),
-                              subtitle: const Text('Waiting for friend to accept...'),
-                              trailing: TextButton(
-                                onPressed: () => _respondChallenge(ch, false, presets),
-                                child: const Text('Cancel'),
-                              ),
-                            ),
-                          ),
-                        ],
                       ],
                     ),
                   ),
@@ -768,10 +787,29 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
                 ),
               ],
             ),
-            // Leaderboards
+            // Leaderboards (3 separate categories!)
             ListView(
               padding: const EdgeInsets.all(14),
               children: [
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    ('humans', 'Human'),
+                    ('ai_competitive', 'AI Comp.'),
+                    ('ai', 'AI Fixed'),
+                  ].map((pair) {
+                    return ChoiceChip(
+                      label: Text(pair.$2),
+                      selected: _rankCategory == pair.$1,
+                      onSelected: (_) {
+                        setState(() => _rankCategory = pair.$1);
+                        _loadLeaderboard();
+                      },
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 8),
                 Wrap(
                   spacing: 8,
                   children: ['bullet', 'blitz', 'rapid', 'classical'].map((c) {
@@ -811,10 +849,117 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
                       ),
               ],
             ),
-            // Challenges & Achievements
+            // Challenges tab: Live Friend Challenges (deduped, unexpired only!) + Daily Quests & Achievements
             ListView(
               padding: const EdgeInsets.all(14),
               children: [
+                Row(
+                  children: [
+                    const Expanded(
+                      child: Text('Live 1v1 Challenges', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
+                    ),
+                    TextButton.icon(
+                      icon: const Icon(Icons.refresh, size: 16),
+                      label: const Text('Refresh'),
+                      onPressed: _loadSocialData,
+                    ),
+                  ],
+                ),
+                if (_incomingChallenges.isEmpty && _outgoingChallenges.isEmpty)
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: Text(
+                        'No active friend challenges right now. Expired challenges are automatically removed.',
+                        style: TextStyle(fontSize: 12.5, color: Colors.grey.shade400),
+                      ),
+                    ),
+                  )
+                else ...[
+                  ..._incomingChallenges.map((ch) {
+                    final secs = _remainingSeconds(ch);
+                    return Card(
+                      margin: const EdgeInsets.only(bottom: 8),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                        child: Row(
+                          children: [
+                            CountryFlagWidget(countryCode: ch['countryCode']?.toString() ?? 'UN', width: 18, height: 13),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    '${ch['displayName'] ?? ch['username']} · ${ch['timeControlLabel']}',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13),
+                                  ),
+                                  Text(
+                                    'Incoming • Casual • ${secs}s left',
+                                    style: TextStyle(fontSize: 11, color: secs <= 8 ? AscendraColors.warning : AscendraColors.slate),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            TextButton(
+                              style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                              onPressed: () => _respondChallenge(ch, false, presets),
+                              child: const Text('Decline', style: TextStyle(fontSize: 12)),
+                            ),
+                            const SizedBox(width: 4),
+                            ElevatedButton(
+                              style: ElevatedButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                backgroundColor: AscendraColors.sageButton,
+                                foregroundColor: Colors.white,
+                              ),
+                              onPressed: () => _respondChallenge(ch, true, presets),
+                              child: const Text('Accept', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  }),
+                  ..._outgoingChallenges.map((ch) {
+                    final secs = _remainingSeconds(ch);
+                    return Card(
+                      margin: const EdgeInsets.only(bottom: 8),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.schedule, size: 17, color: AscendraColors.gold),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Sent to ${ch['username']} · ${ch['timeControlLabel']}',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                                  ),
+                                  Text('Waiting • ${secs}s left', style: const TextStyle(fontSize: 11, color: AscendraColors.slate)),
+                                ],
+                              ),
+                            ),
+                            TextButton(
+                              style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                              onPressed: () => _respondChallenge(ch, false, presets),
+                              child: const Text('Cancel', style: TextStyle(fontSize: 12)),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  }),
+                ],
+                const SizedBox(height: 16),
                 const Text('Challenges (Verified Gameplay Only)',
                     style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
                 const SizedBox(height: 8),

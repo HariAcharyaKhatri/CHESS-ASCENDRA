@@ -652,21 +652,47 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     final blackFlag = widget.config.bot != null
         ? (widget.config.playerSide == Side.black ? myFlag : '🤖')
         : '🏳️';
+    final myCode = app.countryCode;
+    final whiteCode = widget.config.bot != null
+        ? (widget.config.playerSide == Side.white ? myCode : 'UN')
+        : 'UN';
+    final blackCode = widget.config.bot != null
+        ? (widget.config.playerSide == Side.black ? myCode : 'UN')
+        : 'UN';
+    final isDrawRes = _game.resultString() == '1/2-1/2';
+    final isWinRes = !isDrawRes &&
+        ((_game.resultString() == '1-0' && widget.config.playerSide == Side.white) ||
+            (_game.resultString() == '0-1' && widget.config.playerSide == Side.black));
+    final friendlyReason = formatTerminationReason(
+      _game.terminationLabel(),
+      isDraw: isDrawRes,
+      isWin: isWinRes,
+    );
     final resultData = PostGameResultData(
       title: title,
       score: _game.resultString(),
-      terminationReason: _game.terminationLabel(),
+      terminationReason: friendlyReason,
       matchClassification: widget.config.isPassAndPlay
           ? 'Pass & Play'
           : widget.config.isPractice
-              ? 'Practice (No Rewards)'
+              ? 'Practice (Unrated)'
               : 'Campaign Conquest',
       whiteName: whiteName,
       blackName: blackName,
       whiteFlag: whiteFlag,
       blackFlag: blackFlag,
+      whiteCountryCode: whiteCode,
+      blackCountryCode: blackCode,
+      whiteRatingText: widget.config.bot != null
+          ? (widget.config.playerSide == Side.white ? null : '${widget.config.bot!.targetElo} Elo')
+          : null,
+      blackRatingText: widget.config.bot != null
+          ? (widget.config.playerSide == Side.black ? null : '${widget.config.bot!.targetElo} Elo')
+          : null,
       opponentIsAi: widget.config.bot != null,
-      ratingLabel: widget.config.bot != null ? 'Target: ${widget.config.bot!.targetElo} Elo' : null,
+      isVictory: isWinRes,
+      isDraw: isDrawRes,
+      ratingLabel: widget.config.bot != null ? 'Campaign · Fixed ${widget.config.bot!.targetElo}' : null,
       rewardSummary: rewardSummary,
       openingName: GameReviewService.identifyOpening(_game.uciMoves),
       totalMoves: (_game.moves.length / 2).ceil(),

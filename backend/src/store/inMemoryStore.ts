@@ -1320,6 +1320,12 @@ export class AscendraStore {
 
     match.ratingDeltaWhite = Math.round((wAfter.rating - wBefore.rating) * 100) / 100;
     match.ratingDeltaBlack = Math.round((bAfter.rating - bBefore.rating) * 100) / 100;
+    match.whiteRatingBefore = Math.round(wBefore.rating);
+    match.whiteRatingAfter = Math.round(wAfter.rating);
+    match.blackRatingBefore = Math.round(bBefore.rating);
+    match.blackRatingAfter = Math.round(bAfter.rating);
+    match.ratingScope = 'human_competitive';
+    match.opponentFixedRating = false;
 
     // Separate verified counters
     wProg.verifiedRankedGames += 1;
@@ -1550,7 +1556,7 @@ export class AscendraStore {
    */
   public queryLeaderboard(params: {
     timeCategory: TimeCategory;
-    category?: 'humans' | 'ai' | 'all';
+    category?: 'humans' | 'ai_competitive' | 'ai' | 'all';
     scope?: 'all' | 'pilot';
     country?: string;
     search?: string;
@@ -1582,11 +1588,58 @@ export class AscendraStore {
       losses: number;
       draws: number;
       isAi: boolean;
+      fixedRating?: boolean;
+      ratingScope?: 'human_competitive' | 'ai_competitive' | 'ai_fixed';
       provisional: boolean;
       rank: number;
     };
 
     const raw: Array<Omit<Row, 'rank'>> = [];
+
+    if (category === 'ai_competitive') {
+      for (const user of this.users.values()) {
+        if (user.status === 'banned' || user.status === 'deleted') continue;
+        const prof = this.profiles.get(user.id);
+        const r = prof?.aiPracticeRatings?.[cat];
+        if (!r || r.gamesPlayed === 0) continue;
+        const showCountry = prof?.privacySettings?.showCountry ?? true;
+        const cc = showCountry ? (prof?.countryCode ?? 'UN') : 'UN';
+        const cInfo = getCountryByCode(cc);
+        let wins = 0;
+        let losses = 0;
+        let draws = 0;
+        for (const m of this.matches.values()) {
+          if (m.status !== 'completed' || m.timeCategory !== cat || !m.aiIdentityId) continue;
+          const isW = m.whiteUserId === user.id;
+          const isB = m.blackUserId === user.id;
+          if (!isW && !isB) continue;
+          if (m.outcome === 'draw') draws++;
+          else if ((isW && m.outcome === 'white_win') || (isB && m.outcome === 'black_win')) wins++;
+          else losses++;
+        }
+        raw.push({
+          id: user.id,
+          userId: user.id,
+          username: user.username,
+          handle: user.username,
+          displayName: prof?.displayName ?? user.username,
+          playerCode: user.playerCode,
+          countryCode: cInfo.code,
+          countryFlag: cInfo.flag,
+          avatarId: 'standard_king',
+          rating: Math.round(r.rating),
+          rd: Math.round(r.rd),
+          gamesPlayed: r.gamesPlayed,
+          wins,
+          losses,
+          draws,
+          isAi: false,
+          fixedRating: false,
+          ratingScope: 'ai_competitive',
+          provisional: r.provisional,
+        });
+      }
+    }
 
     if (category === 'humans' || category === 'all') {
       for (const user of this.users.values()) {
@@ -1657,7 +1710,9 @@ export class AscendraStore {
           losses: st.losses,
           draws: st.draws,
           isAi: true,
-          provisional: r.provisional,
+          fixedRating: true,
+          ratingScope: 'ai_fixed',
+          provisional: false,
         });
       }
     }
@@ -1759,10 +1814,17 @@ export class AscendraStore {
 
   public expirePendingChallenges(nowMs = Date.now()): FriendChallengeRecord[] {
     const expired: FriendChallengeRecord[] = [];
-    for (const ch of this.friendChallenges.values()) {
-      if (ch.status !== 'pending') continue;
+    // Phase 10: keep at most 1 newest unexpired pending challenge per (challengerId, opponentId) pair.
+    const latestByPair = new Map<string, FriendChallengeRecord>();
+    const pendingSorted = [...this.friendChallenges.values()]
+      .filter((ch) => ch.status === 'pending')
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+
+    for (const ch of pendingSorted) {
       const expMs = ch.expiresAt ? Date.parse(ch.expiresAt) : Date.parse(ch.createdAt) + 30_000;
-      if (nowMs >= expMs) {
+      const pairKey = `${ch.challengerId}:${ch.opponentId}`;
+      const isDuplicate = latestByPair.has(pairKey);
+      if (nowMs >= expMs || isDuplicate) {
         ch.status = 'expired';
         ch.respondedAt = new Date(nowMs).toISOString();
         expired.push(ch);
@@ -1770,9 +1832,12 @@ export class AscendraStore {
           challengeId: ch.id,
           challengerId: ch.challengerId,
           opponentId: ch.opponentId,
+          reason: isDuplicate ? 'duplicate_superseded' : 'ttl_expired',
         });
         this.emitToUser?.(ch.challengerId, 'friend:challenge_expired', { challengeId: ch.id, status: 'expired' });
         this.emitToUser?.(ch.opponentId, 'friend:challenge_expired', { challengeId: ch.id, status: 'expired' });
+      } else {
+        latestByPair.set(pairKey, ch);
       }
     }
     return expired;
@@ -2649,20 +2714,14 @@ export class AscendraStore {
     };
 
     let humanRatingDelta = 0;
-    let aiRatingDelta = 0;
+    const aiRatingDelta = 0; // Phase 10: ALL 220 AI opponent ratings are strictly FIXED!
     if (eligible) {
+      // Treat AI opponent's calibrated rating & uncertainty strictly as fixed reference values.
       const humanAfter = updateGlicko2(humanBefore, aiBefore, humanScore);
-      const aiAfter = updateGlicko2(aiBefore, humanBefore, aiScore);
       profile.aiPracticeRatings[cat] = humanAfter;
-      ai.ratings[cat] = aiAfter;
-      ai.peakRatings[cat] = Math.max(ai.peakRatings[cat], aiAfter.rating);
       humanRatingDelta = Math.round((humanAfter.rating - humanBefore.rating) * 100) / 100;
-      aiRatingDelta = Math.round((aiAfter.rating - aiBefore.rating) * 100) / 100;
 
-      // Gradually drift calibrated strength toward displayed rating (max ±15 Elo per match)
-      const drift = Math.max(-15, Math.min(15, Math.round((aiAfter.rating - ai.calibratedStrengthElo) * 0.15)));
-      ai.calibratedStrengthElo = Math.max(400, Math.min(2800, ai.calibratedStrengthElo + drift));
-
+      // Actual AI game statistics still update (ratings & calibratedStrengthElo remain frozen).
       const aiRes: 'win' | 'loss' | 'draw' = aiScore === 1 ? 'win' : aiScore === 0 ? 'loss' : 'draw';
       ai.totalGames += 1;
       ai.statsByTimeControl[cat].games += 1;
@@ -2678,24 +2737,34 @@ export class AscendraStore {
       }
       ai.lastMatchAt = nowIso;
 
+      // Preserve auditable record showing AI rating stayed unchanged (delta = 0).
       this.aiRatingHistory.push({
         id: crypto.randomUUID(),
         aiIdentityId: ai.id,
         matchId,
         timeCategory: cat,
         previousRating: aiBefore.rating,
-        newRating: aiAfter.rating,
-        ratingDelta: aiRatingDelta,
-        ratingDeviation: aiAfter.rd,
-        volatility: aiAfter.volatility,
+        newRating: aiBefore.rating,
+        ratingDelta: 0,
+        ratingDeviation: aiBefore.rd,
+        volatility: aiBefore.volatility,
         peakRating: ai.peakRatings[cat],
         result: aiRes,
         eligibleGameCount: ai.totalGames,
         recordedAt: nowIso,
       });
 
-      match.ratingDeltaWhite = payload.playerColor === 'white' ? humanRatingDelta : aiRatingDelta;
-      match.ratingDeltaBlack = payload.playerColor === 'black' ? humanRatingDelta : aiRatingDelta;
+      match.ratingDeltaWhite = payload.playerColor === 'white' ? humanRatingDelta : 0;
+      match.ratingDeltaBlack = payload.playerColor === 'black' ? humanRatingDelta : 0;
+      match.whiteRatingBefore = payload.playerColor === 'white' ? Math.round(humanBefore.rating) : Math.round(aiBefore.rating);
+      match.whiteRatingAfter = payload.playerColor === 'white' ? Math.round(humanAfter.rating) : Math.round(aiBefore.rating);
+      match.blackRatingBefore = payload.playerColor === 'black' ? Math.round(humanBefore.rating) : Math.round(aiBefore.rating);
+      match.blackRatingAfter = payload.playerColor === 'black' ? Math.round(humanAfter.rating) : Math.round(aiBefore.rating);
+      match.ratingScope = 'ai_competitive';
+      match.opponentFixedRating = true;
+    } else {
+      match.ratingScope = 'unrated';
+      match.opponentFixedRating = true;
     }
 
     this.matches.set(match.id, match);
@@ -2727,7 +2796,8 @@ export class AscendraStore {
         countryCode: ai.countryCode,
         countryFlag: ai.countryFlag,
         rating: ai.ratings[cat],
-        ratingDelta: aiRatingDelta,
+        ratingDelta: 0,
+        fixedRating: true,
       },
     };
   }

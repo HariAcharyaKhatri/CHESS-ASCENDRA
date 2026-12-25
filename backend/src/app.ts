@@ -51,6 +51,7 @@ function createRateLimiter(maxRequests: number, windowMs: number) {
 
 export interface AppDependencies {
   onMutate?: (immediate?: boolean) => void;
+  ensurePersisted?: () => Promise<void>;
   getHealthStatus?: () => {
     persistence: string;
     realtime: string;
@@ -195,7 +196,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
 
   app.post(
     '/api/v1/auth/register',
-    asyncWrap((req, res) => {
+    asyncWrap(async (req, res) => {
       const body = registerSchema.parse(req.body);
       const check = validateUsername(body.username);
       if (!check.valid) {
@@ -206,6 +207,9 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         email: body.email,
         password: body.password,
       });
+      // Phase 10: guarantee account rows exist durably in PostgreSQL before returning 201
+      // so immediate post-registration avatar uploads never hit FK 500 errors.
+      await deps.ensurePersisted?.();
       const token = signAccessToken(
         { sub: user.id, username: user.username, role: user.role, isGuest: false, tv: user.tokenVersion ?? 1 },
         config.jwtSecret,
@@ -853,8 +857,8 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         throw new DomainError(400, 'Invalid time category');
       }
       const rawType = String(req.query.category ?? 'humans').toLowerCase();
-      const category: 'humans' | 'ai' | 'all' =
-        rawType === 'ai' || rawType === 'all' ? rawType : 'humans';
+      const category: 'humans' | 'ai_competitive' | 'ai' | 'all' =
+        rawType === 'ai_competitive' || rawType === 'ai' || rawType === 'all' ? rawType : 'humans';
       const scope: 'all' | 'pilot' =
         String(req.query.scope ?? 'all').toLowerCase() === 'pilot' ? 'pilot' : 'all';
       const country = typeof req.query.country === 'string' ? req.query.country : undefined;
@@ -1330,6 +1334,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       const rawBuf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
       const nextVersion = (profile.avatarVersion ?? 0) + 1;
       const processed = await processAvatarUpload(rawBuf, userId, nextVersion);
+      await deps.ensurePersisted?.();
       await avatarStore.put(processed);
       profile.avatarVersion = nextVersion;
       res.json({

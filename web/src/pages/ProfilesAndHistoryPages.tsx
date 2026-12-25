@@ -199,7 +199,7 @@ export const HumanProfilePage: React.FC = () => {
           ) : matches.map((m) => (
             <div key={m.id} className="review-list-row">
               <div className="small">
-                <strong>{m.timeControlLabel}</strong> · {m.mode?.replace('_', ' ')} · {m.outcome?.replace('_', ' ') ?? m.status} · {m.totalPlies ?? m.moves?.length ?? 0} plies
+                <strong>{m.timeControlLabel}</strong> · {m.mode?.replace('_', ' ')} · {m.outcome?.replace('_', ' ') ?? m.status} · {Math.ceil((m.totalPlies ?? m.moves?.length ?? 0) / 2)} moves
               </div>
               {m.status === 'completed' && (
                 <Link to={`/review?matchId=${encodeURIComponent(m.id)}`} className="btn btn-sm">Review</Link>
@@ -337,7 +337,7 @@ export const GameHistoryPage: React.FC = () => {
                 <td>{m.mode?.replace('_', ' ')}</td>
                 <td>{m.timeControlLabel}</td>
                 <td>{m.outcome?.replace('_', ' ') ?? m.status}</td>
-                <td>{m.moves?.length ?? m.totalPlies ?? 0}</td>
+                <td>{Math.ceil((m.moves?.length ?? m.totalPlies ?? 0) / 2)}</td>
                 <td style={{ display: 'flex', gap: 6 }}>
                   {m.status === 'completed' && <Link to={`/review?matchId=${m.id}`} className="btn btn-primary btn-sm">Review</Link>}
                   <button className="btn btn-sm" onClick={() => navigator.clipboard?.writeText(m.pgn ?? '')}>Copy PGN</button>

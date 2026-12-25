@@ -46,6 +46,11 @@ class ChessBoardWidget extends StatefulWidget {
   final bool blindfoldHideBoard;
   final Square? confirmFrom;
   final Square? confirmTo;
+  final bool allowPremove;
+  final Square? premoveFrom;
+  final Square? premoveTo;
+  final void Function(Square from, Square to, Role? promotion)? onPremove;
+  final VoidCallback? onCancelPremove;
   final Map<Square, int> numberedSquares;
   final ValueChanged<Square>? onNumberedSquareTap;
 
@@ -76,6 +81,11 @@ class ChessBoardWidget extends StatefulWidget {
     this.blindfoldHideBoard = false,
     this.confirmFrom,
     this.confirmTo,
+    this.allowPremove = false,
+    this.premoveFrom,
+    this.premoveTo,
+    this.onPremove,
+    this.onCancelPremove,
     this.numberedSquares = const {},
     this.onNumberedSquareTap,
   });
@@ -201,7 +211,42 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> with TickerProvider
       widget.onNumberedSquareTap!(sq);
       return;
     }
-    if (!widget.interactive || widget.onMove == null) return;
+    if (!widget.interactive) {
+      if (!widget.allowPremove || widget.onPremove == null) return;
+      if ((widget.premoveFrom == sq || widget.premoveTo == sq) && _selectedSquare == null) {
+        widget.onCancelPremove?.call();
+        return;
+      }
+      if (_selectedSquare != null && _selectedSquare != sq) {
+        final moving = widget.board.pieceAt(_selectedSquare!);
+        final isPawnPromo = moving?.role == Role.pawn &&
+            ((moving?.color == Side.white && sq.rank == Rank.eighth) ||
+                (moving?.color == Side.black && sq.rank == Rank.first));
+        Role? promo;
+        if (isPawnPromo && moving != null) {
+          promo = Role.queen;
+        }
+        widget.onPremove!.call(_selectedSquare!, sq, promo);
+        setState(() {
+          _selectedSquare = null;
+          _legalTargets = const {};
+        });
+        return;
+      }
+      if (piece != null && piece.color == widget.sideToMove.opposite) {
+        setState(() {
+          _selectedSquare = sq;
+          _legalTargets = const {};
+        });
+      } else {
+        setState(() {
+          _selectedSquare = null;
+          _legalTargets = const {};
+        });
+        widget.onCancelPremove?.call();
+      }
+      return;
+    }
 
     final piece = widget.board.pieceAt(sq);
     if (_selectedSquare != null && _legalTargets.contains(sq)) {
@@ -350,6 +395,7 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> with TickerProvider
                       final isLight = (sq.file.value + sq.rank.value) % 2 == 1;
                       final isSelected = _selectedSquare == sq;
                       final isLast = widget.lastFrom == sq || widget.lastTo == sq;
+                      final isPremoveSq = widget.premoveFrom == sq || widget.premoveTo == sq;
                       final isConfirmFrom = widget.confirmFrom == sq;
                       final isConfirmTo = widget.confirmTo == sq;
                       final numberLabel = widget.numberedSquares[sq];
@@ -365,6 +411,8 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> with TickerProvider
                         bg = Color.lerp(bg, const Color(0xFF1ECAD3), 0.55)!;
                       } else if (isConfirmTo) {
                         bg = Color.lerp(bg, const Color(0xFF4CA873), 0.60)!;
+                      } else if (isPremoveSq) {
+                        bg = Color.lerp(bg, const Color(0xFFE0B35F), 0.56)!;
                       } else if (isSelected) {
                         bg = Color.lerp(bg, widget.boardTheme.selectedSquare, 0.72)!;
                       } else if (isLast) {
@@ -374,11 +422,25 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> with TickerProvider
                       return Expanded(
                         child: DragTarget<Square>(
                           onWillAcceptWithDetails: (details) {
-                            return widget.interactive &&
-                                widget.legalDestinationsFor(details.data).contains(sq);
+                            if (widget.interactive) {
+                              return widget.legalDestinationsFor(details.data).contains(sq);
+                            }
+                            return widget.allowPremove && details.data != sq;
                           },
                           onAcceptWithDetails: (details) {
-                            _executeMove(details.data, sq);
+                            if (widget.interactive) {
+                              _executeMove(details.data, sq);
+                            } else if (widget.allowPremove && widget.onPremove != null) {
+                              final moving = widget.board.pieceAt(details.data);
+                              final isPawnPromo = moving?.role == Role.pawn &&
+                                  ((moving?.color == Side.white && sq.rank == Rank.eighth) ||
+                                      (moving?.color == Side.black && sq.rank == Rank.first));
+                              widget.onPremove!.call(details.data, sq, isPawnPromo ? Role.queen : null);
+                              setState(() {
+                                _selectedSquare = null;
+                                _legalTargets = const {};
+                              });
+                            }
                           },
                           builder: (context, candidateData, _) {
                             final isDragHover = candidateData.isNotEmpty;
@@ -454,13 +516,16 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> with TickerProvider
                                 // Piece widget (bigger 96% fill inside box, hidden during slide animation or blindfold)
                                 if (piece != null && !hideForAnim && !widget.blindfoldHidePieces)
                                   Center(
-                                    child: widget.interactive && piece.color == widget.sideToMove
+                                    child: ((widget.interactive && piece.color == widget.sideToMove) ||
+                                            (!widget.interactive && widget.allowPremove && piece.color == widget.sideToMove.opposite))
                                         ? Draggable<Square>(
                                             data: sq,
                                             onDragStarted: () {
                                               setState(() {
                                                 _selectedSquare = sq;
-                                                _legalTargets = widget.legalDestinationsFor(sq);
+                                                _legalTargets = widget.interactive
+                                                    ? widget.legalDestinationsFor(sq)
+                                                    : const {};
                                               });
                                             },
                                             feedback: Material(

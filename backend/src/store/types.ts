@@ -135,6 +135,12 @@ export interface MatchRecord {
   fenHistory: string[];
   ratingDeltaWhite: number | null;
   ratingDeltaBlack: number | null;
+  whiteRatingBefore?: number | null;
+  whiteRatingAfter?: number | null;
+  blackRatingBefore?: number | null;
+  blackRatingAfter?: number | null;
+  ratingScope?: 'human_competitive' | 'ai_competitive' | 'unrated';
+  opponentFixedRating?: boolean;
   xpAwardedWhite: number;
   xpAwardedBlack: number;
   apAwardedWhite: number;

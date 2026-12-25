@@ -95,8 +95,11 @@ describe('Master Production Features: AI Population, Dynamic Ratings, Profiles, 
       .expect(201);
 
     expect(res1.body.duplicate).toBe(false);
+    // Phase 10 policy: Human AI competitive rating updates; AI opponent rating stays strictly FIXED!
     expect(res1.body.humanAiPracticeRating.rating).toBeGreaterThan(1200);
-    expect(res1.body.aiOpponent.rating.rating).toBeLessThan(aiInitialBlitz);
+    expect(res1.body.aiOpponent.rating.rating).toBe(aiInitialBlitz);
+    expect(res1.body.aiOpponent.ratingDelta).toBe(0);
+    expect(res1.body.aiOpponent.fixedRating).toBe(true);
 
     // STRICT INVARIANT: Human competitive ranked ratings, games & wins remain UNTOUCHED!
     const summary = store.getUserSummary(human.id);

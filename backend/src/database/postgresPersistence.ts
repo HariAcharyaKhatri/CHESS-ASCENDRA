@@ -492,6 +492,23 @@ export class PostgresPersistence implements AvatarStorageProvider {
     this.flushTimer.unref?.();
   }
 
+  public async flushNow(store: AscendraStore): Promise<void> {
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = null;
+    }
+    this.dirty = true;
+    while (this.isFlushing) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    if (this.dirty) {
+      await this.drainDirty(store);
+    }
+    if (this.lastFlushError) {
+      throw new Error(this.lastFlushError);
+    }
+  }
+
   private async drainDirty(store: AscendraStore): Promise<void> {
     if (this.isFlushing) return;
     this.isFlushing = true;
@@ -1102,6 +1119,8 @@ export function hydrateStoreFromPayload(store: AscendraStore, data: PersistedSto
 
   store.friendChallenges.clear();
   for (const [k, v] of data.friendChallenges ?? []) store.friendChallenges.set(k, v as never);
+  // Phase 10: Expire overdue pending challenges & deduplicate legacy duplicate pending pairs on hydration
+  store.expirePendingChallenges();
 
   store.friendships.clear();
   for (const [uid, list] of data.friendships) store.friendships.set(uid, new Set(list));

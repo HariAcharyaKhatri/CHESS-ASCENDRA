@@ -249,6 +249,42 @@ class ProfileScreen extends ConsumerWidget {
             ),
           ),
           const SizedBox(height: 10),
+          if (app.countryCode == 'UN') ...[
+            () {
+              final rawCc = WidgetsBinding.instance.platformDispatcher.locale.countryCode?.toUpperCase() ?? '';
+              final suggested = rawCc.isNotEmpty && rawCc != 'UN' ? CountryInfo.byCode(rawCc) : null;
+              if (suggested == null || suggested.code == 'UN') return const SizedBox.shrink();
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Card(
+                  color: AscendraColors.sageButton.withValues(alpha: 0.14),
+                  child: ListTile(
+                    dense: true,
+                    leading: CountryFlagWidget(
+                      countryCode: suggested.code,
+                      countryName: suggested.name,
+                      width: 24,
+                      height: 17,
+                    ),
+                    title: Text('Suggested from device locale: ${suggested.name}',
+                        style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700)),
+                    subtitle: const Text('Optional — no GPS or name inference used', style: TextStyle(fontSize: 11)),
+                    trailing: TextButton(
+                      onPressed: () async {
+                        final err = await ref.read(appStateProvider.notifier).updateCountryCode(suggested.code);
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text(err ?? 'Country set to ${suggested.name}')),
+                          );
+                        }
+                      },
+                      child: const Text('Use'),
+                    ),
+                  ),
+                ),
+              );
+            }(),
+          ],
           Card(
             child: ListTile(
               leading: CountryFlagWidget(

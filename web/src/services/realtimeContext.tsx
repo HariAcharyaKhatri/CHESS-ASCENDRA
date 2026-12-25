@@ -110,7 +110,11 @@ export const RealtimeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     if (!norm) return;
     setIncomingChallenges((prev) => {
       if (prev.some((c) => c.id === norm.id)) return prev;
-      return [norm, ...prev].slice(0, 10);
+      // Phase 10: enforce at most 1 active pending challenge per sender on the client as well.
+      const withoutSameSender = norm.challengerId
+        ? prev.filter((c) => c.challengerId !== norm.challengerId)
+        : prev;
+      return [norm, ...withoutSameSender].slice(0, 10);
     });
     if (!seenChallengeIdsRef.current.has(norm.id)) {
       seenChallengeIdsRef.current.add(norm.id);

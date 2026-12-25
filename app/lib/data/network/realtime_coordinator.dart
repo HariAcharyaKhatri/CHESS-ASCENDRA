@@ -231,6 +231,10 @@ class RealtimeCoordinator extends ChangeNotifier {
     final item = IncomingChallenge.tryParse(raw);
     if (item == null) return;
     if (!_incoming.any((c) => c.id == item.id)) {
+      // Phase 10: enforce at most 1 active pending challenge per sender on Android as well.
+      if (item.challengerId.isNotEmpty) {
+        _incoming.removeWhere((c) => c.challengerId == item.challengerId);
+      }
       _incoming.insert(0, item);
       if (_incoming.length > 10) _incoming.removeLast();
     }
@@ -268,9 +272,13 @@ class RealtimeCoordinator extends ChangeNotifier {
       final incRaw = results[0]['incoming'];
       if (incRaw is List) {
         _incoming.clear();
+        final seenSenders = <String>{};
         for (final r in incRaw) {
           final parsed = IncomingChallenge.tryParse(r);
           if (parsed != null) {
+            if (parsed.challengerId.isNotEmpty && !seenSenders.add(parsed.challengerId)) {
+              continue;
+            }
             _incoming.add(parsed);
             if (_seenChallengeIds.add(parsed.id) && !AppUpdateService.isInActiveGame) {
               _popupQueue.add(parsed.id);

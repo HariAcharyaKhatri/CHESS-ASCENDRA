@@ -149,6 +149,9 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
   MatchParticipant? _blackParticipant;
   double? _ratingDeltaWhite;
   double? _ratingDeltaBlack;
+  Square? _premoveFrom;
+  Square? _premoveTo;
+  Role? _premovePromo;
   int _xpAwardedMe = 0;
   int _apAwardedMe = 0;
   String? _matchOpeningName;
@@ -458,6 +461,9 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       if (!mounted) return;
       setState(() {
         _connected = false;
+        _premoveFrom = null;
+        _premoveTo = null;
+        _premovePromo = null;
         if (_endedBanner == null) _status = 'Disconnected — attempting reconnect...';
       });
       _voice?.onTurnChanged();
@@ -708,6 +714,21 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
           }
         });
 
+        // Phase 10: Execute queued single premove immediately once opponent move confirms our turn.
+        if (_endedBanner == null && _game.turn == _mySide && _premoveFrom != null && _premoveTo != null) {
+          final pFrom = _premoveFrom!;
+          final pTo = _premoveTo!;
+          final pPromo = _premovePromo;
+          setState(() {
+            _premoveFrom = null;
+            _premoveTo = null;
+            _premovePromo = null;
+          });
+          if (_game.legalDestinationsFrom(pFrom).contains(pTo)) {
+            _onMove(pFrom, pTo, _game.isPromotionMove(pFrom, pTo) ? (pPromo ?? Role.queen) : null);
+          }
+        }
+
         if (_matchId != null && _lastProcessedPly > 0) {
           final app = ref.read(appStateProvider);
           final moverArmy = prevSide == _mySide
@@ -856,14 +877,33 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     _voice?.announceGameOutcome(reason);
 
     final app = ref.read(appStateProvider);
+    final api = ref.read(appStateProvider.notifier).apiClient;
     final whiteName = _whiteParticipant?.displayName ?? (_mySide == Side.white ? app.username : 'White');
     final blackName = _blackParticipant?.displayName ?? (_mySide == Side.black ? app.username : 'Black');
+    final whiteCode = _whiteParticipant?.countryCode ?? (_mySide == Side.white ? app.countryCode : 'UN');
+    final blackCode = _blackParticipant?.countryCode ?? (_mySide == Side.black ? app.countryCode : 'UN');
     final whiteFlag = _whiteParticipant?.countryFlag ?? '🏳️';
     final blackFlag = _blackParticipant?.countryFlag ?? '🏳️';
+    final whiteAvUrl = _whiteParticipant?.isAi == true
+        ? null
+        : (api.resolveAbsoluteUrl(_whiteParticipant?.avatarUrl) ??
+            api.avatarUrlForUser(_whiteParticipant?.id, _whiteParticipant?.avatarVersion));
+    final blackAvUrl = _blackParticipant?.isAi == true
+        ? null
+        : (api.resolveAbsoluteUrl(_blackParticipant?.avatarUrl) ??
+            api.avatarUrlForUser(_blackParticipant?.id, _blackParticipant?.avatarVersion));
+    final wBefore = (data['whiteRatingBefore'] as num?)?.round();
+    final wAfter = (data['whiteRatingAfter'] as num?)?.round();
+    final bBefore = (data['blackRatingBefore'] as num?)?.round();
+    final bAfter = (data['blackRatingAfter'] as num?)?.round();
+    final myBefore = _mySide == Side.white ? wBefore : bBefore;
+    final myAfter = _mySide == Side.white ? wAfter : bAfter;
     final myDelta = _mySide == Side.white ? _ratingDeltaWhite : _ratingDeltaBlack;
     final ratingLabel = myDelta != null
-        ? 'Rating ${myDelta >= 0 ? "+" : ""}${myDelta.toStringAsFixed(1)}'
-        : (widget.mode == 'casual' ? 'Casual (unrated)' : null);
+        ? (myBefore != null && myAfter != null
+            ? '$myBefore → $myAfter (${myDelta.round() == 0 ? "Unchanged" : (myDelta > 0 ? "+${myDelta.round()}" : "−${myDelta.round().abs()}")})'
+            : '${myDelta >= 0 ? "+" : "−"}${myDelta.round().abs()}')
+        : (widget.mode == 'casual' ? 'Casual (Unrated)' : null);
     final rewardSummary = (_xpAwardedMe > 0 || _apAwardedMe > 0)
         ? '+$_xpAwardedMe XP • +$_apAwardedMe AP'
         : null;
@@ -876,17 +916,30 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     final opening = _matchOpeningName ??
         data['openingName']?.toString() ??
         GameReviewService.identifyOpening(_game.uciMoves);
+    final friendlyReason = formatTerminationReason(reason, isDraw: isDraw, isWin: myWin);
 
     final resultData = PostGameResultData(
       title: isDraw ? 'Draw' : (myWin ? 'Victory!' : 'Defeat'),
       score: score,
-      terminationReason: reason.replaceAll('_', ' '),
-      matchClassification: widget.mode == 'ranked' ? 'Ranked Online' : 'Casual Online',
+      terminationReason: friendlyReason,
+      matchClassification: widget.mode == 'ranked' ? 'Rated • ${_activeTc.label}' : 'Casual • ${_activeTc.label}',
       whiteName: whiteName,
       blackName: blackName,
       whiteFlag: whiteFlag,
       blackFlag: blackFlag,
+      whiteCountryCode: whiteCode,
+      blackCountryCode: blackCode,
+      whiteAvatarUrl: whiteAvUrl,
+      blackAvatarUrl: blackAvUrl,
+      whiteRatingText: wAfter != null
+          ? '$wAfter'
+          : (_whiteParticipant?.rating != null ? '${_whiteParticipant!.rating}' : null),
+      blackRatingText: bAfter != null
+          ? '$bAfter'
+          : (_blackParticipant?.rating != null ? '${_blackParticipant!.rating}' : null),
       opponentIsAi: (_mySide == Side.white ? _blackParticipant?.isAi : _whiteParticipant?.isAi) ?? false,
+      isVictory: myWin,
+      isDraw: isDraw,
       ratingLabel: ratingLabel,
       rewardSummary: rewardSummary,
       openingName: opening,
@@ -916,7 +969,10 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     setState(() {
       _drawOfferedByMe = false;
       _drawOfferedByOpponent = false;
-      _endedBanner = 'Game Over: $score (${reason.replaceAll('_', ' ')})';
+      _premoveFrom = null;
+      _premoveTo = null;
+      _premovePromo = null;
+      _endedBanner = '$friendlyReason ($score)';
       _status = _endedBanner!;
       _lastResultData = resultData;
       _lastCompletedSummary = summary;
@@ -1371,7 +1427,16 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       },
       child: Scaffold(
       appBar: AppBar(
-        title: Text('${widget.mode.toUpperCase()} • ${_activeTc.label}'),
+        toolbarHeight: 46,
+        title: Text(
+          '${widget.mode == 'ranked' ? 'Ranked' : 'Casual'} • ${_activeTc.label}',
+          style: const TextStyle(
+            fontFamily: AscendraTypography.sansFamily,
+            fontSize: 16,
+            fontWeight: FontWeight.w800,
+            letterSpacing: 0.1,
+          ),
+        ),
         actions: [
           if (_voiceEligible)
             IconButton(
@@ -1398,14 +1463,15 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
               PopupMenuItem(value: 'voice', child: Text('Voice Chess Settings')),
             ],
           ),
-          Padding(
-            padding: const EdgeInsets.only(right: 12),
-            child: Icon(
-              _connected ? Icons.wifi : Icons.wifi_off,
-              color: _connected ? AscendraColors.success : AscendraColors.warning,
-              size: 20,
+          if (_endedBanner == null)
+            Padding(
+              padding: const EdgeInsets.only(right: 12),
+              child: Icon(
+                _connected ? Icons.wifi : Icons.wifi_off,
+                color: _connected ? AscendraColors.success : AscendraColors.warning,
+                size: 20,
+              ),
             ),
-          ),
         ],
       ),
       body: SafeArea(
@@ -1426,9 +1492,9 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                   style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
                 ),
               ),
-            if (_matchId == null || _endedBanner != null || !_connected || _waitingForPlayers)
+              if (_matchId == null || _endedBanner != null || !_connected || _waitingForPlayers)
               Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
@@ -1626,6 +1692,19 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                           blindfoldHideBoard: app.voicePreferences.isBlindfold &&
                               app.voicePreferences.blindfoldHideMode == BlindfoldHideMode.hideBoard,
                           interactive: _endedBanner == null && _identityConfirmed && !_waitingForPlayers && _game.turn == _mySide,
+                          allowPremove: _endedBanner == null && _identityConfirmed && !_waitingForPlayers && _game.turn != _mySide,
+                          premoveFrom: _premoveFrom,
+                          premoveTo: _premoveTo,
+                          onPremove: (from, to, promo) => setState(() {
+                            _premoveFrom = from;
+                            _premoveTo = to;
+                            _premovePromo = promo;
+                          }),
+                          onCancelPremove: () => setState(() {
+                            _premoveFrom = null;
+                            _premoveTo = null;
+                            _premovePromo = null;
+                          }),
                           lastFrom: _game.lastMove?.from,
                           lastTo: _game.lastMove?.to,
                           checkedKingSquare: _game.checkedKingSquare,
@@ -1711,7 +1790,21 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                           icon: const Icon(Icons.flip, size: 20),
                           onPressed: () => setState(() => _flipped = !_flipped),
                         ),
-                        if (_endedBanner != null && _lastResultData != null)
+                        if (_premoveFrom != null && _premoveTo != null && _endedBanner == null)
+                          TextButton.icon(
+                            style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                            icon: const Icon(Icons.close, size: 15, color: AscendraColors.warning),
+                            label: Text(
+                              'Premove ${_premoveFrom!.name}→${_premoveTo!.name}',
+                              style: const TextStyle(fontSize: 11, color: AscendraColors.warning),
+                            ),
+                            onPressed: () => setState(() {
+                              _premoveFrom = null;
+                              _premoveTo = null;
+                              _premovePromo = null;
+                            }),
+                          )
+                        else if (_endedBanner != null && _lastResultData != null)
                           TextButton.icon(
                             icon: const Icon(Icons.emoji_events_outlined, size: 17),
                             label: const Text('Result'),

@@ -17,12 +17,14 @@ interface LeaderboardRow {
   losses: number;
   draws: number;
   isAi: boolean;
+  fixedRating?: boolean;
+  ratingScope?: string;
   provisional: boolean;
 }
 
 export const LeaderboardsPage: React.FC = () => {
   const { user } = useAuth();
-  const [category, setCategory] = useState<'humans' | 'ai' | 'all'>('humans');
+  const [category, setCategory] = useState<'humans' | 'ai_competitive' | 'ai'>('humans');
   const [timeCategory, setTimeCategory] = useState<'bullet' | 'blitz' | 'rapid' | 'classical'>('blitz');
   const [scope, setScope] = useState<'all' | 'pilot'>('all');
   const [search, setSearch] = useState('');
@@ -42,7 +44,7 @@ export const LeaderboardsPage: React.FC = () => {
     setErr(null);
     const qs = new URLSearchParams({
       category,
-      scope: category === 'humans' ? 'all' : scope,
+      scope: category === 'ai' ? scope : 'all',
       page: String(page),
       limit: '50',
     });
@@ -60,7 +62,7 @@ export const LeaderboardsPage: React.FC = () => {
       <div className="page-header">
         <div>
           <h1>Leaderboard</h1>
-          <div className="page-sub">Official Human rankings (default) · Fictional AI Opponents · Combined view.</div>
+          <div className="page-sub">Human Competitive (official) · Human vs AI Competitive · Fixed-Rating AI Opponents.</div>
         </div>
         {data?.currentUserRank && (
           <span className="badge badge-gold">Your Rank #{data.currentUserRank.rank} · {data.currentUserRank.rating}</span>
@@ -70,9 +72,9 @@ export const LeaderboardsPage: React.FC = () => {
       <div className="card" style={{ marginBottom: 14 }}>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
           <div className="tabs">
-            <button className={`tab ${category === 'humans' ? 'active' : ''}`} onClick={() => { setCategory('humans'); setPage(1); }}>Humans</button>
-            <button className={`tab ${category === 'ai' ? 'active' : ''}`} onClick={() => { setCategory('ai'); setPage(1); }}>AI</button>
-            <button className={`tab ${category === 'all' ? 'active' : ''}`} onClick={() => { setCategory('all'); setPage(1); }}>All Players</button>
+            <button className={`tab ${category === 'humans' ? 'active' : ''}`} onClick={() => { setCategory('humans'); setPage(1); }}>Human Competitive</button>
+            <button className={`tab ${category === 'ai_competitive' ? 'active' : ''}`} onClick={() => { setCategory('ai_competitive'); setPage(1); }}>AI Competitive</button>
+            <button className={`tab ${category === 'ai' ? 'active' : ''}`} onClick={() => { setCategory('ai'); setPage(1); }}>AI Opponents</button>
           </div>
           <div className="chip-row">
             {(['bullet', 'blitz', 'rapid', 'classical'] as const).map((tc) => (
@@ -89,7 +91,7 @@ export const LeaderboardsPage: React.FC = () => {
             <input className="input" style={{ paddingLeft: 30 }} placeholder="Search player or handle…" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} />
           </div>
           <input className="input" style={{ width: 120 }} placeholder="Country (IN)" maxLength={2} value={country} onChange={(e) => { setCountry(e.target.value); setPage(1); }} />
-          {category !== 'humans' && (
+          {category === 'ai' && (
             <button className={`chip ${scope === 'pilot' ? 'active' : ''}`} onClick={() => { setScope(scope === 'pilot' ? 'all' : 'pilot'); setPage(1); }}>
               {scope === 'pilot' ? '5-Bot Pilot: ON' : 'Filter: 5-Bot Pilot'}
             </button>
@@ -128,7 +130,8 @@ export const LeaderboardsPage: React.FC = () => {
                       {r.displayName}
                     </Link>
                     {r.isAi && <span className="badge badge-ai">AI</span>}
-                    {r.provisional && <span className="muted tiny" title="Provisional rating">?</span>}
+                    {r.fixedRating && <span className="tiny muted" title="AI rating is fixed">Fixed</span>}
+                    {!r.fixedRating && r.provisional && <span className="muted tiny" title="Provisional rating">?</span>}
                   </div>
                   <div className="tiny muted" style={{ paddingLeft: 27 }}>{r.handle}</div>
                 </td>

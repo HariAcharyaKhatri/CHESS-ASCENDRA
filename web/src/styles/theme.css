@@ -1,26 +1,26 @@
-/* CHESS ASCENDRA — Midnight Slate & Emerald Design System (Phase 5) */
+/* CHESS ASCENDRA — Obsidian & Emerald Design System (Phase 10) */
 :root {
-  --sidebar: #13171D;
-  --bg: #191E25;
-  --surface: #242C35;
-  --elevated: #2C3540;
-  --secondary: #303944;
-  --hover: #35414C;
-  --primary: #397C59;
-  --primary-hover: #468D68;
-  --primary-soft: rgba(57, 124, 89, 0.22);
-  --accent: #70B58B;
-  --text: #F1F5F9;
-  --text-secondary: #A8B3C0;
-  --muted: #7D8998;
-  --border: #39434F;
-  --border-subtle: rgba(168, 179, 192, 0.14);
+  --sidebar: #12161C;
+  --bg: #171B22;
+  --surface: #222A34;
+  --elevated: #303B48;
+  --secondary: #2A3441;
+  --hover: #364352;
+  --primary: #3C936B;
+  --primary-hover: #47A479;
+  --primary-soft: rgba(60, 147, 107, 0.22);
+  --accent: #6FAD83;
+  --text: #F1F4F8;
+  --text-secondary: #A5B1C0;
+  --muted: #7C8A9A;
+  --border: #394655;
+  --border-subtle: rgba(165, 177, 192, 0.14);
   --board-light: #DCE5D8;
-  --board-dark: #638570;
-  --success: #56B881;
-  --danger: #E06C75;
+  --board-dark: #5D816B;
+  --success: #6FAD83;
+  --danger: #D76B70;
   --warning: #E0B35F;
-  --gold: #C8AB72;
+  --gold: #E7BD76;
   --brilliant: #26C6DA;
   --great: #5C9CE6;
   --radius: 12px;
@@ -29,7 +29,7 @@
   --sidebar-w: 220px;
   --sidebar-w-collapsed: 66px;
   --bottom-nav-h: 60px;
-  --shadow-lg: 0 18px 44px rgba(0, 0, 0, 0.42);
+  --shadow-lg: 0 18px 44px rgba(0, 0, 0, 0.48);
 }
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -683,12 +683,60 @@ table.data-table tbody tr.me-row td { background: var(--primary-soft); }
   position: relative;
   width: 100%;
   aspect-ratio: 1 / 1;
-  border-radius: 6px;
-  overflow: hidden;
-  border: 1px solid #0E1216;
+  touch-action: none;
   user-select: none;
-  touch-action: manipulation;
+  -webkit-user-select: none;
+  overflow: hidden;
+  border-radius: 6px;
+  border: 1px solid #0E1216;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
+}
+.sq.hover-target { box-shadow: inset 0 0 0 3px rgba(231, 189, 118, 0.85); }
+.drag-ghost {
+  position: fixed;
+  pointer-events: none;
+  z-index: 250;
+  transform: translate(-50%, -50%);
+  filter: drop-shadow(0 8px 14px rgba(0,0,0,0.45));
+}
+.piece-glide {
+  position: absolute;
+  pointer-events: none;
+  z-index: 12;
+  will-change: transform;
+  transition: transform 125ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.sq img.piece.dragging-src { opacity: 0.25; }
+.result-banner {
+  border-radius: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  margin-bottom: 12px;
+}
+.result-banner.victory { background: linear-gradient(155deg, rgba(60, 147, 107, 0.22) 0%, var(--elevated) 100%); border-color: rgba(111, 173, 131, 0.55); }
+.result-banner.defeat { background: linear-gradient(155deg, rgba(215, 107, 112, 0.20) 0%, var(--elevated) 100%); border-color: rgba(215, 107, 112, 0.55); }
+.result-banner.draw { background: linear-gradient(155deg, rgba(165, 177, 192, 0.16) 0%, var(--elevated) 100%); border-color: rgba(165, 177, 192, 0.42); }
+.result-banner.abort { background: var(--elevated); border-color: var(--border); }
+.result-score-victory { color: var(--success); }
+.result-score-defeat { color: var(--danger); }
+.result-score-draw { color: var(--text); }
+.result-score-abort { color: var(--text-secondary); }
+.result-players-grid {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) auto minmax(0,1fr);
+  gap: 10px;
+  align-items: center;
+  margin-top: 10px;
+}
+.result-meta-chips { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin-top: 10px; }
+.result-chip {
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(18, 22, 28, 0.55);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
 }
 .chess-board-grid {
   display: grid;

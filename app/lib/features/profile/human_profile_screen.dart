@@ -130,6 +130,14 @@ class _HumanProfileScreenState extends ConsumerState<HumanProfileScreen> {
                                 '${p?['playerCode'] ?? ''} • ${country.name} • ${online ? "Online" : "Offline"}',
                                 style: TextStyle(fontSize: 12, color: Colors.grey.shade400),
                               ),
+                              if ((profileMap?['bio']?.toString() ?? p?['bio']?.toString() ?? '').trim().isNotEmpty)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 4),
+                                  child: Text(
+                                    (profileMap?['bio']?.toString() ?? p?['bio']?.toString() ?? '').trim(),
+                                    style: const TextStyle(fontSize: 12.5, color: AscendraColors.ivory),
+                                  ),
+                                ),
                               if ((profileMap?['favoriteOpening']?.toString() ?? '').isNotEmpty)
                                 Padding(
                                   padding: const EdgeInsets.only(top: 4),
@@ -200,15 +208,29 @@ class _HumanProfileScreenState extends ConsumerState<HumanProfileScreen> {
                 else if (_matches.isEmpty)
                   const Text('No completed public games yet.', style: TextStyle(fontSize: 12, color: Colors.grey))
                 else
-                  ..._matches.map((m) => Card(
-                        margin: const EdgeInsets.only(bottom: 6),
-                        child: ListTile(
-                          dense: true,
-                          title: Text('${m['timeControlLabel'] ?? 'Match'} • ${m['outcome'] ?? ''}'),
-                          subtitle: Text('${m['terminationReason'] ?? ''} • ${m['totalPlies'] ?? 0} plies'),
-                          trailing: Text(m['mode']?.toString() ?? '', style: const TextStyle(fontSize: 11)),
-                        ),
-                      )),
+                  ..._matches.map((m) {
+                    final plies = (m['totalPlies'] as num?)?.toInt() ?? 0;
+                    final fullMoves = (plies / 2).ceil();
+                    final rawOutcome = m['outcome']?.toString() ?? '';
+                    final outcomeText = rawOutcome == 'white_win'
+                        ? '1 – 0'
+                        : rawOutcome == 'black_win'
+                            ? '0 – 1'
+                            : rawOutcome == 'draw'
+                                ? '½ – ½'
+                                : rawOutcome;
+                    final rawReason = (m['terminationReason']?.toString() ?? '').replaceAll('_', ' ');
+                    final cleanMode = (m['mode']?.toString() ?? '').replaceAll('_', ' ');
+                    return Card(
+                      margin: const EdgeInsets.only(bottom: 6),
+                      child: ListTile(
+                        dense: true,
+                        title: Text('${m['timeControlLabel'] ?? 'Match'} • $outcomeText'),
+                        subtitle: Text('$rawReason • $fullMoves ${fullMoves == 1 ? "move" : "moves"}'),
+                        trailing: Text(cleanMode, style: const TextStyle(fontSize: 11, color: AscendraColors.slate)),
+                      ),
+                    );
+                  }),
               ],
             ),
     );

@@ -13,6 +13,7 @@ import { PlayerAvatar } from '../components/PlayerAvatar';
 import { PostGameResultModal } from '../components/PostGameResultModal';
 import { StockfishWorkerClient } from '../engine/stockfishWorker';
 import { scoreToCentipawns } from '../chess/accuracyCore.mjs';
+import { loadGameplayPrefs } from '../utils/gameplayPrefs';
 
 type TimeCat = 'bullet' | 'blitz' | 'rapid' | 'classical';
 type PageState =
@@ -95,6 +96,9 @@ export const PlayOnlinePage: React.FC = () => {
   const prevPlyRef = useRef<number>(0);
   const lastRevisionRef = useRef<number>(0);
   const readySentKeyRef = useRef<string | null>(null);
+  const endedHandledRef = useRef<string | null>(null);
+  const refreshUserRef = useRef(refreshUser);
+  refreshUserRef.current = refreshUser;
 
   const requestedMatchId = params.get('matchId');
   const routeHint = (location.state as any)?.matchHint;
@@ -145,6 +149,9 @@ export const PlayOnlinePage: React.FC = () => {
     outcome: 'white_win' | 'black_win' | 'draw' | null;
     terminationReason: string | null;
     savedNote: string | null;
+    humanRatingDelta?: number;
+    humanRatingBefore?: number | null;
+    humanRatingAfter?: number | null;
   } | null>(null);
   const [flipped, setFlipped] = useState(false);
   const [manualFlipOverride, setManualFlipOverride] = useState<boolean | null>(null);
@@ -154,7 +161,8 @@ export const PlayOnlinePage: React.FC = () => {
   const [blackMs, setBlackMs] = useState(initialPreset.initialSeconds * 1000);
   const [resignPrompt, setResignPrompt] = useState(false);
   const [resultOpen, setResultOpen] = useState(false);
-  const [premove, setPremove] = useState<{ from: string; to: string } | null>(null);
+  const [premove, setPremove] = useState<{ from: string; to: string; promotion?: string } | null>(null);
+  const gPrefs = useMemo(() => loadGameplayPrefs(), []);
 
   useEffect(() => {
     if (!requestedMatchId) setSelectedPreset(initialPreset);
@@ -237,14 +245,18 @@ export const PlayOnlinePage: React.FC = () => {
     }
 
     if (endedFlag || merged.status === 'completed' || merged.status === 'invalidated') {
+      const alreadyHandled = endedHandledRef.current === mid;
       setStatus('ended');
       setOpponentDiscSeconds(null);
       setDrawIncoming(false);
       setPremove(null);
-      setResultOpen(true);
-      soundService.playGameEnd();
-      try { localStorage.removeItem(ACTIVE_MATCH_KEY); } catch {}
-      void refreshUser();
+      if (!alreadyHandled) {
+        endedHandledRef.current = mid;
+        setResultOpen(true);
+        soundService.playGameEnd();
+        try { localStorage.removeItem(ACTIVE_MATCH_KEY); } catch {}
+        void refreshUserRef.current();
+      }
       return;
     }
 
@@ -269,7 +281,7 @@ export const PlayOnlinePage: React.FC = () => {
     if (Number(merged.initialSeconds ?? 0) >= 600) {
       try { localStorage.setItem(ACTIVE_MATCH_KEY, mid); } catch {}
     }
-  }, [user?.id, requestedMatchId, status, socket, refreshUser]);
+  }, [user?.id, requestedMatchId, status, socket]);
 
   // Helper: execute Stockfish 18 Lite human-like move for automatic AI fallback match
   const runAiTurn = async (opp: any, chessInst: Chess, ucis: string[], sans: string[], color: 'white' | 'black', preset: TimePreset) => {
@@ -331,11 +343,11 @@ export const PlayOnlinePage: React.FC = () => {
   const persistAiMatch = async (opp: any, color: 'white' | 'black', preset: TimePreset, ucis: string[], declaredResult: 'win' | 'loss' | 'draw', reason: string) => {
     if (!user || ucis.length < 4) return;
     try {
-      await apiRequest('/api/v1/ai/matches/complete', {
+      const res = await apiRequest<any>('/api/v1/ai/matches/complete', {
         method: 'POST',
         body: {
           aiIdentityId: opp.id,
-          matchClassification: 'HUMAN_VS_AI_PRACTICE',
+          matchClassification: 'HUMAN_VS_AI_FALLBACK',
           timeCategory: preset.category,
           timeControlLabel: preset.label,
           initialSeconds: preset.initialSeconds,
@@ -347,7 +359,16 @@ export const PlayOnlinePage: React.FC = () => {
           idempotencyKey: `web-auto-ai-${Date.now()}-${Math.random().toString(36).slice(2)}`,
         },
       });
-      setAiGame((prev) => (prev ? { ...prev, savedNote: 'Practice AI game saved. Official human ratings unaffected.' } : prev));
+      const d = Number(res?.humanRatingDelta ?? 0);
+      const after = res?.humanAiPracticeRating?.rating;
+      const before = typeof after === 'number' ? Math.round(after - d) : null;
+      setAiGame((prev) => (prev ? {
+        ...prev,
+        savedNote: `AI Competitive ${d >= 0 ? '+' : ''}${Math.round(d)} (AI rating fixed).`,
+        humanRatingDelta: d,
+        humanRatingBefore: before,
+        humanRatingAfter: typeof after === 'number' ? Math.round(after) : null,
+      } as any : prev));
     } catch { /* non-fatal */ }
   };
 
@@ -397,6 +418,7 @@ export const PlayOnlinePage: React.FC = () => {
     lastRevisionRef.current = 0;
     prevPlyRef.current = 0;
     readySentKeyRef.current = null;
+    endedHandledRef.current = null;
     setManualFlipOverride(null);
     setErrorMsg(null);
     if (!match || match.id !== requestedMatchId) {
@@ -404,18 +426,21 @@ export const PlayOnlinePage: React.FC = () => {
     }
   }, [requestedMatchId]);
 
-  // Hydrate match via authoritative REST whenever requestedMatchId & user are ready
+  const applyMatchRef = useRef(applyAuthoritativeMatch);
+  applyMatchRef.current = applyAuthoritativeMatch;
+
+  // Hydrate match via authoritative REST whenever requestedMatchId & user.id are ready (runs ONCE per match)
   useEffect(() => {
     if (!requestedMatchId) return;
     if (authLoading) return;
-    if (!user) {
+    if (!user?.id) {
       nav(`/login?next=${encodeURIComponent(`/play?matchId=${requestedMatchId}`)}`);
       return;
     }
     let cancelled = false;
     apiRequest<any>(`/api/v1/matches/${encodeURIComponent(requestedMatchId)}`)
       .then((res) => {
-        if (!cancelled && res?.id) applyAuthoritativeMatch(res, res.status === 'completed');
+        if (!cancelled && res?.id) applyMatchRef.current(res, res.status === 'completed');
       })
       .catch((e: any) => {
         if (!cancelled) {
@@ -430,7 +455,7 @@ export const PlayOnlinePage: React.FC = () => {
         }
       });
     return () => { cancelled = true; };
-  }, [requestedMatchId, authLoading, user, nav, applyAuthoritativeMatch]);
+  }, [requestedMatchId, authLoading, user?.id, nav]);
 
   // React to global abort events
   useEffect(() => {
@@ -472,12 +497,12 @@ export const PlayOnlinePage: React.FC = () => {
       prevPlyRef.current = 0;
       readySentKeyRef.current = null;
       setManualFlipOverride(null);
-      applyAuthoritativeMatch(data);
+      applyMatchRef.current(data);
     };
     const onStarted = (data: any) => {
       setInfoMsg(null);
       setOpponentDiscSeconds(null);
-      applyAuthoritativeMatch(data);
+      applyMatchRef.current(data);
     };
     const onAiMatched = (data: any) => {
       const preset: TimePreset = {
@@ -499,9 +524,9 @@ export const PlayOnlinePage: React.FC = () => {
       setStatus('playing_ai');
       if (color === 'black') void runAiTurn(data.aiOpponent, fresh, [], [], color, preset);
     };
-    const onState = (data: any) => applyAuthoritativeMatch(data);
-    const onMoved = (data: any) => applyAuthoritativeMatch(data);
-    const onEnded = (data: any) => applyAuthoritativeMatch(data, true);
+    const onState = (data: any) => applyMatchRef.current(data);
+    const onMoved = (data: any) => applyMatchRef.current(data);
+    const onEnded = (data: any) => applyMatchRef.current(data, true);
     const onDrawOffered = (data: any) => { if (data.by !== user.id) setDrawIncoming(true); };
     const onDrawDeclined = () => { setDrawIncoming(false); setDrawSent(false); };
     const onOppDisc = (data: any) => {
@@ -545,9 +570,9 @@ export const PlayOnlinePage: React.FC = () => {
       s.off('match:opponent_disconnected', onOppDisc);
       s.off('match:opponent_reconnected', onOppReconn);
     };
-  }, [user, socket, requestedMatchId, applyAuthoritativeMatch]);
+  }, [user?.id, socket, requestedMatchId]);
 
-  // Execute premove (active human online game only)
+  // Execute premove (active human online game only; auto-cancels if illegal or terminated)
   useEffect(() => {
     if (status !== 'active' || !match || !premove || !myColor) return;
     const fen = match.currentFen || START_FEN;
@@ -555,11 +580,16 @@ export const PlayOnlinePage: React.FC = () => {
     if (turn !== myColor) return;
     try {
       const g = new Chess(fen);
-      const mv = g.move({ from: premove.from, to: premove.to, promotion: 'q' });
+      const mv = g.move({ from: premove.from, to: premove.to, promotion: premove.promotion ?? (gPrefs.autoQueen ? 'q' : 'q') });
       if (mv) socket?.emit('match:move', { matchId: match.id, uci: `${mv.from}${mv.to}${mv.promotion ?? ''}` });
     } catch {}
     setPremove(null);
-  }, [status, match, premove, myColor, socket]);
+  }, [status, match, premove, myColor, socket, gPrefs.autoQueen]);
+
+  // Clear queued premove on disconnect, termination, or switching matches
+  useEffect(() => {
+    if (status !== 'active' || !connected) setPremove(null);
+  }, [status, connected, requestedMatchId]);
 
   // Countdown opponent disconnect grace period
   useEffect(() => {
@@ -735,7 +765,7 @@ export const PlayOnlinePage: React.FC = () => {
       {aiGame && status === 'playing_ai' && (
         <div className="notice tiny" style={{ marginBottom: 10 }}>
           No human opponent matched within the search window — automatically matched with{' '}
-          <strong>{aiGame.opponent.displayName}</strong> <span className="badge badge-ai">AI</span>. Practice game; official human ratings unaffected.
+          <strong>{aiGame.opponent.displayName}</strong> <span className="badge badge-ai">AI</span>. Affects your separate <strong>AI Competitive</strong> rating; AI opponent rating is <strong>Fixed</strong>. Official Human rating is unaffected.
         </div>
       )}
 
@@ -775,11 +805,15 @@ export const PlayOnlinePage: React.FC = () => {
             fen={fen}
             flipped={flipped}
             interactive={myTurn}
-            allowPremove={status === 'active' && !myTurn}
+            allowPremove={gPrefs.enablePremoves && status === 'active' && !myTurn && Boolean(myColor)}
             premove={premove}
             lastMove={lastMove}
+            interactionMode={gPrefs.interactionMode}
+            autoQueen={gPrefs.autoQueen}
+            animateMoves={gPrefs.animateMoves}
             onMove={handleMove}
-            onPremove={(f, t) => setPremove({ from: f, to: t })}
+            onPremove={(f, t, promo) => setPremove({ from: f, to: t, promotion: promo })}
+            onCancelPremove={() => setPremove(null)}
           />
 
           <div className="player-bar">
@@ -963,13 +997,42 @@ export const PlayOnlinePage: React.FC = () => {
         open={resultOpen && status === 'ended' && Boolean(match || aiGame)}
         onClose={() => setResultOpen(false)}
         title={outcomeTitle}
-        subtitle={`Ended by ${(aiGame?.terminationReason ?? match?.terminationReason ?? 'completion').replace('_', ' ')}`}
+        outcomeKind={outcomeVal === 'draw' ? 'draw' : (outcomeVal === 'aborted' ? 'abort' : ((outcomeVal === 'white_win' && myColor === 'white') || (outcomeVal === 'black_win' && myColor === 'black') ? 'victory' : 'defeat'))}
+        outcome={outcomeVal}
+        myColor={myColor}
+        terminationReason={aiGame?.terminationReason ?? match?.terminationReason ?? null}
         scoreLabel={scoreLabel}
         whiteName={pWhite.displayName}
         blackName={pBlack.displayName}
-        whiteRating={pWhite.rating ? String(Math.round(pWhite.rating)) : undefined}
-        blackRating={pBlack.rating ? String(Math.round(pBlack.rating)) : undefined}
-        ratingDelta={aiGame ? undefined : (myColor === 'white' ? match?.ratingDeltaWhite : match?.ratingDeltaBlack)}
+        whiteMeta={{
+          id: pWhite.id,
+          displayName: pWhite.displayName,
+          countryCode: pWhite.countryCode,
+          avatarVersion: pWhite.avatarVersion,
+          rating: pWhite.rating ? Math.round(pWhite.rating) : null,
+          isAi: Boolean(pWhite.isAi),
+          fixedRating: Boolean(pWhite.isAi),
+        }}
+        blackMeta={{
+          id: pBlack.id,
+          displayName: pBlack.displayName,
+          countryCode: pBlack.countryCode,
+          avatarVersion: pBlack.avatarVersion,
+          rating: pBlack.rating ? Math.round(pBlack.rating) : null,
+          isAi: Boolean(pBlack.isAi),
+          fixedRating: Boolean(pBlack.isAi),
+        }}
+        timeControlLabel={aiGame ? aiGame.preset.label : selectedPreset.label}
+        ratingScopeLabel={
+          aiGame
+            ? 'AI Competitive (AI Fixed)'
+            : match?.mode === 'ranked_online'
+              ? 'Rated · Human'
+              : 'Casual (Unrated)'
+        }
+        ratingDelta={aiGame ? aiGame.humanRatingDelta : (myColor === 'white' ? match?.ratingDeltaWhite : match?.ratingDeltaBlack)}
+        ratingBefore={aiGame ? aiGame.humanRatingBefore : (myColor === 'white' ? match?.whiteRatingBefore : match?.blackRatingBefore)}
+        ratingAfter={aiGame ? aiGame.humanRatingAfter : (myColor === 'white' ? match?.whiteRatingAfter : match?.blackRatingAfter)}
         xpAwarded={aiGame ? undefined : (myColor === 'white' ? match?.xpAwardedWhite : match?.xpAwardedBlack)}
         apAwarded={aiGame ? undefined : (myColor === 'white' ? match?.apAwardedWhite : match?.apAwardedBlack)}
         opening={match?.openingName}
