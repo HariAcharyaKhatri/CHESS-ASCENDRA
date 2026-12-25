@@ -1,26 +1,20 @@
-# CHESS ASCENDRA — Test Results (Phase 5)
+# CHESS ASCENDRA — Test Results (Phase 6)
 
-- **Backend (`dda85bc`):** `npm run lint` (0 errors), `npm run build` (OK), **`npm test`: 9/9 files, 35/35 tests passed** (includes SEC-1, SEC-2, migration `005` regression test). `npm audit`: **0 vulnerabilities**.
-- **Website (`8ada347`, CI `51626628677` & local):** `npm run lint` (0 errors), **`npm test`: 2/2 files, 8/8 tests passed** (incl. SHA-256 `pgnHash` byte-parity test & `LegalPage` XSS test), `vite build` clean (`dist/assets/index-DB8Tk3E-.js` 150.43 kB + Stockfish 18 Lite single-thread WASM). `npm audit --omit=dev`: **0 vulnerabilities** (`8` dev-only advisories in `vitest`/`jsdom`).
-- **Android Release (`8ada347`, CI `51626628677`):** `Flutter Analyze, Test & Signed Release Build` **GREEN**; `Publish Atomic GitHub Release` (`v1.0.49`) **GREEN**; installed in-place on POCO X6 5G (`versionCode=4049`, `versionName=1.0.49`, SHA-256 `4bb0ad88...1b26` matched). `logcat -b crash -d`: zero new crashes (only pre-`4ab57c1` `12-24 18:07:47` Vosk trace remains in buffer).
-- **Playwright Live GitHub Pages Audit (`https://hariacharyakhatri.github.io/CHESS-ASCENDRA/`):**
-  - Viewports: `360×800`, `390×844`, `768×1024`, `1280×720`, `1366×768`, `1920×1080` across 13 routes.
-  - **`OVERFLOW_FAILURES= []`** (fixed `PlayComputerPage` inline `gridTemplateColumns` bug found during audit!)
-  - **`CONSOLE_ERRORS= []`** (fixed baseline `favicon.ico` 404!)
-  - **`FAILED_REQUESTS= []`**
-  - Verified **`Opponents (220)`** loaded after 3-page pagination fix (`limit=100` cap bypassed).
-- **Live Render + Neon Post-`005` E2E Verification (`d05105d8` / `dda85bc`):**
-  - `GET /api/v1/health` → `200` (`postgresql_connected`, `redis_connected`, `botsCount: 27`).
-  - 2-account Socket.IO ranked match (`P5A_1t148v` vs `P5B_1t148v`, `1. f3 e5 2. g4 Qh4#`): `hasParticipants: true`, `completed / checkmate`, Glicko-2 Blitz deltas `-162.31` / `+162.31`, durable `PENDING` `analysis_job` `ec032732` auto-created.
-  - **SEC-1:** `GET /matches/:activeId/review` → **`409`**.
-  - **SEC-2:** unrelated user `GET /matches/:activeId` → **`403`**.
-  - **SEC-3:** deleted user `P5C_1t148v` → `/auth/me` **`401`**, Socket.IO handshake **`rejected:Account unavailable or restricted`**.
-  - **AI isolation:** `Gaurav Khanna` rapid **`2400 → 2325.04`**, human rapid **`1200 → 1200`**.
-  - **Real Stockfish 18 Lite WASM worker (`verify_worker_and_ui_live.mjs`):** Claimed & completed `ec032732` → persisted in Neon `game_reviews` (`id: 1e404aa7`, `Stockfish 18 Lite WASM`, `actual_avg_depth: 10`, `total_nodes: 25031`, `totalDurationMs: 39`, `white_accuracy: 41.4`, `black_accuracy: 100`, `positions_compact: 755 B`, `row_bytes: 1400 B`).
-  - **Post-delete Neon verification:** `accountDeletionRequests: 3` (all 3 disposable accounts `P5A/B/C_1t148v` deleted with `HTTP 200` and zero SQL constraint rollback!).
-- **Neon Storage Projections (80-ply normal game + review, measured `755 B / 4 plies` + `645 B` metadata):**
-  - `1,000` games: `16.4 MB` raw (no `match_moves`) | `24.7 MB` raw (w/ `match_moves`) | `~9.3 MB` TOAST est.
-  - `10,000` games: `163.5 MB` | `247.4 MB` | `~92.9 MB` TOAST est.
-  - `100,000` games: `1,635.1 MB` | `2,474.3 MB` | `~928.5 MB` TOAST est.
-  - `1,000,000` games: `16,350.7 MB` | `24,743.1 MB` | `~9,285.2 MB` TOAST est.
-- **Honest Limits / Not Executed:** Live spoken-audio microphone test on POCO X6 5G (requires user voice); live Android↔Web manual game; continuous background server-side Stockfish worker (Render Free sleeps); multithread WASM (`COOP/COEP` unavailable on GitHub Pages Free); Maia-3 not bundled; automated email delivery disabled (no free SMTP).
+- **Backend (`539263d`):** `tsc --noEmit` (0 errors), `npm run build` (OK), **`npm test`: 10/10 files, 36/36 tests passed** (includes `phase6_avatars.test.ts` & updated `master_features.test.ts` automatic Bullet AI fallback). `npm audit`: **0 vulnerabilities**.
+- **Website (`539263d`):** `tsc --noEmit` (0 errors), **`npm test`: 3/3 files, 12/12 tests passed** (`phase6.test.ts`, `reviewAndLegal.test.ts`, `classifier.test.ts`), `vite build` clean (`index-Dxulg5ks.js` `162.29 kB` / `45.58 kB` gzipped, `index-Bix7cZhJ.css` `19.60 kB` / `5.02 kB` gzipped). `npm audit --omit=dev`: **0 vulnerabilities** (`8` dev-only advisories in `vitest`/`jsdom`).
+- **Android CI (`f2317ed`, Run `51737641506`):** `flutter analyze` (0 issues), **`flutter test`: 142/142 passed**, signed **`v1.0.53`** release published atomically (`CHESS-ASCENDRA-arm64.apk` `64,187,321` B, SHA-256 `c7797d28...cbf2`).
+- **Live Render + Neon Phase 6 E2E (`e2e_phase6_live.mjs`):**
+  - SVG upload blocked (`400`).
+  - Textured `640×480` JPEG (`56,643` B) with fake EXIF GPS/Camera metadata -> **`256×256` WebP `7,900` B** (`exif: false`, `CORP: cross-origin`) + **`64×64` WebP thumb `748` B**.
+  - Bullet `1+0` human-first automatic matchmaking -> `matchmaking:ai_matched` in **`5,475 ms`** (`autoFallback: true`, `isAi: true`, `Theo Tiwari`, `NP`).
+  - Account deletion `200` -> avatar endpoint `404`.
+- **Measured Avatar Storage Projections (`7,900 B` master + `748 B` thumb + `128 B` meta):**
+  - `100` users: `0.84 MB` | `1,000` users: `8.37 MB` | `10,000` users: `83.69 MB` | `100,000` users: `836.94 MB` | `1,000,000` users: `8,369.45 MB` (~`8.17 GB`).
+- **Controlled Local 100-Player Loopback Load Test (`loadtest_100_local.mjs` — zero production impact):**
+  - `100` concurrent Bullet WebSocket clients (`50` live matches), paired all in `20 ms`, `100` simultaneous moves ACKed in `59 ms`.
+  - Move latency: `p50: 26.02 ms`, `p95: 32.29 ms`, `p99: 33.07 ms`, `max: 33.07 ms`.
+  - Memory: `+28.41 MB` RSS delta, `32.04 MB` heap used, `111.88 MB` total RSS.
+- **Live GitHub Pages Playwright Audit (`https://hariacharyakhatri.github.io/CHESS-ASCENDRA/`):**
+  - `360×800`, `390×844`, `768×1024`, `1280×720`, `1366×768`, `1920×1080`: `OVERFLOW_FAILURES= []`, `CONSOLE_ERRORS= []`, `FAILED_REQUESTS= []`.
+  - Verified SVG flag hover tooltip (`Australia`), mandatory login redirect preserving `?next=/play&tc=15%2B10&mode=ranked`, 3D Kingdoms banner/cards, and zero external username imports or `Play Computer (220 AI)` ads.
+- **Honest Limits / Not Executed:** Live browser download test of full `113 MB` `stockfish-18-single.wasm` from `unpkg` (HEAD `200` + `CORS: *` verified; Full NNUE downloads lazily in user browser only on explicit selection with Lite fallback); Android profile-photo picker UI (backend endpoints & Web cropper live, Android photo upload UI pending next iteration); spoken-audio Voice Chess mic test (requires user voice); Maia-3 not bundled; COOP/COEP multithread WASM unavailable on GitHub Pages Free; SMTP email delivery unconfigured.
