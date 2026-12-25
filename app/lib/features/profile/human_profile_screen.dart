@@ -1,9 +1,13 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import '../../core/theme/app_theme.dart';
+import '../../domain/models/bot_model.dart';
 import '../../domain/models/country_catalog.dart';
 import '../../shared/widgets/country_flag_widget.dart';
 import '../../state/app_state.dart';
+import '../online/online_gameplay_screen.dart';
+import '../play/play_setup_screens.dart';
+import '../social/social_screens.dart';
 
 /// Public human player profile viewer respecting server-enforced privacy settings.
 class HumanProfileScreen extends ConsumerStatefulWidget {
@@ -70,6 +74,10 @@ class _HumanProfileScreenState extends ConsumerState<HumanProfileScreen> {
         widget.fallbackUsername ??
         'Player';
     final online = p?['online'] == true;
+    final presenceStatus = p?['presenceStatus']?.toString() ?? (online ? 'online' : 'offline');
+    final isSelf = ref.read(appStateProvider.notifier).apiClient.authenticatedUserId == widget.userId;
+    final isFriend = p?['isFriend'] == true;
+    final isPending = p?['hasPendingRequest'] == true;
     final api = ref.read(appStateProvider.notifier).apiClient;
     final avUrl = api.resolveAbsoluteUrl(p?['avatarUrl']?.toString() ?? profileMap?['avatarUrl']?.toString()) ??
         api.avatarUrlForUser(widget.userId, (p?['avatarVersion'] as num?)?.toInt() ?? (profileMap?['avatarVersion'] as num?)?.toInt(), thumb: false);
@@ -127,7 +135,7 @@ class _HumanProfileScreenState extends ConsumerState<HumanProfileScreen> {
                                 ],
                               ),
                               Text(
-                                '${p?['playerCode'] ?? ''} • ${country.name} • ${online ? "Online" : "Offline"}',
+                                '${p?['playerCode'] ?? ''} • ${country.name} • ${presenceStatus == 'in_game' ? 'In Game' : (online ? 'Online' : 'Offline')}',
                                 style: TextStyle(fontSize: 12, color: Colors.grey.shade400),
                               ),
                               if ((profileMap?['bio']?.toString() ?? p?['bio']?.toString() ?? '').trim().isNotEmpty)
@@ -154,6 +162,139 @@ class _HumanProfileScreenState extends ConsumerState<HumanProfileScreen> {
                   ),
                 ),
                 const SizedBox(height: 12),
+                if (!isSelf) ...[
+                  Row(
+                    children: [
+                      if (!isFriend)
+                        Expanded(
+                          child: ElevatedButton.icon(
+                            icon: Icon(isPending ? Icons.schedule : Icons.person_add_outlined, size: 17),
+                            label: Text(isPending ? 'Requested' : 'Add Friend'),
+                            onPressed: isPending
+                                ? null
+                                : () async {
+                                    try {
+                                      await api.postJson('/friends/requests', {'receiverId': widget.userId});
+                                      if (!context.mounted) return;
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        SnackBar(content: Text('Friend request sent to $displayName.')),
+                                      );
+                                      await _load();
+                                    } catch (e) {
+                                      if (context.mounted) {
+                                        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+                                      }
+                                    }
+                                  },
+                          ),
+                        )
+                      else ...[
+                        Expanded(
+                          child: ElevatedButton.icon(
+                            icon: const Icon(Icons.sports_esports_outlined, size: 17),
+                            label: const Text('Challenge'),
+                            onPressed: () async {
+                              final boot = ref.read(bootstrapProvider);
+                              final tc = await Navigator.push<TimeControlPreset>(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (_) => TimeControlSelectionScreen(
+                                    presets: boot.config.timeControls,
+                                    selected: boot.config.timeControls.where((t) => t.label == '5+0').firstOrNull ?? boot.config.timeControls.first,
+                                  ),
+                                ),
+                              );
+                              if (tc == null || !context.mounted) return;
+                              try {
+                                final res = await api.postJson('/friends/${widget.userId}/challenge', {
+                                  'timeControlLabel': tc.label,
+                                  'initialSeconds': tc.initialSeconds,
+                                  'incrementSeconds': tc.incrementSeconds,
+                                });
+                                if (!context.mounted) return;
+                                if (res['match'] is Map) {
+                                  final m = Map<String, dynamic>.from(res['match'] as Map);
+                                  Navigator.push(
+                                    context,
+                                    MaterialPageRoute(
+                                      builder: (_) => OnlineGameplayScreen(
+                                        mode: 'casual',
+                                        timeControl: tc,
+                                        existingMatchId: m['id']?.toString(),
+                                        initialFen: m['currentFen']?.toString(),
+                                      ),
+                                    ),
+                                  );
+                                } else {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(content: Text('Challenge sent to $displayName (${tc.label}).')),
+                                  );
+                                }
+                              } catch (e) {
+                                if (context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+                                }
+                              }
+                            },
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        OutlinedButton(
+                          onPressed: () async {
+                            try {
+                              await api.deleteJson('/friends/${widget.userId}');
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Friend removed.')));
+                                await _load();
+                              }
+                            } catch (e) {
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+                              }
+                            }
+                          },
+                          child: const Text('Remove'),
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          icon: const Icon(Icons.block, size: 16),
+                          label: const Text('Block'),
+                          onPressed: () async {
+                            try {
+                              await api.postJson('/users/${widget.userId}/block', {});
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Player blocked.')));
+                                await _load();
+                              }
+                            } catch (e) {
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+                              }
+                            }
+                          },
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          icon: const Icon(Icons.flag_outlined, size: 16),
+                          label: const Text('Report'),
+                          onPressed: () => Navigator.push(
+                            context,
+                            MaterialPageRoute(builder: (_) => const FairPlayScreen()),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 GridView.count(
                   shrinkWrap: true,
                   physics: const NeverScrollableScrollPhysics(),

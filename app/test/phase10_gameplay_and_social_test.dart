@@ -15,10 +15,10 @@ void main() {
           'Game aborted before play began');
     });
 
-    test('Obsidian & Emerald tokens expose distinct victory and defeat semantics', () {
-      expect(AscendraColors.bgDark.toARGB32(), 0xFF171B22);
-      expect(AscendraColors.surfaceDark.toARGB32(), 0xFF222A34);
-      expect(AscendraColors.sageButton.toARGB32(), 0xFF3C936B);
+    test('Ascendra Blue-Dark tokens expose distinct victory and defeat semantics', () {
+      expect(AscendraColors.bgDark.toARGB32(), 0xFF101722);
+      expect(AscendraColors.surfaceDark.toARGB32(), 0xFF202D3F);
+      expect(AscendraColors.primaryBlue.toARGB32(), 0xFF3978DC);
       expect(AscendraColors.danger.toARGB32(), isNot(equals(AscendraColors.success.toARGB32())));
     });
   });

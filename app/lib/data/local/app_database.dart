@@ -146,7 +146,7 @@ class LocalPreferences {
     final saved = prefs.getString(_appThemeIdKey);
     if (saved != null && saved.isNotEmpty) return saved;
     final legacyDark = prefs.getBool(_themeKey) ?? true;
-    return legacyDark ? 'obsidian_emerald' : 'ivory_light';
+    return legacyDark ? 'midnight_blue' : 'ivory_light';
   }
 
   Future<void> setAppThemeId(String value) async {

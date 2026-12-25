@@ -55,6 +55,10 @@ export interface ProfileRecord {
     showCountry: boolean;
     showRecentGames: boolean;
     allowChallenges: boolean;
+    showOnlineStatus?: boolean;
+    allowFriendRequests?: boolean;
+    friendsListVisibility?: 'everyone' | 'friends' | 'nobody';
+    gameChatScope?: 'everyone' | 'friends' | 'nobody';
   };
   preferences?: Record<string, unknown>;
   aiPracticeRatings?: UserRatingsMap;

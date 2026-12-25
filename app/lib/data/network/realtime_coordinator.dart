@@ -66,8 +66,33 @@ class IncomingChallenge {
   }
 }
 
+class PresenceInfo {
+  final bool online;
+  final String status; // 'online' | 'in_game' | 'reconnecting' | 'offline'
+  final DateTime? lastSeenAt;
+
+  const PresenceInfo({
+    required this.online,
+    required this.status,
+    this.lastSeenAt,
+  });
+
+  static const offline = PresenceInfo(online: false, status: 'offline');
+
+  factory PresenceInfo.fromMap(Map raw) {
+    final online = raw['online'] == true;
+    final st = raw['status']?.toString() ?? raw['presenceStatus']?.toString() ?? (online ? 'online' : 'offline');
+    final ls = raw['lastSeenAt']?.toString();
+    return PresenceInfo(
+      online: online,
+      status: st,
+      lastSeenAt: ls != null ? DateTime.tryParse(ls) : null,
+    );
+  }
+}
+
 /// Global app-wide Socket.IO coordinator for direct challenges, accepted-match navigation,
-/// abort broadcasts, and >=10-minute active-game recovery.
+/// abort broadcasts, live multi-session presence heartbeats, and >=10-minute active-game recovery.
 class RealtimeCoordinator extends ChangeNotifier {
   static final GlobalKey<NavigatorState> rootNavigatorKey = GlobalKey<NavigatorState>();
 
@@ -76,7 +101,10 @@ class RealtimeCoordinator extends ChangeNotifier {
 
   io.Socket? _socket;
   bool _connected = false;
+  bool _reconnecting = false;
+  bool _inForeground = true;
   bool _disposed = false;
+  final Map<String, PresenceInfo> _presence = {};
   final List<IncomingChallenge> _incoming = [];
   final List<String> _popupQueue = [];
   final Set<String> _seenChallengeIds = {};
@@ -84,15 +112,122 @@ class RealtimeCoordinator extends ChangeNotifier {
   Map<String, dynamic>? _recoverableMatch;
   String? _lastNotice;
   Timer? _pruneTimer;
+  Timer? _heartbeatTimer;
   Timer? _popupTimer;
   final List<(String event, dynamic handler)> _listeners = [];
 
   RealtimeCoordinator({
     required this.apiClient,
     required this.timeControlsProvider,
-  });
+  }) {
+    apiClient.onTokenChanged = (token) {
+      if (_disposed) return;
+      if (token == null || token.isEmpty) {
+        _connected = false;
+        _reconnecting = false;
+        _presence.clear();
+        _incoming.clear();
+        _popupQueue.clear();
+        _recoverableMatch = null;
+        _unbindAll();
+        _socket = null;
+        _heartbeatTimer?.cancel();
+        _heartbeatTimer = null;
+        notifyListeners();
+      } else {
+        unawaited(start());
+      }
+    };
+  }
 
   bool get connected => _connected;
+  bool get reconnecting => _reconnecting;
+  String get myPresenceStatus {
+    if (_connected) return AppUpdateService.isInActiveGame ? 'in_game' : 'online';
+    if (_reconnecting) return 'reconnecting';
+    return 'offline';
+  }
+
+  PresenceInfo presenceFor(String userId, {bool? fallbackOnline, String? fallbackStatus}) {
+    final live = _presence[userId];
+    if (live != null) return live;
+    if (fallbackOnline == true) {
+      return PresenceInfo(online: true, status: fallbackStatus ?? 'online');
+    }
+    return PresenceInfo.offline;
+  }
+
+  void seedPresenceFromList(Iterable<Map<String, dynamic>> items) {
+    var changed = false;
+    for (final it in items) {
+      final id = it['id']?.toString() ?? it['userId']?.toString();
+      if (id == null || id.isEmpty) continue;
+      if (!it.containsKey('online') && !it.containsKey('presenceStatus')) continue;
+      final next = PresenceInfo.fromMap(it);
+      final prev = _presence[id];
+      if (prev == null || prev.online != next.online || prev.status != next.status) {
+        _presence[id] = next;
+        changed = true;
+      }
+    }
+    if (changed && !_disposed) notifyListeners();
+  }
+
+  void queryPresence(List<String> userIds) {
+    if (userIds.isEmpty || _disposed) return;
+    final clean = userIds.where((id) => id.isNotEmpty).toSet().take(100).toList();
+    if (clean.isEmpty) return;
+    final s = _socket;
+    if (s != null && s.connected) {
+      try {
+        s.emit('presence:query', clean);
+      } catch (_) {}
+      return;
+    }
+    unawaited(() async {
+      try {
+        final res = await apiClient.getJson('/presence?ids=${Uri.encodeComponent(clean.join(','))}');
+        final states = res['states'];
+        if (states is Map && !_disposed) {
+          var changed = false;
+          states.forEach((k, v) {
+            if (v is Map) {
+              _presence[k.toString()] = PresenceInfo.fromMap(v);
+              changed = true;
+            }
+          });
+          if (changed) notifyListeners();
+        }
+      } catch (_) {}
+    }());
+  }
+
+  void setForeground(bool inForeground) {
+    _inForeground = inForeground;
+    if (inForeground) {
+      unawaited(start());
+      unawaited(reconcileState());
+      _syncHeartbeatTimer();
+    } else {
+      _heartbeatTimer?.cancel();
+      _heartbeatTimer = null;
+    }
+  }
+
+  void _syncHeartbeatTimer() {
+    _heartbeatTimer?.cancel();
+    _heartbeatTimer = null;
+    if (_disposed || !_inForeground || !_connected) return;
+    _heartbeatTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (_disposed || !_inForeground) return;
+      final s = _socket;
+      if (s != null && s.connected) {
+        try {
+          s.emit('presence:heartbeat');
+        } catch (_) {}
+      }
+    });
+  }
   List<IncomingChallenge> get incomingChallenges => List.unmodifiable(_incoming);
   int get pendingCount => _incoming.length;
   Map<String, dynamic>? get recoverableMatch => _recoverableMatch;
@@ -145,13 +280,49 @@ class RealtimeCoordinator extends ChangeNotifier {
       _bind(sock, 'connect', (_) {
         if (_disposed) return;
         _connected = true;
+        _reconnecting = false;
+        _syncHeartbeatTimer();
+        try {
+          sock.emit('presence:heartbeat');
+        } catch (_) {}
         unawaited(reconcileState());
         notifyListeners();
       });
       _bind(sock, 'disconnect', (_) {
         if (_disposed) return;
         _connected = false;
+        _reconnecting = _inForeground && apiClient.authenticatedUserId != null;
+        _heartbeatTimer?.cancel();
+        _heartbeatTimer = null;
         notifyListeners();
+      });
+      _bind(sock, 'connect_error', (_) {
+        if (_disposed) return;
+        _connected = false;
+        _reconnecting = _inForeground && apiClient.authenticatedUserId != null;
+        notifyListeners();
+      });
+      _bind(sock, 'reconnect_attempt', (_) {
+        if (_disposed) return;
+        _reconnecting = true;
+        notifyListeners();
+      });
+      _bind(sock, 'presence:update', (data) {
+        if (_disposed || data is! Map) return;
+        final uid = data['userId']?.toString();
+        if (uid == null || uid.isEmpty) return;
+        _presence[uid] = PresenceInfo.fromMap(data);
+        notifyListeners();
+      });
+      _bind(sock, 'presence:snapshot', (data) {
+        if (_disposed || data is! Map) return;
+        final states = data['states'];
+        if (states is Map) {
+          states.forEach((k, v) {
+            if (v is Map) _presence[k.toString()] = PresenceInfo.fromMap(v);
+          });
+          notifyListeners();
+        }
       });
       _bind(sock, 'friend:challenge', (data) {
         if (_disposed) return;
@@ -409,7 +580,9 @@ class RealtimeCoordinator extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    apiClient.onTokenChanged = null;
     _pruneTimer?.cancel();
+    _heartbeatTimer?.cancel();
     _popupTimer?.cancel();
     _unbindAll();
     super.dispose();

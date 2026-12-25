@@ -88,11 +88,11 @@ extension AscendraThemeIdMeta on AscendraThemeId {
 
   static AscendraThemeId fromKey(String? raw) => switch (raw?.trim().toLowerCase()) {
         'classic_olive' || 'classic' => AscendraThemeId.classicOlive,
-        'midnight_blue' => AscendraThemeId.midnightBlue,
+        'obsidian_emerald' => AscendraThemeId.obsidianEmerald,
         'royal_gold' => AscendraThemeId.royalGold,
         'graphite' => AscendraThemeId.graphite,
         'ivory_light' || 'light' => AscendraThemeId.ivoryLight,
-        _ => AscendraThemeId.obsidianEmerald,
+        _ => AscendraThemeId.midnightBlue,
       };
 }
 
@@ -162,17 +162,17 @@ class AscendraThemePalette {
   static const AscendraThemePalette midnightBlue = AscendraThemePalette(
     id: AscendraThemeId.midnightBlue,
     brightness: Brightness.dark,
-    bg: Color(0xFF111827),
-    nav: Color(0xFF0B1120),
-    surface: Color(0xFF1A2438),
-    elevated: Color(0xFF25334F),
-    border: Color(0xFF334466),
-    primary: Color(0xFF3B82F6),
-    onPrimary: Colors.white,
-    accent: Color(0xFF7AB2FF),
-    gold: Color(0xFFE7BD76),
-    textPrimary: Color(0xFFF1F5FB),
-    textSecondary: Color(0xFFA3B3CC),
+    bg: Color(0xFF101722),
+    nav: Color(0xFF151F2D),
+    surface: Color(0xFF202D3F),
+    elevated: Color(0xFF29394E),
+    border: Color(0xFF2E3E54),
+    primary: Color(0xFF3978DC),
+    onPrimary: Color(0xFFF2F5FA),
+    accent: Color(0xFF6BA0F0),
+    gold: Color(0xFFD4B36A),
+    textPrimary: Color(0xFFF2F5FA),
+    textSecondary: Color(0xFF9BAABD),
   );
 
   static const AscendraThemePalette royalGold = AscendraThemePalette(
@@ -224,9 +224,9 @@ class AscendraThemePalette {
   );
 
   static const List<AscendraThemePalette> all = [
+    midnightBlue,
     obsidianEmerald,
     classicOlive,
-    midnightBlue,
     royalGold,
     graphite,
     ivoryLight,
@@ -243,31 +243,33 @@ class AscendraThemePalette {
 }
 
 class AscendraColors {
-  // Obsidian & Emerald (Phase 10 unified cross-platform Dark — Default)
-  static const Color bgDark = Color(0xFF171B22);
-  static const Color navDark = Color(0xFF12161C);
-  static const Color surfaceDark = Color(0xFF222A34);
-  static const Color panelDark = Color(0xFF1D242D);
-  static const Color cardDark = Color(0xFF222A34);
-  static const Color cardElevatedDark = Color(0xFF303B48);
-  static const Color borderDark = Color(0xFF394655);
+  // Ascendra Blue-Dark Identity (Default across Android)
+  static const Color bgDark = Color(0xFF101722);
+  static const Color navDark = Color(0xFF151F2D);
+  static const Color surfaceDark = Color(0xFF202D3F);
+  static const Color panelDark = Color(0xFF151F2D);
+  static const Color cardDark = Color(0xFF202D3F);
+  static const Color cardElevatedDark = Color(0xFF29394E);
+  static const Color borderDark = Color(0xFF2E3E54);
 
-  // Primary interactive accent (Emerald) & selectively raised primary CTA
-  static const Color sage = Color(0xFF6FAD83);
-  static const Color sageButton = Color(0xFF3C936B);
-  static const Color mint = sage;
-  static const Color mintBright = Color(0xFF83C297);
-  static const Color onMint = Color(0xFF0E1612);
+  // Primary interactive accent (Ascendra Blue) & pressed state
+  static const Color primaryBlue = Color(0xFF3978DC);
+  static const Color primaryBluePressed = Color(0xFF2C60B4);
+  static const Color sage = Color(0xFF62B779);
+  static const Color sageButton = Color(0xFF3978DC);
+  static const Color mint = Color(0xFF6BA0F0);
+  static const Color mintBright = Color(0xFF8AB5F5);
+  static const Color onMint = Color(0xFF0B1422);
 
-  // Royal gold — reserved selectively for Campaign, Kingdoms & Relics
-  static const Color amber = Color(0xFFE7BD76);
+  // Kingdom & Relic gold accent
+  static const Color amber = Color(0xFFD4B36A);
   static const Color onAmber = Color(0xFF1B160B);
-  static const Color ivory = Color(0xFFF1F4F8);
-  static const Color slate = Color(0xFFA5B1C0);
+  static const Color ivory = Color(0xFFF2F5FA);
+  static const Color slate = Color(0xFF9BAABD);
 
   // Compatibility aliases
   static const Color gold = amber;
-  static const Color goldSoft = Color(0xFFEFD4A2);
+  static const Color goldSoft = Color(0xFFE7CE92);
   static const Color goldMuted = Color(0xFF7D6B4A);
 
   // Default Ascendra Sage & Cream chessboard (never overrides user-chosen themes)
@@ -275,13 +277,13 @@ class AscendraColors {
   static const Color boardDarkDefault = Color(0xFF5D816B);
   static const Color boardLightHighlight = Color(0xFFE6D58E);
   static const Color boardDarkHighlight = Color(0xFFB3A95D);
-  static const Color checkRed = Color(0xFFD76B70);
+  static const Color checkRed = Color(0xFFE06565);
 
   // Semantic colors
-  static const Color success = Color(0xFF6FAD83);
-  static const Color warning = Color(0xFFE0B35F);
-  static const Color danger = Color(0xFFD76B70);
-  static const Color info = Color(0xFF6FA8C7);
+  static const Color success = Color(0xFF62B779);
+  static const Color warning = Color(0xFFD4B36A);
+  static const Color danger = Color(0xFFE06565);
+  static const Color info = Color(0xFF3978DC);
 
   // Text (Dark)
   static const Color textPrimaryDark = ivory;

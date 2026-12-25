@@ -282,15 +282,15 @@ void main() {
     expect(picked.singleMove?.uci, 'e1c1');
   });
 
-  test('Obsidian & Emerald unified Phase 10 design tokens and ineligible Blitz UI gating', () {
-    expect(AscendraColors.bgDark, const Color(0xFF171B22));
-    expect(AscendraColors.surfaceDark, const Color(0xFF222A34));
-    expect(AscendraColors.cardElevatedDark, const Color(0xFF303B48));
-    expect(AscendraColors.sage, const Color(0xFF6FAD83));
-    expect(AscendraColors.sageButton, const Color(0xFF3C936B));
+  test('Ascendra Blue-Dark design tokens and ineligible Blitz UI gating', () {
+    expect(AscendraColors.bgDark, const Color(0xFF101722));
+    expect(AscendraColors.surfaceDark, const Color(0xFF202D3F));
+    expect(AscendraColors.cardElevatedDark, const Color(0xFF29394E));
+    expect(AscendraColors.primaryBlue, const Color(0xFF3978DC));
+    expect(AscendraColors.sage, const Color(0xFF62B779));
     expect(AscendraColors.boardLightDefault, const Color(0xFFDCE5D8));
     expect(AscendraColors.boardDarkDefault, const Color(0xFF5D816B));
-    expect(AscendraColors.gold, const Color(0xFFE7BD76));
+    expect(AscendraColors.gold, const Color(0xFFD4B36A));
   });
 
   testWidgets('Ineligible 5+0 game completely hides the Voice Chess mic button', (tester) async {

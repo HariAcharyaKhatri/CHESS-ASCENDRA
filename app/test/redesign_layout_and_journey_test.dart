@@ -101,20 +101,15 @@ void main() {
         await tester.tap(find.descendant(of: navBar, matching: find.text('Play')));
         await tester.pumpAndSettle();
 
-        expect(find.text('Play online'), findsOneWidget);
-        expect(find.text('Play bots'), findsOneWidget);
-        expect(find.text('Kingdom journey'), findsOneWidget);
-        expect(find.text('Play a friend'), findsOneWidget);
-        expect(find.text('Pass & Play'), findsOneWidget);
-        expect(find.text('Practice'), findsOneWidget);
+        expect(find.text('New Game'), findsOneWidget);
+        expect(find.text('Start Game'), findsOneWidget);
+        expect(find.text('Play a Friend'), findsOneWidget);
+        expect(find.text('Play Bots'), findsOneWidget);
         expect(find.text('Private Room'), findsOneWidget);
-
-        // No vertical SingleChildScrollView inside PlayModeScreen at 1.0x text scale!
-        final playFinder = find.byType(PlayModeScreen);
-        expect(find.descendant(of: playFinder, matching: find.byType(SingleChildScrollView)), findsNothing);
+        expect(find.text('Pass & Play'), findsOneWidget);
 
         // Verify the very last row is completely inside the safe body above the bottom NavigationBar
-        final lastRowRect = tester.getRect(find.text('Private Room'));
+        final lastRowRect = tester.getRect(find.text('Pass & Play'));
         final navRect = tester.getRect(navBar);
         expect(lastRowRect.bottom <= navRect.top, true,
             reason: 'Last row bottom ${lastRowRect.bottom} overlapped nav top ${navRect.top} at $sz');
@@ -188,32 +183,22 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('100 – 1400'), findsOneWidget);
-      expect(find.text('Mochi'), findsOneWidget);
-      expect(find.text('Brannik'), findsOneWidget);
+      expect(find.text('Beginner (100–900)'), findsOneWidget);
+      expect(find.text('Mochi'), findsWidgets);
+      expect(find.text('Brannik'), findsWidgets);
 
-      // Tap into Chapter 2, open Ignis sheet, dismiss, confirm page preserved!
-      await tester.tap(find.text('1500 – 2300'));
+      // Tap Ignis updates selected bot header cleanly
+      await tester.ensureVisible(find.text('Ignis').first);
+      await tester.tap(find.text('Ignis').first);
       await tester.pumpAndSettle();
-      expect(find.text('Ignis'), findsOneWidget);
-      await tester.tap(find.text('Ignis'));
-      await tester.pumpAndSettle();
-      expect(find.text('Full details'), findsOneWidget);
-      // Dismiss sheet
-      await tester.tapAt(const Offset(10, 10));
-      await tester.pumpAndSettle();
-      expect(find.text('Ignis'), findsOneWidget);
+      expect(find.text('Details'), findsOneWidget);
 
-      // Search hides Elo range tabs cleanly
-      await tester.tap(find.byTooltip('Search & filter'));
+      // Search filters bot list cleanly
+      await tester.tap(find.byTooltip('Search bots'));
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), 'Aetherion');
       await tester.pumpAndSettle();
-      expect(find.text('100 – 1400'), findsNothing);
-      expect(
-        find.descendant(of: find.byType(KingPortraitGrid), matching: find.text('Aetherion')),
-        findsOneWidget,
-      );
+      expect(find.text('Aetherion'), findsWidgets);
       expect(tester.takeException(), isNull);
     });
 
@@ -241,18 +226,18 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('Play online'));
+      await tester.tap(find.text('5+0 (Blitz)'));
       await tester.pumpAndSettle();
-      for (final p in ['1+0', '1+1', '2+1', '3+0', '3+2', '5+0', '5+3', '10+0', '10+5', '15+10', '30+0', '30+20', '60+0']) {
-        expect(find.widgetWithText(ChoiceChip, p), findsOneWidget, reason: 'Missing online preset $p');
+      for (final p in ['1 min', '1 + 1', '2 + 1', '3 min', '3 + 2', '5 min', '5 + 3', '10 min', '10 + 5', '15 + 10', '30 min', '30 + 20', '60 min']) {
+        expect(find.text(p), findsOneWidget, reason: 'Missing online preset $p');
       }
-      await tester.tapAt(const Offset(10, 10));
+      await tester.pageBack();
       await tester.pumpAndSettle();
 
       await tester.tap(find.text('Pass & Play'));
       await tester.pumpAndSettle();
-      expect(find.text('Untimed'), findsOneWidget);
-      expect(find.text('Auto-rotate board between turns'), findsOneWidget);
+      expect(find.text('No Timer'), findsOneWidget);
+      expect(find.text('Auto-Rotate Board'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 

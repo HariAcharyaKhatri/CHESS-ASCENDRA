@@ -10,6 +10,7 @@ import 'domain/services/asset_resolver.dart';
 import 'domain/updates/app_update_service.dart';
 import 'features/armies/army_screens.dart';
 import 'features/home/home_and_play_screens.dart';
+import 'features/more/more_screen.dart';
 import 'features/onboarding/onboarding_screens.dart';
 import 'features/profile/profile_and_settings_screens.dart';
 import 'features/social/social_screens.dart';
@@ -26,19 +27,19 @@ Future<void> main() async {
     return true;
   };
   ErrorWidget.builder = (details) => Material(
-        color: const Color(0xFF0E1B28),
+        color: AscendraColors.bgDark,
         child: Center(
           child: Padding(
             padding: const EdgeInsets.all(24),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: const [
-                Icon(Icons.error_outline, color: Color(0xFFF5B700), size: 36),
+                Icon(Icons.error_outline, color: AscendraColors.gold, size: 36),
                 SizedBox(height: 10),
                 Text(
                   'Display recovered from an unexpected error',
                   textAlign: TextAlign.center,
-                  style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700),
+                  style: TextStyle(color: AscendraColors.ivory, fontWeight: FontWeight.w700),
                 ),
               ],
             ),
@@ -175,12 +176,14 @@ class _MainShellState extends MainShellControllerMixin<MainShell> with WidgetsBi
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused) {
-      // Release only unreferenced decoded sheets while keeping active gameplay sheets pinned.
-      final boot = ProviderScope.containerOf(context, listen: false).read(bootstrapProvider);
-      boot.resolver.atlasCache.evictUnused();
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.inactive) {
+      _realtime?.setForeground(false);
+      if (state == AppLifecycleState.paused) {
+        final boot = ProviderScope.containerOf(context, listen: false).read(bootstrapProvider);
+        boot.resolver.atlasCache.evictUnused();
+      }
     } else if (state == AppLifecycleState.resumed) {
-      _realtime?.reconcileState();
+      _realtime?.setForeground(true);
     }
   }
 
@@ -195,6 +198,13 @@ class _MainShellState extends MainShellControllerMixin<MainShell> with WidgetsBi
     setState(() => _index = index.clamp(0, 4));
   }
 
+  void _openProfile() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => ProfileScreen(realtime: _realtime)),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final pages = [
@@ -202,13 +212,16 @@ class _MainShellState extends MainShellControllerMixin<MainShell> with WidgetsBi
         onOpenPlay: () => selectTab(1),
         onOpenKingdoms: () => selectTab(2),
         onOpenSocial: () => selectTab(3),
-        onOpenProfile: () => selectTab(4),
+        onOpenProfile: _openProfile,
         realtime: _realtime,
       ),
-      const PlayModeScreen(),
+      PlayModeScreen(realtime: _realtime),
       const KingdomsScreen(),
-      const SocialScreen(),
-      const ProfileScreen(),
+      SocialScreen(realtime: _realtime),
+      MoreScreen(
+        onOpenProfile: _openProfile,
+        onOpenSocial: () => selectTab(3),
+      ),
     ];
 
     return Scaffold(
@@ -222,36 +235,43 @@ class _MainShellState extends MainShellControllerMixin<MainShell> with WidgetsBi
             ),
         ],
       ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _index,
-        onDestinationSelected: selectTab,
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.home_outlined),
-            selectedIcon: Icon(Icons.home),
-            label: 'Home',
+      bottomNavigationBar: Container(
+        decoration: BoxDecoration(
+          border: Border(
+            top: BorderSide(color: Theme.of(context).dividerColor, width: 0.8),
           ),
-          NavigationDestination(
-            icon: Icon(Icons.sports_esports_outlined),
-            selectedIcon: Icon(Icons.sports_esports),
-            label: 'Play',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.workspace_premium_outlined),
-            selectedIcon: Icon(Icons.workspace_premium),
-            label: 'Kingdoms',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.groups_outlined),
-            selectedIcon: Icon(Icons.groups),
-            label: 'Social',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.person_outline),
-            selectedIcon: Icon(Icons.person),
-            label: 'Profile',
-          ),
-        ],
+        ),
+        child: NavigationBar(
+          selectedIndex: _index,
+          onDestinationSelected: selectTab,
+          destinations: const [
+            NavigationDestination(
+              icon: Icon(Icons.home_outlined),
+              selectedIcon: Icon(Icons.home_rounded),
+              label: 'Home',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.sports_esports_outlined),
+              selectedIcon: Icon(Icons.sports_esports_rounded),
+              label: 'Play',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.workspace_premium_outlined),
+              selectedIcon: Icon(Icons.workspace_premium_rounded),
+              label: 'Kingdoms',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.groups_outlined),
+              selectedIcon: Icon(Icons.groups_rounded),
+              label: 'Social',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.menu_rounded),
+              selectedIcon: Icon(Icons.menu_open_rounded),
+              label: 'More',
+            ),
+          ],
+        ),
       ),
     );
   }

@@ -110,7 +110,7 @@ class AscendraTheme {
       splashFactory: InkRipple.splashFactory,
       dividerColor: border,
       appBarTheme: AppBarTheme(
-        backgroundColor: bg,
+        backgroundColor: navBg,
         foregroundColor: textPrimary,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
@@ -118,9 +118,9 @@ class AscendraTheme {
         centerTitle: false,
         titleSpacing: AscendraSpace.sideMargin,
         titleTextStyle: textTheme.headlineSmall?.copyWith(
-          fontSize: 26,
+          fontSize: 22,
           fontWeight: FontWeight.w700,
-          letterSpacing: -0.45,
+          letterSpacing: -0.35,
           color: textPrimary,
         ),
         iconTheme: IconThemeData(color: textPrimary, size: 22),
@@ -139,47 +139,58 @@ class AscendraTheme {
         backgroundColor: navBg,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
-        height: 62,
-        indicatorColor: (brightness == Brightness.dark ? AscendraColors.sage : primary).withValues(alpha: 0.18),
+        height: 64,
+        indicatorColor: primary.withValues(alpha: 0.20),
         indicatorShape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(AscendraRadii.pill),
         ),
         labelTextStyle: WidgetStateProperty.resolveWith((states) {
           final selected = states.contains(WidgetState.selected);
-          final selColor = brightness == Brightness.dark ? AscendraColors.sage : primary;
           return textTheme.labelSmall?.copyWith(
             fontSize: 11.0,
             fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-            color: selected ? selColor : textSecondary,
+            color: selected ? (brightness == Brightness.dark ? AscendraColors.ivory : primary) : textSecondary,
           );
         }),
         iconTheme: WidgetStateProperty.resolveWith((states) {
           final selected = states.contains(WidgetState.selected);
-          final selColor = brightness == Brightness.dark ? AscendraColors.sage : primary;
-          return IconThemeData(size: 21, color: selected ? selColor : textSecondary);
+          return IconThemeData(size: 22, color: selected ? primary : textSecondary);
         }),
       ),
       elevatedButtonTheme: ElevatedButtonThemeData(
-        style: ElevatedButton.styleFrom(
-          backgroundColor: primary,
-          foregroundColor: onPrimary,
-          disabledBackgroundColor: elevated,
-          disabledForegroundColor: textSecondary,
-          // Subtle 2.1D elevation reserved for primary actions only
-          elevation: 2,
-          shadowColor: Colors.black.withValues(alpha: 0.42),
-          minimumSize: const Size(48, 49),
-          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-          textStyle: textTheme.labelLarge?.copyWith(
-            fontWeight: FontWeight.w700,
-            fontSize: 15,
-            letterSpacing: -0.1,
+        style: ButtonStyle(
+          backgroundColor: WidgetStateProperty.resolveWith((states) {
+            if (states.contains(WidgetState.disabled)) return elevated;
+            if (states.contains(WidgetState.pressed) && primary == AscendraColors.primaryBlue) {
+              return AscendraColors.primaryBluePressed;
+            }
+            return primary;
+          }),
+          foregroundColor: WidgetStateProperty.resolveWith((states) {
+            if (states.contains(WidgetState.disabled)) return textSecondary;
+            return onPrimary;
+          }),
+          elevation: WidgetStateProperty.resolveWith((states) {
+            if (states.contains(WidgetState.pressed) || states.contains(WidgetState.disabled)) return 0;
+            return 2;
+          }),
+          shadowColor: WidgetStateProperty.all(Colors.black.withValues(alpha: 0.36)),
+          minimumSize: WidgetStateProperty.all(const Size(48, 49)),
+          padding: WidgetStateProperty.all(const EdgeInsets.symmetric(horizontal: 18, vertical: 12)),
+          textStyle: WidgetStateProperty.all(
+            textTheme.labelLarge?.copyWith(
+              fontWeight: FontWeight.w700,
+              fontSize: 15,
+              letterSpacing: -0.1,
+            ),
           ),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(AscendraRadii.lg),
-            side: BorderSide(
-              color: Colors.white.withValues(alpha: brightness == Brightness.dark ? 0.14 : 0.25),
-              width: 0.8,
+          shape: WidgetStateProperty.all(
+            RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(AscendraRadii.lg),
+              side: BorderSide(
+                color: Colors.white.withValues(alpha: brightness == Brightness.dark ? 0.10 : 0.22),
+                width: 0.8,
+              ),
             ),
           ),
         ),

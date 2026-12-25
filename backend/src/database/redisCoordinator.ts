@@ -106,8 +106,34 @@ export class RedisCoordinator {
     }
   }
 
+  /**
+   * Low-frequency TTL presence heartbeat (called on connect and ~30s foreground heartbeat).
+   * Prevents ghost "online" records if a container restarts without graceful disconnect.
+   */
+  public async refreshPresenceHeartbeat(userId: string, status: string, ttlSeconds = 95): Promise<void> {
+    const key = `ascendra:presence:hb:${userId}`;
+    if (this.redis && this.ready) {
+      await this.redis.set(key, status, 'EX', ttlSeconds);
+      await this.redis.sadd('ascendra:presence:online', userId);
+    } else {
+      this.localPresence.add(userId);
+    }
+  }
+
+  public async clearPresenceHeartbeat(userId: string): Promise<void> {
+    const key = `ascendra:presence:hb:${userId}`;
+    if (this.redis && this.ready) {
+      await this.redis.del(key);
+      await this.redis.srem('ascendra:presence:online', userId);
+    } else {
+      this.localPresence.delete(userId);
+    }
+  }
+
   public async isOnline(userId: string): Promise<boolean> {
     if (this.redis && this.ready) {
+      const hb = await this.redis.get(`ascendra:presence:hb:${userId}`);
+      if (hb !== null) return true;
       return (await this.redis.sismember('ascendra:presence:online', userId)) === 1;
     }
     return this.localPresence.has(userId);

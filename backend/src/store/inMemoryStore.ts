@@ -103,6 +103,9 @@ export class AscendraStore {
   public readonly notifications = new Map<string, NotificationRecord[]>();
   public readonly auditLogs: AuditLogRecord[] = [];
   public readonly onlinePresence = new Set<string>();
+  public readonly presenceHeartbeatMs = new Map<string, number>();
+  public readonly reconnectingPresence = new Map<string, number>();
+  public readonly lastSeenAtMs = new Map<string, number>();
   public readonly challengeCooldowns = new Map<string, number>();
   public readonly userAbortHistory = new Map<string, number[]>();
   public readonly abortedMatchIdsToDelete = new Set<string>();
@@ -299,6 +302,8 @@ export class AscendraStore {
       online.verifiedRankedGames > 0
         ? Math.round((online.verifiedRankedWins / online.verifiedRankedGames) * 1000) / 10
         : 0;
+    const presence = this.getPresence(userId, userId);
+    const prefs = (profile.preferences ?? {}) as Record<string, unknown>;
     return {
       id: user.id,
       playerCode: user.playerCode,
@@ -308,8 +313,14 @@ export class AscendraStore {
       role: user.role,
       status: user.status,
       createdAt: user.createdAt,
+      online: presence.online,
+      presenceStatus: presence.status,
+      lastSeenAt: presence.lastSeenAt,
       profile: {
         displayName: profile.displayName,
+        firstName: typeof prefs.firstName === 'string' ? prefs.firstName : '',
+        lastName: typeof prefs.lastName === 'string' ? prefs.lastName : '',
+        location: typeof prefs.location === 'string' ? prefs.location : '',
         totalXp: profile.totalXp,
         playerLevel: profile.playerLevel,
         apBalance: profile.apBalance,
@@ -325,7 +336,15 @@ export class AscendraStore {
         bio: profile.bio ?? '',
         avatarVersion: profile.avatarVersion ?? 0,
         avatarUrl: (profile.avatarVersion ?? 0) > 0 ? `/api/v1/profiles/${user.id}/avatar?size=master&v=${profile.avatarVersion}` : null,
-        privacySettings: profile.privacySettings ?? { showCountry: true, showRecentGames: true, allowChallenges: true },
+        privacySettings: {
+          showCountry: profile.privacySettings?.showCountry !== false,
+          showRecentGames: profile.privacySettings?.showRecentGames !== false,
+          allowChallenges: profile.privacySettings?.allowChallenges !== false,
+          showOnlineStatus: profile.privacySettings?.showOnlineStatus !== false,
+          allowFriendRequests: profile.privacySettings?.allowFriendRequests !== false,
+          friendsListVisibility: profile.privacySettings?.friendsListVisibility ?? 'everyone',
+          gameChatScope: profile.privacySettings?.gameChatScope ?? 'everyone',
+        },
         preferences: profile.preferences ?? {},
         aiPracticeRatings: profile.aiPracticeRatings ?? {
           bullet: createInitialRating(),
@@ -2394,26 +2413,99 @@ export class AscendraStore {
     return { room, match, participants };
   }
 
+  public isUserInActiveMatch(userId: string): boolean {
+    for (const m of this.matches.values()) {
+      if (m.status === 'active' && (m.whiteUserId === userId || m.blackUserId === userId)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  public getPresence(
+    userId: string,
+    viewerId?: string | null,
+  ): { online: boolean; status: 'online' | 'in_game' | 'reconnecting' | 'offline'; lastSeenAt: string | null } {
+    const profile = this.profiles.get(userId);
+    const isSelf = Boolean(viewerId && viewerId === userId);
+    const lastMs = this.lastSeenAtMs.get(userId) ?? null;
+    const lastSeenAt = lastMs != null ? new Date(lastMs).toISOString() : null;
+    if (!isSelf && profile?.privacySettings?.showOnlineStatus === false) {
+      return { online: false, status: 'offline', lastSeenAt: null };
+    }
+    if (this.onlinePresence.has(userId)) {
+      if (this.isUserInActiveMatch(userId)) {
+        return { online: true, status: 'in_game', lastSeenAt };
+      }
+      return { online: true, status: 'online', lastSeenAt };
+    }
+    const reconnAt = this.reconnectingPresence.get(userId);
+    if (reconnAt != null && Date.now() - reconnAt < 25_000) {
+      return { online: false, status: 'reconnecting', lastSeenAt };
+    }
+    return { online: false, status: 'offline', lastSeenAt };
+  }
+
   // ---- Profile Extensions & Paginated Match History ----
   public updateUserProfile(
     userId: string,
     patch: {
+      username?: string;
       displayName?: string;
+      firstName?: string;
+      lastName?: string;
+      location?: string;
       countryCode?: string;
       favoriteOpening?: string;
       preferredTheme?: string;
       bio?: string;
-      privacySettings?: { showCountry: boolean; showRecentGames: boolean; allowChallenges: boolean };
+      privacySettings?: {
+        showCountry: boolean;
+        showRecentGames: boolean;
+        allowChallenges: boolean;
+        showOnlineStatus?: boolean;
+        allowFriendRequests?: boolean;
+        friendsListVisibility?: 'everyone' | 'friends' | 'nobody';
+        gameChatScope?: 'everyone' | 'friends' | 'nobody';
+      };
     },
   ) {
+    const user = this.users.get(userId);
     const profile = this.profiles.get(userId);
-    if (!profile) throw new DomainError(404, 'Profile not found');
+    if (!user || !profile) throw new DomainError(404, 'Profile not found');
+    if (patch.username !== undefined) {
+      const check = validateUsername(patch.username);
+      if (!check.valid) throw new DomainError(400, check.error ?? 'Invalid username');
+      const taken = [...this.users.values()].some(
+        (u) => u.id !== userId && u.status !== 'deleted' && u.username.toLowerCase() === check.normalized.toLowerCase(),
+      );
+      if (taken) throw new DomainError(409, 'That username is already taken.');
+      user.username = check.normalized;
+    }
     if (patch.displayName !== undefined) {
       const clean = patch.displayName.trim();
       if (clean.length < 2 || clean.length > 32) {
         throw new DomainError(400, 'Display name must be 2–32 characters');
       }
       profile.displayName = clean;
+    }
+    const prevPrefs = (profile.preferences ?? {}) as Record<string, unknown>;
+    let prefsDirty = false;
+    const nextPrefs: Record<string, unknown> = { ...prevPrefs };
+    if (patch.firstName !== undefined) {
+      nextPrefs.firstName = patch.firstName.trim().slice(0, 40);
+      prefsDirty = true;
+    }
+    if (patch.lastName !== undefined) {
+      nextPrefs.lastName = patch.lastName.trim().slice(0, 40);
+      prefsDirty = true;
+    }
+    if (patch.location !== undefined) {
+      nextPrefs.location = patch.location.trim().slice(0, 80);
+      prefsDirty = true;
+    }
+    if (prefsDirty) {
+      profile.preferences = nextPrefs;
     }
     if (patch.countryCode !== undefined) {
       if (!isValidCountryCode(patch.countryCode)) {
@@ -2431,10 +2523,15 @@ export class AscendraStore {
       profile.bio = patch.bio.trim().slice(0, 240);
     }
     if (patch.privacySettings !== undefined) {
+      const existing = profile.privacySettings;
       profile.privacySettings = {
         showCountry: Boolean(patch.privacySettings.showCountry),
         showRecentGames: Boolean(patch.privacySettings.showRecentGames),
         allowChallenges: Boolean(patch.privacySettings.allowChallenges),
+        showOnlineStatus: patch.privacySettings.showOnlineStatus ?? existing?.showOnlineStatus ?? true,
+        allowFriendRequests: patch.privacySettings.allowFriendRequests ?? existing?.allowFriendRequests ?? true,
+        friendsListVisibility: patch.privacySettings.friendsListVisibility ?? existing?.friendsListVisibility ?? 'everyone',
+        gameChatScope: patch.privacySettings.gameChatScope ?? existing?.gameChatScope ?? 'everyone',
       };
     }
     return this.getUserSummary(userId);
@@ -2559,12 +2656,17 @@ export class AscendraStore {
     const isBlocked = Boolean(viewerId && this.blocks.get(viewerId)?.has(userId));
     const countryCode = isSelf || privacy.showCountry ? summary.profile.countryCode : 'UN';
     const equippedRelic = this.computeEquippedRelic(summary.onlineProgression.verifiedRankedWins);
+    const presence = this.getPresence(userId, viewerId);
+    const prefs = (profRec?.preferences ?? {}) as Record<string, unknown>;
     return {
       id: summary.id,
       userId: summary.id,
       playerCode: summary.playerCode,
       username: summary.username,
       displayName: summary.profile.displayName,
+      firstName: isSelf && typeof prefs.firstName === 'string' ? prefs.firstName : '',
+      lastName: isSelf && typeof prefs.lastName === 'string' ? prefs.lastName : '',
+      location: typeof prefs.location === 'string' ? prefs.location : '',
       bio: profRec?.bio ?? '',
       avatarVersion,
       avatarUrl,
@@ -2575,9 +2677,14 @@ export class AscendraStore {
       equippedRelic,
       isAi: false,
       createdAt: summary.createdAt,
-      online: this.onlinePresence.has(userId),
+      online: presence.online,
+      presenceStatus: presence.status,
+      lastSeenAt: presence.lastSeenAt,
       profile: {
         displayName: summary.profile.displayName,
+        firstName: isSelf && typeof prefs.firstName === 'string' ? prefs.firstName : '',
+        lastName: isSelf && typeof prefs.lastName === 'string' ? prefs.lastName : '',
+        location: typeof prefs.location === 'string' ? prefs.location : '',
         bio: profRec?.bio ?? '',
         avatarVersion,
         avatarUrl,

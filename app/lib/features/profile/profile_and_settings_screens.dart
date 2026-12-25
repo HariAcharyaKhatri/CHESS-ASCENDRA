@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/theme/app_theme.dart';
+import '../../data/network/realtime_coordinator.dart';
 import '../../domain/cosmetics/cosmetics_models.dart';
 import '../../domain/models/country_catalog.dart';
 import '../../domain/models/username_validator.dart';
@@ -15,364 +16,428 @@ import '../../shared/widgets/ascendra_logo.dart';
 import '../../shared/widgets/country_flag_widget.dart';
 import '../../shared/widgets/country_picker_sheet.dart';
 import '../../state/app_state.dart';
+import '../armies/army_screens.dart';
 import 'avatar_upload_sheet.dart';
+import 'edit_profile_screen.dart';
+import 'ratings_stats_screen.dart';
 import 'settings_theme_picker.dart';
 import '../legal/legal_documents_screen.dart';
 import '../review/review_screen.dart';
+import '../settings/settings_screens.dart';
 import '../social/social_screens.dart';
 import '../updates/update_dialog.dart';
 import '../voice/voice_settings_screen.dart';
 
-class ProfileScreen extends ConsumerWidget {
-  const ProfileScreen({super.key});
+/// Own player profile — Kingdom banner, live presence, bio, join date, Edit Profile,
+/// and 6 tabs: Ratings, Games, Statistics, Friends, Awards, Kingdoms.
+class ProfileScreen extends ConsumerStatefulWidget {
+  final RealtimeCoordinator? realtime;
+  const ProfileScreen({super.key, this.realtime});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<ProfileScreen> createState() => _ProfileScreenState();
+}
+
+class _ProfileScreenState extends ConsumerState<ProfileScreen> {
+  List<Map<String, dynamic>> _friends = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    Future.microtask(_loadFriends);
+  }
+
+  Future<void> _loadFriends() async {
+    final api = ref.read(appStateProvider.notifier).apiClient;
+    try {
+      final tok = await api.loadToken();
+      if (tok == null || tok.isEmpty) return;
+      final res = await api.getJson('/friends');
+      final list = (res['friends'] as List<dynamic>? ?? const []).cast<Map<String, dynamic>>();
+      widget.realtime?.seedPresenceFromList(list);
+      if (mounted) setState(() => _friends = list);
+    } catch (_) {}
+  }
+
+  String _formatJoinDate(DateTime dt) {
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    return '${months[(dt.month - 1).clamp(0, 11)]} ${dt.day}, ${dt.year}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final app = ref.watch(appStateProvider);
     final boot = ref.watch(bootstrapProvider);
+    final api = ref.read(appStateProvider.notifier).apiClient;
     final relicProg = app.relicProgress(boot.config.relicTiers);
     final equippedRelic = RelicSystem.tierById(app.cosmetics.equippedRelicId, tiers: boot.config.relicTiers);
     final bgTheme = boot.config.themeFor(app.cosmetics.profileBackgroundId, highContrast: app.highContrast);
+    final scheme = Theme.of(context).colorScheme;
+    final myPresence = widget.realtime?.myPresenceStatus ?? (app.backendOnline ? 'online' : 'offline');
+    final presenceColor = myPresence == 'in_game'
+        ? AscendraColors.gold
+        : (myPresence == 'online'
+            ? AscendraColors.success
+            : (myPresence == 'reconnecting' ? AscendraColors.warning : scheme.onSurfaceVariant));
+    final presenceText = switch (myPresence) {
+      'in_game' => 'In Game',
+      'online' => 'Online',
+      'reconnecting' => 'Reconnecting…',
+      _ => 'Offline',
+    };
+    final avUrl = app.isGuest
+        ? null
+        : api.avatarUrlForUser(api.authenticatedUserId, api.cachedAvatarVersion, thumb: false);
 
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Profile'),
-        actions: [
-          IconButton(
-            tooltip: 'Settings',
-            icon: const Icon(Icons.settings_outlined),
-            onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const SettingsScreen())),
-          ),
-        ],
-      ),
-      body: ListView(
-        padding: const EdgeInsets.all(14),
-        children: [
-          // Themed Profile Banner Card
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [bgTheme.primaryColor, bgTheme.secondaryColor],
-              ),
-              borderRadius: BorderRadius.circular(AscendraRadii.lg),
-              border: Border.all(color: bgTheme.accentColor.withValues(alpha: 0.7)),
+    return DefaultTabController(
+      length: 6,
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('Profile'),
+          actions: [
+            IconButton(
+              tooltip: 'Settings',
+              icon: const Icon(Icons.settings_outlined),
+              onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const SettingsHomeScreen())),
             ),
-            child: Row(
-              children: [
-                PlayerAvatarWidget(
-                  resolver: boot.resolver,
-                  armyId: app.cosmetics.avatarArmyId,
-                  pieceColor: app.cosmetics.avatarPieceColor,
-                  pieceRole: app.cosmetics.avatarPieceRole,
-                  frameColor: bgTheme.accentColor,
-                  backdropColor: bgTheme.primaryColor,
-                  size: 62,
-                  avatarUrl: app.isGuest
-                      ? null
-                      : ref.read(appStateProvider.notifier).apiClient.avatarUrlForUser(
-                            ref.read(appStateProvider.notifier).apiClient.authenticatedUserId,
-                            ref.read(appStateProvider.notifier).apiClient.cachedAvatarVersion,
-                            thumb: false,
-                          ),
-                ),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Flexible(
-                            child: Text(
-                              app.username,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w800, color: Colors.white),
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          RelicBadgeWidget(tier: equippedRelic, size: 22),
-                        ],
-                      ),
-                      Row(
-                        children: [
-                          CountryFlagWidget(
-                            countryCode: app.countryCode,
-                            countryName: CountryInfo.byCode(app.countryCode).name,
-                            width: 18,
-                            height: 13,
-                          ),
-                          const SizedBox(width: 6),
-                          Flexible(
-                            child: Text(
-                              '${app.playerCode} • ${app.isGuest ? "Guest" : "Online Account"} • ${equippedRelic.name}',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontSize: 11.5, color: Color(0xFFDDE2EB)),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 5),
-                      Text(
-                        'Level ${app.playerLevel} (${app.totalXp} XP) • ${app.apBalance} AP',
-                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: bgTheme.accentColor),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 10),
-          // Customize + Relics row
-          Row(
-            children: [
-              Expanded(
-                child: ElevatedButton.icon(
-                  icon: const Icon(Icons.palette_outlined, size: 18),
-                  label: const Text('Customize'),
-                  onPressed: () => Navigator.push(
-                    context,
-                    MaterialPageRoute(builder: (_) => const ProfileCustomizationScreen()),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: OutlinedButton.icon(
-                  icon: const Icon(Icons.diamond_outlined, size: 18),
-                  label: const Text('Relics'),
-                  onPressed: () => Navigator.push(
-                    context,
-                    MaterialPageRoute(builder: (_) => const RelicShowcaseScreen()),
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          // Compact Relic progress
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: Theme.of(context).cardTheme.color,
-              borderRadius: BorderRadius.circular(AscendraRadii.lg),
-              border: Border.all(color: Theme.of(context).dividerColor),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
+          ],
+        ),
+        body: NestedScrollView(
+          headerSliverBuilder: (context, _) => [
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(14, 10, 14, 8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    RelicBadgeWidget(tier: relicProg.currentHighest, size: 18),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        relicProg.nextTier != null
-                            ? '${relicProg.currentHighest.name} → ${relicProg.nextTier!.name} (${relicProg.winsRemaining} verified wins left)'
-                            : 'Ascendant Relic Achieved!',
-                        style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5),
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: [bgTheme.primaryColor, bgTheme.secondaryColor],
+                        ),
+                        borderRadius: BorderRadius.circular(AscendraRadii.xl),
+                        border: Border.all(color: bgTheme.accentColor.withValues(alpha: 0.5)),
                       ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Stack(
+                                clipBehavior: Clip.none,
+                                children: [
+                                  PlayerAvatarWidget(
+                                    resolver: boot.resolver,
+                                    armyId: app.cosmetics.avatarArmyId,
+                                    pieceColor: app.cosmetics.avatarPieceColor,
+                                    pieceRole: app.cosmetics.avatarPieceRole,
+                                    frameColor: bgTheme.accentColor,
+                                    backdropColor: bgTheme.primaryColor,
+                                    size: 64,
+                                    avatarUrl: avUrl,
+                                  ),
+                                  Positioned(
+                                    right: 0,
+                                    bottom: 0,
+                                    child: Container(
+                                      width: 14,
+                                      height: 14,
+                                      decoration: BoxDecoration(
+                                        color: presenceColor,
+                                        shape: BoxShape.circle,
+                                        border: Border.all(color: Colors.black54, width: 2),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(width: 14),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        Flexible(
+                                          child: Text(
+                                            app.displayName.isNotEmpty ? app.displayName : app.username,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w800, color: Colors.white),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 6),
+                                        CountryFlagWidget(countryCode: app.countryCode, width: 18, height: 13),
+                                        const SizedBox(width: 5),
+                                        RelicBadgeWidget(tier: equippedRelic, size: 20),
+                                      ],
+                                    ),
+                                    Text(
+                                      '@${app.username} • $presenceText',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(fontSize: 12, color: Color(0xFFDDE2EB)),
+                                    ),
+                                    const SizedBox(height: 3),
+                                    Text(
+                                      'Joined ${_formatJoinDate(app.accountCreatedAt)} • ${_friends.length} friends • Lv ${app.playerLevel}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(fontSize: 11, color: bgTheme.accentColor, fontWeight: FontWeight.w700),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                          if (app.bio.trim().isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            Text(
+                              app.bio.trim(),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 12.5, color: Color(0xFFF2F5FA)),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: ElevatedButton.icon(
+                            style: ElevatedButton.styleFrom(minimumSize: const Size(0, 44)),
+                            icon: const Icon(Icons.edit_outlined, size: 17),
+                            label: const Text('Edit Profile'),
+                            onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const EditProfileScreen())),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(minimumSize: const Size(0, 44)),
+                            icon: const Icon(Icons.palette_outlined, size: 17),
+                            label: const Text('Theme'),
+                            onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ThemePickerScreen())),
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),
-                const SizedBox(height: 6),
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(4),
-                  child: LinearProgressIndicator(
-                    value: relicProg.progressToNext,
-                    minHeight: 5,
-                    color: AscendraColors.gold,
-                    backgroundColor: AscendraColors.borderDark,
-                  ),
+              ),
+            ),
+            const SliverPersistentHeader(
+              pinned: true,
+              delegate: _ProfileTabHeaderDelegate(
+                TabBar(
+                  isScrollable: true,
+                  tabs: [
+                    Tab(text: 'Ratings'),
+                    Tab(text: 'Games'),
+                    Tab(text: 'Statistics'),
+                    Tab(text: 'Friends'),
+                    Tab(text: 'Awards'),
+                    Tab(text: 'Kingdoms'),
+                  ],
                 ),
-              ],
+              ),
             ),
-          ),
-          const SizedBox(height: 12),
-          if (app.titles.isNotEmpty) ...[
-            Wrap(
-              spacing: 8,
-              children: app.titles.map((t) => Chip(label: Text(t))).toList(),
-            ),
-            const SizedBox(height: 10),
           ],
-          const Text('Competitive Ratings (Glicko-2)', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5)),
-          const SizedBox(height: 8),
-          GridView.count(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            crossAxisCount: 2,
-            mainAxisSpacing: 8,
-            crossAxisSpacing: 8,
-            childAspectRatio: 2.35,
+          body: TabBarView(
             children: [
-              _StatBox('Bullet', '${app.ratings['bullet']?.round() ?? 1200}'),
-              _StatBox('Blitz', '${app.ratings['blitz']?.round() ?? 1200}'),
-              _StatBox('Rapid', '${app.ratings['rapid']?.round() ?? 1200}'),
-              _StatBox('Classical', '${app.ratings['classical']?.round() ?? 1200}'),
-              _StatBox('Puzzle Rating', '${app.puzzleRating}'),
-              _StatBox('Highest Bot Defeated', '${app.highestDefeatedBotElo} ELO'),
+              // Ratings tab
+              ListView(
+                padding: const EdgeInsets.all(14),
+                children: [
+                  GridView.count(
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    crossAxisCount: 2,
+                    mainAxisSpacing: 8,
+                    crossAxisSpacing: 8,
+                    childAspectRatio: 2.2,
+                    children: [
+                      _StatBox('Bullet', '${app.ratings['bullet']?.round() ?? 1200}'),
+                      _StatBox('Blitz', '${app.ratings['blitz']?.round() ?? 1200}'),
+                      _StatBox('Rapid', '${app.ratings['rapid']?.round() ?? 1200}'),
+                      _StatBox('Classical', '${app.ratings['classical']?.round() ?? 1200}'),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Card(
+                    child: ListTile(
+                      leading: const Icon(Icons.smart_toy_outlined, color: AscendraColors.gold),
+                      title: const Text('AI Practice Rating (Separate)'),
+                      trailing: Text('${app.aiPracticeRating.round()}', style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.show_chart_rounded, size: 18),
+                    label: const Text('Open Rating History & Graphs'),
+                    onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const RatingsStatsScreen())),
+                  ),
+                ],
+              ),
+              // Games tab
+              app.matchHistory.isEmpty
+                  ? Center(child: Text('No completed games yet.', style: TextStyle(color: scheme.onSurfaceVariant)))
+                  : ListView.separated(
+                      padding: const EdgeInsets.all(14),
+                      itemCount: app.matchHistory.length.clamp(0, 30),
+                      separatorBuilder: (_, _) => const SizedBox(height: 6),
+                      itemBuilder: (_, i) {
+                        final m = app.matchHistory[i];
+                        final c = m.result == 'win'
+                            ? AscendraColors.success
+                            : (m.result == 'loss' ? AscendraColors.danger : scheme.onSurfaceVariant);
+                        return Card(
+                          child: ListTile(
+                            title: Text('${m.whiteName} vs ${m.blackName}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
+                            subtitle: Text('${m.mode} • ${m.terminationReason}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11.5)),
+                            trailing: Text(m.result.toUpperCase(), style: TextStyle(fontWeight: FontWeight.w800, color: c)),
+                            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => GameReviewScreen(match: m))),
+                          ),
+                        );
+                      },
+                    ),
+              // Statistics tab
+              ListView(
+                padding: const EdgeInsets.all(14),
+                children: [
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text('Official Competitive Record', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5)),
+                          const SizedBox(height: 8),
+                          Text('Verified Rated Games: ${app.counters.verifiedRankedGames}'),
+                          Text('Wins: ${app.counters.verifiedRankedWins} • Draws: ${app.counters.draws} • Losses: ${app.counters.losses}'),
+                          Text('Win Rate: ${app.counters.informationalWinRatePercent.toStringAsFixed(1)}%'),
+                          const Divider(height: 16),
+                          Text('Brilliant (!!): ${app.brilliantMovesCount} • Great (!): ${app.greatMovesCount}'),
+                          Text('Highest Bot Defeated: ${app.highestDefeatedBotElo} Elo'),
+                          Text('AP Balance: ${app.apBalance} AP • Total XP: ${app.totalXp}'),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              // Friends tab
+              _friends.isEmpty
+                  ? Center(child: Text('No friends yet.', style: TextStyle(color: scheme.onSurfaceVariant)))
+                  : ListView.separated(
+                      padding: const EdgeInsets.all(14),
+                      itemCount: _friends.length,
+                      separatorBuilder: (_, _) => const SizedBox(height: 6),
+                      itemBuilder: (_, i) {
+                        final f = _friends[i];
+                        final pr = widget.realtime?.presenceFor(
+                              f['id']?.toString() ?? '',
+                              fallbackOnline: f['online'] == true,
+                              fallbackStatus: f['presenceStatus']?.toString(),
+                            ) ??
+                            PresenceInfo.fromMap(f);
+                        return Card(
+                          child: ListTile(
+                            leading: Icon(Icons.circle, size: 10, color: pr.online ? AscendraColors.success : Colors.grey),
+                            title: Text(f['displayName']?.toString() ?? f['username'].toString(), style: const TextStyle(fontWeight: FontWeight.w700)),
+                            subtitle: Text('@${f['username']} • ${pr.status == 'in_game' ? 'In Game' : (pr.online ? 'Online' : 'Offline')}'),
+                          ),
+                        );
+                      },
+                    ),
+              // Awards / Relics tab
+              ListView(
+                padding: const EdgeInsets.all(14),
+                children: [
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              RelicBadgeWidget(tier: relicProg.currentHighest, size: 22),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  relicProg.nextTier != null
+                                      ? '${relicProg.currentHighest.name} → ${relicProg.nextTier!.name} (${relicProg.winsRemaining} wins left)'
+                                      : 'Ascendant Relic Achieved!',
+                                  style: const TextStyle(fontWeight: FontWeight.w700),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          LinearProgressIndicator(value: relicProg.progressToNext, color: AscendraColors.gold),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  if (app.titles.isNotEmpty)
+                    Wrap(spacing: 8, children: app.titles.map((t) => Chip(label: Text(t))).toList()),
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.workspace_premium_outlined),
+                    label: const Text('Open Relic Showcase'),
+                    onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const RelicShowcaseScreen())),
+                  ),
+                ],
+              ),
+              // Kingdoms tab
+              ListView(
+                padding: const EdgeInsets.all(14),
+                children: [
+                  Card(
+                    child: ListTile(
+                      leading: const Icon(Icons.shield_outlined, color: AscendraColors.gold),
+                      title: Text('${app.ownedArmies.length} / 27 Kingdoms Unlocked', style: const TextStyle(fontWeight: FontWeight.w700)),
+                      subtitle: Text('Campaign cleared: ${app.clearedCampaignCount(boot.config.bots)} / 27'),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const KingdomsScreen())),
+                    ),
+                  ),
+                ],
+              ),
             ],
           ),
-          const SizedBox(height: 12),
-          Container(
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              color: Theme.of(context).cardTheme.color,
-              borderRadius: BorderRadius.circular(AscendraRadii.lg),
-              border: Border.all(color: Theme.of(context).dividerColor),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text('Progression Counters', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
-                const SizedBox(height: 6),
-                Text('Total Recorded Games: ${app.matchHistory.length}'),
-                Text('Verified Ranked Games: ${app.counters.verifiedRankedGames}'),
-                Text('Verified Ranked Wins: ${app.counters.verifiedRankedWins}'),
-                Text('Draws / Losses: ${app.counters.draws} / ${app.counters.losses}'),
-                Text(
-                  'Informational Win Rate: ${app.counters.informationalWinRatePercent.toStringAsFixed(1)}% (never used to lock armies or Relics)',
-                  style: TextStyle(fontSize: 11.5, color: Colors.grey.shade400),
-                ),
-                Text('Kingdoms Owned: ${app.ownedArmies.length} / 27'),
-                const SizedBox(height: 4),
-                Text(
-                  'Reviewed Brilliant (!!): ${app.brilliantMovesCount} • Great (!): ${app.greatMovesCount}',
-                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: Color(0xFF1ECAD3)),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 10),
-          if (app.countryCode == 'UN') ...[
-            () {
-              final rawCc = WidgetsBinding.instance.platformDispatcher.locale.countryCode?.toUpperCase() ?? '';
-              final suggested = rawCc.isNotEmpty && rawCc != 'UN' ? CountryInfo.byCode(rawCc) : null;
-              if (suggested == null || suggested.code == 'UN') return const SizedBox.shrink();
-              return Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: Card(
-                  color: AscendraColors.sageButton.withValues(alpha: 0.14),
-                  child: ListTile(
-                    dense: true,
-                    leading: CountryFlagWidget(
-                      countryCode: suggested.code,
-                      countryName: suggested.name,
-                      width: 24,
-                      height: 17,
-                    ),
-                    title: Text('Suggested from device locale: ${suggested.name}',
-                        style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700)),
-                    subtitle: const Text('Optional — no GPS or name inference used', style: TextStyle(fontSize: 11)),
-                    trailing: TextButton(
-                      onPressed: () async {
-                        final err = await ref.read(appStateProvider.notifier).updateCountryCode(suggested.code);
-                        if (context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text(err ?? 'Country set to ${suggested.name}')),
-                          );
-                        }
-                      },
-                      child: const Text('Use'),
-                    ),
-                  ),
-                ),
-              );
-            }(),
-          ],
-          Card(
-            child: ListTile(
-              leading: CountryFlagWidget(
-                countryCode: app.countryCode,
-                countryName: CountryInfo.byCode(app.countryCode).name,
-                width: 26,
-                height: 19,
-              ),
-              title: const Text('Country / Region Flag'),
-              subtitle: Text('${CountryInfo.byCode(app.countryCode).name} (${CountryInfo.byCode(app.countryCode).code})'),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () async {
-                final picked = await showCountryPickerSheet(context, selectedCode: app.countryCode);
-                if (picked != null && context.mounted) {
-                  final err = await ref.read(appStateProvider.notifier).updateCountryCode(picked.code);
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text(err ?? 'Country updated to ${picked.name}')),
-                    );
-                  }
-                }
-              },
-            ),
-          ),
-          const SizedBox(height: 8),
-          Card(
-            child: ListTile(
-              leading: const Icon(Icons.add_a_photo_outlined, color: AscendraColors.gold),
-              title: const Text('Profile Photo'),
-              subtitle: const Text('Upload, crop, or remove your custom WebP avatar'),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () async {
-                if (app.isGuest) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Sign in with an online account to upload a profile photo.')),
-                  );
-                  return;
-                }
-                final changed = await showAvatarUploadSheet(
-                  context,
-                  apiClient: ref.read(appStateProvider.notifier).apiClient,
-                  hasExistingPhoto: true,
-                );
-                if (changed == true && context.mounted) {
-                  await ref.read(appStateProvider.notifier).refreshServerProfile();
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Profile photo updated.')),
-                    );
-                  }
-                }
-              },
-            ),
-          ),
-          const SizedBox(height: 8),
-          Card(
-            child: ListTile(
-              leading: const Icon(Icons.login, color: AscendraColors.gold),
-              title: Text(app.isGuest ? 'Sign In / Register Online Account' : 'Manage Account'),
-              subtitle: const Text('Connect to authoritative backend for ranked play & sync'),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const AuthScreen())),
-            ),
-          ),
-          const SizedBox(height: 8),
-          Card(
-            child: ListTile(
-              leading: const Icon(Icons.history, color: AscendraColors.gold),
-              title: const Text('Match History & Review'),
-              subtitle: Text('${app.matchHistory.length} recorded matches'),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const GameHistoryScreen())),
-            ),
-          ),
-          const SizedBox(height: 8),
-          Card(
-            child: ListTile(
-              leading: const Icon(Icons.gavel_outlined, color: AscendraColors.warning),
-              title: const Text('Fair Play Report & Appeal'),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const FairPlayScreen())),
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }
+}
+
+class _ProfileTabHeaderDelegate extends SliverPersistentHeaderDelegate {
+  final TabBar tabBar;
+  const _ProfileTabHeaderDelegate(this.tabBar);
+
+  @override
+  double get minExtent => tabBar.preferredSize.height;
+  @override
+  double get maxExtent => tabBar.preferredSize.height;
+
+  @override
+  Widget build(BuildContext context, double shrinkOffset, bool overlapsContent) {
+    return Container(
+      color: Theme.of(context).scaffoldBackgroundColor,
+      child: tabBar,
+    );
+  }
+
+  @override
+  bool shouldRebuild(covariant _ProfileTabHeaderDelegate oldDelegate) => false;
 }
 
 /// Complete Cosmetic Customization Studio — preview before equipping, all 12 piece variants per unlocked Army.

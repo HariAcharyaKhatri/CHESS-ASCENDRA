@@ -28,8 +28,10 @@ class AscendraApiClient {
   final FlutterSecureStorage _secureStorage;
   String _baseUrl;
   String? _cachedToken;
+  String? _socketToken;
   int cachedAvatarVersion = 0;
   io.Socket? _socket;
+  void Function(String? token)? onTokenChanged;
 
   AscendraApiClient({
     String baseUrl = defaultProductionUrl,
@@ -103,12 +105,18 @@ class AscendraApiClient {
   }
 
   Future<void> saveToken(String? token) async {
+    final prev = _cachedToken;
     _cachedToken = token;
     if (token == null) {
       await _secureStorage.delete(key: _tokenKey);
+      disconnectRealtime(emitLogout: true);
     } else {
       await _secureStorage.write(key: _tokenKey, value: token);
+      if (prev != token) {
+        disconnectRealtime(emitLogout: false);
+      }
     }
+    onTokenChanged?.call(token);
   }
 
   Map<String, String> _headers() {
@@ -252,22 +260,30 @@ class AscendraApiClient {
 
   /// Reuses one persistent Socket.IO connection across the global challenge
   /// coordinator and gameplay screen so opening a match never kills challenge listeners.
+  /// Automatically rebuilds if the auth token changed (login, register, account switch).
   Future<io.Socket?> ensureRealtimeSocket() async {
     final token = await loadToken();
-    if (token == null || token.isEmpty) return null;
-    if (_socket != null) {
+    if (token == null || token.isEmpty) {
+      disconnectRealtime(emitLogout: false);
+      return null;
+    }
+    if (_socket != null && _socketToken == token) {
       if (!_socket!.connected) _socket!.connect();
       return _socket;
     }
+    if (_socket != null) {
+      disconnectRealtime(emitLogout: false);
+    }
+    _socketToken = token;
     _socket = io.io(
       realtimeUrl,
       io.OptionBuilder()
-          .setTransports(['websocket'])
+          .setTransports(['websocket', 'polling'])
           .disableAutoConnect()
           .enableReconnection()
-          .setReconnectionAttempts(12)
+          .setReconnectionAttempts(999999)
           .setReconnectionDelay(1500)
-          .setReconnectionDelayMax(8000)
+          .setReconnectionDelayMax(10000)
           .setTimeout(45000)
           .setAuth({'token': token})
           .build(),
@@ -280,9 +296,20 @@ class AscendraApiClient {
 
   io.Socket? get socket => _socket;
 
-  void disconnectRealtime() {
-    _socket?.disconnect();
-    _socket?.dispose();
+  void disconnectRealtime({bool emitLogout = false}) {
+    final s = _socket;
     _socket = null;
+    _socketToken = null;
+    if (s != null) {
+      if (emitLogout && s.connected) {
+        try {
+          s.emit('auth:logout');
+        } catch (_) {}
+      }
+      try {
+        s.disconnect();
+        s.dispose();
+      } catch (_) {}
+    }
   }
 }

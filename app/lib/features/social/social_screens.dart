@@ -3,11 +3,12 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/theme/app_theme.dart';
+import '../../data/network/realtime_coordinator.dart';
 import '../../domain/models/bot_model.dart';
 import '../../shared/widgets/country_flag_widget.dart';
 import '../../state/app_state.dart';
 import '../online/online_gameplay_screen.dart';
-import '../online/private_room_screen.dart';
+import '../profile/human_profile_screen.dart';
 
 TimeCategory _timeCategoryFromSeconds(int initialSeconds) {
   if (initialSeconds <= 120) return TimeCategory.bullet;
@@ -34,20 +35,16 @@ TimeControlPreset _presetFromMatchJson(Map<String, dynamic> match, List<TimeCont
 }
 
 class SocialScreen extends ConsumerStatefulWidget {
-  const SocialScreen({super.key});
+  final RealtimeCoordinator? realtime;
+  const SocialScreen({super.key, this.realtime});
 
   @override
   ConsumerState<SocialScreen> createState() => _SocialScreenState();
 }
 
 class _SocialScreenState extends ConsumerState<SocialScreen> {
-  final _roomCodeCtrl = TextEditingController();
   final _searchCtrl = TextEditingController();
   String? _socialStatusNote;
-  String? _leaderboardStatusNote;
-  String? _lastCreatedRoomCode;
-  TimeControlPreset? _selectedRoomTc;
-  List<Map<String, dynamic>> _leaderboard = [];
   List<Map<String, dynamic>> _searchResults = [];
   List<Map<String, dynamic>> _friends = [];
   List<Map<String, dynamic>> _incomingRequests = [];
@@ -57,8 +54,6 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
   List<Map<String, dynamic>> _recentlyAcceptedChallenges = [];
   Timer? _challengePollTimer;
   Timer? _challengeTickTimer;
-  String _selectedCat = 'blitz';
-  String _rankCategory = 'humans'; // 'humans' | 'ai_competitive' | 'ai'
   bool _loadingSocial = false;
 
   @override
@@ -71,7 +66,6 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
   void dispose() {
     _challengePollTimer?.cancel();
     _challengeTickTimer?.cancel();
-    _roomCodeCtrl.dispose();
     _searchCtrl.dispose();
     super.dispose();
   }
@@ -130,21 +124,6 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
         _challengeTickTimer = null;
       }
     });
-  }
-
-  TimeControlPreset _currentTc(List<TimeControlPreset> presets) {
-    if (_selectedRoomTc != null) return _selectedRoomTc!;
-    for (final p in presets) {
-      if (p.label == '5+0') return p;
-    }
-    return presets.isNotEmpty
-        ? presets.first
-        : const TimeControlPreset(
-            label: '5+0',
-            category: TimeCategory.blitz,
-            initialSeconds: 300,
-            incrementSeconds: 0,
-          );
   }
 
   void _syncChallengePoll() {
@@ -210,8 +189,10 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
         api.getJson('/friends/challenges'),
       ]);
       if (!mounted) return;
+      final friendsList = (results[0]['friends'] as List<dynamic>? ?? const []).cast<Map<String, dynamic>>();
+      widget.realtime?.seedPresenceFromList(friendsList);
       setState(() {
-        _friends = (results[0]['friends'] as List<dynamic>? ?? const []).cast<Map<String, dynamic>>();
+        _friends = friendsList;
         _incomingRequests = (results[1]['incoming'] as List<dynamic>? ?? const []).cast<Map<String, dynamic>>();
         _incomingChallenges = _dedupeAndPruneChallenges(
           (results[2]['incoming'] as List<dynamic>? ?? const []).cast<Map<String, dynamic>>(),
@@ -229,23 +210,6 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
       _syncChallengeTicker();
     } catch (_) {
       if (!silent && mounted) setState(() => _loadingSocial = false);
-    }
-  }
-
-  Future<void> _loadLeaderboard() async {
-    try {
-      final res = await ref
-          .read(appStateProvider.notifier)
-          .apiClient
-          .getJson('/leaderboards/$_selectedCat?category=$_rankCategory');
-      if (!mounted) return;
-      setState(() {
-        _leaderboard = (res['entries'] as List<dynamic>).cast<Map<String, dynamic>>();
-        _leaderboardStatusNote = res['disclaimer']?.toString();
-      });
-    } catch (_) {
-      if (!mounted) return;
-      setState(() => _leaderboardStatusNote = 'Backend unreachable — start the Node.js server to load live leaderboards.');
     }
   }
 
@@ -268,54 +232,8 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
     }
   }
 
-  bool _creatingRoomNav = false;
-
-  Future<void> _createPrivateRoom(TimeControlPreset tc) async {
-    if (_creatingRoomNav) return;
-    _creatingRoomNav = true;
-    try {
-      await Navigator.push(
-        context,
-        MaterialPageRoute(
-          builder: (_) => PrivateRoomScreen(
-            initialTimeControl: tc,
-            initialRoomCode: _lastCreatedRoomCode,
-          ),
-        ),
-      );
-    } finally {
-      _creatingRoomNav = false;
-    }
-  }
-
-  Future<void> _joinPrivateRoom(List<TimeControlPreset> catalog) async {
-    final code = _roomCodeCtrl.text.trim().toUpperCase();
-    if (code.isEmpty) return;
-    try {
-      final res = await ref.read(appStateProvider.notifier).apiClient.postJson('/rooms/$code/join', {});
-      final match = res['match'] as Map<String, dynamic>;
-      final tc = _presetFromMatchJson(match, catalog);
-      if (!mounted) return;
-      Navigator.push(
-        context,
-        MaterialPageRoute(
-          builder: (_) => OnlineGameplayScreen(
-            mode: 'casual',
-            timeControl: tc,
-            existingMatchId: match['id']?.toString(),
-            assignedColor: 'black',
-            initialFen: match['currentFen']?.toString(),
-          ),
-        ),
-      );
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _socialStatusNote = 'Unable to join room: $e');
-    }
-  }
-
   Future<void> _openChallengeSheet(Map<String, dynamic> friend, List<TimeControlPreset> presets) async {
-    var chosen = _currentTc(presets);
+    var chosen = presets.where((p) => p.label == '5+0').firstOrNull ?? presets.first;
     final confirmed = await showModalBottomSheet<TimeControlPreset>(
       context: context,
       isScrollControlled: true,
@@ -454,14 +372,6 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
     final app = ref.watch(appStateProvider);
     final boot = ref.watch(bootstrapProvider);
     final presets = boot.config.timeControls;
-    final selectedTc = _currentTc(presets);
-
-    final dailyChallenges = [
-      ('Daily Check', 'Win 1 campaign or ranked game today', '0/1', '+50 XP • +20 AP'),
-      ('Tactical Warmup', 'Solve 3 validated chess puzzles', '${app.solvedPuzzleIds.length.clamp(0, 3)}/3', '+40 XP • +15 AP'),
-      ('Weekly Climb', 'Complete 5 ranked online games', '${app.counters.verifiedRankedGames.clamp(0, 5)}/5', '+120 XP • +50 AP'),
-      ('Monthly Veteran', 'Record 25 verified ranked games', '${app.counters.verifiedRankedGames.clamp(0, 25)}/25', '+300 XP • +150 AP'),
-    ];
 
     final achievements = [
       ('First Step', 'Defeat Mochi (100 ELO)', app.botProgress['bot_mochi_100']?.defeatedOnce ?? false),
@@ -472,7 +382,7 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
     ];
 
     return DefaultTabController(
-      length: 4,
+      length: 3,
       child: Scaffold(
         appBar: AppBar(
           title: const Text('Social'),
@@ -481,7 +391,6 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
             labelPadding: EdgeInsets.symmetric(horizontal: 4),
             tabs: [
               Tab(child: FittedBox(fit: BoxFit.scaleDown, child: Text('Friends', maxLines: 1))),
-              Tab(child: FittedBox(fit: BoxFit.scaleDown, child: Text('Ranks', maxLines: 1))),
               Tab(child: FittedBox(fit: BoxFit.scaleDown, child: Text('Challenges', maxLines: 1))),
               Tab(child: FittedBox(fit: BoxFit.scaleDown, child: Text('Alerts', maxLines: 1))),
             ],
@@ -489,37 +398,81 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
         ),
         body: TabBarView(
           children: [
-            // Friends & 1v1 Private Rooms
+            // Friends (strictly social — no duplicate Play menu or Ranks tab!)
             ListView(
               padding: const EdgeInsets.all(14),
               children: [
-                Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(14),
-                    child: Row(
-                      children: [
-                        Icon(
-                          app.backendOnline ? Icons.cloud_done : Icons.cloud_off,
-                          color: app.backendOnline ? AscendraColors.success : AscendraColors.warning,
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                            'Your ID: ${app.playerCode}\n${app.backendOnline ? "Online connected" : "Offline right now"}',
-                            style: const TextStyle(fontSize: 12.5),
+                if (widget.realtime != null)
+                  ListenableBuilder(
+                    listenable: widget.realtime!,
+                    builder: (_, _) {
+                      final status = widget.realtime!.myPresenceStatus;
+                      final isOnline = status == 'online' || status == 'in_game';
+                      final isReconn = status == 'reconnecting';
+                      final color = isOnline
+                          ? AscendraColors.success
+                          : (isReconn ? AscendraColors.warning : Theme.of(context).colorScheme.onSurfaceVariant);
+                      final label = switch (status) {
+                        'in_game' => 'In Game (connected)',
+                        'online' => 'Online (connected)',
+                        'reconnecting' => 'Reconnecting…',
+                        _ => app.isGuest ? 'Offline (guest mode)' : 'Offline (server unreachable)',
+                      };
+                      return Card(
+                        child: Padding(
+                          padding: const EdgeInsets.all(12),
+                          child: Row(
+                            children: [
+                              Icon(Icons.circle, size: 10, color: color),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  'ID: ${app.playerCode} • $label',
+                                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                                ),
+                              ),
+                              TextButton(
+                                onPressed: () {
+                                  ref.read(appStateProvider.notifier).pingBackend();
+                                  widget.realtime?.setForeground(true);
+                                  _loadSocialData();
+                                },
+                                child: Text(_loadingSocial ? '…' : 'Refresh'),
+                              ),
+                            ],
                           ),
                         ),
-                        TextButton(
-                          onPressed: () {
-                            ref.read(appStateProvider.notifier).pingBackend();
-                            _loadSocialData();
-                          },
-                          child: Text(_loadingSocial ? '...' : 'Refresh'),
-                        ),
-                      ],
+                      );
+                    },
+                  )
+                else
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: Row(
+                        children: [
+                          Icon(
+                            app.backendOnline ? Icons.cloud_done : Icons.cloud_off,
+                            color: app.backendOnline ? AscendraColors.success : AscendraColors.warning,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              'ID: ${app.playerCode} • ${app.backendOnline ? "Online" : "Offline"}',
+                              style: const TextStyle(fontSize: 12.5),
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: () {
+                              ref.read(appStateProvider.notifier).pingBackend();
+                              _loadSocialData();
+                            },
+                            child: Text(_loadingSocial ? '…' : 'Refresh'),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
-                ),
                 if (_incomingRequests.isNotEmpty) ...[
                   const SizedBox(height: 12),
                   Card(
@@ -541,7 +494,7 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
                                 children: [
                                   TextButton(
                                     onPressed: () => _respondFriendRequest(req['id'].toString(), false),
-                                    child: const Text('Reject'),
+                                    child: const Text('Decline'),
                                   ),
                                   ElevatedButton(
                                     onPressed: () => _respondFriendRequest(req['id'].toString(), true),
@@ -565,9 +518,9 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
                       children: [
                         Row(
                           children: [
-                            const Expanded(
-                              child: Text('Your Friends (1v1 Challenge)',
-                                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+                            Expanded(
+                              child: Text('Friends (${_friends.length})',
+                                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
                             ),
                             IconButton(
                               tooltip: 'Refresh friends',
@@ -580,121 +533,55 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
                           Padding(
                             padding: const EdgeInsets.symmetric(vertical: 6),
                             child: Text(
-                              'No friends added yet. Search a player below to add them, or share a Private Room code.',
+                              'No friends added yet. Search by username below to send a request.',
                               style: TextStyle(fontSize: 12, color: Colors.grey.shade400),
                             ),
                           )
                         else
                           ..._friends.map(
-                            (f) => ListTile(
-                              dense: true,
-                              contentPadding: EdgeInsets.zero,
-                              leading: Icon(
-                                Icons.circle,
-                                size: 10,
-                                color: f['online'] == true ? AscendraColors.success : Colors.grey,
-                              ),
-                              title: Text(f['username'].toString(), style: const TextStyle(fontWeight: FontWeight.w700)),
-                              subtitle: Text('${f['playerCode']} • ${f['online'] == true ? "Online" : "Offline"}'),
-                              trailing: ElevatedButton(
-                                onPressed: () => _openChallengeSheet(f, presets),
-                                child: const Text('Challenge'),
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(14),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text('Play with a Friend (Private 1v1 Room)',
-                            style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
-                        const SizedBox(height: 4),
-                        Text(
-                          'Private rooms and friend challenges are casual 1v1 games and cannot be used to farm ranked wins or AP.',
-                          style: TextStyle(fontSize: 12, color: Colors.grey.shade400),
-                        ),
-                        const SizedBox(height: 10),
-                        DropdownButtonFormField<String>(
-                          key: ValueKey('room_tc_${selectedTc.label}'),
-                          initialValue: selectedTc.label,
-                          decoration: const InputDecoration(
-                            labelText: 'Time Control',
-                            isDense: true,
-                          ),
-                          items: presets
-                              .map(
-                                (p) => DropdownMenuItem(
-                                  value: p.label,
-                                  child: Text('${p.label} (${p.category.name[0].toUpperCase()}${p.category.name.substring(1)})'),
+                            (f) {
+                              final uid = f['id']?.toString() ?? '';
+                              final uname = f['username']?.toString() ?? 'Friend';
+                              final dname = f['displayName']?.toString() ?? uname;
+                              final cc = f['countryCode']?.toString() ?? 'UN';
+                              final presence = widget.realtime?.presenceFor(
+                                    uid,
+                                    fallbackOnline: f['online'] == true,
+                                    fallbackStatus: f['presenceStatus']?.toString(),
+                                  ) ??
+                                  PresenceInfo.fromMap(f);
+                              final dotColor = presence.status == 'in_game'
+                                  ? AscendraColors.gold
+                                  : (presence.online ? AscendraColors.success : Colors.grey);
+                              final stLabel = switch (presence.status) {
+                                'in_game' => 'In Game',
+                                'reconnecting' => 'Reconnecting',
+                                _ => presence.online ? 'Online' : 'Offline',
+                              };
+                              return ListTile(
+                                dense: true,
+                                contentPadding: EdgeInsets.zero,
+                                onTap: () => Navigator.push(
+                                  context,
+                                  MaterialPageRoute(builder: (_) => HumanProfileScreen(userId: uid, fallbackUsername: uname)),
                                 ),
-                              )
-                              .toList(),
-                          onChanged: (label) {
-                            if (label == null) return;
-                            final found = presets.where((p) => p.label == label).firstOrNull;
-                            if (found != null) setState(() => _selectedRoomTc = found);
-                          },
-                        ),
-                        const SizedBox(height: 10),
-                        SizedBox(
-                          width: double.infinity,
-                          child: ElevatedButton.icon(
-                            icon: const Icon(Icons.meeting_room_outlined),
-                            label: Text('Create Private Room (${selectedTc.label})'),
-                            onPressed: () => _createPrivateRoom(selectedTc),
-                          ),
-                        ),
-                        if (_lastCreatedRoomCode != null && _lastCreatedRoomCode!.isNotEmpty) ...[
-                          const SizedBox(height: 8),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  'Last Room Code: $_lastCreatedRoomCode',
-                                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5),
+                                leading: Icon(Icons.circle, size: 10, color: dotColor),
+                                title: Row(
+                                  children: [
+                                    Flexible(child: Text(dname, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700))),
+                                    const SizedBox(width: 6),
+                                    CountryFlagWidget(countryCode: cc, width: 15, height: 11),
+                                  ],
                                 ),
-                              ),
-                              TextButton.icon(
-                                icon: const Icon(Icons.copy, size: 16),
-                                label: const Text('Copy'),
-                                onPressed: () {
-                                  Clipboard.setData(ClipboardData(text: _lastCreatedRoomCode!));
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(content: Text('Copied room code $_lastCreatedRoomCode')),
-                                  );
-                                },
-                              ),
-                            ],
+                                subtitle: Text('@$uname • $stLabel'),
+                                trailing: ElevatedButton(
+                                  style: ElevatedButton.styleFrom(minimumSize: const Size(82, 38), padding: const EdgeInsets.symmetric(horizontal: 10)),
+                                  onPressed: () => _openChallengeSheet(f, presets),
+                                  child: const Text('Challenge', style: TextStyle(fontSize: 12)),
+                                ),
+                              );
+                            },
                           ),
-                        ],
-                        const SizedBox(height: 10),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: TextField(
-                                controller: _roomCodeCtrl,
-                                textCapitalization: TextCapitalization.characters,
-                                decoration: const InputDecoration(hintText: 'Enter Room Code', isDense: true),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            OutlinedButton(
-                              onPressed: () => _joinPrivateRoom(presets),
-                              child: const Text('Join'),
-                            ),
-                          ],
-                        ),
-                        if (_socialStatusNote != null) ...[
-                          const SizedBox(height: 8),
-                          Text(_socialStatusNote!, style: const TextStyle(color: AscendraColors.gold, fontSize: 12)),
-                        ],
                       ],
                     ),
                   ),
@@ -733,41 +620,40 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
                             (u) => ListTile(
                               dense: true,
                               contentPadding: EdgeInsets.zero,
+                              onTap: () => Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (_) => HumanProfileScreen(
+                                    userId: u['id'].toString(),
+                                    fallbackUsername: u['username'].toString(),
+                                  ),
+                                ),
+                              ),
                               title: Text(u['username'].toString()),
                               subtitle: Text(u['playerCode'].toString()),
-                              trailing: Wrap(
-                                spacing: 4,
-                                children: [
-                                  TextButton(
-                                    onPressed: () => _openChallengeSheet(u, presets),
-                                    child: const Text('Challenge'),
-                                  ),
-                                  TextButton(
-                                    onPressed: () async {
-                                      try {
-                                        await ref
-                                            .read(appStateProvider.notifier)
-                                            .apiClient
-                                            .postJson('/friends/requests', {'receiverId': u['id']});
-                                        if (!mounted) return;
-                                        setState(() => _socialStatusNote = 'Friend request sent to ${u['username']}!');
-                                      } catch (e) {
-                                        if (!mounted) return;
-                                        setState(() => _socialStatusNote = 'Friend request failed: $e');
-                                      }
-                                    },
-                                    child: const Text('Add'),
-                                  ),
-                                ],
+                              trailing: TextButton(
+                                onPressed: () async {
+                                  try {
+                                    await ref
+                                        .read(appStateProvider.notifier)
+                                        .apiClient
+                                        .postJson('/friends/requests', {'receiverId': u['id']});
+                                    if (!mounted) return;
+                                    setState(() => _socialStatusNote = 'Friend request sent to ${u['username']}!');
+                                  } catch (e) {
+                                    if (!mounted) return;
+                                    setState(() => _socialStatusNote = 'Friend request failed: $e');
+                                  }
+                                },
+                                child: const Text('Add'),
                               ),
                             ),
                           ),
                         ],
-                        const SizedBox(height: 8),
-                        Text(
-                          'Requires backend connection & authenticated account to search online users.',
-                          style: TextStyle(fontSize: 11.5, color: Colors.grey.shade400),
-                        ),
+                        if (_socialStatusNote != null) ...[
+                          const SizedBox(height: 8),
+                          Text(_socialStatusNote!, style: const TextStyle(color: AscendraColors.gold, fontSize: 12)),
+                        ],
                       ],
                     ),
                   ),
@@ -785,68 +671,6 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
                     ),
                   ),
                 ),
-              ],
-            ),
-            // Leaderboards (3 separate categories!)
-            ListView(
-              padding: const EdgeInsets.all(14),
-              children: [
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    ('humans', 'Human'),
-                    ('ai_competitive', 'AI Comp.'),
-                    ('ai', 'AI Fixed'),
-                  ].map((pair) {
-                    return ChoiceChip(
-                      label: Text(pair.$2),
-                      selected: _rankCategory == pair.$1,
-                      onSelected: (_) {
-                        setState(() => _rankCategory = pair.$1);
-                        _loadLeaderboard();
-                      },
-                    );
-                  }).toList(),
-                ),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  children: ['bullet', 'blitz', 'rapid', 'classical'].map((c) {
-                    return ChoiceChip(
-                      label: Text(c[0].toUpperCase() + c.substring(1)),
-                      selected: _selectedCat == c,
-                      onSelected: (_) {
-                        setState(() => _selectedCat = c);
-                        _loadLeaderboard();
-                      },
-                    );
-                  }).toList(),
-                ),
-                const SizedBox(height: 10),
-                ElevatedButton(onPressed: _loadLeaderboard, child: const Text('Refresh Live Leaderboard')),
-                const SizedBox(height: 10),
-                if (_leaderboardStatusNote != null)
-                  Text(_leaderboardStatusNote!, style: const TextStyle(color: AscendraColors.warning, fontSize: 12.5)),
-                if (_leaderboard.isEmpty)
-                  const Padding(
-                    padding: EdgeInsets.all(18),
-                    child: Center(
-                      child: Text('No ranked leaderboard entries loaded yet (banned accounts are excluded server-side).'),
-                    ),
-                  )
-                else
-                  ..._leaderboard.asMap().entries.map(
-                        (e) => Card(
-                          margin: const EdgeInsets.only(bottom: 8),
-                          child: ListTile(
-                            leading: Text('#${e.key + 1}', style: const TextStyle(fontWeight: FontWeight.w800)),
-                            title: Text(e.value['username'].toString()),
-                            subtitle: Text('${e.value['playerCode']} • ${e.value['gamesPlayed']} games'),
-                            trailing: Text('${e.value['rating']}', style: const TextStyle(color: AscendraColors.gold, fontWeight: FontWeight.w800)),
-                          ),
-                        ),
-                      ),
               ],
             ),
             // Challenges tab: Live Friend Challenges (deduped, unexpired only!) + Daily Quests & Achievements
@@ -959,19 +783,6 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
                     );
                   }),
                 ],
-                const SizedBox(height: 16),
-                const Text('Challenges (Verified Gameplay Only)',
-                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
-                const SizedBox(height: 8),
-                ...dailyChallenges.map((c) => Card(
-                      margin: const EdgeInsets.only(bottom: 8),
-                      child: ListTile(
-                        leading: const Icon(Icons.flag_circle_outlined, color: AscendraColors.gold),
-                        title: Text(c.$1, style: const TextStyle(fontWeight: FontWeight.w700)),
-                        subtitle: Text('${c.$2} • ${c.$4}', style: const TextStyle(fontSize: 12)),
-                        trailing: Text(c.$3, style: const TextStyle(fontWeight: FontWeight.w700)),
-                      ),
-                    )),
                 const SizedBox(height: 14),
                 const Text('Achievements', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
                 const SizedBox(height: 8),

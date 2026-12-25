@@ -45,7 +45,7 @@ void main() {
     expect(find.descendant(of: navBar, matching: find.text('Play')), findsOneWidget);
     expect(find.descendant(of: navBar, matching: find.text('Kingdoms')), findsOneWidget);
     expect(find.descendant(of: navBar, matching: find.text('Social')), findsOneWidget);
-    expect(find.descendant(of: navBar, matching: find.text('Profile')), findsOneWidget);
+    expect(find.descendant(of: navBar, matching: find.text('More')), findsOneWidget);
     expect(find.text('Ascendra'), findsOneWidget);
 
     // Regression test for POCO X6 5G theme-lerp bug: Dark <-> Light toggle must throw zero exceptions

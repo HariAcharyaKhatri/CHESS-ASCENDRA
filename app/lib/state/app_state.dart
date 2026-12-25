@@ -64,8 +64,18 @@ class AppState {
   final bool sessionActive;
   final bool isGuest;
   final String username;
+  final String displayName;
+  final String firstName;
+  final String lastName;
+  final String bio;
+  final String location;
+  final String favoriteOpening;
+  final String email;
   final String playerCode;
   final String countryCode;
+  final Map<String, dynamic> privacySettings;
+  final Map<String, dynamic> appPreferences;
+  final double aiPracticeRating;
   final String backendUrl;
   final bool backendOnline;
   final String backendStatusLabel;
@@ -105,7 +115,7 @@ class AppState {
 
   const AppState({
     required this.darkMode,
-    this.appThemeId = AscendraThemeId.obsidianEmerald,
+    this.appThemeId = AscendraThemeId.midnightBlue,
     this.highContrast = false,
     this.reducedMotion = false,
     this.animationSpeed = 1.0,
@@ -117,8 +127,46 @@ class AppState {
     required this.sessionActive,
     required this.isGuest,
     required this.username,
+    this.displayName = '',
+    this.firstName = '',
+    this.lastName = '',
+    this.bio = '',
+    this.location = '',
+    this.favoriteOpening = '',
+    this.email = '',
     required this.playerCode,
     this.countryCode = 'UN',
+    this.privacySettings = const {
+      'showCountry': true,
+      'showRecentGames': true,
+      'allowChallenges': true,
+      'showOnlineStatus': true,
+      'allowFriendRequests': true,
+      'friendsListVisibility': 'everyone',
+      'gameChatScope': 'everyone',
+    },
+    this.appPreferences = const {
+      'interactionMode': 'both',
+      'enablePremoves': true,
+      'autoQueen': false,
+      'showPlayerRatings': true,
+      'showRelicBadges': true,
+      'reviewAutoStart': true,
+      'reviewShowEvalBar': true,
+      'reviewShowBestArrow': true,
+      'reviewShowThreatArrows': true,
+      'reviewShowEngineLines': true,
+      'reviewShowMoveFeedback': true,
+      'notifyFriendRequests': true,
+      'notifyFriendAccepted': true,
+      'notifyChallenges': true,
+      'notifyChallengeAccepted': true,
+      'notifyGameOver': true,
+      'notifyReviewComplete': true,
+      'notifyKingdomRewards': true,
+      'notifyAppUpdates': true,
+    },
+    this.aiPracticeRating = 1200,
     required this.backendUrl,
     required this.backendOnline,
     required this.backendStatusLabel,
@@ -225,8 +273,18 @@ class AppState {
     bool? sessionActive,
     bool? isGuest,
     String? username,
+    String? displayName,
+    String? firstName,
+    String? lastName,
+    String? bio,
+    String? location,
+    String? favoriteOpening,
+    String? email,
     String? playerCode,
     String? countryCode,
+    Map<String, dynamic>? privacySettings,
+    Map<String, dynamic>? appPreferences,
+    double? aiPracticeRating,
     String? backendUrl,
     bool? backendOnline,
     String? backendStatusLabel,
@@ -278,8 +336,18 @@ class AppState {
       sessionActive: sessionActive ?? this.sessionActive,
       isGuest: isGuest ?? this.isGuest,
       username: username ?? this.username,
+      displayName: displayName ?? this.displayName,
+      firstName: firstName ?? this.firstName,
+      lastName: lastName ?? this.lastName,
+      bio: bio ?? this.bio,
+      location: location ?? this.location,
+      favoriteOpening: favoriteOpening ?? this.favoriteOpening,
+      email: email ?? this.email,
       playerCode: playerCode ?? this.playerCode,
       countryCode: countryCode ?? this.countryCode,
+      privacySettings: privacySettings ?? this.privacySettings,
+      appPreferences: appPreferences ?? this.appPreferences,
+      aiPracticeRating: aiPracticeRating ?? this.aiPracticeRating,
       backendUrl: backendUrl ?? this.backendUrl,
       backendOnline: backendOnline ?? this.backendOnline,
       backendStatusLabel: backendStatusLabel ?? this.backendStatusLabel,
@@ -428,8 +496,22 @@ class AppStateNotifier extends Notifier<AppState> {
           sessionActive: saved['sessionActive'] as bool? ?? false,
           isGuest: saved['isGuest'] as bool? ?? true,
           username: saved['username'] as String? ?? state.username,
+          displayName: saved['displayName'] as String? ?? state.displayName,
+          firstName: saved['firstName'] as String? ?? state.firstName,
+          lastName: saved['lastName'] as String? ?? state.lastName,
+          bio: saved['bio'] as String? ?? state.bio,
+          location: saved['location'] as String? ?? state.location,
+          favoriteOpening: saved['favoriteOpening'] as String? ?? state.favoriteOpening,
+          email: saved['email'] as String? ?? state.email,
           playerCode: saved['playerCode'] as String? ?? state.playerCode,
           countryCode: saved['countryCode'] as String? ?? 'UN',
+          privacySettings: saved['privacySettings'] is Map
+              ? Map<String, dynamic>.from(saved['privacySettings'] as Map)
+              : state.privacySettings,
+          appPreferences: saved['appPreferences'] is Map
+              ? {...state.appPreferences, ...Map<String, dynamic>.from(saved['appPreferences'] as Map)}
+              : state.appPreferences,
+          aiPracticeRating: (saved['aiPracticeRating'] as num?)?.toDouble() ?? state.aiPracticeRating,
           totalXp: saved['totalXp'] as int? ?? 0,
           apBalance: saved['apBalance'] as int? ?? 0,
           puzzleRating: saved['puzzleRating'] as int? ?? 1200,
@@ -487,8 +569,18 @@ class AppStateNotifier extends Notifier<AppState> {
         'sessionActive': state.sessionActive,
         'isGuest': state.isGuest,
         'username': state.username,
+        'displayName': state.displayName,
+        'firstName': state.firstName,
+        'lastName': state.lastName,
+        'bio': state.bio,
+        'location': state.location,
+        'favoriteOpening': state.favoriteOpening,
+        'email': state.email,
         'playerCode': state.playerCode,
         'countryCode': state.countryCode,
+        'privacySettings': state.privacySettings,
+        'appPreferences': state.appPreferences,
+        'aiPracticeRating': state.aiPracticeRating,
         'totalXp': state.totalXp,
         'apBalance': state.apBalance,
         'puzzleRating': state.puzzleRating,
@@ -524,7 +616,7 @@ class AppStateNotifier extends Notifier<AppState> {
   }
 
   Future<void> setDarkMode(bool value) async {
-    final nextTheme = value ? AscendraThemeId.obsidianEmerald : AscendraThemeId.ivoryLight;
+    final nextTheme = value ? AscendraThemeId.midnightBlue : AscendraThemeId.ivoryLight;
     state = state.copyWith(darkMode: value, appThemeId: nextTheme);
     await _boot.prefs.setDarkMode(value);
     await _boot.prefs.setAppThemeId(nextTheme.key);
@@ -931,10 +1023,107 @@ class AppStateNotifier extends Notifier<AppState> {
     await _persistState();
   }
 
+  Future<String?> updateProfileFull({
+    String? username,
+    String? displayName,
+    String? firstName,
+    String? lastName,
+    String? bio,
+    String? location,
+    String? countryCode,
+    String? favoriteOpening,
+  }) async {
+    final body = <String, dynamic>{};
+    if (username != null && username.trim().isNotEmpty) body['username'] = username.trim();
+    if (displayName != null && displayName.trim().isNotEmpty) body['displayName'] = displayName.trim();
+    if (firstName != null) body['firstName'] = firstName.trim();
+    if (lastName != null) body['lastName'] = lastName.trim();
+    if (bio != null) body['bio'] = bio.trim();
+    if (location != null) body['location'] = location.trim();
+    if (countryCode != null && countryCode.trim().length == 2) body['countryCode'] = countryCode.trim().toUpperCase();
+    if (favoriteOpening != null) body['favoriteOpening'] = favoriteOpening.trim();
+    try {
+      final token = await apiClient.loadToken();
+      if (token != null && token.isNotEmpty && !state.isGuest) {
+        final res = await apiClient.putJson('/profiles/me', body);
+        if (res['user'] is Map<String, dynamic>) {
+          _applyServerUser(res['user'] as Map<String, dynamic>);
+          return null;
+        }
+      }
+      state = state.copyWith(
+        username: username?.trim().isNotEmpty == true ? username!.trim() : state.username,
+        displayName: displayName?.trim().isNotEmpty == true ? displayName!.trim() : state.displayName,
+        firstName: firstName ?? state.firstName,
+        lastName: lastName ?? state.lastName,
+        bio: bio ?? state.bio,
+        location: location ?? state.location,
+        countryCode: countryCode?.trim().length == 2 ? countryCode!.trim().toUpperCase() : state.countryCode,
+        favoriteOpening: favoriteOpening ?? state.favoriteOpening,
+      );
+      await _persistState();
+      return null;
+    } on ApiException catch (e) {
+      return e.message;
+    } catch (_) {
+      return 'Could not reach server. Changes were not synced.';
+    }
+  }
+
+  Future<String?> updatePrivacySettings(Map<String, dynamic> patch) async {
+    final next = {...state.privacySettings, ...patch};
+    state = state.copyWith(privacySettings: next);
+    await _persistState();
+    try {
+      final token = await apiClient.loadToken();
+      if (token != null && token.isNotEmpty && !state.isGuest) {
+        await apiClient.putJson('/profiles/me', {'privacySettings': next});
+      }
+      return null;
+    } on ApiException catch (e) {
+      return e.message;
+    } catch (_) {
+      return 'Saved locally — will sync when online.';
+    }
+  }
+
+  Future<void> updateAppPreferences(Map<String, dynamic> patch) async {
+    final next = {...state.appPreferences, ...patch};
+    state = state.copyWith(appPreferences: next);
+    await _persistState();
+    if (!state.isGuest && state.sessionActive) {
+      final serverAllowed = <String, dynamic>{};
+      for (final key in const [
+        'interactionMode',
+        'enablePremoves',
+        'autoQueen',
+        'showPlayerRatings',
+        'showRelicBadges',
+        'notifyChallenges',
+        'notifyFriendRequests',
+        'notifyGameOver',
+        'notifyLowTime',
+        'gameChatScope',
+        'reviewAutoStart',
+        'reviewShowEvalBar',
+        'reviewShowBestArrow',
+      ]) {
+        if (next.containsKey(key)) serverAllowed[key] = next[key];
+      }
+      if (serverAllowed.isNotEmpty) {
+        unawaited(
+          apiClient.putJson('/profiles/me/preferences', serverAllowed).then((_) {}, onError: (_) {}),
+        );
+      }
+    }
+  }
+
   void _applyServerUser(Map<String, dynamic> user) {
     final profile = user['profile'] as Map<String, dynamic>;
     final ratingsRaw = user['ratings'] as Map<String, dynamic>;
     final onlineRaw = user['onlineProgression'] as Map<String, dynamic>;
+    final aiPracRaw = profile['aiPracticeRatings'] as Map<String, dynamic>?;
+    final serverPrefs = profile['preferences'] is Map ? Map<String, dynamic>.from(profile['preferences'] as Map) : const <String, dynamic>{};
     apiClient.cachedAvatarVersion = (profile['avatarVersion'] as num?)?.toInt() ?? 0;
     state = state.copyWith(
       onboarded: true,
@@ -943,8 +1132,20 @@ class AppStateNotifier extends Notifier<AppState> {
       backendStatusLabel: 'Authenticated (authoritative server)',
       isGuest: user['isGuest'] as bool? ?? false,
       username: user['username'] as String,
+      displayName: profile['displayName'] as String? ?? user['username'] as String,
+      firstName: profile['firstName'] as String? ?? '',
+      lastName: profile['lastName'] as String? ?? '',
+      bio: profile['bio'] as String? ?? '',
+      location: profile['location'] as String? ?? '',
+      favoriteOpening: profile['favoriteOpening'] as String? ?? '',
+      email: user['email'] as String? ?? state.email,
       playerCode: user['playerCode'] as String,
       countryCode: profile['countryCode'] as String? ?? state.countryCode,
+      privacySettings: profile['privacySettings'] is Map
+          ? {...state.privacySettings, ...Map<String, dynamic>.from(profile['privacySettings'] as Map)}
+          : state.privacySettings,
+      appPreferences: {...state.appPreferences, ...serverPrefs},
+      aiPracticeRating: (aiPracRaw?['rapid'] is Map ? ((aiPracRaw!['rapid'] as Map)['rating'] as num?)?.toDouble() : null) ?? state.aiPracticeRating,
       totalXp: (profile['totalXp'] as num).toInt(),
       apBalance: (profile['apBalance'] as num).toInt(),
       puzzleRating: (profile['puzzleRating'] as num).toInt(),

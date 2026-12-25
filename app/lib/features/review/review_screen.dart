@@ -17,68 +17,140 @@ typedef ReviewStreamFactory = Stream<GameReviewProgress> Function({
   required bool isActiveRankedGame,
 });
 
-class GameHistoryScreen extends ConsumerWidget {
+class GameHistoryScreen extends ConsumerStatefulWidget {
   const GameHistoryScreen({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final history = ref.watch(appStateProvider).matchHistory;
+  ConsumerState<GameHistoryScreen> createState() => _GameHistoryScreenState();
+}
+
+class _GameHistoryScreenState extends ConsumerState<GameHistoryScreen> {
+  String _resultFilter = 'all'; // 'all' | 'win' | 'loss' | 'draw'
+  String _modeFilter = 'all'; // 'all' | 'campaign' | 'practice' | 'online' | 'local'
+
+  @override
+  Widget build(BuildContext context) {
+    final all = ref.watch(appStateProvider).matchHistory;
+    final history = all.where((m) {
+      if (_resultFilter != 'all' && m.result != _resultFilter) return false;
+      if (_modeFilter != 'all') {
+        final lm = m.mode.toLowerCase();
+        final matchMode = switch (_modeFilter) {
+          'campaign' => lm.contains('campaign'),
+          'practice' => lm.contains('practice') || m.isPracticeOnly,
+          'online' => lm.contains('online') || lm.contains('ranked') || lm.contains('casual'),
+          'local' => lm.contains('pass'),
+          _ => true,
+        };
+        if (!matchMode) return false;
+      }
+      return true;
+    }).toList();
+    final scheme = Theme.of(context).colorScheme;
+
     return Scaffold(
       appBar: AppBar(title: const Text('Game History')),
-      body: history.isEmpty
-          ? const Center(
-              child: Text('No games recorded yet. Play a campaign or Pass & Play match!'),
-            )
-          : ListView.separated(
-              padding: const EdgeInsets.all(14),
-              itemCount: history.length,
-              separatorBuilder: (_, _) => const SizedBox(height: 8),
-              itemBuilder: (ctx, i) {
-                final m = history[i];
-                return InkWell(
-                  borderRadius: BorderRadius.circular(14),
-                  onTap: () => Navigator.push(
-                    context,
-                    MaterialPageRoute(builder: (_) => GameReviewScreen(match: m)),
+      body: Column(
+        children: [
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.fromLTRB(14, 10, 14, 4),
+            child: Row(
+              children: [
+                for (final r in const [('all', 'All'), ('win', 'Wins'), ('loss', 'Losses'), ('draw', 'Draws')]) ...[
+                  ChoiceChip(
+                    label: Text(r.$2),
+                    selected: _resultFilter == r.$1,
+                    onSelected: (_) => setState(() => _resultFilter = r.$1),
                   ),
-                  child: Card(
+                  const SizedBox(width: 6),
+                ],
+                const SizedBox(width: 8),
+                for (final fm in const [('all', 'Any Mode'), ('campaign', 'Campaign'), ('practice', 'Practice'), ('online', 'Online'), ('local', 'Pass & Play')]) ...[
+                  ChoiceChip(
+                    label: Text(fm.$2),
+                    selected: _modeFilter == fm.$1,
+                    onSelected: (_) => setState(() => _modeFilter = fm.$1),
+                  ),
+                  const SizedBox(width: 6),
+                ],
+              ],
+            ),
+          ),
+          Expanded(
+            child: history.isEmpty
+                ? Center(
                     child: Padding(
-                      padding: const EdgeInsets.all(14),
-                      child: Row(
-                        children: [
-                          const Icon(Icons.history, color: AscendraColors.gold),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text('${m.whiteName} vs ${m.blackName}',
-                                    style: const TextStyle(fontWeight: FontWeight.w700)),
-                                Text('${m.mode} • ${m.terminationReason} • ${m.uciMoves.length} plies',
-                                    style: TextStyle(fontSize: 12, color: Colors.grey.shade400)),
-                              ],
-                            ),
-                          ),
-                          Column(
-                            crossAxisAlignment: CrossAxisAlignment.end,
-                            children: [
-                              Text(m.result, style: const TextStyle(fontWeight: FontWeight.w800)),
-                              Text(
-                                m.isPracticeOnly ? 'Practice' : '+${m.xpDelta} XP',
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  color: m.isPracticeOnly ? Colors.grey : AscendraColors.gold,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ],
+                      padding: const EdgeInsets.all(24),
+                      child: Text(
+                        all.isEmpty ? 'No completed games yet. Play a match to build your history!' : 'No games match your filters.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: scheme.onSurfaceVariant),
                       ),
                     ),
+                  )
+                : ListView.separated(
+                    padding: const EdgeInsets.fromLTRB(14, 8, 14, 20),
+                    itemCount: history.length,
+                    separatorBuilder: (_, _) => const SizedBox(height: 6),
+                    itemBuilder: (ctx, i) {
+                      final m = history[i];
+                      final isWin = m.result == 'win';
+                      final isLoss = m.result == 'loss';
+                      final statusColor = isWin
+                          ? AscendraColors.success
+                          : (isLoss ? AscendraColors.danger : scheme.onSurfaceVariant);
+                      final badge = isWin ? 'W' : (isLoss ? 'L' : 'D');
+                      final fullMoves = (m.uciMoves.length / 2).ceil();
+                      return Card(
+                        child: ListTile(
+                          dense: true,
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                          leading: Container(
+                            width: 34,
+                            height: 34,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: statusColor.withValues(alpha: 0.16),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: statusColor.withValues(alpha: 0.5)),
+                            ),
+                            child: Text(
+                              badge,
+                              style: TextStyle(fontWeight: FontWeight.w900, fontSize: 13.5, color: statusColor),
+                            ),
+                          ),
+                          title: Text(
+                            '${m.whiteName} vs ${m.blackName}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
+                          ),
+                          subtitle: Text(
+                            '${m.mode} • ${m.terminationReason} • $fullMoves moves',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 11.5, color: scheme.onSurfaceVariant),
+                          ),
+                          trailing: TextButton(
+                            style: TextButton.styleFrom(minimumSize: const Size(64, 36)),
+                            onPressed: () => Navigator.push(
+                              context,
+                              MaterialPageRoute(builder: (_) => GameReviewScreen(match: m)),
+                            ),
+                            child: const Text('Review', style: TextStyle(fontSize: 12.5)),
+                          ),
+                          onTap: () => Navigator.push(
+                            context,
+                            MaterialPageRoute(builder: (_) => GameReviewScreen(match: m)),
+                          ),
+                        ),
+                      );
+                    },
                   ),
-                );
-              },
-            ),
+          ),
+        ],
+      ),
     );
   }
 }

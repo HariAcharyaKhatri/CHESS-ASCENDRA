@@ -332,12 +332,24 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
             (u.username.toLowerCase().includes(q) || u.playerCode.toLowerCase().includes(q)),
         )
         .slice(0, 20)
-        .map((u) => ({
-          id: u.id,
-          username: u.username,
-          playerCode: u.playerCode,
-          online: store.onlinePresence.has(u.id),
-        }));
+        .map((u) => {
+          const p = store.profiles.get(u.id);
+          const av = p?.avatarVersion ?? 0;
+          const presence = store.getPresence(u.id, req.auth!.sub);
+          return {
+            id: u.id,
+            username: u.username,
+            displayName: p?.displayName ?? u.username,
+            playerCode: u.playerCode,
+            countryCode: p?.privacySettings?.showCountry === false ? 'UN' : (p?.countryCode ?? 'UN'),
+            avatarVersion: av,
+            avatarUrl: av > 0 ? `/api/v1/profiles/${u.id}/avatar?size=thumb&v=${av}` : null,
+            rating: Math.round(store.ratings.get(u.id)?.rapid?.rating ?? 1200),
+            online: presence.online,
+            presenceStatus: presence.status,
+            lastSeenAt: presence.lastSeenAt,
+          };
+        });
       return res.json({ users: results });
     }),
   );
@@ -638,6 +650,31 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     }),
   );
 
+  // Presence batch lookup (respects privacy settings!)
+  app.get(
+    '/api/v1/presence',
+    asyncWrap((req, res) => {
+      let viewerId: string | null = null;
+      const header = req.headers.authorization;
+      if (header?.startsWith('Bearer ')) {
+        try {
+          viewerId = verifyAccessToken(header.slice('Bearer '.length).trim(), config.jwtSecret).sub;
+        } catch {
+          viewerId = null;
+        }
+      }
+      const rawIds = String(req.query.ids ?? '').trim();
+      const ids = rawIds
+        ? rawIds.split(',').map((s) => s.trim()).filter(Boolean).slice(0, 100)
+        : [];
+      const states: Record<string, { online: boolean; status: string; lastSeenAt: string | null }> = {};
+      for (const id of ids) {
+        states[id] = store.getPresence(id, viewerId);
+      }
+      res.json({ states });
+    }),
+  );
+
   // Friends & Rooms
   app.get(
     '/api/v1/friends',
@@ -646,13 +683,25 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       const friendIds = store.friendships.get(req.auth!.sub)!;
       const friends = [...friendIds]
         .map((id) => store.users.get(id))
-        .filter((u): u is NonNullable<typeof u> => Boolean(u))
-        .map((u) => ({
-          id: u.id,
-          username: u.username,
-          playerCode: u.playerCode,
-          online: store.onlinePresence.has(u.id),
-        }));
+        .filter((u): u is NonNullable<typeof u> => Boolean(u && u.status !== 'deleted'))
+        .map((u) => {
+          const p = store.profiles.get(u.id);
+          const av = p?.avatarVersion ?? 0;
+          const presence = store.getPresence(u.id, req.auth!.sub);
+          return {
+            id: u.id,
+            username: u.username,
+            displayName: p?.displayName ?? u.username,
+            playerCode: u.playerCode,
+            countryCode: p?.privacySettings?.showCountry === false ? 'UN' : (p?.countryCode ?? 'UN'),
+            avatarVersion: av,
+            avatarUrl: av > 0 ? `/api/v1/profiles/${u.id}/avatar?size=thumb&v=${av}` : null,
+            rating: Math.round(store.ratings.get(u.id)?.rapid?.rating ?? 1200),
+            online: presence.online,
+            presenceStatus: presence.status,
+            lastSeenAt: presence.lastSeenAt,
+          };
+        });
       res.json({ friends });
     }),
   );
@@ -687,6 +736,9 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       }
       if (store.blocks.get(receiverId)?.has(req.auth!.sub)) {
         throw new DomainError(403, 'Cannot send friend request');
+      }
+      if (store.profiles.get(receiverId)?.privacySettings?.allowFriendRequests === false) {
+        throw new DomainError(403, 'This player is not accepting friend requests.');
       }
       const id = crypto.randomUUID();
       const record = {
@@ -1023,9 +1075,13 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
   app.put(
     '/api/v1/profiles/me',
     requireAuth,
-    asyncWrap((req, res) => {
+    asyncWrap(async (req, res) => {
       const schema = z.object({
+        username: z.string().min(3).max(24).optional(),
         displayName: z.string().min(2).max(32).optional(),
+        firstName: z.string().max(40).optional(),
+        lastName: z.string().max(40).optional(),
+        location: z.string().max(80).optional(),
         countryCode: z.string().length(2).optional(),
         favoriteOpening: z.string().max(80).optional(),
         preferredTheme: z.string().max(48).optional(),
@@ -1035,11 +1091,17 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
             showCountry: z.boolean(),
             showRecentGames: z.boolean(),
             allowChallenges: z.boolean(),
+            showOnlineStatus: z.boolean().optional(),
+            allowFriendRequests: z.boolean().optional(),
+            friendsListVisibility: z.enum(['everyone', 'friends', 'nobody']).optional(),
+            gameChatScope: z.enum(['everyone', 'friends', 'nobody']).optional(),
           })
           .optional(),
       });
       const patch = schema.parse(req.body ?? {});
-      res.json({ user: store.updateUserProfile(req.auth!.sub, patch) });
+      const user = store.updateUserProfile(req.auth!.sub, patch);
+      await deps.ensurePersisted?.();
+      res.json({ user });
     }),
   );
 
@@ -1124,6 +1186,22 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     asyncWrap((req, res) => {
       const targetId = String(req.params.userId);
       if (!store.users.has(targetId)) throw new DomainError(404, 'User not found');
+      let viewerId: string | null = null;
+      const header = req.headers.authorization;
+      if (header?.startsWith('Bearer ')) {
+        try {
+          viewerId = verifyAccessToken(header.slice('Bearer '.length).trim(), config.jwtSecret).sub;
+        } catch {
+          viewerId = null;
+        }
+      }
+      const targetProf = store.profiles.get(targetId);
+      const vis = targetProf?.privacySettings?.friendsListVisibility ?? 'everyone';
+      const isSelf = viewerId === targetId;
+      const isFriend = Boolean(viewerId && store.friendships.get(targetId)?.has(viewerId));
+      if (!isSelf && (vis === 'nobody' || (vis === 'friends' && !isFriend))) {
+        return res.json({ friends: [], total: 0, private: true });
+      }
       const ids = store.friendships.get(targetId) ?? new Set<string>();
       const friends = [...ids]
         .map((id) => {
@@ -1131,6 +1209,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
           const p = store.profiles.get(id);
           if (!u || !p || u.status === 'deleted') return null;
           const av = p.avatarVersion ?? 0;
+          const presence = store.getPresence(u.id, viewerId);
           return {
             id: u.id,
             username: u.username,
@@ -1138,7 +1217,10 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
             countryCode: p.privacySettings?.showCountry === false ? 'UN' : (p.countryCode ?? 'UN'),
             avatarVersion: av,
             avatarUrl: av > 0 ? `/api/v1/profiles/${u.id}/avatar?size=thumb&v=${av}` : null,
-            online: store.onlinePresence.has(u.id),
+            rating: Math.round(store.ratings.get(u.id)?.rapid?.rating ?? 1200),
+            online: presence.online,
+            presenceStatus: presence.status,
+            lastSeenAt: presence.lastSeenAt,
           };
         })
         .filter((f): f is NonNullable<typeof f> => Boolean(f))

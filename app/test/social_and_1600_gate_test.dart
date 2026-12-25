@@ -49,21 +49,11 @@ void main() {
     final tabBar = tester.widget<TabBar>(find.byType(TabBar));
     expect(tabBar.isScrollable, false);
     expect(find.text('Friends'), findsOneWidget);
-    expect(find.text('Ranks'), findsOneWidget);
     expect(find.text('Challenges'), findsOneWidget);
     expect(find.text('Alerts'), findsOneWidget);
 
-    expect(find.text('Your Friends (1v1 Challenge)'), findsOneWidget);
-    expect(find.text('Play with a Friend (Private 1v1 Room)'), findsOneWidget);
-    expect(find.text('Create Private Room (5+0)'), findsOneWidget);
-    expect(find.text('Time Control'), findsOneWidget);
-
-    await tester.tap(find.byType(DropdownButtonFormField<String>));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('3+2 (Blitz)').last);
-    await tester.pumpAndSettle();
-
-    expect(find.text('Create Private Room (3+2)'), findsOneWidget);
+    expect(find.text('Friends (0)'), findsOneWidget);
+    expect(find.text('Find Friends'), findsOneWidget);
   });
 
   testWidgets('Zephyros (1600) lets player start with no rewards at 0 ranked games while granting 0 XP/AP', (tester) async {

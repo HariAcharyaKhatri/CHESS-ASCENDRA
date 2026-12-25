@@ -214,6 +214,9 @@ export function attachSocketServer(
     existingSet.add(socket.id);
     userSockets.set(userId, existingSet);
     store.onlinePresence.add(userId);
+    store.presenceHeartbeatMs.set(userId, Date.now());
+    store.reconnectingPresence.delete(userId);
+    store.lastSeenAtMs.set(userId, Date.now());
     if (wasOffline) {
       // Clear active disconnect markers on any ongoing match for this user
       for (const m of store.matches.values()) {
@@ -231,12 +234,36 @@ export function attachSocketServer(
           io.to(`match:${m.id}`).emit('match:opponent_reconnected', { matchId: m.id, userId });
         }
       }
-      // Low-frequency presence write: 1 Redis SADD per user online session (multi-socket aware!).
-      void deps.redis?.setOnline(userId).catch((err) => {
+      const p = store.getPresence(userId, null);
+      // Low-frequency presence write: 1 Redis SET EX + SADD per user online session (multi-socket aware!).
+      void deps.redis?.refreshPresenceHeartbeat(userId, p.status).catch((err) => {
         console.error('[Redis] setOnline error:', err instanceof Error ? err.message : err);
       });
-      io.emit('presence:update', { userId, online: true });
+      io.emit('presence:update', { userId, online: p.online, status: p.status, lastSeenAt: p.lastSeenAt });
     }
+
+    socket.on('presence:heartbeat', () => {
+      const now = Date.now();
+      store.onlinePresence.add(userId);
+      store.presenceHeartbeatMs.set(userId, now);
+      store.lastSeenAtMs.set(userId, now);
+      const p = store.getPresence(userId, null);
+      void deps.redis?.refreshPresenceHeartbeat(userId, p.status).catch(() => {});
+      socket.emit('presence:ack', { userId, online: true, status: store.isUserInActiveMatch(userId) ? 'in_game' : 'online', lastSeenAt: new Date(now).toISOString() });
+    });
+
+    socket.on('presence:query', (idsRaw: unknown) => {
+      const ids = Array.isArray(idsRaw) ? idsRaw.map((x) => String(x)).slice(0, 100) : [];
+      const states: Record<string, { online: boolean; status: string; lastSeenAt: string | null }> = {};
+      for (const id of ids) {
+        states[id] = store.getPresence(id, userId);
+      }
+      socket.emit('presence:snapshot', { states });
+    });
+
+    socket.on('auth:logout', () => {
+      socket.disconnect(true);
+    });
 
     const removeFromAllQueues = (uid: string) => {
       for (const [qKey, qList] of queues.entries()) {
@@ -586,11 +613,15 @@ export function attachSocketServer(
       }
       userSockets.delete(userId);
       store.onlinePresence.delete(userId);
+      store.presenceHeartbeatMs.delete(userId);
       const discNow = Date.now();
+      store.lastSeenAtMs.set(userId, discNow);
+      let inActiveOrWaiting = false;
       for (const m of store.matches.values()) {
         if (m.status !== 'active' && m.status !== 'waiting_for_players') continue;
         const graceSeconds = m.disconnectGraceSeconds ?? 20;
         if (m.whiteUserId === userId) {
+          inActiveOrWaiting = true;
           m.disconnectedWhiteAtMs = discNow;
           io.to(`match:${m.id}`).emit('match:opponent_disconnected', {
             matchId: m.id,
@@ -599,6 +630,7 @@ export function attachSocketServer(
             deadlineMs: discNow + graceSeconds * 1000,
           });
         } else if (m.blackUserId === userId) {
+          inActiveOrWaiting = true;
           m.disconnectedBlackAtMs = discNow;
           io.to(`match:${m.id}`).emit('match:opponent_disconnected', {
             matchId: m.id,
@@ -608,11 +640,15 @@ export function attachSocketServer(
           });
         }
       }
-      // Low-frequency presence cleanup: 1 Redis SREM when last socket disconnects.
-      void deps.redis?.setOffline(userId).catch((err) => {
+      if (inActiveOrWaiting) {
+        store.reconnectingPresence.set(userId, discNow);
+      }
+      // Low-frequency presence cleanup: 1 Redis DEL + SREM when last socket disconnects.
+      void deps.redis?.clearPresenceHeartbeat(userId).catch((err) => {
         console.error('[Redis] setOffline error:', err instanceof Error ? err.message : err);
       });
-      io.emit('presence:update', { userId, online: false });
+      const p = store.getPresence(userId, null);
+      io.emit('presence:update', { userId, online: false, status: p.status, lastSeenAt: p.lastSeenAt });
     });
   });
 
