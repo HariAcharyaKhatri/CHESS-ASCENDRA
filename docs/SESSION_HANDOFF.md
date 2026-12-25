@@ -1,20 +1,18 @@
-# CHESS ASCENDRA — Session Handoff (Post Phase 12)
+# CHESS ASCENDRA — Session Handoff (Post Phase 13 Connectivity Fix)
 
 ## Live Production State
-- **Android Release:** **`v1.0.73`** (`universal=140,834,200` B / `versionCode=2073`, `arm64=64,647,972` B / `versionCode=4073`, `aab=116,498,709` B) — CI **`51783741835`** (`98bc823`), GREEN, `flutter analyze` `0` issues, **`156/156`** Flutter tests passed. Downloaded, SHA-256 verified (`f5d6fadf009c087f75a15896f633cf7a18426828e16546e676f3ace59ff33698`), and installed in-place (`adb install -r`) on POCO X6 5G (`26d538bd`, `lastUpdateTime=2026-12-25 17:57:47`). `phone_phase12_home.png` visually confirms the blue-dark redesigned Home dashboard with preserved user save & real photo avatar.
-- **Backend:** `https://chess-ascendra.onrender.com` — LIVE on `d6809ba` (`47/47` tests passed, multi-session Socket.IO presence + Redis TTL heartbeat + `GET /api/v1/presence` + extended `PUT /api/v1/profiles/me` + enriched `/friends` & `/users/search` **live-verified E2E**).
-- **Website:** Unchanged by design (`web/` untouched); GitHub Pages portal refreshed with `v1.0.73` `version.json`.
+- **Android Release:** **`v1.0.76`** (`universal=140,916,133` B / `versionCode=2076`, `arm64=64,647,971` B / `versionCode=4076`, `aab=116,535,805` B) — CI **`51788242734`** (`161133e`), GREEN, `flutter analyze` `0` issues, **`162/162`** Flutter tests passed. Downloaded, SHA-256 verified (`71715483b7ef474a7903e23b5e7c8d3f9fd2d37471ad02f33ed9ad1adb3ee84d`), and installed in-place (`adb install -r`) on POCO X6 5G (`26d538bd`).
+- **Live Device Proof (`logcat`):** Cold launch connected to `https://chess-ascendra.onrender.com` via `transport=websocket` in 760 ms, received `presence:ack { online: true, status: online }` in 140 ms, fired the 30s heartbeat cleanly, and stayed connected across Settings background/resume.
+- **Backend:** `https://chess-ascendra.onrender.com` — healthy (`postgresql_connected`, `redis_connected`, `botsCount: 27`); unchanged since `d6809ba`.
+- **Website:** Unchanged by design (`web/` untouched); GitHub Pages refreshed with `v1.0.76` `version.json`.
 
-## Quick Owner On-Device Checklist (`v1.0.73` on POCO X6 5G)
-1. **Online Presence (Mobile + Laptop):** Open `Social → Friends` and your **Profile** on POCO X6 5G (`v1.0.73`) — should show **Online (connected)** instead of Offline, and stay Online even if one of mobile/laptop closes!
-2. **Walk the 5 tabs & key flows:**
-   - **Home:** tap avatar → Profile, `View All` Ratings/Friends/Recent Games, bottom blue `Play` → New Game.
-   - **Play (New Game):** tap Time Control (`3-col grid` + Custom), `Play a Friend`, `Play Bots` (header + grouped grid), `Private Room` (single screen), `Pass & Play`.
-   - **Kingdoms:** verify all 27 Kingdoms & progress (`4 / 27`).
-   - **Social:** verify 3 clean tabs (`Friends`, `Challenges`, `Alerts` — no duplicate `Ranks` or `Private Room`).
-   - **More:** `Statistics`, `Theme` (5 tabs w/ live board preview), `Awards / Relics`, `Settings` (all sub-screens), `Game History` (filters), `Leaderboard` (`Human / AI Comp. / AI Fixed`), `Legal & Privacy`.
-3. **Edit Profile:** Update `Display Name`, `Bio`, `Location` (manual), or `Username` (live availability check) and verify changes appear on the website after refresh.
+## Root Causes Fixed (`3db6161` + `161133e`)
+1. `OnlineGameplayScreen._connect()` never handled `sock.connected == true` (shared persistent socket never re-fired `'connect'`, hanging matchmaking / rooms / friend challenges).
+2. `AscendraApiClient.ensureRealtimeSocket()` missed `.enableForceNew()` (triggering `socket_io_client` 3.1.6's global `Manager` cache reuse bug after `saveToken()`/`disconnectRealtime()` when `parsed.path == ''` vs `nsps['/']`), passed `wss://` with unused `'polling'` on native IO, and lacked an `_socketInFlight` mutex.
+3. `RealtimeCoordinator` swallowed `connect_error`/`disconnect` reasons with zero `[Realtime]` logs, bound Manager reconnect events on `Socket` instead of `sock.io`, skipped heartbeat/`notifyListeners()` when already connected, lacked `_restartRequested` re-entrancy protection, paused heartbeats on transient `AppLifecycleState.inactive`, and retried dead tokens infinitely on auth rejection.
 
-## Remaining Follow-Ups
-- Optional: add live `presence:update` Socket.IO subscription inside `web/src/services/realtimeContext.tsx` if instant without-refresh dot updates are wanted on the laptop web app (outside this Android-only task).
-- Owner confirmation needed for 6 draft legal docs (`open_source_licenses` is `published`); prior infra notes (R2, Maia-2, SMTP password reset, COOP/COEP, `runtime_state_sync`, historical `PENDING` analysis job `5ff567dc`).
+## Quick Owner On-Device Verification (`v1.0.76`)
+1. Open `Social → Friends` and `Profile` → confirm **Online (connected)**.
+2. Start a **Ranked** or **Casual** matchmaking queue, a **Private Room**, and a **Friend Challenge** against the website.
+3. Toggle Wi-Fi / mobile data briefly during a live game to confirm reconnect, finish a match, and confirm rating/PGN sync across Android and web.
+4. Keep prior follow-ups in mind (optional `presence:update` live listener in `web/src/services/realtimeContext.tsx`, 6 draft legal docs pending owner confirmation, R2/Maia-2/SMTP/COOP/COEP notes).
