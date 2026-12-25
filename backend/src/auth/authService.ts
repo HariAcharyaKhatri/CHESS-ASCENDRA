@@ -47,17 +47,75 @@ export function validateUsername(raw: string): { valid: boolean; normalized: str
   return { valid: true, normalized, error: null };
 }
 
+export const MAX_PASSWORD_LENGTH = 128;
+const MAX_CONCURRENT_SCRYPT = 4;
+let activeScryptOps = 0;
+const scryptWaiters: Array<() => void> = [];
+
+function runScryptAsync(password: string, salt: string, keyLen: number): Promise<Buffer> {
+  return new Promise<Buffer>((resolve, reject) => {
+    const exec = () => {
+      activeScryptOps += 1;
+      crypto.scrypt(password, salt, keyLen, (err, derived) => {
+        activeScryptOps -= 1;
+        const next = scryptWaiters.shift();
+        if (next) next();
+        if (err) reject(err);
+        else resolve(derived);
+      });
+    };
+
+    if (activeScryptOps < MAX_CONCURRENT_SCRYPT) {
+      exec();
+    } else if (scryptWaiters.length >= 32) {
+      reject(new Error('AUTH_BUSY'));
+    } else {
+      scryptWaiters.push(exec);
+    }
+  });
+}
+
+/**
+ * Synchronous helper kept strictly for unit-test/store fixture helpers.
+ * All HTTP request handlers MUST use `hashPasswordAsync` / `verifyPasswordAsync`.
+ */
 export function hashPassword(password: string): string {
+  if (password.length > MAX_PASSWORD_LENGTH) {
+    throw new Error('Password exceeds maximum allowed length');
+  }
   const salt = crypto.randomBytes(16).toString('hex');
   const derived = crypto.scryptSync(password, salt, 64).toString('hex');
   return `${salt}:${derived}`;
 }
 
+export async function hashPasswordAsync(password: string): Promise<string> {
+  if (password.length > MAX_PASSWORD_LENGTH) {
+    throw new Error('Password exceeds maximum allowed length');
+  }
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = await runScryptAsync(password, salt, 64);
+  return `${salt}:${derived.toString('hex')}`;
+}
+
 export function verifyPassword(password: string, storedHash: string): boolean {
+  if (password.length === 0 || password.length > MAX_PASSWORD_LENGTH) return false;
   const parts = storedHash.split(':');
   if (parts.length !== 2) return false;
   const [salt, keyHex] = parts;
+  if (!salt || !/^[0-9a-f]+$/i.test(keyHex) || keyHex.length !== 128) return false;
   const derived = crypto.scryptSync(password, salt, 64);
+  const storedBuf = Buffer.from(keyHex, 'hex');
+  if (derived.length !== storedBuf.length) return false;
+  return crypto.timingSafeEqual(derived, storedBuf);
+}
+
+export async function verifyPasswordAsync(password: string, storedHash: string): Promise<boolean> {
+  if (password.length === 0 || password.length > MAX_PASSWORD_LENGTH) return false;
+  const parts = storedHash.split(':');
+  if (parts.length !== 2) return false;
+  const [salt, keyHex] = parts;
+  if (!salt || !/^[0-9a-f]+$/i.test(keyHex) || keyHex.length !== 128) return false;
+  const derived = await runScryptAsync(password, salt, 64);
   const storedBuf = Buffer.from(keyHex, 'hex');
   if (derived.length !== storedBuf.length) return false;
   return crypto.timingSafeEqual(derived, storedBuf);
@@ -68,7 +126,11 @@ export function signAccessToken(payload: AuthTokenPayload, secret: string): stri
 }
 
 export function verifyAccessToken(token: string, secret: string): AuthTokenPayload {
-  return jwt.verify(token, secret, { algorithms: ['HS256'] }) as AuthTokenPayload;
+  const decoded = jwt.verify(token, secret, { algorithms: ['HS256'] }) as Partial<AuthTokenPayload>;
+  if (!decoded || typeof decoded.sub !== 'string' || !decoded.sub || typeof decoded.username !== 'string') {
+    throw new Error('Invalid token payload');
+  }
+  return decoded as AuthTokenPayload;
 }
 
 export function generatePasswordResetToken(): { rawToken: string; tokenHash: string; expiresAt: string } {

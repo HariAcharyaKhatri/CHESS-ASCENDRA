@@ -134,6 +134,8 @@ export interface MatchRecord {
   outcome: 'white_win' | 'black_win' | 'draw' | 'aborted' | null;
   terminationReason: string | null;
   isRewardEligible: boolean;
+  isCustomPosition?: boolean;
+  verificationLevel?: 'server_authoritative' | 'client_replay_unverified' | 'standard';
   fairPlayStatus: 'clear' | 'pending_verification' | 'flagged' | 'invalidated';
   drawOfferedBy: string | null;
   moves: MatchMoveRecord[];
@@ -190,6 +192,7 @@ export interface ApTransactionRecord {
 export interface RewardClaimRecord {
   id: string;
   idempotencyKey: string;
+  requestFingerprint?: string;
   userId: string;
   matchId: string | null;
   claimType: string;

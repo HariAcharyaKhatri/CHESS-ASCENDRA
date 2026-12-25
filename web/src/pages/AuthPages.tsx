@@ -67,7 +67,7 @@ export const LoginPage: React.FC = () => {
           <button className="btn btn-primary btn-lg" type="submit" disabled={busy}>{busy ? 'Signing in…' : 'Sign In'}</button>
         </form>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 14 }} className="small">
-          <button type="button" className="btn btn-ghost btn-sm" onClick={handleForgot}>Forgot password?</button>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={handleForgot} title="Automated email delivery is not configured yet">Password recovery unavailable</button>
           <Link to={registerHref}>Create account</Link>
         </div>
       </div>

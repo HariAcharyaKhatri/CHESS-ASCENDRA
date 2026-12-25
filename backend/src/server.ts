@@ -40,6 +40,7 @@ async function bootstrap() {
   const app = createApp(store, config, {
     onMutate: onPersist,
     ensurePersisted: postgres ? () => postgres.flushNow(store) : undefined,
+    redis,
     getHealthStatus: () => {
       const persistence = postgres ? postgres.healthStatus : 'in_memory_dev_mode';
       const realtime = redis.healthStatus;

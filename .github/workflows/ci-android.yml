@@ -8,9 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  pages: write
-  id-token: write
+  contents: read
 
 concurrency:
   group: "release-${{ github.ref }}"
@@ -374,6 +372,8 @@ jobs:
 
   publish-release:
     name: Publish Atomic GitHub Release
+    permissions:
+      contents: write
     needs: [changes, backend-tests, flutter-android-release]
     if: >-
       always() &&
@@ -496,6 +496,10 @@ jobs:
 
   deploy-pages:
     name: Deploy Playable Website & Download Portal (GitHub Pages)
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     needs: [changes, publish-release, web-build-and-test]
     if: >-
       always() &&

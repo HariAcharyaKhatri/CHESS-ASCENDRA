@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -48,6 +49,10 @@ export class PostgresPersistence implements AvatarStorageProvider {
   private lastFlushError: string | null = null;
   private flushDebounceMs = 2000;
   private readonly persistedCompletedMatchIds = new Set<string>();
+  private readonly persistedRewardClaimIds = new Set<string>();
+  private readonly persistedXpTxIds = new Set<string>();
+  private readonly persistedApTxIds = new Set<string>();
+  private readonly userFlushHashes = new Map<string, string>();
 
   constructor(private readonly databaseUrl: string) {
     this.pool = new pg.Pool(buildPgPoolConfig(databaseUrl));
@@ -272,10 +277,13 @@ export class PostgresPersistence implements AvatarStorageProvider {
       hydrateStoreFromPayload(store, res.rows[0].payload);
       // Ensure any new AI identities are seeded idempotently without resetting existing ratings!
       store.seedAiPopulation();
-      // Mark already-completed matches so subsequent flushes don't rewrite historical move rows!
+      // Mark already-completed matches and ledger records so subsequent flushes are incremental!
       for (const m of store.matches.values()) {
         if (m.status === 'completed') this.persistedCompletedMatchIds.add(m.id);
       }
+      for (const cl of store.rewardClaims.values()) this.persistedRewardClaimIds.add(cl.id);
+      for (const tx of store.xpTransactions) this.persistedXpTxIds.add(tx.id);
+      for (const tx of store.apTransactions) this.persistedApTxIds.add(tx.id);
     }
 
     // Seed AI identities into normalized table idempotently (never resets existing ratings)
@@ -540,7 +548,32 @@ export class PostgresPersistence implements AvatarStorageProvider {
         [JSON.stringify(payload)],
       );
 
+      const updatedUserHashes = new Map<string, string>();
       for (const user of store.users.values()) {
+        const profile = store.profiles.get(user.id);
+        const prog = store.onlineProgression.get(user.id);
+        const userRatings = store.ratings.get(user.id);
+        const bpMap = store.botProgress.get(user.id);
+        const owned = store.armyOwnership.get(user.id);
+        const titles = store.userTitles.get(user.id);
+        const userHash = crypto
+          .createHash('sha1')
+          .update(
+            JSON.stringify({
+              u: [user.username, user.email, user.passwordHash, user.status, user.tokenVersion, user.emailVerified, user.passwordChangedAt],
+              p: profile ? { ...profile, favoriteArmyIds: [...profile.favoriteArmyIds] } : null,
+              o: prog ?? null,
+              r: userRatings ?? null,
+              b: bpMap ? [...bpMap.entries()].filter(([, bp]) => bp.unlocked || bp.defeatedOnce || bp.conquestWins > 0 || bp.practiceGames > 0 || bp.drawCount > 0 || bp.lossCount > 0) : null,
+              a: owned ? [...owned.entries()] : null,
+              t: titles ?? null,
+            }),
+          )
+          .digest('hex');
+        if (this.userFlushHashes.get(user.id) === userHash) {
+          continue;
+        }
+        updatedUserHashes.set(user.id, userHash);
         await client.query(
           `INSERT INTO users (id, player_code, username, email, password_hash, is_guest, role, status, token_version, email_verified, password_changed_at)
            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
@@ -567,7 +600,6 @@ export class PostgresPersistence implements AvatarStorageProvider {
           ],
         );
 
-        const profile = store.profiles.get(user.id);
         if (profile) {
           await client.query(
             `INSERT INTO profiles (
@@ -620,7 +652,6 @@ export class PostgresPersistence implements AvatarStorageProvider {
           );
         }
 
-        const prog = store.onlineProgression.get(user.id);
         if (prog) {
           await client.query(
             `INSERT INTO online_progression (
@@ -651,7 +682,6 @@ export class PostgresPersistence implements AvatarStorageProvider {
           );
         }
 
-        const userRatings = store.ratings.get(user.id);
         if (userRatings) {
           for (const cat of ['bullet', 'blitz', 'rapid', 'classical'] as const) {
             const r = userRatings[cat];
@@ -671,7 +701,6 @@ export class PostgresPersistence implements AvatarStorageProvider {
           }
         }
 
-        const bpMap = store.botProgress.get(user.id);
         if (bpMap) {
           for (const bp of bpMap.values()) {
             if (!bp.unlocked && !bp.defeatedOnce && bp.conquestWins === 0 && bp.practiceGames === 0 && bp.drawCount === 0 && bp.lossCount === 0) {
@@ -708,7 +737,6 @@ export class PostgresPersistence implements AvatarStorageProvider {
           }
         }
 
-        const owned = store.armyOwnership.get(user.id);
         if (owned) {
           for (const rec of owned.values()) {
             await client.query(
@@ -722,7 +750,6 @@ export class PostgresPersistence implements AvatarStorageProvider {
           }
         }
 
-        const titles = store.userTitles.get(user.id);
         if (titles) {
           for (const t of titles) {
             await client.query(
@@ -757,8 +784,8 @@ export class PostgresPersistence implements AvatarStorageProvider {
             id, mode, time_category, time_control_label, initial_seconds, increment_seconds,
             white_user_id, black_user_id, bot_id, player_color, initial_fen, current_fen,
             pgn, white_time_ms, black_time_ms, last_move_at, status, outcome,
-            termination_reason, is_reward_eligible, fair_play_status, created_at, completed_at
-          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)
+            termination_reason, is_reward_eligible, is_custom_position, verification_level, fair_play_status, created_at, completed_at
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)
           ON CONFLICT (id) DO UPDATE SET
             current_fen = EXCLUDED.current_fen,
             pgn = EXCLUDED.pgn,
@@ -768,6 +795,7 @@ export class PostgresPersistence implements AvatarStorageProvider {
             status = EXCLUDED.status,
             outcome = EXCLUDED.outcome,
             termination_reason = EXCLUDED.termination_reason,
+            verification_level = EXCLUDED.verification_level,
             fair_play_status = EXCLUDED.fair_play_status,
             completed_at = EXCLUDED.completed_at`,
           [
@@ -791,6 +819,8 @@ export class PostgresPersistence implements AvatarStorageProvider {
             m.outcome,
             m.terminationReason,
             m.isRewardEligible,
+            Boolean(m.isCustomPosition),
+            m.verificationLevel ?? 'standard',
             m.fairPlayStatus,
             m.createdAt,
             m.completedAt,
@@ -960,10 +990,53 @@ export class PostgresPersistence implements AvatarStorageProvider {
         );
       }
 
-      await client.query('COMMIT');
-      for (const id of newlyCompletedIds) {
-        this.persistedCompletedMatchIds.add(id);
+      // Mirror reward_claims, xp_transactions, and ap_transactions idempotently (append-only!)
+      const newClaimIds: string[] = [];
+      for (const cl of store.rewardClaims.values()) {
+        if (this.persistedRewardClaimIds.has(cl.id) || !store.users.has(cl.userId)) continue;
+        const linkedMatchId = cl.matchId && store.matches.has(cl.matchId) ? cl.matchId : null;
+        await client.query(
+          `INSERT INTO reward_claims (
+            id, idempotency_key, user_id, match_id, claim_type, xp_amount, ap_amount, army_id, status, created_at
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+          ON CONFLICT DO NOTHING`,
+          [cl.id, cl.idempotencyKey, cl.userId, linkedMatchId, cl.claimType, cl.xpAmount, cl.apAmount, cl.armyId, cl.status, cl.createdAt],
+        );
+        newClaimIds.push(cl.id);
       }
+
+      const newXpIds: string[] = [];
+      for (const tx of store.xpTransactions) {
+        if (this.persistedXpTxIds.has(tx.id) || !store.users.has(tx.userId)) continue;
+        const linkedMatchId = tx.matchId && store.matches.has(tx.matchId) ? tx.matchId : null;
+        await client.query(
+          `INSERT INTO xp_transactions (id, user_id, amount, reason, match_id, created_at)
+           VALUES ($1,$2,$3,$4,$5,$6)
+           ON CONFLICT (id) DO NOTHING`,
+          [tx.id, tx.userId, tx.amount, tx.reason, linkedMatchId, tx.createdAt],
+        );
+        newXpIds.push(tx.id);
+      }
+
+      const newApIds: string[] = [];
+      for (const tx of store.apTransactions) {
+        if (this.persistedApTxIds.has(tx.id) || !store.users.has(tx.userId)) continue;
+        const linkedMatchId = tx.matchId && store.matches.has(tx.matchId) ? tx.matchId : null;
+        await client.query(
+          `INSERT INTO ap_transactions (id, user_id, amount, balance_after, reason, match_id, created_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7)
+           ON CONFLICT (id) DO NOTHING`,
+          [tx.id, tx.userId, tx.amount, tx.balanceAfter, tx.reason, linkedMatchId, tx.createdAt],
+        );
+        newApIds.push(tx.id);
+      }
+
+      await client.query('COMMIT');
+      for (const [uid, h] of updatedUserHashes.entries()) this.userFlushHashes.set(uid, h);
+      for (const id of newlyCompletedIds) this.persistedCompletedMatchIds.add(id);
+      for (const id of newClaimIds) this.persistedRewardClaimIds.add(id);
+      for (const id of newXpIds) this.persistedXpTxIds.add(id);
+      for (const id of newApIds) this.persistedApTxIds.add(id);
       this.connected = true;
     } catch (err) {
       await client.query('ROLLBACK');

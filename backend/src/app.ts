@@ -5,13 +5,17 @@ import helmet from 'helmet';
 import { z } from 'zod';
 import { type AppConfig, type TimeCategory } from './config/index.js';
 import {
+  hashPasswordAsync,
+  MAX_PASSWORD_LENGTH,
   signAccessToken,
   USERNAME_RULES,
   validateUsername,
   verifyAccessToken,
-  verifyPassword,
+  verifyPasswordAsync,
   type AuthTokenPayload,
 } from './auth/authService.js';
+import type { RedisCoordinator } from './database/redisCoordinator.js';
+import { createExpressRateLimiter } from './security/rateLimiter.js';
 import { AscendraStore, DomainError } from './store/inMemoryStore.js';
 import { SUPPORTED_COUNTRIES } from './modules/ai/countryCatalog.js';
 import {
@@ -31,27 +35,10 @@ interface AuthedRequest extends Request {
   auth?: AuthTokenPayload;
 }
 
-function createRateLimiter(maxRequests: number, windowMs: number) {
-  const hits = new Map<string, { count: number; resetAt: number }>();
-  return (req: Request, res: Response, next: NextFunction) => {
-    const key = req.ip ?? req.socket.remoteAddress ?? 'local';
-    const now = Date.now();
-    const bucket = hits.get(key);
-    if (!bucket || now > bucket.resetAt) {
-      hits.set(key, { count: 1, resetAt: now + windowMs });
-      return next();
-    }
-    bucket.count += 1;
-    if (bucket.count > maxRequests) {
-      return res.status(429).json({ error: 'Too many requests. Please slow down.' });
-    }
-    return next();
-  };
-}
-
 export interface AppDependencies {
   onMutate?: (immediate?: boolean) => void;
   ensurePersisted?: () => Promise<void>;
+  redis?: RedisCoordinator;
   getHealthStatus?: () => {
     persistence: string;
     realtime: string;
@@ -63,13 +50,12 @@ export interface AppDependencies {
 
 export function createApp(store: AscendraStore, config: AppConfig, deps: AppDependencies = {}) {
   const app = express();
+  const isProd = config.nodeEnv === 'production';
   app.set('trust proxy', 1);
   app.use(helmet());
   const allowedOrigins = new Set<string>([
     'https://hariacharyakhatri.github.io',
-    'http://localhost:5173',
-    'http://localhost:4173',
-    'http://127.0.0.1:5173',
+    ...(isProd ? [] : ['http://localhost:5173', 'http://localhost:4173', 'http://127.0.0.1:5173']),
     ...(config.corsOrigin && config.corsOrigin !== '*'
       ? config.corsOrigin.split(',').map((o) => o.trim()).filter(Boolean)
       : []),
@@ -78,7 +64,11 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     cors({
       origin: config.corsOrigin === '*'
         ? (origin, cb) => {
-            if (!origin || allowedOrigins.has(origin) || origin.startsWith('http://localhost:') || origin.startsWith('http://127.0.0.1:')) {
+            if (
+              !origin ||
+              allowedOrigins.has(origin) ||
+              (!isProd && (origin.startsWith('http://localhost:') || origin.startsWith('http://127.0.0.1:')))
+            ) {
               cb(null, true);
             } else {
               cb(null, false);
@@ -88,7 +78,53 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     }),
   );
   app.use(express.json({ limit: '512kb' }));
-  app.use(createRateLimiter(240, 60_000));
+  app.use(createExpressRateLimiter({ name: 'global', maxRequests: 240, windowMs: 60_000, redis: deps.redis }));
+
+  const ipKey = (req: Request) => req.ip ?? req.socket.remoteAddress ?? 'local';
+  const emailKey = (req: Request) => {
+    const raw = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    return raw && raw.length <= 254 ? raw : null;
+  };
+
+  const usernameCheckLimiter = createExpressRateLimiter({
+    name: 'auth_username',
+    maxRequests: 60,
+    windowMs: 60_000,
+    redis: deps.redis,
+    keyFn: ipKey,
+  });
+  const registerLimiter = createExpressRateLimiter({
+    name: 'auth_register_ip',
+    maxRequests: 10,
+    windowMs: 60 * 60_000,
+    redis: deps.redis,
+    keyFn: ipKey,
+    message: 'Too many registration attempts from this network. Please try again later.',
+  });
+  const guestLimiter = createExpressRateLimiter({
+    name: 'auth_guest_ip',
+    maxRequests: 15,
+    windowMs: 60 * 60_000,
+    redis: deps.redis,
+    keyFn: ipKey,
+    message: 'Too many guest sessions created from this network. Please try again later.',
+  });
+  const loginIpLimiter = createExpressRateLimiter({
+    name: 'auth_login_ip',
+    maxRequests: 20,
+    windowMs: 15 * 60_000,
+    redis: deps.redis,
+    keyFn: ipKey,
+    message: 'Too many sign-in attempts. Please wait before trying again.',
+  });
+  const loginAccountLimiter = createExpressRateLimiter({
+    name: 'auth_login_acct',
+    maxRequests: 10,
+    windowMs: 15 * 60_000,
+    redis: deps.redis,
+    keyFn: emailKey,
+    message: 'Temporarily paused sign-in attempts for this account. Please try again shortly.',
+  });
 
   // Register persistence dirty tracking BEFORE routes so mutations are actually flushed!
   if (deps.onMutate) {
@@ -173,7 +209,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
   app.get('/api/v1/config/progression-gates', (_req, res) => res.json(config.gates));
 
   // Auth
-  app.get('/api/v1/auth/username-availability', (req, res) => {
+  app.get('/api/v1/auth/username-availability', usernameCheckLimiter, (req, res) => {
     const raw = String(req.query.username ?? '');
     const result = store.checkUsernameAvailability(raw);
     res.json({
@@ -190,22 +226,24 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
 
   const registerSchema = z.object({
     username: z.string().min(USERNAME_RULES.minLength).max(USERNAME_RULES.maxLength).regex(USERNAME_RULES.pattern),
-    email: z.string().email(),
-    password: z.string().min(8).max(128),
+    email: z.string().email().max(254),
+    password: z.string().min(8).max(MAX_PASSWORD_LENGTH),
   });
 
   app.post(
     '/api/v1/auth/register',
+    registerLimiter,
     asyncWrap(async (req, res) => {
       const body = registerSchema.parse(req.body);
       const check = validateUsername(body.username);
       if (!check.valid) {
         throw new DomainError(400, check.error ?? 'Invalid username', 'INVALID_USERNAME');
       }
+      const passwordHash = await hashPasswordAsync(body.password);
       const user = store.createUser({
         username: check.normalized,
         email: body.email,
-        password: body.password,
+        passwordHashOverride: passwordHash,
       });
       // Phase 10: guarantee account rows exist durably in PostgreSQL before returning 201
       // so immediate post-registration avatar uploads never hit FK 500 errors.
@@ -219,18 +257,21 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
   );
 
   const loginSchema = z.object({
-    email: z.string().email(),
-    password: z.string().min(1),
+    email: z.string().email().max(254),
+    password: z.string().min(1).max(MAX_PASSWORD_LENGTH),
   });
 
   app.post(
     '/api/v1/auth/login',
-    asyncWrap((req, res) => {
+    loginIpLimiter,
+    loginAccountLimiter,
+    asyncWrap(async (req, res) => {
       const body = loginSchema.parse(req.body);
       const user = [...store.users.values()].find(
-        (u) => u.email?.toLowerCase() === body.email.toLowerCase(),
+        (u) => u.status !== 'deleted' && u.email?.toLowerCase() === body.email.toLowerCase(),
       );
-      if (!user || !user.passwordHash || !verifyPassword(body.password, user.passwordHash)) {
+      const valid = user?.passwordHash ? await verifyPasswordAsync(body.password, user.passwordHash) : false;
+      if (!user || user.status === 'banned' || !valid) {
         throw new DomainError(401, 'Invalid email or password', 'INVALID_CREDENTIALS');
       }
       const token = signAccessToken(
@@ -241,18 +282,36 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     }),
   );
 
-  const changePasswordLimiter = createRateLimiter(12, 15 * 60_000);
+  const changePasswordLimiter = createExpressRateLimiter({
+    name: 'auth_chg_pw',
+    maxRequests: 10,
+    windowMs: 15 * 60_000,
+    redis: deps.redis,
+    keyFn: (req) => (req as AuthedRequest).auth?.sub ?? ipKey(req),
+  });
   app.post(
     '/api/v1/auth/change-password',
     requireAuth,
     changePasswordLimiter,
-    asyncWrap((req, res) => {
+    asyncWrap(async (req, res) => {
       const schema = z.object({
-        currentPassword: z.string().min(1),
-        newPassword: z.string().min(8).max(128),
+        currentPassword: z.string().min(1).max(MAX_PASSWORD_LENGTH),
+        newPassword: z.string().min(8).max(MAX_PASSWORD_LENGTH),
       });
       const body = schema.parse(req.body);
-      const user = store.changePassword(req.auth!.sub, body.currentPassword, body.newPassword);
+      const existing = store.users.get(req.auth!.sub);
+      if (!existing || !existing.passwordHash) {
+        throw new DomainError(400, 'Password change is only available for email/password accounts.');
+      }
+      const ok = await verifyPasswordAsync(body.currentPassword, existing.passwordHash);
+      if (!ok) {
+        throw new DomainError(401, 'Current password is incorrect.', 'INVALID_CREDENTIALS');
+      }
+      const newHash = await hashPasswordAsync(body.newPassword);
+      const user = store.changePassword(req.auth!.sub, body.currentPassword, body.newPassword, {
+        skipSyncVerify: true,
+        newPasswordHashOverride: newHash,
+      });
       const token = signAccessToken(
         { sub: user.id, username: user.username, role: user.role, isGuest: user.isGuest, tv: user.tokenVersion ?? 1 },
         config.jwtSecret,
@@ -261,12 +320,26 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     }),
   );
 
-  const recoveryLimiter = createRateLimiter(6, 15 * 60_000);
+  const recoveryIpLimiter = createExpressRateLimiter({
+    name: 'auth_recovery_ip',
+    maxRequests: 6,
+    windowMs: 15 * 60_000,
+    redis: deps.redis,
+    keyFn: ipKey,
+  });
+  const recoveryAccountLimiter = createExpressRateLimiter({
+    name: 'auth_recovery_acct',
+    maxRequests: 4,
+    windowMs: 15 * 60_000,
+    redis: deps.redis,
+    keyFn: emailKey,
+  });
   app.post(
     '/api/v1/auth/forgot-password',
-    recoveryLimiter,
+    recoveryIpLimiter,
+    recoveryAccountLimiter,
     asyncWrap((req, res) => {
-      const schema = z.object({ email: z.string().email() });
+      const schema = z.object({ email: z.string().email().max(254) });
       const body = schema.parse(req.body);
       // Issue hashed single-use token if account exists, but NEVER reveal existence or return raw token!
       store.createPasswordResetRequest(body.email);
@@ -274,21 +347,22 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         accepted: true,
         emailDeliveryConfigured: false,
         message:
-          'If an account exists for that email, a single-use reset token has been prepared. Note: automated email delivery is not configured on free hosting yet — no paid SMTP service is enabled.',
+          'Automated email delivery is not currently configured on free hosting. If an account exists for that email, recovery requires email provider setup.',
       });
     }),
   );
 
   app.post(
     '/api/v1/auth/reset-password',
-    recoveryLimiter,
-    asyncWrap((req, res) => {
+    recoveryIpLimiter,
+    asyncWrap(async (req, res) => {
       const schema = z.object({
         token: z.string().min(20).max(256),
-        newPassword: z.string().min(8).max(128),
+        newPassword: z.string().min(8).max(MAX_PASSWORD_LENGTH),
       });
       const body = schema.parse(req.body);
-      store.resetPasswordWithToken(body.token, body.newPassword);
+      const newHash = await hashPasswordAsync(body.newPassword);
+      store.resetPasswordWithToken(body.token, body.newPassword, newHash);
       res.json({
         reset: true,
         message: 'Password updated and previous sessions invalidated. Please sign in with your new password.',
@@ -298,6 +372,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
 
   app.post(
     '/api/v1/auth/guest',
+    guestLimiter,
     asyncWrap((_req, res) => {
       const suffix = crypto.randomBytes(3).toString('hex').toUpperCase();
       const user = store.createUser({ username: `Guest_${suffix}`, isGuest: true });
@@ -329,6 +404,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
           (u) =>
             u.id !== req.auth!.sub &&
             u.status !== 'banned' &&
+            u.status !== 'deleted' &&
             (u.username.toLowerCase().includes(q) || u.playerCode.toLowerCase().includes(q)),
         )
         .slice(0, 20)
@@ -354,11 +430,16 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     }),
   );
 
+  // P0 FIX: Return private account DTO ONLY to the authenticated owner; all other viewers receive strict public allowlist DTO.
   app.get(
     '/api/v1/users/:id',
     requireAuth,
     asyncWrap((req, res) => {
-      res.json(store.getUserSummary(String(req.params.id)));
+      const targetId = String(req.params.id);
+      if (targetId === req.auth!.sub) {
+        return res.json(store.getUserSummary(targetId));
+      }
+      return res.json(store.getPublicHumanProfile(targetId, req.auth!.sub));
     }),
   );
 
@@ -404,8 +485,8 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
   );
 
   const completeBotMatchSchema = z.object({
-    uciMoves: z.array(z.string()).max(600),
-    declaredResult: z.enum(['win', 'draw', 'loss']),
+    uciMoves: z.array(z.string().min(4).max(5)).max(600),
+    declaredResult: z.enum(['win', 'draw', 'loss']).optional(),
     terminationReason: z.enum([
       'checkmate',
       'stalemate',
@@ -418,8 +499,25 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       'timeout',
     ]),
     idempotencyKey: z.string().min(8).max(128),
-    moveElapsedMs: z.array(z.number().int().nonnegative()).optional(),
+    moveElapsedMs: z.array(z.number().int().nonnegative()).max(600).optional(),
   });
+
+  app.post(
+    '/api/v1/bots/:botId/matches/:matchId/move',
+    requireAuth,
+    asyncWrap((req, res) => {
+      const schema = z.object({
+        uci: z.string().trim().regex(/^[a-h][1-8][a-h][1-8][qrbn]?$/i),
+      });
+      const body = schema.parse(req.body ?? {});
+      const out = store.applyBotCampaignMove(
+        req.auth!.sub,
+        String(req.params.matchId),
+        body.uci.toLowerCase(),
+      );
+      res.json(out);
+    }),
+  );
 
   app.post(
     '/api/v1/bots/:botId/matches/:matchId/complete',
@@ -515,8 +613,15 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       if (!m) throw new DomainError(404, 'Match not found');
       const isParticipant = m.whiteUserId === req.auth!.sub || m.blackUserId === req.auth!.sub;
       const isStaff = req.auth!.role === 'moderator' || req.auth!.role === 'admin';
-      if (m.status === 'active' && !isParticipant && !isStaff) {
-        throw new DomainError(403, 'Not authorized to view this active match');
+      if (!isParticipant && !isStaff) {
+        if (m.status !== 'completed') {
+          throw new DomainError(403, 'Not authorized to view this private match');
+        }
+        const whitePrivate = m.whiteUserId && store.profiles.get(m.whiteUserId)?.privacySettings?.showRecentGames === false;
+        const blackPrivate = m.blackUserId && store.profiles.get(m.blackUserId)?.privacySettings?.showRecentGames === false;
+        if (whitePrivate || blackPrivate) {
+          throw new DomainError(403, 'Match history is private');
+        }
       }
       res.json(store.enrichMatchPayload(m));
     }),
@@ -558,7 +663,14 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         return res.json(payload);
       }
       const enriched = store.enrichMatchPayload(result.match);
-      res.json({ ...result, match: enriched, participants: enriched.participants });
+      const movePayload = { ...result, match: enriched, participants: enriched.participants };
+      if (result.match.whiteUserId) store.emitToUser?.(result.match.whiteUserId, 'match:moved', movePayload);
+      if (result.match.blackUserId) store.emitToUser?.(result.match.blackUserId, 'match:moved', movePayload);
+      if (result.match.status !== 'active') {
+        if (result.match.whiteUserId) store.emitToUser?.(result.match.whiteUserId, 'match:ended', enriched);
+        if (result.match.blackUserId) store.emitToUser?.(result.match.blackUserId, 'match:ended', enriched);
+      }
+      res.json(movePayload);
     }),
   );
 
@@ -618,6 +730,9 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         return res.json({ status: 'draw_accepted', match: enriched });
       }
       if (body.action === 'decline') {
+        if (!match.drawOfferedBy || match.drawOfferedBy === userId) {
+          throw new DomainError(400, 'No opponent draw offer to decline');
+        }
         match.drawOfferedBy = null;
         const otherId = match.whiteUserId === userId ? match.blackUserId : match.whiteUserId;
         if (otherId) store.emitToUser?.(otherId, 'match:draw_declined', { matchId: match.id, by: userId });
@@ -721,7 +836,10 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       const schema = z.object({ receiverId: z.string().uuid() });
       const { receiverId } = schema.parse(req.body);
       if (receiverId === req.auth!.sub) throw new DomainError(400, 'Cannot add yourself');
-      if (!store.users.has(receiverId)) throw new DomainError(404, 'User not found');
+      const receiver = store.users.get(receiverId);
+      if (!receiver || receiver.status === 'deleted' || receiver.status === 'banned') {
+        throw new DomainError(404, 'User not found');
+      }
       if (store.friendships.get(req.auth!.sub)?.has(receiverId)) {
         throw new DomainError(409, 'Already friends');
       }
@@ -882,8 +1000,20 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       const room = store.privateRooms.get(String(req.params.code).trim().toUpperCase());
       if (!room) throw new DomainError(404, 'Room not found');
       const isParticipant = room.hostUserId === req.auth!.sub || room.guestUserId === req.auth!.sub;
-      const match = isParticipant && room.matchId ? store.matches.get(room.matchId) ?? null : null;
-      res.json({ room, match: match ? store.enrichMatchPayload(match) : null });
+      if (!isParticipant) {
+        return res.json({
+          room: {
+            roomCode: room.roomCode,
+            timeControlLabel: room.timeControlLabel,
+            initialSeconds: room.initialSeconds,
+            incrementSeconds: room.incrementSeconds,
+            status: room.status,
+          },
+          match: null,
+        });
+      }
+      const match = room.matchId ? store.matches.get(room.matchId) ?? null : null;
+      return res.json({ room, match: match ? store.enrichMatchPayload(match) : null });
     }),
   );
 
@@ -989,6 +1119,13 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         details: z.string().max(1000).default(''),
       });
       const body = schema.parse(req.body);
+      if (body.reportedUserId === req.auth!.sub) {
+        throw new DomainError(400, 'Cannot report yourself');
+      }
+      const reportedUser = store.users.get(body.reportedUserId);
+      if (!reportedUser || reportedUser.status === 'deleted') {
+        throw new DomainError(404, 'Reported user not found');
+      }
       const id = crypto.randomUUID();
       const report = {
         id,
@@ -1510,7 +1647,13 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
   );
 
   const avatarStore: AvatarStorageProvider = deps.avatarStorage ?? new MemoryAvatarStorage();
-  const avatarUploadLimiter = createRateLimiter(8, 10 * 60_000);
+  const avatarUploadLimiter = createExpressRateLimiter({
+    name: 'avatar_upload',
+    maxRequests: 8,
+    windowMs: 10 * 60_000,
+    redis: deps.redis,
+    keyFn: (req) => (req as AuthedRequest).auth?.sub ?? ipKey(req),
+  });
 
   app.put(
     '/api/v1/profiles/me/avatar',
@@ -1573,12 +1716,23 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
 
   const handleAccountDelete = asyncWrap(async (req, res) => {
     const schema = z.object({
-      password: z.string().optional(),
-      confirmText: z.string(),
+      password: z.string().max(MAX_PASSWORD_LENGTH).optional(),
+      confirmText: z.string().max(16),
       reason: z.string().max(300).optional().nullable(),
     });
     const body = schema.parse(req.body ?? {});
-    const receipt = store.deleteAndAnonymizeAccount(req.auth!.sub, body);
+    const user = store.users.get(req.auth!.sub);
+    if (!user) throw new DomainError(404, 'User not found');
+    if (body.confirmText !== 'DELETE') {
+      throw new DomainError(400, 'Please type DELETE to confirm account deletion', 'CONFIRM_REQUIRED');
+    }
+    if (!user.isGuest && user.passwordHash) {
+      const ok = body.password ? await verifyPasswordAsync(body.password, user.passwordHash) : false;
+      if (!ok) {
+        throw new DomainError(401, 'Current password is required to delete this account', 'INVALID_PASSWORD');
+      }
+    }
+    const receipt = store.deleteAndAnonymizeAccount(req.auth!.sub, body, { skipSyncPasswordVerify: true });
     await avatarStore.delete(req.auth!.sub).catch(() => {});
     res.json({ deleted: true, receipt });
   });
@@ -1613,7 +1767,10 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     if (err instanceof z.ZodError) {
       return res.status(400).json({ error: 'Invalid request payload', issues: err.issues });
     }
-    console.error('[API Error]', err);
+    if (err instanceof Error && err.message === 'AUTH_BUSY') {
+      return res.status(503).json({ error: 'Authentication service is busy. Please retry shortly.' });
+    }
+    console.error('[API Error]', err instanceof Error ? err.message : 'unknown');
     return res.status(500).json({ error: 'Internal server error' });
   });
 

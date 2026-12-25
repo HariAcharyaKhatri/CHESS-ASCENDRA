@@ -161,6 +161,35 @@ export class RedisCoordinator {
     }
   }
 
+  /**
+   * Low-overhead distributed fixed-window counter used strictly on auth/abuse endpoints
+   * (never called per chess move or per health probe).
+   */
+  public async incrementRateLimit(
+    key: string,
+    maxRequests: number,
+    windowMs: number,
+  ): Promise<{ allowed: boolean; retryAfterSeconds: number; remaining: number } | null> {
+    if (!this.redis || !this.ready) return null;
+    const namespaced = `ascendra:rl:${key}`;
+    const pipeline = this.redis.multi();
+    pipeline.incr(namespaced);
+    pipeline.pttl(namespaced);
+    const res = await pipeline.exec();
+    const count = Number(res?.[0]?.[1] ?? 0);
+    let ttlMs = Number(res?.[1]?.[1] ?? -1);
+    if (count === 1 || ttlMs <= 0) {
+      await this.redis.pexpire(namespaced, windowMs);
+      ttlMs = windowMs;
+    }
+    const allowed = count <= maxRequests;
+    return {
+      allowed,
+      retryAfterSeconds: allowed ? 0 : Math.max(1, Math.ceil(ttlMs / 1000)),
+      remaining: Math.max(0, maxRequests - count),
+    };
+  }
+
   public async close(): Promise<void> {
     this.ready = false;
     if (this.redis) {

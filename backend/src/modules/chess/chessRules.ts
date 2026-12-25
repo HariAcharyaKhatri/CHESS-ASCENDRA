@@ -21,6 +21,27 @@ export interface ValidatedMoveResult {
   terminationReason: string | null;
 }
 
+export const STANDARD_START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
+
+export function validateFenString(fen: string): { valid: boolean; normalized: string; error?: string } {
+  try {
+    const chess = new Chess(fen.trim());
+    return { valid: true, normalized: chess.fen() };
+  } catch (err) {
+    return {
+      valid: false,
+      normalized: '',
+      error: err instanceof Error ? err.message : 'Invalid FEN',
+    };
+  }
+}
+
+export function isStandardStartFen(fen: string): boolean {
+  const trimmed = fen.trim();
+  const base = (f: string) => f.split(/\s+/).slice(0, 4).join(' ');
+  return base(trimmed) === base(STANDARD_START_FEN);
+}
+
 export function parseUci(uci: string): { from: Square; to: Square; promotion?: PieceSymbol } | null {
   const cleaned = uci.trim().toLowerCase();
   if (!/^[a-h][1-8][a-h][1-8][qrbn]?$/.test(cleaned)) {
