@@ -37,6 +37,8 @@ class MatchParticipant {
   final String countryCode;
   final String countryFlag;
   final int rating;
+  final int avatarVersion;
+  final String? avatarUrl;
   final bool isAi;
   final bool online;
 
@@ -47,6 +49,8 @@ class MatchParticipant {
     this.countryCode = 'UN',
     this.countryFlag = '🏳️',
     this.rating = 1200,
+    this.avatarVersion = 0,
+    this.avatarUrl,
     this.isAi = false,
     this.online = true,
   });
@@ -60,12 +64,14 @@ class MatchParticipant {
         ? dname
         : (uname != null && uname.isNotEmpty ? uname : 'Player');
     return MatchParticipant(
-      id: raw['id']?.toString(),
+      id: raw['id']?.toString() ?? raw['userId']?.toString(),
       username: (uname != null && uname.isNotEmpty) ? uname : safeName,
       displayName: safeName,
       countryCode: info.code,
       countryFlag: raw['countryFlag']?.toString() ?? info.flag,
       rating: (raw['rating'] as num?)?.round() ?? 1200,
+      avatarVersion: (raw['avatarVersion'] as num?)?.toInt() ?? 0,
+      avatarUrl: raw['avatarUrl']?.toString(),
       isAi: raw['isAi'] == true,
       online: raw['online'] != false,
     );
@@ -110,6 +116,11 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
   ChessGameController _game = ChessGameController(allowUndo: false, allowHints: false);
   String? _matchId;
   Side _mySide = Side.white;
+  String? _whiteUserId;
+  String? _blackUserId;
+  bool _identityConfirmed = false;
+  int _lastRevision = 0;
+  late TimeControlPreset _activeTc;
   String _status = 'Connecting to server (free tier may take 30–50s to wake)...';
   bool _searching = false;
   bool _connected = false;
@@ -158,6 +169,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     AppUpdateService.setActiveGame(true);
+    _activeTc = widget.timeControl;
     _matchId = widget.existingMatchId;
     if (widget.assignedColor == 'black') {
       _mySide = Side.black;
@@ -175,10 +187,55 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       }
     }
     _applyParticipantsMap(widget.initialParticipants);
-    _whiteMs = widget.timeControl.initialSeconds * 1000;
-    _blackMs = widget.timeControl.initialSeconds * 1000;
+    _whiteMs = _activeTc.initialSeconds * 1000;
+    _blackMs = _activeTc.initialSeconds * 1000;
     Future.microtask(_connect);
     // Phase 3: NEVER auto-initialize or activate Voice Chess on match start!
+  }
+
+  /// Derives authoritative player color strictly from server whitePlayerId/blackPlayerId
+  /// compared against the authenticated JWT `sub`. Never falls back to White!
+  void _syncIdentityAndTimeControl(Map matchMap) {
+    final initSec = (matchMap['initialSeconds'] as num?)?.toInt();
+    final incSec = (matchMap['incrementSeconds'] as num?)?.toInt();
+    final tcLabel = matchMap['timeControlLabel']?.toString();
+    if (initSec != null && initSec >= 0) {
+      final cat = initSec <= 120
+          ? TimeCategory.bullet
+          : initSec <= 300
+              ? TimeCategory.blitz
+              : initSec <= 900
+                  ? TimeCategory.rapid
+                  : TimeCategory.classical;
+      _activeTc = TimeControlPreset(
+        label: (tcLabel != null && tcLabel.isNotEmpty) ? tcLabel : '${initSec ~/ 60}+${incSec ?? 0}',
+        category: cat,
+        initialSeconds: initSec,
+        incrementSeconds: incSec ?? 0,
+      );
+    }
+
+    final wId = matchMap['whitePlayerId']?.toString() ??
+        matchMap['whiteUserId']?.toString() ??
+        _whiteParticipant?.id;
+    final bId = matchMap['blackPlayerId']?.toString() ??
+        matchMap['blackUserId']?.toString() ??
+        _blackParticipant?.id;
+    if (wId != null && wId.isNotEmpty) _whiteUserId = wId;
+    if (bId != null && bId.isNotEmpty) _blackUserId = bId;
+
+    final myId = ref.read(appStateProvider.notifier).apiClient.authenticatedUserId;
+    if (myId != null && myId.isNotEmpty) {
+      if (_whiteUserId == myId) {
+        _mySide = Side.white;
+        _flipped = false;
+        _identityConfirmed = true;
+      } else if (_blackUserId == myId) {
+        _mySide = Side.black;
+        _flipped = true;
+        _identityConfirmed = true;
+      }
+    }
   }
 
   void _applyParticipantsMap(dynamic raw) {
@@ -225,10 +282,17 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     try {
       final res = await ref.read(appStateProvider.notifier).apiClient.getJson('/matches/$matchId');
       if (!mounted || _matchId != matchId) return;
-      if (res['participants'] is Map) {
-        setState(() => _applyParticipantsMap(res['participants']));
+      setState(() {
+        _applyParticipantsMap(res['participants']);
+        _syncIdentityAndTimeControl(res);
+        if (res['whiteTimeMs'] is num) _whiteMs = (res['whiteTimeMs'] as num).toInt();
+        if (res['blackTimeMs'] is num) _blackMs = (res['blackTimeMs'] as num).toInt();
+      });
+      if (_identityConfirmed && res['status'] == 'waiting_for_players' && _readySentForMatchId != matchId) {
+        _readySentForMatchId = matchId;
+        _socket?.emit('match:ready', {'matchId': matchId, 'revision': _lastRevision});
       }
-      if (res['status'] != 'active' && _endedBanner == null && res['outcome'] != null) {
+      if (res['status'] != 'active' && res['status'] != 'waiting_for_players' && _endedBanner == null && res['outcome'] != null) {
         _handleMatchEnded(res);
       }
     } catch (_) {}
@@ -339,10 +403,8 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       if (_matchId != null) {
         _readySentForMatchId = null;
         sock.emit('match:join', {'matchId': _matchId});
-        _readySentForMatchId = _matchId;
-        sock.emit('match:ready', {'matchId': _matchId});
         if (_endedBanner == null) {
-          setState(() => _status = 'Waiting for opponent to join...');
+          setState(() => _status = 'Syncing match state...');
         }
       } else if (widget.waitingRoomCode != null) {
         setState(() {
@@ -462,8 +524,11 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       if (!mounted || data is! Map) return;
       final sid = data['id']?.toString();
       if (_matchId != null && sid != null && sid != _matchId) return;
-      _applyParticipantsMap(data['participants']);
+      final rev = (data['revision'] as num?)?.toInt() ?? 0;
+      if (rev > _lastRevision) _lastRevision = rev;
       setState(() {
+        _applyParticipantsMap(data['participants']);
+        _syncIdentityAndTimeControl(data);
         _waitingForPlayers = false;
         _opponentDiscSeconds = null;
         _whiteMs = (data['whiteTimeMs'] as num?)?.toInt() ?? _whiteMs;
@@ -524,7 +589,13 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       try {
         final stateMatchId = data['id']?.toString();
         if (_matchId != null && stateMatchId != null && stateMatchId != _matchId) return;
+        final rev = (data['revision'] as num?)?.toInt() ?? 0;
+        if (rev > 0 && rev < _lastRevision && data['status'] != 'completed' && data['status'] != 'aborted') {
+          return;
+        }
+        if (rev > _lastRevision) _lastRevision = rev;
         _applyParticipantsMap(data['participants']);
+        _syncIdentityAndTimeControl(data);
         final fen = data['currentFen']?.toString();
         final serverMoves = data['moves'];
         if (fen != null && fen.isNotEmpty) {
@@ -555,9 +626,9 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
               _status = 'Match live — ${_mySide == Side.white ? "White" : "Black"}';
             }
           });
-          if (waiting && _matchId != null && _readySentForMatchId != _matchId) {
+          if (waiting && _matchId != null && _identityConfirmed && _readySentForMatchId != _matchId) {
             _readySentForMatchId = _matchId;
-            sock.emit('match:ready', {'matchId': _matchId});
+            sock.emit('match:ready', {'matchId': _matchId, 'revision': _lastRevision});
           } else if (data['status'] != null && data['status'] != 'active' && data['outcome'] != null) {
             _handleMatchEnded(data);
           } else {
@@ -904,10 +975,10 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
 
   void _startClock() {
     _clockTimer?.cancel();
-    if (_waitingForPlayers || widget.timeControl.initialSeconds <= 0 || _endedBanner != null) return;
+    if (_waitingForPlayers || !_identityConfirmed || _activeTc.initialSeconds <= 0 || _endedBanner != null) return;
     _lastClockTickAt = DateTime.now();
     _clockTimer = Timer.periodic(const Duration(milliseconds: 200), (_) {
-      if (!mounted || _waitingForPlayers || _endedBanner != null || _matchId == null) return;
+      if (!mounted || _waitingForPlayers || !_identityConfirmed || _endedBanner != null || _matchId == null) return;
       final now = DateTime.now();
       final elapsed = _lastClockTickAt != null
           ? now.difference(_lastClockTickAt!).inMilliseconds.clamp(0, 5000)
@@ -947,7 +1018,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
   }
 
   void _onMove(Square from, Square to, Role? promo) {
-    if (_matchId == null || _endedBanner != null) return;
+    if (_matchId == null || _endedBanner != null || !_identityConfirmed || _waitingForPlayers) return;
     if (_game.turn != _mySide) return;
     final uci = '${from.name}${to.name}${promo?.letter ?? ''}';
     _socket?.emit('match:move', {'matchId': _matchId, 'uci': uci});
@@ -961,8 +1032,16 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     setState(() {
       _searching = false;
       _matchId = id;
-      _mySide = data['color'] == 'black' ? Side.black : Side.white;
-      _flipped = _mySide == Side.black;
+      _lastRevision = (match?['revision'] as num?)?.toInt() ?? 0;
+      if (data['color'] == 'black') {
+        _mySide = Side.black;
+        _flipped = true;
+      } else if (data['color'] == 'white') {
+        _mySide = Side.white;
+        _flipped = false;
+      }
+      _applyParticipantsMap(data['participants'] ?? match?['participants']);
+      if (match != null) _syncIdentityAndTimeControl(match);
       final fen = data['initialFen']?.toString() ?? match?['initialFen']?.toString();
       _game = _rebuildGameFromPayload(
         initialFen: fen,
@@ -970,9 +1049,8 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
         rawMoves: match?['moves'],
       );
       _lastProcessedPly = _game.moves.length;
-      _applyParticipantsMap(data['participants'] ?? match?['participants']);
-      _whiteMs = (match?['whiteTimeMs'] as num?)?.toInt() ?? widget.timeControl.initialSeconds * 1000;
-      _blackMs = (match?['blackTimeMs'] as num?)?.toInt() ?? widget.timeControl.initialSeconds * 1000;
+      _whiteMs = (match?['whiteTimeMs'] as num?)?.toInt() ?? _activeTc.initialSeconds * 1000;
+      _blackMs = (match?['blackTimeMs'] as num?)?.toInt() ?? _activeTc.initialSeconds * 1000;
       _drawOfferedByMe = false;
       _drawOfferedByOpponent = false;
       _waitingForPlayers = match?['status'] == 'waiting_for_players';
@@ -984,8 +1062,11 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       }
     });
     _socket?.emit('match:join', {'matchId': id});
-    _socket?.emit('match:ready', {'matchId': id});
-    if (_whiteParticipant == null || _blackParticipant == null) {
+    if (_identityConfirmed && _waitingForPlayers && _readySentForMatchId != id) {
+      _readySentForMatchId = id;
+      _socket?.emit('match:ready', {'matchId': id, 'revision': _lastRevision});
+    }
+    if (_whiteParticipant == null || _blackParticipant == null || !_identityConfirmed) {
       unawaited(_fetchMatchParticipantsIfNeeded(id));
     }
     if (!_waitingForPlayers) _startClock();
@@ -1022,12 +1103,12 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
   }
 
   void _acceptDraw() {
-    if (_matchId == null || _endedBanner != null) return;
+    if (_matchId == null || _endedBanner != null || !_identityConfirmed || _waitingForPlayers) return;
     _socket?.emit('match:accept_draw', {'matchId': _matchId});
   }
 
   void _declineDraw() {
-    if (_matchId == null || _endedBanner != null) return;
+    if (_matchId == null || _endedBanner != null || !_identityConfirmed || _waitingForPlayers) return;
     setState(() => _drawOfferedByOpponent = false);
     _socket?.emit('match:decline_draw', {'matchId': _matchId});
   }
@@ -1085,7 +1166,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
   }
 
   String _fmt(int ms) {
-    if (widget.timeControl.initialSeconds <= 0) return '∞';
+    if (_activeTc.initialSeconds <= 0) return '∞';
     final s = (ms / 1000).ceil();
     return '${(s ~/ 60).toString().padLeft(2, '0')}:${(s % 60).toString().padLeft(2, '0')}';
   }
@@ -1142,6 +1223,17 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     final captured = _game.capturedPiecesBy(side);
     final capturedArmyId = side == _mySide ? oppArmy : myArmy;
 
+    final api = ref.read(appStateProvider.notifier).apiClient;
+    final avatarUrl = participant?.isAi == true
+        ? null
+        : (api.resolveAbsoluteUrl(participant?.avatarUrl) ??
+            api.avatarUrlForUser(
+              participant?.id ?? (isCurrentPlayer ? api.authenticatedUserId : null),
+              (participant?.avatarVersion ?? 0) > 0
+                  ? participant!.avatarVersion
+                  : (isCurrentPlayer ? api.cachedAvatarVersion : 0),
+            ));
+
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
       child: Row(
@@ -1153,6 +1245,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
             pieceRole: isCurrentPlayer ? app.cosmetics.avatarPieceRole : Role.king,
             frameColor: isTurn ? AscendraColors.gold : boardTheme.accentColor.withValues(alpha: 0.45),
             size: 36,
+            avatarUrl: avatarUrl,
           ),
           const SizedBox(width: 10),
           Expanded(
@@ -1257,7 +1350,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     final bottomParticipant = bottomSide == Side.white ? _whiteParticipant : _blackParticipant;
 
     return PopScope(
-      canPop: _endedBanner != null || _matchId == null || _waitingForPlayers || widget.timeControl.initialSeconds >= 600,
+      canPop: _endedBanner != null || _matchId == null || _waitingForPlayers || _activeTc.initialSeconds >= 600,
       onPopInvokedWithResult: (didPop, _) async {
         if (didPop || !mounted) return;
         final nav = Navigator.of(context);
@@ -1278,7 +1371,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       },
       child: Scaffold(
       appBar: AppBar(
-        title: Text('${widget.mode.toUpperCase()} • ${widget.timeControl.label}'),
+        title: Text('${widget.mode.toUpperCase()} • ${_activeTc.label}'),
         actions: [
           if (_voiceEligible)
             IconButton(
@@ -1532,7 +1625,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                               app.voicePreferences.blindfoldHideMode == BlindfoldHideMode.hidePieces,
                           blindfoldHideBoard: app.voicePreferences.isBlindfold &&
                               app.voicePreferences.blindfoldHideMode == BlindfoldHideMode.hideBoard,
-                          interactive: _endedBanner == null && _game.turn == _mySide,
+                          interactive: _endedBanner == null && _identityConfirmed && !_waitingForPlayers && _game.turn == _mySide,
                           lastFrom: _game.lastMove?.from,
                           lastTo: _game.lastMove?.to,
                           checkedKingSquare: _game.checkedKingSquare,

@@ -69,6 +69,13 @@ class ProfileScreen extends ConsumerWidget {
                   frameColor: bgTheme.accentColor,
                   backdropColor: bgTheme.primaryColor,
                   size: 62,
+                  avatarUrl: app.isGuest
+                      ? null
+                      : ref.read(appStateProvider.notifier).apiClient.avatarUrlForUser(
+                            ref.read(appStateProvider.notifier).apiClient.authenticatedUserId,
+                            ref.read(appStateProvider.notifier).apiClient.cachedAvatarVersion,
+                            thumb: false,
+                          ),
                 ),
                 const SizedBox(width: 14),
                 Expanded(

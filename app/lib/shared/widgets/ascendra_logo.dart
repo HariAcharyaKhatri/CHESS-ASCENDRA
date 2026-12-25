@@ -311,8 +311,9 @@ class KingAvatarWidget extends StatelessWidget {
   }
 }
 
-/// Unified player/King avatar supporting all 12 chess piece variants from any eligible Army
-/// inside a themed procedural border frame.
+/// Unified player/King avatar supporting custom network WebP photos AND all 12 chess
+/// piece variants from any eligible Army inside a themed procedural border frame.
+/// Never displays broken image icons — falls back cleanly to the piece avatar on error.
 class PlayerAvatarWidget extends StatelessWidget {
   final PieceAssetResolver resolver;
   final String armyId;
@@ -321,6 +322,7 @@ class PlayerAvatarWidget extends StatelessWidget {
   final Color frameColor;
   final Color backdropColor;
   final double size;
+  final String? avatarUrl;
 
   const PlayerAvatarWidget({
     super.key,
@@ -331,14 +333,57 @@ class PlayerAvatarWidget extends StatelessWidget {
     this.frameColor = AscendraColors.gold,
     this.backdropColor = AscendraColors.cardElevatedDark,
     this.size = 44,
+    this.avatarUrl,
   });
 
   @override
   Widget build(BuildContext context) {
+    final borderW = (size * 0.045).clamp(1.2, 2.5);
+    final url = avatarUrl?.trim();
+    final fallback = Padding(
+      padding: EdgeInsets.all(size * 0.10),
+      child: PieceAssetWidget(
+        resolver: resolver,
+        armyId: armyId,
+        color: pieceColor,
+        role: pieceRole,
+        size: size * 0.72,
+      ),
+    );
+
+    if (url != null && url.isNotEmpty) {
+      return Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [
+              backdropColor.withValues(alpha: 0.95),
+              Color.lerp(backdropColor, Colors.black, 0.45)!,
+            ],
+          ),
+          border: Border.all(color: frameColor, width: borderW),
+        ),
+        child: ClipOval(
+          child: Image.network(
+            url,
+            width: size,
+            height: size,
+            fit: BoxFit.cover,
+            gaplessPlayback: true,
+            errorBuilder: (_, _, _) => fallback,
+            loadingBuilder: (ctx, child, progress) => progress == null ? child : fallback,
+          ),
+        ),
+      );
+    }
+
     return Container(
       width: size,
       height: size,
-      padding: EdgeInsets.all(size * 0.10),
       decoration: BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topLeft,
@@ -349,15 +394,9 @@ class PlayerAvatarWidget extends StatelessWidget {
           ],
         ),
         borderRadius: BorderRadius.circular(size * 0.24),
-        border: Border.all(color: frameColor, width: (size * 0.045).clamp(1.2, 2.5)),
+        border: Border.all(color: frameColor, width: borderW),
       ),
-      child: PieceAssetWidget(
-        resolver: resolver,
-        armyId: armyId,
-        color: pieceColor,
-        role: pieceRole,
-        size: size * 0.72,
-      ),
+      child: fallback,
     );
   }
 }

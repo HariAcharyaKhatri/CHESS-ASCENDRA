@@ -83,7 +83,31 @@ export class StockfishWorkerClient {
       if (!res.ok) throw new Error(`${label} HTTP ${res.status}`);
       const total = Number(res.headers.get('content-length') || 0);
       if (!res.body || total <= 0) {
-        const buf = await res.arrayBuffer();
+        const reader = res.body?.getReader();
+        if (!reader) {
+          const buf = await res.arrayBuffer();
+          if (cache) await cache.put(url, new Response(buf.slice(0), { headers: { 'Content-Type': res.headers.get('content-type') || 'application/octet-stream' } })).catch(() => {});
+          return buf;
+        }
+        const chunks: Uint8Array[] = [];
+        let received = 0;
+        let lastEmit = 0;
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value) {
+            chunks.push(value);
+            received += value.byteLength;
+            if (Date.now() - lastEmit > 600) {
+              lastEmit = Date.now();
+              this.onLoadProgress?.(`Downloading ${label}: ${(received / 1048576).toFixed(1)} MB downloaded…`, null);
+            }
+          }
+        }
+        const out = new Uint8Array(received);
+        let offset = 0;
+        for (const c of chunks) { out.set(c, offset); offset += c.byteLength; }
+        const buf = out.buffer;
         if (cache) await cache.put(url, new Response(buf.slice(0), { headers: { 'Content-Type': res.headers.get('content-type') || 'application/octet-stream' } })).catch(() => {});
         return buf;
       }

@@ -901,6 +901,7 @@ class AppStateNotifier extends Notifier<AppState> {
     final profile = user['profile'] as Map<String, dynamic>;
     final ratingsRaw = user['ratings'] as Map<String, dynamic>;
     final onlineRaw = user['onlineProgression'] as Map<String, dynamic>;
+    apiClient.cachedAvatarVersion = (profile['avatarVersion'] as num?)?.toInt() ?? 0;
     state = state.copyWith(
       onboarded: true,
       sessionActive: true,

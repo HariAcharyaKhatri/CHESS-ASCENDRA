@@ -482,7 +482,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         .filter((m) => m.whiteUserId === userId || m.blackUserId === userId)
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
         .slice(0, 50)
-        .map((m) => ({ ...m, participants: store.getMatchParticipantsMeta(m) }));
+        .map((m) => store.enrichMatchPayload(m));
       res.json({ matches: list });
     }),
   );
@@ -498,7 +498,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       if (m.status === 'active' && !isParticipant && !isStaff) {
         throw new DomainError(403, 'Not authorized to view this active match');
       }
-      res.json({ ...m, participants: store.getMatchParticipantsMeta(m) });
+      res.json(store.enrichMatchPayload(m));
     }),
   );
 
@@ -507,7 +507,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     requireAuth,
     asyncWrap((req, res) => {
       const out = store.markMatchPlayerReady(String(req.params.matchId), req.auth!.sub);
-      const enriched = { ...out.match, participants: store.getMatchParticipantsMeta(out.match) };
+      const enriched = store.enrichMatchPayload(out.match);
       if (out.startedNow) {
         if (out.match.whiteUserId) store.emitToUser?.(out.match.whiteUserId, 'match:started', enriched);
         if (out.match.blackUserId) store.emitToUser?.(out.match.blackUserId, 'match:started', enriched);
@@ -546,7 +546,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     requireAuth,
     asyncWrap((req, res) => {
       const match = store.resignOnlineMatch(String(req.params.matchId), req.auth!.sub);
-      const enriched = { ...match, participants: store.getMatchParticipantsMeta(match) };
+      const enriched = store.enrichMatchPayload(match);
       const ev = match.status === 'aborted' ? 'match:aborted' : 'match:ended';
       if (match.whiteUserId) store.emitToUser?.(match.whiteUserId, ev, enriched);
       if (match.blackUserId) store.emitToUser?.(match.blackUserId, ev, enriched);
@@ -591,7 +591,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
           }
         }
         store.finalizeOnlineMatch(match, 'draw', 'agreement');
-        const enriched = { ...match, participants: store.getMatchParticipantsMeta(match) };
+        const enriched = store.enrichMatchPayload(match);
         if (match.whiteUserId) store.emitToUser?.(match.whiteUserId, 'match:ended', enriched);
         if (match.blackUserId) store.emitToUser?.(match.blackUserId, 'match:ended', enriched);
         return res.json({ status: 'draw_accepted', match: enriched });
@@ -1020,6 +1020,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         countryCode: z.string().length(2).optional(),
         favoriteOpening: z.string().max(80).optional(),
         preferredTheme: z.string().max(48).optional(),
+        bio: z.string().max(240).optional(),
         privacySettings: z
           .object({
             showCountry: z.boolean(),

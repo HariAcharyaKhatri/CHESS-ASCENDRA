@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { io, type Socket } from 'socket.io-client';
 import { ACTIVE_MATCH_KEY, API_BASE_URL, apiRequest, getStoredToken } from './api';
 import { useAuth } from './authContext';
+import { runSilentBackgroundReviewPass } from './backgroundReviewWorker';
 
 export interface IncomingChallengeItem {
   id: string;
@@ -93,13 +94,15 @@ export const RealtimeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const navigatedMatchesRef = useRef<Set<string>>(new Set());
   const seenChallengeIdsRef = useRef<Set<string>>(new Set());
 
-  const navigateToMatchOnce = useCallback((matchId: string) => {
+  const navigateToMatchOnce = useCallback((matchId: string, initialMatchPayload?: any) => {
     if (!matchId || navigatedMatchesRef.current.has(matchId)) return;
     navigatedMatchesRef.current.add(matchId);
     // Prune guard after 20s so future revisits still work
     setTimeout(() => navigatedMatchesRef.current.delete(matchId), 20_000);
     setLastNotice(null);
-    navigate(`/play?matchId=${encodeURIComponent(matchId)}`);
+    navigate(`/play?matchId=${encodeURIComponent(matchId)}`, {
+      state: initialMatchPayload ? { matchHint: initialMatchPayload } : undefined,
+    });
   }, [navigate]);
 
   const enqueueChallenge = useCallback((raw: any) => {
@@ -142,7 +145,7 @@ export const RealtimeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         (r) => r?.match?.id && (r.match.status === 'waiting_for_players' || r.match.status === 'active'),
       );
       if (accepted?.match?.id && accepted.match.status === 'waiting_for_players') {
-        navigateToMatchOnce(String(accepted.match.id));
+        navigateToMatchOnce(String(accepted.match.id), accepted.match);
       }
     } catch {
       // ignore transient network failure
@@ -194,8 +197,10 @@ export const RealtimeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       if (payload?.challengeId) removeChallenge(String(payload.challengeId));
       const matchId = payload?.matchId ?? payload?.match?.id;
       if (matchId) {
-        try { localStorage.setItem(ACTIVE_MATCH_KEY, String(matchId)); } catch {}
-        navigateToMatchOnce(String(matchId));
+        if (Number(payload?.match?.initialSeconds ?? payload?.initialSeconds ?? 0) >= 600) {
+          try { localStorage.setItem(ACTIVE_MATCH_KEY, String(matchId)); } catch {}
+        }
+        navigateToMatchOnce(String(matchId), payload?.match ?? payload);
       }
     };
     const onDeclined = (payload: any) => {
@@ -240,6 +245,15 @@ export const RealtimeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     };
   }, [user, enqueueChallenge, removeChallenge, refreshChallenges, navigateToMatchOnce]);
 
+  // Opportunistic silent background review pass when signed in & idle (zero "Process Now" needed!)
+  useEffect(() => {
+    if (!user || isInActiveGame) return;
+    const t = setTimeout(() => {
+      void runSilentBackgroundReviewPass({ isInActiveGame });
+    }, 8000);
+    return () => clearTimeout(t);
+  }, [user, isInActiveGame]);
+
   const dismissPopup = useCallback((challengeId: string) => {
     setPopupQueue((prev) => prev.filter((id) => id !== challengeId));
   }, []);
@@ -252,8 +266,10 @@ export const RealtimeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       });
       removeChallenge(challengeId);
       if (accept && res?.match?.id) {
-        try { localStorage.setItem(ACTIVE_MATCH_KEY, String(res.match.id)); } catch {}
-        navigateToMatchOnce(String(res.match.id));
+        if (Number((res.match as any).initialSeconds ?? 0) >= 600) {
+          try { localStorage.setItem(ACTIVE_MATCH_KEY, String(res.match.id)); } catch {}
+        }
+        navigateToMatchOnce(String(res.match.id), res.match);
       }
     } catch (err: any) {
       removeChallenge(challengeId);

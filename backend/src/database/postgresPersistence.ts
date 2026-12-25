@@ -555,9 +555,9 @@ export class PostgresPersistence implements AvatarStorageProvider {
           await client.query(
             `INSERT INTO profiles (
               user_id, display_name, total_xp, player_level, ap_balance, puzzle_rating, highest_defeated_bot_elo,
-              country_code, favorite_opening, preferred_theme, avatar_version, privacy_settings, ai_practice_ratings
+              country_code, favorite_opening, preferred_theme, bio, avatar_version, privacy_settings, ai_practice_ratings
             )
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13::jsonb)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14::jsonb)
              ON CONFLICT (user_id) DO UPDATE SET
                display_name = EXCLUDED.display_name,
                total_xp = EXCLUDED.total_xp,
@@ -568,6 +568,7 @@ export class PostgresPersistence implements AvatarStorageProvider {
                country_code = EXCLUDED.country_code,
                favorite_opening = EXCLUDED.favorite_opening,
                preferred_theme = EXCLUDED.preferred_theme,
+               bio = EXCLUDED.bio,
                avatar_version = EXCLUDED.avatar_version,
                privacy_settings = EXCLUDED.privacy_settings,
                ai_practice_ratings = EXCLUDED.ai_practice_ratings,
@@ -583,6 +584,7 @@ export class PostgresPersistence implements AvatarStorageProvider {
               profile.countryCode ?? 'UN',
               profile.favoriteOpening ?? '',
               profile.preferredTheme ?? 'standard',
+              profile.bio ?? '',
               profile.avatarVersion ?? 0,
               JSON.stringify(profile.privacySettings ?? { showCountry: true, showRecentGames: true, allowChallenges: true }),
               JSON.stringify(profile.aiPracticeRatings ?? {}),

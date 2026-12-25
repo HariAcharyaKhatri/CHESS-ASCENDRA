@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { Chess } from 'chess.js';
 import { ChevronDown, Flag, Handshake, RotateCw, SlidersHorizontal, Swords, Users } from 'lucide-react';
 import { ACTIVE_MATCH_KEY, apiRequest } from '../services/api';
@@ -8,12 +8,22 @@ import { useRealtime } from '../services/realtimeContext';
 import { soundService } from '../services/soundService';
 import { ChessBoard, computeCapturedMaterial, pieceUrl } from '../components/ChessBoard';
 import { CountryFlag } from '../components/CountryFlag';
+import { MoveList } from '../components/MoveList';
 import { PlayerAvatar } from '../components/PlayerAvatar';
 import { PostGameResultModal } from '../components/PostGameResultModal';
 import { StockfishWorkerClient } from '../engine/stockfishWorker';
 import { scoreToCentipawns } from '../chess/accuracyCore.mjs';
 
 type TimeCat = 'bullet' | 'blitz' | 'rapid' | 'classical';
+type PageState =
+  | 'idle'
+  | 'queued'
+  | 'fetching_match'
+  | 'waiting_opponent'
+  | 'active'
+  | 'playing_ai'
+  | 'ended'
+  | 'error';
 
 interface TimePreset {
   label: string;
@@ -45,9 +55,32 @@ function fmtClock(ms: number): string {
 function catForSeconds(sec: number): TimeCat {
   return sec <= 120 ? 'bullet' : sec <= 300 ? 'blitz' : sec <= 900 ? 'rapid' : 'classical';
 }
+function presetFromMatch(m: any): TimePreset {
+  const initSec = Number(m?.initialSeconds ?? 0);
+  const incSec = Number(m?.incrementSeconds ?? 0);
+  const label = String(m?.timeControlLabel || `${Math.floor(initSec / 60)}+${incSec}`);
+  const hit = PRESETS.find((p) => p.label === label && p.initialSeconds === initSec && p.incrementSeconds === incSec);
+  if (hit) return hit;
+  return {
+    label,
+    category: (m?.timeCategory && ['bullet', 'blitz', 'rapid', 'classical'].includes(m.timeCategory)
+      ? m.timeCategory
+      : catForSeconds(initSec)) as TimeCat,
+    initialSeconds: initSec,
+    incrementSeconds: incSec,
+  };
+}
+function deriveColor(m: any, userId?: string | null): 'white' | 'black' | null {
+  if (!m || !userId) return null;
+  const wId = m.whitePlayerId ?? m.whiteUserId ?? m.participants?.white?.id;
+  const bId = m.blackPlayerId ?? m.blackUserId ?? m.participants?.black?.id;
+  if (wId && wId === userId) return 'white';
+  if (bId && bId === userId) return 'black';
+  return null;
+}
 
 export const PlayOnlinePage: React.FC = () => {
-  const { user, refreshUser } = useAuth();
+  const { user, loading: authLoading, refreshUser } = useAuth();
   const {
     socket,
     connected,
@@ -56,10 +89,15 @@ export const PlayOnlinePage: React.FC = () => {
     clearLastAbortedMatchId,
   } = useRealtime();
   const [params] = useSearchParams();
+  const location = useLocation();
   const nav = useNavigate();
   const sfRef = useRef<StockfishWorkerClient | null>(null);
   const prevPlyRef = useRef<number>(0);
-  const readySentRef = useRef<string | null>(null);
+  const lastRevisionRef = useRef<number>(0);
+  const readySentKeyRef = useRef<string | null>(null);
+
+  const requestedMatchId = params.get('matchId');
+  const routeHint = (location.state as any)?.matchHint;
 
   const initialPreset = useMemo(() => {
     const tcParam = params.get('tc');
@@ -73,10 +111,13 @@ export const PlayOnlinePage: React.FC = () => {
         return { label: `${min}+${inc}`, category: catForSeconds(min * 60), initialSeconds: min * 60, incrementSeconds: inc };
       }
     }
-    return PRESETS[8]; // 15+10 Rapid default
-  }, [params]);
+    if (routeHint && requestedMatchId && (routeHint.id === requestedMatchId || routeHint.matchId === requestedMatchId)) {
+      return presetFromMatch(routeHint);
+    }
+    return PRESETS[8]; // 15+10 Rapid default strictly for NEW matchmaking queue only
+  }, [params, routeHint, requestedMatchId]);
 
-  const [status, setStatus] = useState<'idle' | 'queued' | 'waiting_ready' | 'playing_human' | 'playing_ai' | 'ended'>('idle');
+  const [status, setStatus] = useState<PageState>(() => (requestedMatchId ? 'fetching_match' : 'idle'));
   const [selectedPreset, setSelectedPreset] = useState<TimePreset>(initialPreset);
   const [showPicker, setShowPicker] = useState(false);
   const [showCustom, setShowCustom] = useState(false);
@@ -87,7 +128,12 @@ export const PlayOnlinePage: React.FC = () => {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const [opponentDiscSeconds, setOpponentDiscSeconds] = useState<number | null>(null);
-  const [match, setMatch] = useState<any | null>(null);
+  const [match, setMatch] = useState<any | null>(() => {
+    if (routeHint && requestedMatchId && (routeHint.id === requestedMatchId || routeHint.matchId === requestedMatchId)) {
+      return routeHint;
+    }
+    return null;
+  });
   const [aiGame, setAiGame] = useState<{
     opponent: any;
     color: 'white' | 'black';
@@ -101,6 +147,7 @@ export const PlayOnlinePage: React.FC = () => {
     savedNote: string | null;
   } | null>(null);
   const [flipped, setFlipped] = useState(false);
+  const [manualFlipOverride, setManualFlipOverride] = useState<boolean | null>(null);
   const [drawIncoming, setDrawIncoming] = useState(false);
   const [drawSent, setDrawSent] = useState(false);
   const [whiteMs, setWhiteMs] = useState(initialPreset.initialSeconds * 1000);
@@ -109,14 +156,120 @@ export const PlayOnlinePage: React.FC = () => {
   const [resultOpen, setResultOpen] = useState(false);
   const [premove, setPremove] = useState<{ from: string; to: string } | null>(null);
 
-  useEffect(() => { setSelectedPreset(initialPreset); }, [initialPreset]);
+  useEffect(() => {
+    if (!requestedMatchId) setSelectedPreset(initialPreset);
+  }, [initialPreset, requestedMatchId]);
   useEffect(() => () => sfRef.current?.dispose(), []);
 
-  const myColor: 'white' | 'black' = useMemo(() => {
-    if (status === 'playing_ai' || (status === 'ended' && aiGame)) return aiGame?.color ?? 'white';
-    if (!match || !user) return 'white';
-    return match.whiteUserId === user.id ? 'white' : 'black';
-  }, [status, aiGame, match, user]);
+  // Derive local player color STRICTLY from server whitePlayerId/blackPlayerId vs authenticated user.id.
+  // NEVER default to 'white' when participant data is missing!
+  const myColor: 'white' | 'black' | null = useMemo(() => {
+    if (aiGame && (status === 'playing_ai' || status === 'ended')) return aiGame.color;
+    return deriveColor(match, user?.id);
+  }, [status, aiGame, match, user?.id]);
+
+  // Synchronize board orientation with confirmed assigned color unless user clicked Flip
+  useEffect(() => {
+    if (myColor && manualFlipOverride === null) {
+      setFlipped(myColor === 'black');
+    }
+  }, [myColor, manualFlipOverride]);
+
+  const applyAuthoritativeMatch = useCallback((payload: any, endedFlag = false) => {
+    const m = payload?.match ?? payload;
+    const mid = m?.id ?? m?.matchId;
+    if (!mid || !user?.id) return;
+    if (requestedMatchId && mid !== requestedMatchId && status !== 'queued' && status !== 'idle') {
+      return; // Ignore stale events from a previous match
+    }
+
+    const incomingRev = Number(m.revision ?? 0);
+    const incomingPly = Array.isArray(m.moves) ? m.moves.length : Number(m.plyCount ?? 0);
+    // Reject stale revisions unless the match is terminating
+    if (!endedFlag && incomingRev > 0 && incomingRev < lastRevisionRef.current && incomingPly < prevPlyRef.current) {
+      return;
+    }
+    if (incomingRev > lastRevisionRef.current) lastRevisionRef.current = incomingRev;
+
+    const assigned = deriveColor(m, user.id);
+    if (!assigned) {
+      setErrorMsg('You are not a verified participant in this match.');
+      setStatus('error');
+      return;
+    }
+
+    const merged = {
+      ...m,
+      id: mid,
+      participants: payload.participants ?? m.participants,
+    };
+
+    if (incomingPly > prevPlyRef.current) {
+      const lastSan = String(m.moves?.[incomingPly - 1]?.san ?? '');
+      if (lastSan.includes('#') || endedFlag) soundService.playGameEnd();
+      else if (lastSan.includes('+')) soundService.playCheck();
+      else if (lastSan.includes('O-O')) soundService.playCastle();
+      else if (lastSan.includes('x')) soundService.playCapture();
+      else soundService.playMove();
+      prevPlyRef.current = incomingPly;
+      setDrawSent(false);
+    }
+
+    // Authoritative time control ALWAYS overrides any client default (e.g., 5+0 never shows 15:00!)
+    const serverPreset = presetFromMatch(merged);
+    setSelectedPreset(serverPreset);
+    setAiGame(null);
+    setMatch(merged);
+    setErrorMsg(null);
+    setWhiteMs(Number(merged.whiteTimeMs ?? serverPreset.initialSeconds * 1000));
+    setBlackMs(Number(merged.blackTimeMs ?? serverPreset.initialSeconds * 1000));
+
+    if (merged.status === 'aborted') {
+      setStatus('idle');
+      setMatch(null);
+      setOpponentDiscSeconds(null);
+      setDrawIncoming(false);
+      setPremove(null);
+      setResultOpen(false);
+      setInfoMsg('Game aborted before both sides completed a move. No ratings or history saved.');
+      try { localStorage.removeItem(ACTIVE_MATCH_KEY); } catch {}
+      return;
+    }
+
+    if (endedFlag || merged.status === 'completed' || merged.status === 'invalidated') {
+      setStatus('ended');
+      setOpponentDiscSeconds(null);
+      setDrawIncoming(false);
+      setPremove(null);
+      setResultOpen(true);
+      soundService.playGameEnd();
+      try { localStorage.removeItem(ACTIVE_MATCH_KEY); } catch {}
+      void refreshUser();
+      return;
+    }
+
+    if (merged.status === 'waiting_for_players') {
+      setStatus('waiting_opponent');
+      setInfoMsg('Waiting for opponent to finish loading… Clocks start once both players are ready.');
+      if (Number(merged.initialSeconds ?? 0) >= 600) {
+        try { localStorage.setItem(ACTIVE_MATCH_KEY, mid); } catch {}
+      }
+      // ONLY emit match:ready AFTER identity, color, time control, board & clocks are ALL initialized!
+      const readyKey = `${mid}:v1`;
+      if (socket?.connected && readySentKeyRef.current !== readyKey) {
+        readySentKeyRef.current = readyKey;
+        socket.emit('match:join', { matchId: mid });
+        socket.emit('match:ready', { matchId: mid, revision: incomingRev });
+      }
+      return;
+    }
+
+    setStatus('active');
+    setInfoMsg(null);
+    if (Number(merged.initialSeconds ?? 0) >= 600) {
+      try { localStorage.setItem(ACTIVE_MATCH_KEY, mid); } catch {}
+    }
+  }, [user?.id, requestedMatchId, status, socket, refreshUser]);
 
   // Helper: execute Stockfish 18 Lite human-like move for automatic AI fallback match
   const runAiTurn = async (opp: any, chessInst: Chess, ucis: string[], sans: string[], color: 'white' | 'black', preset: TimePreset) => {
@@ -160,9 +313,7 @@ export const PlayOnlinePage: React.FC = () => {
         else if (mv.san.includes('O-O')) soundService.playCastle();
         else if (mv.captured) soundService.playCapture();
         else soundService.playMove();
-        const nu = [...ucis, `${mv.from}${mv.to}${mv.promotion ?? ''}`];
-        const ns = [...sans, mv.san];
-        finishOrUpdateAi(next, nu, ns, opp, color, preset);
+        finishOrUpdateAi(next, [...ucis, `${mv.from}${mv.to}${mv.promotion ?? ''}`], [...sans, mv.san], opp, color, preset);
       }
     } catch {
       const next = new Chess(chessInst.fen());
@@ -196,7 +347,7 @@ export const PlayOnlinePage: React.FC = () => {
           idempotencyKey: `web-auto-ai-${Date.now()}-${Math.random().toString(36).slice(2)}`,
         },
       });
-      setAiGame((prev) => (prev ? { ...prev, savedNote: 'Practice AI game saved. Official human competitive ratings unaffected.' } : prev));
+      setAiGame((prev) => (prev ? { ...prev, savedNote: 'Practice AI game saved. Official human ratings unaffected.' } : prev));
     } catch { /* non-fatal */ }
   };
 
@@ -225,13 +376,13 @@ export const PlayOnlinePage: React.FC = () => {
   };
 
   useEffect(() => {
-    setIsInActiveGame(status === 'playing_human' || status === 'playing_ai' || status === 'waiting_ready');
+    setIsInActiveGame(status === 'active' || status === 'playing_ai' || status === 'waiting_opponent');
     return () => setIsInActiveGame(false);
   }, [status, setIsInActiveGame]);
 
   // Warn player when leaving an active short (<10m) game that cannot be recovered from Home
   useEffect(() => {
-    if (status !== 'playing_human' || !match || Number(match.initialSeconds ?? 0) >= 600) return;
+    if (status !== 'active' || !match || Number(match.initialSeconds ?? 0) >= 600) return;
     const onUnload = (e: BeforeUnloadEvent) => {
       e.preventDefault();
       e.returnValue = 'Short games (<10 min) cannot be resumed from Home after leaving.';
@@ -240,10 +391,51 @@ export const PlayOnlinePage: React.FC = () => {
     return () => window.removeEventListener('beforeunload', onUnload);
   }, [status, match]);
 
-  // React to global abort events received on RealtimeContext
+  // Reset match-scoped guards when switching requestedMatchId
+  useEffect(() => {
+    if (!requestedMatchId) return;
+    lastRevisionRef.current = 0;
+    prevPlyRef.current = 0;
+    readySentKeyRef.current = null;
+    setManualFlipOverride(null);
+    setErrorMsg(null);
+    if (!match || match.id !== requestedMatchId) {
+      setStatus('fetching_match');
+    }
+  }, [requestedMatchId]);
+
+  // Hydrate match via authoritative REST whenever requestedMatchId & user are ready
+  useEffect(() => {
+    if (!requestedMatchId) return;
+    if (authLoading) return;
+    if (!user) {
+      nav(`/login?next=${encodeURIComponent(`/play?matchId=${requestedMatchId}`)}`);
+      return;
+    }
+    let cancelled = false;
+    apiRequest<any>(`/api/v1/matches/${encodeURIComponent(requestedMatchId)}`)
+      .then((res) => {
+        if (!cancelled && res?.id) applyAuthoritativeMatch(res, res.status === 'completed');
+      })
+      .catch((e: any) => {
+        if (!cancelled) {
+          if (e?.status === 404) {
+            setStatus('idle');
+            setMatch(null);
+            setInfoMsg('This match is no longer active (it may have been aborted).');
+          } else {
+            setStatus('error');
+            setErrorMsg(e?.message ?? 'Could not load match state.');
+          }
+        }
+      });
+    return () => { cancelled = true; };
+  }, [requestedMatchId, authLoading, user, nav, applyAuthoritativeMatch]);
+
+  // React to global abort events
   useEffect(() => {
     if (!lastAbortedMatchId) return;
-    if (match?.id === lastAbortedMatchId || params.get('matchId') === lastAbortedMatchId) {
+    if (match?.id === lastAbortedMatchId || requestedMatchId === lastAbortedMatchId) {
       setMatch(null);
       setStatus('idle');
       setOpponentDiscSeconds(null);
@@ -253,107 +445,39 @@ export const PlayOnlinePage: React.FC = () => {
       setInfoMsg('Game aborted before both sides completed a move. No ratings or history saved.');
       clearLastAbortedMatchId();
     }
-  }, [lastAbortedMatchId, match?.id, params, clearLastAbortedMatchId]);
+  }, [lastAbortedMatchId, match?.id, requestedMatchId, clearLastAbortedMatchId]);
 
+  // Subscribe to Socket.IO events on the shared connection
   useEffect(() => {
     if (!user || !socket) return;
     const s = socket;
 
-    const applyMatch = (payload: any, ended = false) => {
-      const m = payload.match ?? payload;
-      if (!m?.id) return;
-      const merged = { ...m, participants: payload.participants ?? m.participants };
-      const plyCount = (m.moves ?? []).length;
-      if (plyCount > prevPlyRef.current) {
-        const lastSan = String(m.moves[plyCount - 1]?.san ?? '');
-        if (lastSan.includes('#') || ended) soundService.playGameEnd();
-        else if (lastSan.includes('+')) soundService.playCheck();
-        else if (lastSan.includes('O-O')) soundService.playCastle();
-        else if (lastSan.includes('x')) soundService.playCapture();
-        else soundService.playMove();
-        prevPlyRef.current = plyCount;
-        setDrawSent(false);
-      }
-      setAiGame(null);
-      setMatch(merged);
-      setErrorMsg(null);
-      setWhiteMs(m.whiteTimeMs ?? m.initialSeconds * 1000);
-      setBlackMs(m.blackTimeMs ?? m.initialSeconds * 1000);
-      setFlipped(m.blackUserId === user.id);
-
-      if (m.status === 'aborted') {
-        setStatus('idle');
-        setMatch(null);
-        setOpponentDiscSeconds(null);
-        setDrawIncoming(false);
-        setPremove(null);
-        setResultOpen(false);
-        setInfoMsg('Game aborted — no ratings or history recorded.');
-        try { localStorage.removeItem(ACTIVE_MATCH_KEY); } catch {}
-        return;
-      }
-
-      if (ended || m.status === 'completed' || m.status === 'invalidated') {
-        setStatus('ended');
-        setOpponentDiscSeconds(null);
-        setDrawIncoming(false);
-        setPremove(null);
-        setResultOpen(true);
-        soundService.playGameEnd();
-        try { localStorage.removeItem(ACTIVE_MATCH_KEY); } catch {}
-        void refreshUser();
-      } else if (m.status === 'waiting_for_players') {
-        setStatus('waiting_ready');
-        setInfoMsg('Waiting for opponent to join… Clocks start once both players are ready.');
-        if (readySentRef.current !== m.id) {
-          readySentRef.current = m.id;
-          s.emit('match:ready', { matchId: m.id });
-        }
-      } else {
-        setStatus('playing_human');
-        setInfoMsg(null);
-        if (Number(m.initialSeconds ?? 0) >= 600) {
-          try { localStorage.setItem(ACTIVE_MATCH_KEY, m.id); } catch {}
-        }
+    const joinIfNeeded = () => {
+      if (requestedMatchId) {
+        s.emit('match:join', { matchId: requestedMatchId });
       }
     };
-
-    const joinRequestedMatch = () => {
-      const joinId = params.get('matchId');
-      if (joinId) {
-        s.emit('match:join', { matchId: joinId });
-        if (readySentRef.current !== joinId) {
-          readySentRef.current = joinId;
-          s.emit('match:ready', { matchId: joinId });
-        }
-        apiRequest<any>(`/api/v1/matches/${encodeURIComponent(joinId)}`)
-          .then((res) => {
-            if (res?.id) applyMatch(res, res.status === 'completed');
-          })
-          .catch(() => {});
-      }
-    };
-
-    if (s.connected) joinRequestedMatch();
+    if (s.connected) joinIfNeeded();
 
     const onConnect = () => {
       setErrorMsg(null);
-      readySentRef.current = null;
-      joinRequestedMatch();
+      readySentKeyRef.current = null;
+      joinIfNeeded();
     };
     const onConnectErr = (err: Error) => setErrorMsg(`Connection error: ${err.message}`);
     const onErr = (err: any) => setErrorMsg(err?.message ?? 'Action rejected by server.');
     const onQueued = () => { setStatus('queued'); setErrorMsg(null); setInfoMsg(null); };
     const onMatched = (data: any) => {
+      lastRevisionRef.current = 0;
       prevPlyRef.current = 0;
-      applyMatch(data);
-      const mid = data.matchId ?? data.match?.id;
-      if (mid) s.emit('match:ready', { matchId: mid });
+      readySentKeyRef.current = null;
+      setManualFlipOverride(null);
+      applyAuthoritativeMatch(data);
     };
     const onStarted = (data: any) => {
       setInfoMsg(null);
       setOpponentDiscSeconds(null);
-      applyMatch(data);
+      applyAuthoritativeMatch(data);
     };
     const onAiMatched = (data: any) => {
       const preset: TimePreset = {
@@ -366,6 +490,7 @@ export const PlayOnlinePage: React.FC = () => {
       const fresh = new Chess();
       setMatch(null);
       setInfoMsg(null);
+      setSelectedPreset(preset);
       setWhiteMs(preset.initialSeconds * 1000);
       setBlackMs(preset.initialSeconds * 1000);
       setFlipped(color === 'black');
@@ -374,9 +499,9 @@ export const PlayOnlinePage: React.FC = () => {
       setStatus('playing_ai');
       if (color === 'black') void runAiTurn(data.aiOpponent, fresh, [], [], color, preset);
     };
-    const onState = (data: any) => { prevPlyRef.current = (data.moves ?? []).length; applyMatch(data); };
-    const onMoved = (data: any) => applyMatch(data);
-    const onEnded = (data: any) => applyMatch(data, true);
+    const onState = (data: any) => applyAuthoritativeMatch(data);
+    const onMoved = (data: any) => applyAuthoritativeMatch(data);
+    const onEnded = (data: any) => applyAuthoritativeMatch(data, true);
     const onDrawOffered = (data: any) => { if (data.by !== user.id) setDrawIncoming(true); };
     const onDrawDeclined = () => { setDrawIncoming(false); setDrawSent(false); };
     const onOppDisc = (data: any) => {
@@ -417,14 +542,14 @@ export const PlayOnlinePage: React.FC = () => {
       s.off('match:ended', onEnded);
       s.off('match:draw_offered', onDrawOffered);
       s.off('match:draw_declined', onDrawDeclined);
-      s.off('match:opponent_disconnected', onOppReconn);
+      s.off('match:opponent_disconnected', onOppDisc);
       s.off('match:opponent_reconnected', onOppReconn);
     };
-  }, [user, socket, params, refreshUser]);
+  }, [user, socket, requestedMatchId, applyAuthoritativeMatch]);
 
-  // Execute premove (human online game only)
+  // Execute premove (active human online game only)
   useEffect(() => {
-    if (status !== 'playing_human' || !match || !premove) return;
+    if (status !== 'active' || !match || !premove || !myColor) return;
     const fen = match.currentFen || START_FEN;
     const turn = fen.split(' ')[1] === 'b' ? 'black' : 'white';
     if (turn !== myColor) return;
@@ -445,9 +570,9 @@ export const PlayOnlinePage: React.FC = () => {
     return () => clearInterval(t);
   }, [opponentDiscSeconds]);
 
-  // Ticking clocks (ONLY when status === 'playing_human' or 'playing_ai' — NEVER during waiting_ready!)
+  // Clocks ONLY tick when status === 'active' AND server startedAt/lastMoveAtMs is confirmed!
   useEffect(() => {
-    if (status === 'playing_human' && match && match.initialSeconds > 0) {
+    if (status === 'active' && match && match.status === 'active' && match.lastMoveAtMs && Number(match.initialSeconds) > 0) {
       const turn = (match.currentFen?.split(' ')[1] ?? 'w') as 'w' | 'b';
       const t = setInterval(() => {
         if (turn === 'w') setWhiteMs((prev) => { const n = Math.max(0, prev - 250); if (n === 0 && prev > 0) socket?.emit('match:claim_timeout', { matchId: match.id }); return n; });
@@ -503,7 +628,7 @@ export const PlayOnlinePage: React.FC = () => {
   const leaveQueue = () => { socket?.emit('matchmaking:leave'); setStatus('idle'); };
 
   const handleMove = (from: string, to: string, promotion?: string) => {
-    if (status === 'playing_human' && match) {
+    if (status === 'active' && match && myColor) {
       socket?.emit('match:move', { matchId: match.id, uci: `${from}${to}${promotion ?? ''}` });
       return;
     }
@@ -523,9 +648,29 @@ export const PlayOnlinePage: React.FC = () => {
     }
   };
 
+  // Explicit loading / error state when opening a specific match URL (NEVER flashes 15:00 idle screen!)
+  if (status === 'fetching_match' || (requestedMatchId && authLoading)) {
+    return (
+      <div className="card" style={{ maxWidth: 480, margin: '48px auto', textAlign: 'center', padding: 28 }}>
+        <div style={{ fontSize: '1.1rem', fontWeight: 800, marginBottom: 6 }}>Loading Match…</div>
+        <div className="small secondary">Syncing player colors, time control, and authoritative board state.</div>
+      </div>
+    );
+  }
+  if (status === 'error') {
+    return (
+      <div className="card" style={{ maxWidth: 480, margin: '48px auto', textAlign: 'center', padding: 28 }}>
+        <div className="notice notice-error" style={{ marginBottom: 14 }}>{errorMsg ?? 'Could not load match.'}</div>
+        <Link to="/" className="btn btn-primary">Return Home</Link>
+      </div>
+    );
+  }
+
   const fen = aiGame ? aiGame.chess.fen() : (match?.currentFen || START_FEN);
-  const turn = fen.split(' ')[1] === 'b' ? 'black' : 'white';
-  const myTurn = (status === 'playing_human' && turn === myColor) || (status === 'playing_ai' && Boolean(aiGame && !aiGame.thinking && turn === myColor));
+  const turn: 'white' | 'black' = fen.split(' ')[1] === 'b' ? 'black' : 'white';
+  const myTurn =
+    (status === 'active' && myColor !== null && turn === myColor) ||
+    (status === 'playing_ai' && Boolean(aiGame && !aiGame.thinking && turn === myColor));
   const mat = useMemo(() => computeCapturedMaterial(fen), [fen]);
   const lastMove = useMemo(() => {
     if (aiGame && aiGame.uciMoves.length) {
@@ -547,24 +692,24 @@ export const PlayOnlinePage: React.FC = () => {
     isAi: false,
   };
   const pWhite = aiGame
-    ? (aiGame.color === 'white' ? meMeta : { id: aiGame.opponent.id, displayName: aiGame.opponent.displayName, countryCode: aiGame.opponent.countryCode, rating: aiGame.opponent.rating, isAi: true })
-    : (match?.participants?.white ?? meMeta);
+    ? (aiGame.color === 'white' ? meMeta : { id: aiGame.opponent.id, avatarVersion: 0, displayName: aiGame.opponent.displayName, countryCode: aiGame.opponent.countryCode, rating: aiGame.opponent.rating, isAi: true })
+    : (match?.participants?.white ?? (status === 'idle' || status === 'queued' ? meMeta : { displayName: 'Loading…', countryCode: 'UN', rating: 0, avatarVersion: 0, isAi: false }));
   const pBlack = aiGame
-    ? (aiGame.color === 'black' ? meMeta : { id: aiGame.opponent.id, displayName: aiGame.opponent.displayName, countryCode: aiGame.opponent.countryCode, rating: aiGame.opponent.rating, isAi: true })
-    : (match?.participants?.black ?? { displayName: 'Opponent', countryCode: 'UN', rating: status === 'idle' ? 1600 : 0, isAi: false });
+    ? (aiGame.color === 'black' ? meMeta : { id: aiGame.opponent.id, avatarVersion: 0, displayName: aiGame.opponent.displayName, countryCode: aiGame.opponent.countryCode, rating: aiGame.opponent.rating, isAi: true })
+    : (match?.participants?.black ?? { displayName: status === 'idle' || status === 'queued' ? 'Opponent' : 'Loading…', countryCode: 'UN', rating: 0, avatarVersion: 0, isAi: false });
 
-  const topSide = flipped ? 'white' : 'black';
-  const botSide = flipped ? 'black' : 'white';
+  const topSide: 'white' | 'black' = flipped ? 'white' : 'black';
+  const botSide: 'white' | 'black' = flipped ? 'black' : 'white';
   const topPlayer = topSide === 'white' ? pWhite : pBlack;
   const botPlayer = botSide === 'white' ? pWhite : pBlack;
-  const topMs = status === 'idle' ? selectedPreset.initialSeconds * 1000 : (topSide === 'white' ? whiteMs : blackMs);
-  const botMs = status === 'idle' ? selectedPreset.initialSeconds * 1000 : (botSide === 'white' ? whiteMs : blackMs);
+  const topMs = status === 'idle' || status === 'queued' ? selectedPreset.initialSeconds * 1000 : (topSide === 'white' ? whiteMs : blackMs);
+  const botMs = status === 'idle' || status === 'queued' ? selectedPreset.initialSeconds * 1000 : (botSide === 'white' ? whiteMs : blackMs);
   const topCaps = topSide === 'white' ? mat.whiteCaptured : mat.blackCaptured;
   const botCaps = botSide === 'white' ? mat.whiteCaptured : mat.blackCaptured;
   const topAdv = topSide === 'white' ? mat.whiteAdv : mat.blackAdv;
   const botAdv = botSide === 'white' ? mat.whiteAdv : mat.blackAdv;
 
-  const isPlaying = status === 'playing_human' || status === 'playing_ai';
+  const isPlaying = status === 'active' || status === 'playing_ai';
   const outcomeVal = aiGame?.outcome ?? match?.outcome;
   const outcomeTitle = useMemo(() => {
     if (status !== 'ended') return '';
@@ -573,13 +718,16 @@ export const PlayOnlinePage: React.FC = () => {
     return won ? 'Victory!' : 'Defeat';
   }, [status, outcomeVal, myColor]);
   const scoreLabel = outcomeVal === 'white_win' ? '1 – 0' : outcomeVal === 'black_win' ? '0 – 1' : '½ – ½';
-  const displayMoves = aiGame ? aiGame.sanMoves : (match?.moves ?? []).map((m: any) => m.san);
+  const moveItems = useMemo(() => {
+    if (aiGame) return aiGame.sanMoves.map((san, idx) => ({ ply: idx + 1, san }));
+    return (match?.moves ?? []).map((m: any, idx: number) => ({ ply: m.ply ?? idx + 1, san: m.san }));
+  }, [aiGame, match]);
 
   return (
     <div>
       {errorMsg && <div className="notice notice-error" style={{ marginBottom: 12 }}>{errorMsg}</div>}
       {infoMsg && <div className="notice" style={{ marginBottom: 10 }}>{infoMsg}</div>}
-      {opponentDiscSeconds != null && status === 'playing_human' && (
+      {opponentDiscSeconds != null && status === 'active' && (
         <div className="notice notice-warn" style={{ marginBottom: 10 }}>
           Opponent disconnected — {opponentDiscSeconds > 0 ? `${opponentDiscSeconds}s grace remaining.` : 'adjudicating…'}
         </div>
@@ -594,7 +742,9 @@ export const PlayOnlinePage: React.FC = () => {
       <div className="play-layout">
         <div className="board-col">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <h1 style={{ margin: 0, fontSize: '1.3rem', fontWeight: 800 }}>Play Chess</h1>
+            <h1 style={{ margin: 0, fontSize: '1.3rem', fontWeight: 800 }}>
+              {match ? `${selectedPreset.label} · You play ${myColor ? (myColor[0].toUpperCase() + myColor.slice(1)) : '…'}` : 'Play Chess'}
+            </h1>
             <span className={`badge ${connected ? 'badge-ok' : ''}`}>
               {user ? (connected ? 'Online' : 'Reconnecting…') : 'Sign in to play'}
             </span>
@@ -602,7 +752,7 @@ export const PlayOnlinePage: React.FC = () => {
 
           <div className="player-bar">
             <div className="player-meta">
-              <PlayerAvatar userId={topPlayer.id} avatarVersion={topPlayer.avatarVersion} displayName={topPlayer.displayName} isAi={Boolean(topPlayer.isAi)} size={34} />
+              <PlayerAvatar userId={topPlayer.id} avatarVersion={topPlayer.avatarVersion} displayName={topPlayer.displayName} isAi={Boolean(topPlayer.isAi)} size={36} />
               <div style={{ minWidth: 0 }}>
                 <div className="player-name" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                   <CountryFlag code={topPlayer.countryCode} width={18} height={13} />
@@ -625,7 +775,7 @@ export const PlayOnlinePage: React.FC = () => {
             fen={fen}
             flipped={flipped}
             interactive={myTurn}
-            allowPremove={status === 'playing_human' && !myTurn}
+            allowPremove={status === 'active' && !myTurn}
             premove={premove}
             lastMove={lastMove}
             onMove={handleMove}
@@ -634,7 +784,7 @@ export const PlayOnlinePage: React.FC = () => {
 
           <div className="player-bar">
             <div className="player-meta">
-              <PlayerAvatar userId={botPlayer.id} avatarVersion={botPlayer.avatarVersion} displayName={botPlayer.displayName} isAi={Boolean(botPlayer.isAi)} isMe={!botPlayer.isAi} size={34} />
+              <PlayerAvatar userId={botPlayer.id} avatarVersion={botPlayer.avatarVersion} displayName={botPlayer.displayName} isAi={Boolean(botPlayer.isAi)} isMe={botPlayer.id === user?.id} size={36} />
               <div style={{ minWidth: 0 }}>
                 <div className="player-name" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                   <CountryFlag code={botPlayer.countryCode} width={18} height={13} />
@@ -648,7 +798,7 @@ export const PlayOnlinePage: React.FC = () => {
                 </div>
               </div>
             </div>
-            <div className={`player-clock ${status === 'idle' || (isPlaying && turn === botSide) ? 'active' : ''} ${isPlaying && botMs < 20000 ? 'low' : ''}`}>
+            <div className={`player-clock ${isPlaying && turn === botSide ? 'active' : ''} ${isPlaying && botMs < 20000 ? 'low' : ''}`}>
               {fmtClock(botMs)}
             </div>
           </div>
@@ -657,7 +807,6 @@ export const PlayOnlinePage: React.FC = () => {
         {status === 'idle' || status === 'queued' ? (
           <div className="side-panel">
             <div style={{ fontSize: '1.25rem', fontWeight: 800, textAlign: 'center', marginBottom: 4 }}>New Game</div>
-
             <button
               className="btn btn-block"
               style={{ justifyContent: 'space-between', minHeight: 44, background: 'var(--elevated)' }}
@@ -667,7 +816,6 @@ export const PlayOnlinePage: React.FC = () => {
               <span>{selectedPreset.label} {selectedPreset.category[0].toUpperCase() + selectedPreset.category.slice(1)}</span>
               <ChevronDown size={16} />
             </button>
-
             {showPicker && (
               <div className="card-elevated" style={{ padding: 10 }}>
                 {(['bullet', 'blitz', 'rapid', 'classical'] as const).map((cat) => (
@@ -682,12 +830,10 @@ export const PlayOnlinePage: React.FC = () => {
                 ))}
               </div>
             )}
-
             <div className="tabs" style={{ width: '100%', display: 'grid', gridTemplateColumns: '1fr 1fr' }}>
               <button className={`tab ${mode === 'ranked' ? 'active' : ''}`} onClick={() => setMode('ranked')} disabled={status === 'queued'}>Ranked</button>
               <button className={`tab ${mode === 'casual' ? 'active' : ''}`} onClick={() => setMode('casual')} disabled={status === 'queued'}>Casual</button>
             </div>
-
             {status === 'idle' ? (
               <button className="btn btn-primary btn-lg btn-block" onClick={joinQueue}>
                 <Swords size={18} /> {user ? 'Play' : 'Sign In & Play'}
@@ -701,17 +847,14 @@ export const PlayOnlinePage: React.FC = () => {
                 <button className="btn btn-danger btn-sm btn-block" onClick={leaveQueue}>Cancel Search</button>
               </div>
             )}
-
-            <label className="tiny secondary" style={{ display: 'flex', gap: 7, alignItems: 'center', cursor: 'pointer', padding: '2px 2px' }}>
+            <label className="tiny secondary" style={{ display: 'flex', gap: 7, alignItems: 'center', cursor: 'pointer' }}>
               <input type="checkbox" checked={humanOnly} disabled={status === 'queued'} onChange={(e) => setHumanOnly(e.target.checked)} />
               Human Only (disable automatic AI fallback)
             </label>
-
             <Link to="/rooms" className="btn btn-block"><Users size={16} /> Play a Friend</Link>
             <button className="btn btn-block" onClick={() => setShowCustom(!showCustom)}>
               <SlidersHorizontal size={16} /> Custom Game
             </button>
-
             {showCustom && (
               <div className="card-elevated grid" style={{ gap: 8 }}>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
@@ -730,19 +873,20 @@ export const PlayOnlinePage: React.FC = () => {
                 </button>
               </div>
             )}
-
-            <div className="tiny muted" style={{ textAlign: 'center', marginTop: 4 }}>
-              Human-first: Bullet 5s · Blitz 10s · Rapid 15s · Classical 30s. Never swaps human for AI mid-game.
-            </div>
           </div>
         ) : (
           <div className="side-panel">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <strong>
-                {aiGame ? `${aiGame.preset.label} · vs AI` : `${match?.timeControlLabel} · ${match?.mode?.replace('_', ' ')}`}
+                {aiGame ? `${aiGame.preset.label} · vs AI` : `${selectedPreset.label} · ${match?.mode?.replace('_', ' ') ?? ''}`}
               </strong>
-              <button className="btn btn-sm btn-ghost" onClick={() => setFlipped(!flipped)} title="Flip board"><RotateCw size={15} /></button>
+              <button className="btn btn-sm btn-ghost" onClick={() => { const next = !flipped; setFlipped(next); setManualFlipOverride(next); }} title="Flip board">
+                <RotateCw size={15} />
+              </button>
             </div>
+            {status === 'waiting_opponent' && (
+              <div className="notice tiny">Waiting for opponent… Clocks are paused until both players finish initializing.</div>
+            )}
             {aiGame?.thinking && <div className="tiny muted">Opponent thinking…</div>}
             {status === 'ended' && (
               <button className="btn btn-primary btn-block" onClick={() => setResultOpen(true)}>View Result ({scoreLabel})</button>
@@ -753,7 +897,7 @@ export const PlayOnlinePage: React.FC = () => {
                 <button className="btn btn-sm btn-ghost" onClick={() => setPremove(null)}>Clear</button>
               </div>
             )}
-            {drawIncoming && status === 'playing_human' && (
+            {drawIncoming && status === 'active' && (
               <div className="notice">
                 Opponent offered a draw.
                 <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
@@ -762,27 +906,25 @@ export const PlayOnlinePage: React.FC = () => {
                 </div>
               </div>
             )}
-            <div className="move-strip" style={{ minHeight: 160 }}>
-              {Array.from({ length: Math.ceil(displayMoves.length / 2) }).map((_, i) => (
-                <React.Fragment key={i}>
-                  <div className="muted">{i + 1}.</div>
-                  <div className="move-cell">{displayMoves[i * 2] ?? ''}</div>
-                  <div className="move-cell">{displayMoves[i * 2 + 1] ?? ''}</div>
-                </React.Fragment>
-              ))}
-            </div>
-            {isPlaying && (
-              <div style={{ display: 'grid', gridTemplateColumns: status === 'playing_human' ? '1fr 1fr' : '1fr', gap: 8 }}>
-                {status === 'playing_human' && (
+
+            <MoveList moves={moveItems} height={240} emptyText={status === 'waiting_opponent' ? 'Game starts momentarily…' : 'Make a move to begin'} />
+
+            {(isPlaying || status === 'waiting_opponent') && (
+              <div style={{ display: 'grid', gridTemplateColumns: status === 'active' ? '1fr 1fr' : '1fr', gap: 8 }}>
+                {status === 'active' && (
                   <button className="btn btn-sm" disabled={drawSent} onClick={() => { socket?.emit('match:offer_draw', { matchId: match.id }); setDrawSent(true); }}>
                     <Handshake size={15} /> {drawSent ? 'Draw Sent' : 'Draw'}
                   </button>
                 )}
-                <button className="btn btn-danger btn-sm" onClick={() => setResignPrompt(true)}><Flag size={15} /> {(match?.moves?.length ?? 0) < 2 && status === 'playing_human' ? 'Abort' : 'Resign'}</button>
+                <button className="btn btn-danger btn-sm" onClick={() => setResignPrompt(true)}>
+                  <Flag size={15} /> {(match?.moves?.length ?? 0) < 2 && (status === 'active' || status === 'waiting_opponent') ? 'Abort' : 'Resign'}
+                </button>
               </div>
             )}
             {status === 'ended' && (
-              <button className="btn btn-sm btn-block" onClick={() => { setStatus('idle'); setMatch(null); setAiGame(null); setResultOpen(false); }}>New Game</button>
+              <button className="btn btn-sm btn-block" onClick={() => { setStatus('idle'); setMatch(null); setAiGame(null); setResultOpen(false); nav('/play', { replace: true }); }}>
+                New Game
+              </button>
             )}
           </div>
         )}
@@ -792,24 +934,26 @@ export const PlayOnlinePage: React.FC = () => {
         <div className="modal-backdrop" onClick={() => setResignPrompt(false)}>
           <div className="modal-card" onClick={(e) => e.stopPropagation()}>
             <h3 style={{ marginTop: 0 }}>
-              {(match?.moves?.length ?? 0) < 2 && status === 'playing_human' ? 'Abort Game?' : 'Confirm Resignation'}
+              {(match?.moves?.length ?? 0) < 2 && (status === 'active' || status === 'waiting_opponent') ? 'Abort Game?' : 'Confirm Resignation'}
             </h3>
             <p className="secondary small">
-              {(match?.moves?.length ?? 0) < 2 && status === 'playing_human'
+              {(match?.moves?.length ?? 0) < 2 && (status === 'active' || status === 'waiting_opponent')
                 ? 'Neither player has completed a move yet. Aborting records no win, loss, rating change, or history.'
                 : 'Are you sure you want to resign this match?'}
             </p>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
               <button className="btn" onClick={() => setResignPrompt(false)}>Cancel</button>
               <button className="btn btn-danger" onClick={() => {
-                if (status === 'playing_human' && match) socket?.emit('match:resign', { matchId: match.id });
+                if ((status === 'active' || status === 'waiting_opponent') && match) socket?.emit('match:resign', { matchId: match.id });
                 else if (aiGame) {
                   setAiGame((p) => (p ? { ...p, outcome: p.color === 'white' ? 'black_win' : 'white_win', terminationReason: 'resignation' } : p));
                   setStatus('ended'); setResultOpen(true);
                   void persistAiMatch(aiGame.opponent, aiGame.color, aiGame.preset, aiGame.uciMoves, 'loss', 'resignation');
                 }
                 setResignPrompt(false);
-              }}>{(match?.moves?.length ?? 0) < 2 && status === 'playing_human' ? 'Abort Game' : 'Resign Match'}</button>
+              }}>
+                {(match?.moves?.length ?? 0) < 2 && (status === 'active' || status === 'waiting_opponent') ? 'Abort Game' : 'Resign Match'}
+              </button>
             </div>
           </div>
         </div>
@@ -829,12 +973,12 @@ export const PlayOnlinePage: React.FC = () => {
         xpAwarded={aiGame ? undefined : (myColor === 'white' ? match?.xpAwardedWhite : match?.xpAwardedBlack)}
         apAwarded={aiGame ? undefined : (myColor === 'white' ? match?.apAwardedWhite : match?.apAwardedBlack)}
         opening={match?.openingName}
-        moveCount={displayMoves.length}
+        moveCount={moveItems.length}
         pgn={aiGame ? aiGame.chess.pgn() : (match?.pgn ?? '')}
         reviewHref={match?.id ? `/review?matchId=${match.id}` : '/review'}
         analysisHref="/analysis"
         opponentProfileHref={aiGame ? `/ai/${aiGame.opponent.id}` : (myColor === 'white' ? (match?.blackUserId ? `/profile/${match.blackUserId}` : undefined) : (match?.whiteUserId ? `/profile/${match.whiteUserId}` : undefined))}
-        onNewGame={() => { setStatus('idle'); setMatch(null); setAiGame(null); setResultOpen(false); }}
+        onNewGame={() => { setStatus('idle'); setMatch(null); setAiGame(null); setResultOpen(false); nav('/play', { replace: true }); }}
       />
     </div>
   );

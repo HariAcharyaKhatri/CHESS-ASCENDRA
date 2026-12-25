@@ -28,6 +28,7 @@ class AscendraApiClient {
   final FlutterSecureStorage _secureStorage;
   String _baseUrl;
   String? _cachedToken;
+  int _cachedAvatarVersion = 0;
   io.Socket? _socket;
 
   AscendraApiClient({
@@ -38,6 +39,46 @@ class AscendraApiClient {
 
   String get baseUrl => _baseUrl;
   set baseUrl(String value) => _baseUrl = _normalizeUrl(value);
+
+  int get cachedAvatarVersion => _cachedAvatarVersion;
+  set cachedAvatarVersion(int v) => _cachedAvatarVersion = v;
+
+  /// Extracts the authenticated `sub` (user ID) straight from the stored JWT payload
+  /// so color derivation NEVER depends on route args or stale SharedPreferences.
+  String? get authenticatedUserId {
+    final tok = _cachedToken;
+    if (tok == null || tok.isEmpty) return null;
+    final parts = tok.split('.');
+    if (parts.length < 2) return null;
+    try {
+      final norm = base64Url.normalize(parts[1]);
+      final payload = jsonDecode(utf8.decode(base64Url.decode(norm)));
+      if (payload is Map && payload['sub'] != null) {
+        final s = payload['sub'].toString().trim();
+        return s.isEmpty ? null : s;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /// Resolves a relative backend path (e.g. `/api/v1/profiles/<id>/avatar?size=thumb&v=2`)
+  /// into an absolute HTTPS URL safe for `Image.network` with zero tokens in the URL.
+  String? resolveAbsoluteUrl(String? maybeRelative) {
+    if (maybeRelative == null) return null;
+    final s = maybeRelative.trim();
+    if (s.isEmpty) return null;
+    if (s.startsWith('http://') || s.startsWith('https://')) return s;
+    if (s.startsWith('/')) return '$_baseUrl$s';
+    return '$_baseUrl/$s';
+  }
+
+  String? avatarUrlForUser(String? userId, int? avatarVersion, {bool thumb = true}) {
+    if (userId == null || userId.trim().isEmpty) return null;
+    final v = avatarVersion ?? 0;
+    if (v <= 0) return null;
+    final size = thumb ? 'thumb' : 'master';
+    return '$_baseUrl/api/v1/profiles/${userId.trim()}/avatar?size=$size&v=$v';
+  }
 
   static String _normalizeUrl(String raw) {
     final trimmed = raw.trim();

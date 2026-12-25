@@ -322,7 +322,9 @@ export class AscendraStore {
         countryFlag: getCountryByCode(profile.countryCode).flag,
         favoriteOpening: profile.favoriteOpening ?? '',
         preferredTheme: profile.preferredTheme ?? 'standard',
+        bio: profile.bio ?? '',
         avatarVersion: profile.avatarVersion ?? 0,
+        avatarUrl: (profile.avatarVersion ?? 0) > 0 ? `/api/v1/profiles/${user.id}/avatar?size=master&v=${profile.avatarVersion}` : null,
         privacySettings: profile.privacySettings ?? { showCountry: true, showRecentGames: true, allowChallenges: true },
         aiPracticeRatings: profile.aiPracticeRatings ?? {
           bullet: createInitialRating(),
@@ -1877,6 +1879,10 @@ export class AscendraStore {
       timeControlLabel,
       expiresAt: challenge.expiresAt,
     });
+    const challengerAvatarVersion = cProfile?.avatarVersion ?? 0;
+    const challengerAvatarUrl = challengerAvatarVersion > 0
+      ? `/api/v1/profiles/${challengerId}/avatar?size=thumb&v=${challengerAvatarVersion}`
+      : null;
     this.emitToUser?.(opponentId, 'friend:challenge', {
       ...challenge,
       username: challenger.username,
@@ -1885,7 +1891,8 @@ export class AscendraStore {
       challengerPlayerCode: challenger.playerCode,
       challengerRating: cRating,
       challengerCountryCode: cCountry,
-      challengerAvatarVersion: cProfile?.avatarVersion ?? 0,
+      challengerAvatarVersion,
+      challengerAvatarUrl,
       mode: 'friend_online',
     });
     return challenge;
@@ -1900,19 +1907,21 @@ export class AscendraStore {
       playerCode: string;
       countryCode: string;
       avatarVersion: number;
+      avatarUrl: string | null;
       rating: number;
       online: boolean;
     }> = [];
     const outgoing: Array<FriendChallengeRecord & { username: string; playerCode: string; online: boolean }> = [];
-    const recentlyAccepted: Array<{ challengeId: string; match: MatchRecord; participants: ReturnType<AscendraStore['getMatchParticipantsMeta']> }> = [];
+    const recentlyAccepted: Array<{ challengeId: string; match: ReturnType<AscendraStore['enrichMatchPayload']>; participants: ReturnType<AscendraStore['getMatchParticipantsMeta']> }> = [];
     for (const ch of this.friendChallenges.values()) {
       if (ch.status === 'accepted' && (ch.challengerId === userId || ch.opponentId === userId) && ch.matchId) {
         const activeMatch = this.matches.get(ch.matchId);
         if (activeMatch && (activeMatch.status === 'active' || activeMatch.status === 'waiting_for_players')) {
+          const enriched = this.enrichMatchPayload(activeMatch);
           recentlyAccepted.push({
             challengeId: ch.id,
-            match: activeMatch,
-            participants: this.getMatchParticipantsMeta(activeMatch),
+            match: enriched,
+            participants: enriched.participants,
           });
         }
         continue;
@@ -1923,6 +1932,7 @@ export class AscendraStore {
         if (sender) {
           const sp = this.profiles.get(sender.id);
           const cat = this.timeCategoryForSeconds(ch.initialSeconds);
+          const av = sp?.avatarVersion ?? 0;
           incoming.push({
             ...ch,
             username: sender.username,
@@ -1930,7 +1940,8 @@ export class AscendraStore {
             displayName: sp?.displayName ?? sender.username,
             playerCode: sender.playerCode,
             countryCode: sp?.privacySettings?.showCountry !== false ? (sp?.countryCode ?? 'UN') : 'UN',
-            avatarVersion: sp?.avatarVersion ?? 0,
+            avatarVersion: av,
+            avatarUrl: av > 0 ? `/api/v1/profiles/${sender.id}/avatar?size=thumb&v=${av}` : null,
             rating: Math.round(this.ratings.get(sender.id)?.[cat]?.rating ?? 1200),
             online: this.onlinePresence.has(sender.id),
           });
@@ -2190,14 +2201,18 @@ export class AscendraStore {
       }
       const showCountry = p.privacySettings?.showCountry !== false;
       const countryCode = showCountry ? (p.countryCode ?? 'UN') : 'UN';
+      const avatarVersion = p.avatarVersion ?? 0;
+      const avatarUrl = avatarVersion > 0 ? `/api/v1/profiles/${u.id}/avatar?size=thumb&v=${avatarVersion}` : null;
       return {
         id: u.id,
+        userId: u.id,
         username: u.username,
         displayName: p.displayName || u.username,
         countryCode,
         countryFlag: getCountryByCode(countryCode).flag,
         rating: Math.round(r?.[cat]?.rating ?? 1200),
-        avatarVersion: p.avatarVersion ?? 0,
+        avatarVersion,
+        avatarUrl,
         isAi: false,
         online: this.onlinePresence.has(uid),
       };
@@ -2208,6 +2223,30 @@ export class AscendraStore {
     return {
       white: describeUser(match.whiteUserId, whiteIsAi),
       black: describeUser(match.blackUserId, blackIsAi),
+    };
+  }
+
+  /**
+   * Single authoritative match-state contract shared identically across
+   * REST responses, Socket.IO events, reconnects, and recovery cards.
+   */
+  public enrichMatchPayload(match: MatchRecord) {
+    const activeColor: 'white' | 'black' = match.currentFen.split(' ')[1] === 'b' ? 'black' : 'white';
+    const participants = this.getMatchParticipantsMeta(match);
+    return {
+      ...match,
+      matchId: match.id,
+      whitePlayerId: match.whiteUserId,
+      blackPlayerId: match.blackUserId,
+      activeColor,
+      plyCount: match.moves.length,
+      revision: match.revision ?? 1,
+      serverTimestampMs: Date.now(),
+      readiness: {
+        white: Boolean(match.readyWhite),
+        black: Boolean(match.readyBlack),
+      },
+      participants,
     };
   }
 
@@ -2294,6 +2333,7 @@ export class AscendraStore {
       countryCode?: string;
       favoriteOpening?: string;
       preferredTheme?: string;
+      bio?: string;
       privacySettings?: { showCountry: boolean; showRecentGames: boolean; allowChallenges: boolean };
     },
   ) {
@@ -2318,6 +2358,9 @@ export class AscendraStore {
     if (patch.preferredTheme !== undefined) {
       profile.preferredTheme = patch.preferredTheme.trim().slice(0, 48);
     }
+    if (patch.bio !== undefined) {
+      profile.bio = patch.bio.trim().slice(0, 240);
+    }
     if (patch.privacySettings !== undefined) {
       profile.privacySettings = {
         showCountry: Boolean(patch.privacySettings.showCountry),
@@ -2330,34 +2373,67 @@ export class AscendraStore {
 
   public getPublicHumanProfile(userId: string, viewerId?: string | null) {
     const summary = this.getUserSummary(userId);
+    const profRec = this.profiles.get(userId);
     const privacy = summary.profile.privacySettings;
     const isSelf = viewerId === userId;
+    const avatarVersion = profRec?.avatarVersion ?? 0;
+    const avatarUrl = avatarVersion > 0 ? `/api/v1/profiles/${userId}/avatar?size=master&v=${avatarVersion}` : null;
     const matches = [...this.matches.values()].filter(
       (m) => (m.whiteUserId === userId || m.blackUserId === userId) && m.status === 'completed',
     );
     const whiteGames = matches.filter((m) => m.whiteUserId === userId);
     const blackGames = matches.filter((m) => m.blackUserId === userId);
+    const isFriend = Boolean(viewerId && viewerId !== userId && this.friendships.get(viewerId)?.has(userId));
+    const hasPendingRequest = Boolean(
+      viewerId &&
+        viewerId !== userId &&
+        [...this.friendRequests.values()].some(
+          (r) =>
+            r.status === 'pending' &&
+            ((r.senderId === viewerId && r.receiverId === userId) ||
+              (r.senderId === userId && r.receiverId === viewerId)),
+        ),
+    );
+    const isBlocked = Boolean(viewerId && this.blocks.get(viewerId)?.has(userId));
+    const countryCode = isSelf || privacy.showCountry ? summary.profile.countryCode : 'UN';
     return {
       id: summary.id,
+      userId: summary.id,
       playerCode: summary.playerCode,
       username: summary.username,
+      displayName: summary.profile.displayName,
+      bio: profRec?.bio ?? '',
+      avatarVersion,
+      avatarUrl,
+      countryCode,
+      countryFlag: isSelf || privacy.showCountry ? summary.profile.countryFlag : getCountryByCode('UN').flag,
+      playerLevel: summary.profile.playerLevel,
+      favoriteOpening: summary.profile.favoriteOpening,
       isAi: false,
       createdAt: summary.createdAt,
       online: this.onlinePresence.has(userId),
       profile: {
         displayName: summary.profile.displayName,
+        bio: profRec?.bio ?? '',
+        avatarVersion,
+        avatarUrl,
         totalXp: summary.profile.totalXp,
         playerLevel: summary.profile.playerLevel,
         equippedArmyId: summary.profile.equippedArmyId,
         favoriteOpening: summary.profile.favoriteOpening,
-        countryCode: isSelf || privacy.showCountry ? summary.profile.countryCode : 'UN',
+        countryCode,
         countryFlag: isSelf || privacy.showCountry ? summary.profile.countryFlag : getCountryByCode('UN').flag,
         aiPracticeRatings: summary.profile.aiPracticeRatings,
       },
       ratings: summary.ratings,
       onlineProgression: summary.onlineProgression,
       ownedKingdomsCount: summary.ownedArmyIds.length,
+      ownedArmyIds: summary.ownedArmyIds,
       titles: summary.titles,
+      friendsCount: this.friendships.get(userId)?.size ?? 0,
+      isFriend,
+      hasPendingRequest,
+      isBlocked,
       sideStats: {
         white: {
           games: whiteGames.length,

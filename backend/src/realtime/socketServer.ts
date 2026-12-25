@@ -300,24 +300,32 @@ export function attachSocketServer(
           socket.join(roomName);
           io.sockets.sockets.get(opponent.socketId)?.join(roomName);
 
-          const participants = store.getMatchParticipantsMeta(match);
+          const enrichedMatch = store.enrichMatchPayload(match);
           io.to(socket.id).emit('matchmaking:matched', {
             matchId: match.id,
             color: whiteUserId === userId ? 'white' : 'black',
+            whiteUserId: match.whiteUserId,
+            blackUserId: match.blackUserId,
             timeControlLabel: match.timeControlLabel,
+            initialSeconds: match.initialSeconds,
+            incrementSeconds: match.incrementSeconds,
             initialFen: match.initialFen,
             isAi: false,
-            participants,
-            match,
+            participants: enrichedMatch.participants,
+            match: enrichedMatch,
           });
           io.to(opponent.socketId).emit('matchmaking:matched', {
             matchId: match.id,
             color: whiteUserId === opponent.userId ? 'white' : 'black',
+            whiteUserId: match.whiteUserId,
+            blackUserId: match.blackUserId,
             timeControlLabel: match.timeControlLabel,
+            initialSeconds: match.initialSeconds,
+            incrementSeconds: match.incrementSeconds,
             initialFen: match.initialFen,
             isAi: false,
-            participants,
-            match,
+            participants: enrichedMatch.participants,
+            match: enrichedMatch,
           });
           deps.onPersist?.(false);
         } else {
@@ -400,23 +408,14 @@ export function attachSocketServer(
           if (check.aborted && check.abortInfo) {
             emitAborted(check.abortInfo);
           } else {
-            io.to(`match:${matchId}`).emit('match:ended', {
-              ...check.match,
-              participants: store.getMatchParticipantsMeta(check.match),
-            });
+            io.to(`match:${matchId}`).emit('match:ended', store.enrichMatchPayload(check.match));
             deps.onPersist?.(true);
           }
           return;
         }
-        socket.emit('match:state', {
-          ...check.match,
-          participants: store.getMatchParticipantsMeta(check.match),
-        });
+        socket.emit('match:state', store.enrichMatchPayload(check.match));
       } else {
-        socket.emit('match:state', {
-          ...m,
-          participants: store.getMatchParticipantsMeta(m),
-        });
+        socket.emit('match:state', store.enrichMatchPayload(m));
       }
       store.logLifecycle('match:join', {
         matchId,
@@ -428,14 +427,11 @@ export function attachSocketServer(
       });
     });
 
-    socket.on('match:ready', ({ matchId }: { matchId: string }) => {
+    socket.on('match:ready', ({ matchId }: { matchId: string; revision?: number }) => {
       try {
         socket.join(`match:${matchId}`);
         const res = store.markMatchPlayerReady(matchId, userId);
-        const enriched = {
-          ...res.match,
-          participants: store.getMatchParticipantsMeta(res.match),
-        };
+        const enriched = store.enrichMatchPayload(res.match);
         if (res.startedNow) {
           io.to(`match:${matchId}`).emit('match:started', enriched);
           if (res.match.whiteUserId) io.to(`user:${res.match.whiteUserId}`).emit('match:started', enriched);
@@ -477,10 +473,10 @@ export function attachSocketServer(
           emitAborted(res.abortInfo);
           return;
         }
-        const participants = store.getMatchParticipantsMeta(res.match);
-        io.to(`match:${matchId}`).emit('match:moved', { ...res, participants });
+        const enriched = store.enrichMatchPayload(res.match);
+        io.to(`match:${matchId}`).emit('match:moved', { ...res, match: enriched, participants: enriched.participants });
         if (res.match.status !== 'active') {
-          io.to(`match:${matchId}`).emit('match:ended', { ...res.match, participants });
+          io.to(`match:${matchId}`).emit('match:ended', enriched);
           deps.onPersist?.(true);
         } else {
           deps.onPersist?.(false);

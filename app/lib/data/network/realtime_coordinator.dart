@@ -16,6 +16,8 @@ class IncomingChallenge {
   final String challengerDisplayName;
   final String countryCode;
   final int rating;
+  final int avatarVersion;
+  final String? avatarUrl;
   final String timeControlLabel;
   final int initialSeconds;
   final int incrementSeconds;
@@ -28,6 +30,8 @@ class IncomingChallenge {
     required this.challengerDisplayName,
     required this.countryCode,
     required this.rating,
+    this.avatarVersion = 0,
+    this.avatarUrl,
     required this.timeControlLabel,
     required this.initialSeconds,
     required this.incrementSeconds,
@@ -52,6 +56,8 @@ class IncomingChallenge {
       challengerDisplayName: raw['challengerDisplayName']?.toString() ?? raw['displayName']?.toString() ?? uname,
       countryCode: raw['challengerCountryCode']?.toString() ?? raw['countryCode']?.toString() ?? 'UN',
       rating: (raw['challengerRating'] as num?)?.round() ?? (raw['rating'] as num?)?.round() ?? 1200,
+      avatarVersion: (raw['challengerAvatarVersion'] as num?)?.toInt() ?? (raw['avatarVersion'] as num?)?.toInt() ?? 0,
+      avatarUrl: raw['challengerAvatarUrl']?.toString() ?? raw['avatarUrl']?.toString(),
       timeControlLabel: raw['timeControlLabel']?.toString() ?? '5+0',
       initialSeconds: (raw['initialSeconds'] as num?)?.toInt() ?? 300,
       incrementSeconds: (raw['incrementSeconds'] as num?)?.toInt() ?? 0,
@@ -343,7 +349,8 @@ class RealtimeCoordinator extends ChangeNotifier {
 
     final match = payload['match'] is Map ? Map<String, dynamic>.from(payload['match'] as Map) : <String, dynamic>{};
     final tc = _presetFromMatch(match.isNotEmpty ? match : payload);
-    final color = payload['color']?.toString() ?? 'white';
+    // Phase 9: NEVER hardcode or trust navigation color blindly — let OnlineGameplayScreen
+    // derive local player color strictly from server whitePlayerId/blackPlayerId vs JWT sub!
     final parts = payload['participants'] is Map
         ? Map<String, dynamic>.from(payload['participants'] as Map)
         : (match['participants'] is Map ? Map<String, dynamic>.from(match['participants'] as Map) : null);
@@ -351,10 +358,10 @@ class RealtimeCoordinator extends ChangeNotifier {
     nav.push(
       MaterialPageRoute(
         builder: (_) => OnlineGameplayScreen(
-          mode: 'casual',
+          mode: (match['mode']?.toString() == 'ranked_online') ? 'ranked' : 'casual',
           timeControl: tc,
           existingMatchId: matchId,
-          assignedColor: color,
+          assignedColor: null,
           initialFen: match['currentFen']?.toString() ?? payload['initialFen']?.toString(),
           initialParticipants: parts,
         ),
@@ -388,7 +395,7 @@ class RealtimeCoordinator extends ChangeNotifier {
     if (m == null) return;
     final mid = m['id']?.toString();
     if (mid == null || mid.isEmpty) return;
-    _navigateToMatchOnce(mid, {'match': m, 'color': 'white', 'participants': m['participants']});
+    _navigateToMatchOnce(mid, {'match': m, 'participants': m['participants']});
   }
 
   @override
@@ -498,6 +505,22 @@ class ChallengePopupOverlay extends StatelessWidget {
                   children: [
                     Row(
                       children: [
+                        if (coordinator.apiClient.resolveAbsoluteUrl(ch.avatarUrl) != null) ...[
+                          ClipOval(
+                            child: Image.network(
+                              coordinator.apiClient.resolveAbsoluteUrl(ch.avatarUrl)!,
+                              width: 34,
+                              height: 34,
+                              fit: BoxFit.cover,
+                              errorBuilder: (_, _, _) => const CircleAvatar(
+                                radius: 17,
+                                backgroundColor: Color(0xFF191E25),
+                                child: Icon(Icons.person, size: 18, color: AscendraColors.gold),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                        ],
                         CountryFlagWidget(countryCode: ch.countryCode, width: 22, height: 16),
                         const SizedBox(width: 8),
                         Expanded(

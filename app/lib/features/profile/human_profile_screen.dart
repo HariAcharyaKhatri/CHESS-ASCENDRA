@@ -70,6 +70,9 @@ class _HumanProfileScreenState extends ConsumerState<HumanProfileScreen> {
         widget.fallbackUsername ??
         'Player';
     final online = p?['online'] == true;
+    final api = ref.read(appStateProvider.notifier).apiClient;
+    final avUrl = api.resolveAbsoluteUrl(p?['avatarUrl']?.toString() ?? profileMap?['avatarUrl']?.toString()) ??
+        api.avatarUrlForUser(widget.userId, (p?['avatarVersion'] as num?)?.toInt() ?? (profileMap?['avatarVersion'] as num?)?.toInt(), thumb: false);
 
     return Scaffold(
       appBar: AppBar(title: Text(displayName)),
@@ -88,7 +91,17 @@ class _HumanProfileScreenState extends ConsumerState<HumanProfileScreen> {
                         CircleAvatar(
                           radius: 28,
                           backgroundColor: AscendraColors.gold.withValues(alpha: 0.16),
-                          child: CountryFlagWidget(countryCode: country.code, countryName: country.name, width: 30, height: 22),
+                          child: avUrl != null
+                              ? ClipOval(
+                                  child: Image.network(
+                                    avUrl,
+                                    width: 56,
+                                    height: 56,
+                                    fit: BoxFit.cover,
+                                    errorBuilder: (_, _, _) => CountryFlagWidget(countryCode: country.code, countryName: country.name, width: 30, height: 22),
+                                  ),
+                                )
+                              : CountryFlagWidget(countryCode: country.code, countryName: country.name, width: 30, height: 22),
                         ),
                         const SizedBox(width: 14),
                         Expanded(

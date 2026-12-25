@@ -1,50 +1,259 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { Crown, Lock, Sparkles } from 'lucide-react';
+import { Crown, Edit3, Lock, Sparkles, Swords, UserPlus } from 'lucide-react';
 import { apiRequest } from '../services/api';
 import { useAuth } from '../services/authContext';
 import { CountryFlag } from '../components/CountryFlag';
 import { PlayerAvatar } from '../components/PlayerAvatar';
+import { AvatarUploadModal } from '../components/AvatarUploadModal';
 
 export const HumanProfilePage: React.FC = () => {
   const { userId = '' } = useParams();
+  const { user, refreshUser } = useAuth();
   const [data, setData] = useState<any | null>(null);
+  const [matches, setMatches] = useState<any[]>([]);
+  const [tab, setTab] = useState<'overview' | 'games' | 'stats' | 'kingdoms'>('overview');
+  const [editOpen, setEditOpen] = useState(false);
+  const [avatarOpen, setAvatarOpen] = useState(false);
+  const [dispName, setDispName] = useState('');
+  const [bio, setBio] = useState('');
+  const [countryCode, setCountryCode] = useState('UN');
+  const [showCountry, setShowCountry] = useState(true);
+  const [showRecent, setShowRecent] = useState(true);
+  const [allowChallenges, setAllowChallenges] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
-  useEffect(() => {
-    apiRequest(`/api/v1/profiles/${userId}`).then(setData).catch((e: any) => setErr(e.message));
-  }, [userId]);
+  const isMe = Boolean(user && user.id === userId);
+
+  const load = async () => {
+    try {
+      const p = await apiRequest<any>(`/api/v1/profiles/${userId}`);
+      setData(p);
+      setDispName(p.displayName ?? p.username ?? '');
+      setBio(p.bio ?? p.profile?.bio ?? '');
+      setCountryCode(p.countryCode ?? 'UN');
+      if (p.canViewRecentGames) {
+        apiRequest<{ matches?: any[] }>(`/api/v1/profiles/${userId}/matches?page=1&limit=20`)
+          .then((mh) => setMatches(mh.matches ?? []))
+          .catch(() => {});
+      }
+    } catch (e: any) { setErr(e.message); }
+  };
+
+  useEffect(() => { setErr(null); setNotice(null); void load(); }, [userId]);
 
   if (err) return <div className="notice notice-error">{err}</div>;
   if (!data) return <div className="card"><div className="skeleton" style={{ width: '55%' }} /></div>;
 
+  const prog = data.onlineProgression ?? {};
+  const totalGames = Number(prog.verifiedRankedGames ?? 0);
+  const wins = Number(prog.verifiedRankedWins ?? 0);
+  const losses = Number(prog.losses ?? 0);
+  const draws = Number(prog.draws ?? 0);
+  const winPct = totalGames > 0 ? Math.round((wins / totalGames) * 1000) / 10 : 0;
+  const memberSince = data.createdAt ? new Date(data.createdAt).toLocaleDateString(undefined, { month: 'short', year: 'numeric' }) : '';
+
+  const saveProfile = async () => {
+    setSaving(true); setErr(null); setNotice(null);
+    try {
+      await apiRequest('/api/v1/profiles/me', {
+        method: 'PUT',
+        body: {
+          displayName: dispName.trim(),
+          bio: bio.trim(),
+          countryCode,
+          privacySettings: { showCountry, showRecentGames: showRecent, allowChallenges },
+        },
+      });
+      await refreshUser();
+      await load();
+      setEditOpen(false);
+      setNotice('Profile saved.');
+    } catch (e: any) { setErr(e.message); }
+    finally { setSaving(false); }
+  };
+
   return (
     <div>
-      <div className="page-header">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
-          <PlayerAvatar userId={data.userId ?? userId} avatarVersion={data.avatarVersion} displayName={data.displayName} size={64} />
-          <div>
-            <h1 style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <CountryFlag code={data.countryCode} width={22} height={16} />
+      {notice && <div className="notice notice-ok" style={{ marginBottom: 12 }}>{notice}</div>}
+
+      {/* Professional Profile Header */}
+      <div className="profile-hero">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 16, minWidth: 0 }}>
+          <button
+            type="button"
+            onClick={() => isMe && setAvatarOpen(true)}
+            style={{ background: 'none', border: 'none', padding: 0, cursor: isMe ? 'pointer' : 'default' }}
+            title={isMe ? 'Change profile photo' : data.displayName}
+          >
+            <PlayerAvatar
+              userId={data.userId ?? userId}
+              avatarVersion={data.avatarVersion ?? data.profile?.avatarVersion}
+              displayName={data.displayName}
+              size={76}
+              isMe={isMe}
+            />
+          </button>
+          <div style={{ minWidth: 0 }}>
+            <h1 style={{ margin: 0, fontSize: '1.45rem', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <CountryFlag code={data.countryCode ?? data.profile?.countryCode} width={22} height={16} />
               <span>{data.displayName}</span>
+              <span className={`badge ${data.online ? 'badge-ok' : ''}`}>{data.online ? 'Online' : 'Offline'}</span>
             </h1>
-            <div className="page-sub">@{data.username} · Lv {data.playerLevel} · {data.favoriteOpening || 'No opening set'}</div>
+            <div className="page-sub">
+              @{data.username} · Lv {data.playerLevel ?? data.profile?.playerLevel ?? 1}
+              {memberSince ? ` · Joined ${memberSince}` : ''}
+            </div>
+            {(data.bio || data.profile?.bio) && (
+              <div className="small secondary" style={{ marginTop: 4 }}>{data.bio || data.profile?.bio}</div>
+            )}
           </div>
         </div>
-        <span className="badge">HUMAN</span>
+
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          {isMe ? (
+            <>
+              <button className="btn btn-sm" onClick={() => setAvatarOpen(true)}>Photo</button>
+              <button className="btn btn-primary btn-sm" onClick={() => {
+                setShowCountry(user?.profile.privacySettings?.showCountry ?? true);
+                setShowRecent(user?.profile.privacySettings?.showRecentGames ?? true);
+                setAllowChallenges(user?.profile.privacySettings?.allowChallenges ?? true);
+                setEditOpen(true);
+              }}>
+                <Edit3 size={14} /> Edit Profile
+              </button>
+            </>
+          ) : data.isFriend ? (
+            <button className="btn btn-primary btn-sm" onClick={async () => {
+              try {
+                await apiRequest(`/api/v1/friends/${userId}/challenge`, {
+                  method: 'POST',
+                  body: { timeControlLabel: '5+0', initialSeconds: 300, incrementSeconds: 0 },
+                });
+                setNotice(`Challenge sent to ${data.displayName} (5+0).`);
+              } catch (e: any) { setErr(e.message); }
+            }}>
+              <Swords size={14} /> Challenge 5+0
+            </button>
+          ) : user && !data.hasPendingRequest && !data.isBlocked ? (
+            <button className="btn btn-sm" onClick={async () => {
+              try {
+                await apiRequest('/api/v1/friends/requests', { method: 'POST', body: { receiverId: userId } });
+                setNotice('Friend request sent.');
+                void load();
+              } catch (e: any) { setErr(e.message); }
+            }}>
+              <UserPlus size={14} /> Add Friend
+            </button>
+          ) : null}
+        </div>
       </div>
-      <div className="grid grid-4">
-        {(['bullet', 'blitz', 'rapid', 'classical'] as const).map((cat) => (
-          <div key={cat} className="card">
-            <div className="tiny muted">{cat[0].toUpperCase() + cat.slice(1)}</div>
-            <div style={{ fontSize: '1.45rem', fontWeight: 900 }}>
-              {Math.round(data.ratings?.[cat]?.rating ?? 1200)}
-              {data.ratings?.[cat]?.provisional ? <span className="muted small" title="Provisional rating"> ?</span> : null}
+
+      {/* Compact Profile Tabs */}
+      <div className="tabs profile-tabs-row">
+        <button className={`tab ${tab === 'overview' ? 'active' : ''}`} onClick={() => setTab('overview')}>Overview</button>
+        <button className={`tab ${tab === 'games' ? 'active' : ''}`} onClick={() => setTab('games')}>Games ({matches.length})</button>
+        <button className={`tab ${tab === 'stats' ? 'active' : ''}`} onClick={() => setTab('stats')}>Statistics</button>
+        <button className={`tab ${tab === 'kingdoms' ? 'active' : ''}`} onClick={() => setTab('kingdoms')}>Kingdoms ({data.ownedKingdomsCount ?? 0}/27)</button>
+      </div>
+
+      {tab === 'overview' && (
+        <div className="grid grid-4">
+          {(['bullet', 'blitz', 'rapid', 'classical'] as const).map((cat) => (
+            <div key={cat} className="card">
+              <div className="tiny muted">{cat[0].toUpperCase() + cat.slice(1)}</div>
+              <div style={{ fontSize: '1.5rem', fontWeight: 900 }}>
+                {Math.round(data.ratings?.[cat]?.rating ?? 1200)}
+                {data.ratings?.[cat]?.provisional ? <span className="muted small" title="Provisional rating"> ?</span> : null}
+              </div>
+              <div className="tiny muted">{data.ratings?.[cat]?.gamesPlayed ?? 0} ranked games</div>
             </div>
-            <div className="tiny muted">{data.ratings?.[cat]?.gamesPlayed ?? 0} games</div>
+          ))}
+        </div>
+      )}
+
+      {tab === 'stats' && (
+        <div className="grid grid-2">
+          <div className="card">
+            <h3 style={{ marginTop: 0 }}>Official Human Record</h3>
+            <div className="small">Verified Ranked Games: <strong>{totalGames}</strong></div>
+            <div className="small">Wins / Draws / Losses: <strong>{wins} / {draws} / {losses}</strong></div>
+            <div className="small">Win Rate: <strong>{winPct}%</strong></div>
           </div>
-        ))}
-      </div>
+          <div className="card">
+            <h3 style={{ marginTop: 0 }}>White vs Black</h3>
+            <div className="small">As White: <strong>{data.sideStats?.white?.wins ?? 0}W · {data.sideStats?.white?.draws ?? 0}D · {data.sideStats?.white?.losses ?? 0}L</strong></div>
+            <div className="small">As Black: <strong>{data.sideStats?.black?.wins ?? 0}W · {data.sideStats?.black?.draws ?? 0}D · {data.sideStats?.black?.losses ?? 0}L</strong></div>
+          </div>
+        </div>
+      )}
+
+      {tab === 'games' && (
+        <div className="card" style={{ padding: 0 }}>
+          {!data.canViewRecentGames ? (
+            <div className="small muted" style={{ padding: 20 }}>This player keeps recent games private.</div>
+          ) : matches.length === 0 ? (
+            <div className="small muted" style={{ padding: 20 }}>No completed games yet.</div>
+          ) : matches.map((m) => (
+            <div key={m.id} className="review-list-row">
+              <div className="small">
+                <strong>{m.timeControlLabel}</strong> · {m.mode?.replace('_', ' ')} · {m.outcome?.replace('_', ' ') ?? m.status} · {m.totalPlies ?? m.moves?.length ?? 0} plies
+              </div>
+              {m.status === 'completed' && (
+                <Link to={`/review?matchId=${encodeURIComponent(m.id)}`} className="btn btn-sm">Review</Link>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {tab === 'kingdoms' && (
+        <div className="card">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div>
+              <strong>{data.ownedKingdomsCount ?? 0} / 27 Kingdoms Unlocked</strong>
+              <div className="tiny muted">Titles: {(data.titles ?? []).map((t: any) => t.label ?? t).join(', ') || 'None yet'}</div>
+            </div>
+            <Link to="/campaign" className="btn btn-sm">View Kingdoms</Link>
+          </div>
+        </div>
+      )}
+
+      {editOpen && isMe && (
+        <div className="modal-backdrop" onClick={() => setEditOpen(false)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 440 }}>
+            <h3 style={{ marginTop: 0 }}>Edit Profile</h3>
+            <label className="label">Display Name</label>
+            <input className="input" value={dispName} onChange={(e) => setDispName(e.target.value)} maxLength={32} style={{ marginBottom: 10 }} />
+            <label className="label">Biography (optional)</label>
+            <textarea className="textarea" rows={3} value={bio} onChange={(e) => setBio(e.target.value)} maxLength={240} placeholder="Favorite openings, goals, chess notes…" style={{ marginBottom: 10 }} />
+            <label className="label">Country Code (ISO 2-letter)</label>
+            <input className="input" value={countryCode} onChange={(e) => setCountryCode(e.target.value.toUpperCase().slice(0, 2))} maxLength={2} style={{ marginBottom: 12 }} />
+            <label className="tiny secondary" style={{ display: 'flex', gap: 7, alignItems: 'center', marginBottom: 6 }}>
+              <input type="checkbox" checked={showCountry} onChange={(e) => setShowCountry(e.target.checked)} /> Show country flag publicly
+            </label>
+            <label className="tiny secondary" style={{ display: 'flex', gap: 7, alignItems: 'center', marginBottom: 6 }}>
+              <input type="checkbox" checked={showRecent} onChange={(e) => setShowRecent(e.target.checked)} /> Allow others to view recent games
+            </label>
+            <label className="tiny secondary" style={{ display: 'flex', gap: 7, alignItems: 'center', marginBottom: 14 }}>
+              <input type="checkbox" checked={allowChallenges} onChange={(e) => setAllowChallenges(e.target.checked)} /> Allow friend challenges
+            </label>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <button className="btn" onClick={() => setEditOpen(false)}>Cancel</button>
+              <button className="btn btn-primary" disabled={saving} onClick={saveProfile}>{saving ? 'Saving…' : 'Save'}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <AvatarUploadModal
+        open={avatarOpen}
+        hasCustomAvatar={Number(data.avatarVersion ?? 0) > 0}
+        onClose={() => setAvatarOpen(false)}
+        onUpdated={() => { void refreshUser(); void load(); }}
+      />
     </div>
   );
 };

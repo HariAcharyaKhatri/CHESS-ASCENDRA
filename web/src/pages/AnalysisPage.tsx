@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Chess } from 'chess.js';
 import { Copy, Cpu, Download, RotateCw, Upload } from 'lucide-react';
 import { ChessBoard } from '../components/ChessBoard';
+import { MoveList } from '../components/MoveList';
 import { StockfishWorkerClient, type AnalysisMode, type EngineLine } from '../engine/stockfishWorker';
 import { detectOpeningFromSan, formatWhiteScore, loadOpenings } from '../chess/classifier';
 import { estimateWdlFromCp } from '../chess/wdlUtils';
@@ -185,16 +186,14 @@ export const AnalysisPage: React.FC = () => {
           </div>
 
           <div className="card card-tight">
-            <strong className="small">Moves</strong>
-            <div className="move-strip" style={{ maxHeight: 140, marginTop: 6 }}>
-              {Array.from({ length: Math.ceil(historySans.length / 2) }).map((_, i) => (
-                <React.Fragment key={i}>
-                  <div className="muted">{i + 1}.</div>
-                  <div className={`move-cell ${plyIdx === i * 2 + 1 ? 'active' : ''}`} onClick={() => setPlyIdx(i * 2 + 1)}>{historySans[i * 2] ?? ''}</div>
-                  <div className={`move-cell ${plyIdx === i * 2 + 2 ? 'active' : ''}`} onClick={() => setPlyIdx(i * 2 + 2)}>{historySans[i * 2 + 1] ?? ''}</div>
-                </React.Fragment>
-              ))}
-            </div>
+            <strong className="small" style={{ display: 'block', marginBottom: 6 }}>Moves</strong>
+            <MoveList
+              moves={historySans.map((san, idx) => ({ ply: idx + 1, san }))}
+              selectedPly={plyIdx}
+              onSelectPly={setPlyIdx}
+              autoFollowLatest={false}
+              height={160}
+            />
           </div>
 
           <div className="card card-tight">
