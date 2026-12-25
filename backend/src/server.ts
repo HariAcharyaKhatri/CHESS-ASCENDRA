@@ -5,6 +5,7 @@ import { createApp } from './app.js';
 import { attachSocketServer } from './realtime/socketServer.js';
 import { PostgresPersistence } from './database/postgresPersistence.js';
 import { RedisCoordinator } from './database/redisCoordinator.js';
+import { BotEnginePool } from './modules/chess/botEnginePool.js';
 
 async function bootstrap() {
   const config = loadConfig();
@@ -21,6 +22,7 @@ async function bootstrap() {
   const store = new AscendraStore(config);
   const postgres = config.databaseUrl ? new PostgresPersistence(config.databaseUrl) : null;
   const redis = new RedisCoordinator(config.redisUrl);
+  const botEnginePool = new BotEnginePool();
 
   if (postgres) {
     await postgres.initializeAndHydrate(store);
@@ -33,13 +35,14 @@ async function bootstrap() {
     );
   }
 
-  const onPersist = (immediate = false) => {
-    postgres?.markDirty(store, immediate);
+  const onPersist = (immediate = false, botMoveOnly = false) => {
+    postgres?.markDirty(store, immediate, botMoveOnly);
   };
 
   const app = createApp(store, config, {
     onMutate: onPersist,
     ensurePersisted: postgres ? () => postgres.flushNow(store) : undefined,
+    botEnginePool,
     redis,
     getHealthStatus: () => {
       const persistence = postgres ? postgres.healthStatus : 'in_memory_dev_mode';
@@ -62,6 +65,7 @@ async function bootstrap() {
     shuttingDown = true;
     server.close();
     try {
+      await botEnginePool.close();
       if (postgres) await postgres.close(store);
     } finally {
       await redis.close();

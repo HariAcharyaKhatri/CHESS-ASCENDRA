@@ -23,6 +23,35 @@ function setupStoreAndPlayer() {
   return { config, store, user };
 }
 
+/**
+ * Drives the real server-authoritative move commit pipeline (`prepareBotCampaignMove` ->
+ * `commitBotCampaignMove`) using deterministic legal bot replies that fall into Scholar's Mate.
+ * NEVER uses `completeBotMatch` (which Phase 15 strictly blocks from granting trusted rewards!).
+ */
+function playServerAuthoritativeScholarsMate(store: AscendraStore, userId: string, botId: string) {
+  const started = store.startBotMatch(userId, botId, 'campaign', 'white', undefined, {
+    skipOpeningMove: true,
+  });
+  const script: Array<[string, { uci: string; san: string } | null]> = [
+    ['e2e4', { uci: 'e7e5', san: 'e5' }],
+    ['f1c4', { uci: 'b8c6', san: 'Nc6' }],
+    ['d1h5', { uci: 'g8f6', san: 'Nf6' }],
+    ['h5f7', null],
+  ];
+  let lastRes: Record<string, unknown> = {};
+  for (const [playerUci, botReply] of script) {
+    const prep = store.prepareBotCampaignMove(userId, botId, started.match.id, playerUci, {
+      expectedPly: started.match.moves.length,
+    });
+    if (prep.duplicate) throw new Error('Unexpected duplicate move');
+    lastRes = store.commitBotCampaignMove(userId, prep, botReply);
+  }
+  return {
+    started,
+    completion: lastRes.completion as ReturnType<AscendraStore['completeBotMatch']>,
+  };
+}
+
 describe('Official Registry & Mandatory Progression Tests', () => {
   it('loads exactly 27 official bots with exact names and ELO progression', () => {
     const { config } = setupStoreAndPlayer();
@@ -64,19 +93,13 @@ describe('Official Registry & Mandatory Progression Tests', () => {
     expect(bots.slice(1).every((b) => !b.progress.unlocked)).toBe(true);
   });
 
-  it('2 & 15. defeating Mochi with genuine short checkmate unlocks Gobbo & awards rewards', () => {
+  it('2 & 15. defeating Mochi via server-authoritative moves unlocks Gobbo & awards rewards', () => {
     const { store, user } = setupStoreAndPlayer();
-    const started = store.startBotMatch(user.id, 'bot_mochi_100', 'campaign', 'white');
+    const { started, completion: res } = playServerAuthoritativeScholarsMate(store, user.id, 'bot_mochi_100');
     expect(started.forcedPracticeOnly).toBe(false);
 
-    const res = store.completeBotMatch(user.id, started.match.id, {
-      uciMoves: SCHOLARS_MATE_UCI,
-      declaredResult: 'win',
-      terminationReason: 'checkmate',
-      idempotencyKey: 'claim-mochi-win-1',
-    });
-
     expect(res.isPracticeOnly).toBe(false);
+    expect(res.verificationLevel).toBe('server_authoritative');
     expect(res.xp).toBeGreaterThan(0);
     expect(res.ap).toBeGreaterThan(0);
     expect(res.nextBotUnlocked).toBe('bot_gobbo_400');
@@ -101,18 +124,12 @@ describe('Official Registry & Mandatory Progression Tests', () => {
     const { store, config, user } = setupStoreAndPlayer();
     const botMap = store.botProgress.get(user.id)!;
 
-    // Progress sequentially 100 -> 1500 with 0 online games
+    // Progress sequentially 100 -> 1500 with 0 online games via server-authoritative moves
     for (let i = 0; i < 10; i++) {
       const bot = config.registry.bots[i];
-      const started = store.startBotMatch(user.id, bot.id, 'campaign', 'white');
+      const { started } = playServerAuthoritativeScholarsMate(store, user.id, bot.id);
       expect(started.match.mode).toBe('bot_campaign');
       expect(started.forcedPracticeOnly).toBe(false);
-      store.completeBotMatch(user.id, started.match.id, {
-        uciMoves: SCHOLARS_MATE_UCI,
-        declaredResult: 'win',
-        terminationReason: 'checkmate',
-        idempotencyKey: `seq-win-${i}`,
-      });
     }
 
     // Ignis defeated -> Zephyros reached
@@ -160,23 +177,11 @@ describe('Official Registry & Mandatory Progression Tests', () => {
     store.botProgress.get(user.id)!.get('bot_aetherion_3200')!.unlocked = true;
 
     for (let i = 1; i <= 2; i++) {
-      const s = store.startBotMatch(user.id, 'bot_aetherion_3200', 'campaign', 'white');
-      const r = store.completeBotMatch(user.id, s.match.id, {
-        uciMoves: SCHOLARS_MATE_UCI,
-        declaredResult: 'win',
-        terminationReason: 'checkmate',
-        idempotencyKey: `aeth-win-${i}`,
-      });
+      const { completion: r } = playServerAuthoritativeScholarsMate(store, user.id, 'bot_aetherion_3200');
       expect(r.armyUnlocked).toBe(false);
     }
 
-    const s3 = store.startBotMatch(user.id, 'bot_aetherion_3200', 'campaign', 'white');
-    const r3 = store.completeBotMatch(user.id, s3.match.id, {
-      uciMoves: SCHOLARS_MATE_UCI,
-      declaredResult: 'win',
-      terminationReason: 'checkmate',
-      idempotencyKey: 'aeth-win-3',
-    });
+    const { completion: r3 } = playServerAuthoritativeScholarsMate(store, user.id, 'bot_aetherion_3200');
     expect(r3.armyUnlocked).toBe(true);
     const titles = store.getUserSummary(user.id).titles;
     expect(titles.some((t) => t.label === 'Godslayer')).toBe(true);
@@ -209,29 +214,43 @@ describe('Official Registry & Mandatory Progression Tests', () => {
     expect(evalCase(20000, 4000).veteran.requiresMinWinRatePercentage).toBe(false);
   });
 
-  it('16. duplicate reward requests cannot double-credit AP, XP or army ownership', () => {
+  it('16. duplicate reward requests cannot double-credit AP, XP or army ownership (unverified replay blocked)', () => {
     const { store, user } = setupStoreAndPlayer();
-    const started = store.startBotMatch(user.id, 'bot_mochi_100', 'campaign', 'white');
-    const first = store.completeBotMatch(user.id, started.match.id, {
-      uciMoves: SCHOLARS_MATE_UCI,
-      declaredResult: 'win',
-      terminationReason: 'checkmate',
-      idempotencyKey: 'dup-check-key-001',
-    });
+    const { started, completion: first } = playServerAuthoritativeScholarsMate(store, user.id, 'bot_mochi_100');
     const apAfterFirst = store.profiles.get(user.id)!.apBalance;
     const xpAfterFirst = store.profiles.get(user.id)!.totalXp;
 
-    const second = store.completeBotMatch(user.id, started.match.id, {
+    // Subsequent move / replay attempt on completed match fails cleanly without double-crediting
+    expect(() =>
+      store.applyBotCampaignMove(user.id, started.match.id, 'e2e4'),
+    ).toThrow(/not active/i);
+    expect(first.duplicate).toBe(false);
+    expect(store.profiles.get(user.id)!.apBalance).toBe(apAfterFirst);
+    expect(store.profiles.get(user.id)!.totalXp).toBe(xpAfterFirst);
+
+    // Unverified client replay on a fresh match yields ZERO trusted XP/AP/unlocks!
+    const u2 = store.createUser({ username: 'ReplayBlocked', email: 'rb@example.com', password: 'StrongPassword123!' });
+    const s2 = store.startBotMatch(u2.id, 'bot_mochi_100', 'campaign', 'white');
+    const replay1 = store.completeBotMatch(u2.id, s2.match.id, {
       uciMoves: SCHOLARS_MATE_UCI,
       declaredResult: 'win',
       terminationReason: 'checkmate',
       idempotencyKey: 'dup-check-key-001',
     });
-
-    expect(first.duplicate).toBe(false);
-    expect(second.duplicate).toBe(true);
-    expect(store.profiles.get(user.id)!.apBalance).toBe(apAfterFirst);
-    expect(store.profiles.get(user.id)!.totalXp).toBe(xpAfterFirst);
+    const replay2 = store.completeBotMatch(u2.id, s2.match.id, {
+      uciMoves: SCHOLARS_MATE_UCI,
+      declaredResult: 'win',
+      terminationReason: 'checkmate',
+      idempotencyKey: 'dup-check-key-001',
+    });
+    expect(replay1.duplicate).toBe(false);
+    expect(replay1.unverifiedReplayBlocked).toBe(true);
+    expect(replay1.xp).toBe(0);
+    expect(replay1.ap).toBe(0);
+    expect(replay1.armyUnlocked).toBe(false);
+    expect(replay2.duplicate).toBe(true);
+    expect(store.profiles.get(u2.id)!.apBalance).toBe(0);
+    expect(store.profiles.get(u2.id)!.totalXp).toBe(0);
   });
 
   it('rejects bogus checkmate claim when moves do not end in checkmate', () => {

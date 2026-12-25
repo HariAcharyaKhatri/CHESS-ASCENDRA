@@ -14,6 +14,7 @@ import { createInitialRating, updateGlicko2 } from '../modules/ratings/glicko2.j
 import { evaluateArmyUnlock, evaluateOnlineGate, resolveAetherionTitles } from '../modules/armies/unlockEvaluator.js';
 import { replayAndValidateMoves, validateAndApplyMove, adjudicateTimeout, validateFenString, isStandardStartFen, STANDARD_START_FEN } from '../modules/chess/chessRules.js';
 import { selectBotMove } from '../modules/chess/botEngine.js';
+import type { BotMoveTelemetry } from '../modules/chess/botEngine.js';
 import { screenMatchForFairPlay } from '../modules/fairplay/fairPlayEngine.js';
 import {
   generateAiPopulation,
@@ -40,6 +41,7 @@ import type {
   ApTransactionRecord,
   ArmyOwnershipRecord,
   AuditLogRecord,
+  BotMoveIdempotencyRecord,
   BotProgressRecord,
   FriendChallengeRecord,
   FriendRequestRecord,
@@ -58,6 +60,7 @@ import type {
   UserRatingsMap,
   UserRecord,
   UserRole,
+  VerificationLevel,
   XpTransactionRecord,
 } from './types.js';
 
@@ -137,6 +140,7 @@ export class AscendraStore {
   public readonly aetherionCompletedPaths = new Map<string, Set<'conquest' | 'currency' | 'veteran'>>();
   public readonly userTitles = new Map<string, Array<{ code: string; label: string; revoked: boolean }>>();
   public readonly matches = new Map<string, MatchRecord>();
+  public readonly botMoveIdempotency = new Map<string, BotMoveIdempotencyRecord>();
   public readonly xpTransactions: XpTransactionRecord[] = [];
   public readonly apTransactions: ApTransactionRecord[] = [];
   public readonly rewardClaims = new Map<string, RewardClaimRecord>();
@@ -693,13 +697,88 @@ export class AscendraStore {
     return { unlocked: true, armyId, path: 'veteran' };
   }
 
+  public static readonly MAX_ACTIVE_BOT_MATCHES_PER_USER = 3;
+  public static readonly BOT_MATCH_IDLE_EXPIRY_MS = 24 * 60 * 60 * 1000;
+  public static readonly BOT_MOVE_IDEMPOTENCY_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+  public expireIdleBotMatches(nowMs = Date.now(), maxIdleMs = AscendraStore.BOT_MATCH_IDLE_EXPIRY_MS): number {
+    let expired = 0;
+    for (const m of this.matches.values()) {
+      if (!m.botId || m.status !== 'active') continue;
+      const last = m.lastMoveAtMs ?? Date.parse(m.createdAt);
+      if (Number.isFinite(last) && nowMs - last >= maxIdleMs) {
+        m.status = 'aborted';
+        m.outcome = 'aborted';
+        m.terminationReason = 'idle_expired';
+        m.isRewardEligible = false;
+        m.completedAt = new Date(nowMs).toISOString();
+        expired += 1;
+      }
+    }
+    if (expired > 0) this.pruneBotMoveIdempotency(nowMs);
+    return expired;
+  }
+
+  public pruneBotMoveIdempotency(nowMs = Date.now()): number {
+    let removed = 0;
+    for (const [k, rec] of this.botMoveIdempotency.entries()) {
+      const ts = Date.parse(rec.createdAt);
+      if (
+        !this.matches.has(rec.matchId) ||
+        (Number.isFinite(ts) && nowMs - ts >= AscendraStore.BOT_MOVE_IDEMPOTENCY_TTL_MS)
+      ) {
+        this.botMoveIdempotency.delete(k);
+        removed += 1;
+      }
+    }
+    return removed;
+  }
+
+  public listActiveBotMatches(userId: string, botId?: string): MatchRecord[] {
+    this.expireIdleBotMatches();
+    const out: MatchRecord[] = [];
+    for (const m of this.matches.values()) {
+      if (!m.botId || m.status !== 'active') continue;
+      if (m.whiteUserId !== userId && m.blackUserId !== userId) continue;
+      if (botId && m.botId !== botId) continue;
+      out.push(m);
+    }
+    return out.sort((a, b) => (b.lastMoveAtMs ?? 0) - (a.lastMoveAtMs ?? 0));
+  }
+
+  public getBotMatchSnapshot(userId: string, botId: string, matchId: string) {
+    this.expireIdleBotMatches();
+    const match = this.matches.get(matchId);
+    if (!match) throw new DomainError(404, 'Match not found');
+    if (match.whiteUserId !== userId && match.blackUserId !== userId) {
+      throw new DomainError(403, 'Not a participant in this match');
+    }
+    if (!match.botId) throw new DomainError(400, 'Not a bot match');
+    if (match.botId !== botId) throw new DomainError(400, 'Bot ID does not match this match', 'BOT_MISMATCH');
+    const claim = [...this.rewardClaims.values()].find((c) => c.matchId === match.id && c.userId === userId) ?? null;
+    return {
+      match,
+      ply: match.moves.length,
+      verificationLevel: match.verificationLevel ?? 'standard',
+      isCustomPosition: Boolean(match.isCustomPosition),
+      isRewardEligible: match.isRewardEligible,
+      rewardClaim: claim,
+    };
+  }
+
+  private botMoveIdempKey(userId: string, matchId: string, idempotencyKey: string): string {
+    return `${userId}:${matchId}:${idempotencyKey}`;
+  }
+
   public startBotMatch(
     userId: string,
     botId: string,
     requestedMode: 'campaign' | 'practice',
     playerColor: 'white' | 'black' = 'white',
     initialFen: string = START_FEN,
+    opts?: { skipOpeningMove?: boolean },
   ) {
+    this.expireIdleBotMatches();
     const bot = this.getBotById(botId);
     if (!bot) throw new DomainError(404, 'Bot not found');
     const botMap = this.botProgress.get(userId)!;
@@ -708,6 +787,15 @@ export class AscendraStore {
 
     if (!progress.unlocked) {
       throw new DomainError(403, `Defeat the previous campaign opponent to reach ${bot.kingName}.`, 'BOT_LOCKED');
+    }
+
+    const activeMatches = this.listActiveBotMatches(userId);
+    if (activeMatches.length >= AscendraStore.MAX_ACTIVE_BOT_MATCHES_PER_USER) {
+      throw new DomainError(
+        409,
+        `You already have ${activeMatches.length} active bot matches. Resume or resign one before starting another.`,
+        'TOO_MANY_ACTIVE_BOT_MATCHES',
+      );
     }
 
     const fenCheck = validateFenString(initialFen);
@@ -723,6 +811,9 @@ export class AscendraStore {
         ? 'bot_campaign'
         : 'bot_practice';
     const isRewardEligible = effectiveMode === 'bot_campaign' && !isCustomPosition;
+    const verificationLevel: VerificationLevel = isCustomPosition
+      ? 'custom_position_practice'
+      : 'server_authoritative';
 
     const match: MatchRecord = {
       id: crypto.randomUUID(),
@@ -746,7 +837,7 @@ export class AscendraStore {
       terminationReason: null,
       isRewardEligible,
       isCustomPosition,
-      verificationLevel: 'server_authoritative',
+      verificationLevel,
       fairPlayStatus: 'clear',
       drawOfferedBy: null,
       moves: [],
@@ -764,29 +855,19 @@ export class AscendraStore {
 
     // If player chose Black in a standard server-authoritative bot match, bot makes the opening move.
     let openingBotMove: { uci: string; san: string } | null = null;
-    if (playerColor === 'black' && match.status === 'active') {
+    const sideToMove = match.currentFen.split(' ')[1];
+    const botTurn = playerColor === 'black' ? 'w' : 'b';
+    if (!opts?.skipOpeningMove && sideToMove === botTurn && match.status === 'active') {
       const botPick = selectBotMove(match.currentFen, bot.targetElo);
       if (botPick) {
-        const applied = validateAndApplyMove(match.currentFen, botPick.uci, match.fenHistory, match.pgn);
-        if (applied) {
-          match.currentFen = applied.fenAfter;
-          match.pgn = applied.pgn;
-          match.fenHistory.push(applied.fenAfter);
-          match.moves.push({
-            ply: 1,
-            san: applied.san,
-            uci: applied.uci,
-            fenAfter: applied.fenAfter,
-            elapsedMs: 0,
-            serverTimestamp: new Date().toISOString(),
-          });
-          openingBotMove = botPick;
-        }
+        openingBotMove = this.applyOpeningBotMove(match.id, botPick);
       }
     }
 
     return {
       match,
+      ply: match.moves.length,
+      verificationLevel,
       openingBotMove,
       isCustomPosition,
       forcedPracticeOnly: requestedMode === 'campaign' && (isCustomPosition || !gate.isGateSatisfied),
@@ -794,20 +875,88 @@ export class AscendraStore {
     };
   }
 
+  public applyOpeningBotMove(matchId: string, botPick: { uci: string; san: string }): { uci: string; san: string } | null {
+    const match = this.matches.get(matchId);
+    if (!match || match.status !== 'active' || match.moves.length > 0) return null;
+    const applied = validateAndApplyMove(match.currentFen, botPick.uci, match.fenHistory, match.pgn);
+    if (!applied) return null;
+    match.currentFen = applied.fenAfter;
+    match.pgn = applied.pgn;
+    match.lastMoveAtMs = Date.now();
+    match.fenHistory.push(applied.fenAfter);
+    match.moves.push({
+      ply: 1,
+      san: applied.san,
+      uci: applied.uci,
+      fenAfter: applied.fenAfter,
+      elapsedMs: 0,
+      serverTimestamp: new Date().toISOString(),
+    });
+    return { uci: applied.uci, san: applied.san };
+  }
+
   /**
-   * Server-authoritative bot match move handler:
-   * - Client supplies ONLY their own move (never controls the bot's move!)
-   * - Server validates legality, derives checkmate/draw outcomes, generates bot response
-   *   via bounded lightweight engine, and grants rewards atomically on server-verified completion.
+   * Validates a campaign move request WITHOUT mutating match state yet, so the route
+   * handler can compute the bot reply inside a worker thread and avoid leaving a
+   * half-applied turn if the engine returns backpressure (503).
    */
-  public applyBotCampaignMove(userId: string, matchId: string, playerUci: string) {
+  public prepareBotCampaignMove(
+    userId: string,
+    botId: string,
+    matchId: string,
+    playerUci: string,
+    opts?: { expectedPly?: number; idempotencyKey?: string },
+  ):
+    | { duplicate: true; cachedResponse: Record<string, unknown> }
+    | {
+        duplicate: false;
+        match: MatchRecord;
+        bot: NonNullable<ReturnType<AscendraStore['getBotById']>>;
+        playerApplied: NonNullable<ReturnType<typeof validateAndApplyMove>>;
+        fingerprint: string;
+        normalizedKey: string | null;
+        elapsedMs: number;
+      } {
+    this.expireIdleBotMatches();
+    const cleanedUci = playerUci.trim().toLowerCase();
+    const normalizedKey = opts?.idempotencyKey?.trim() || null;
+    const fingerprint = hashFingerprint({
+      userId,
+      botId,
+      matchId,
+      playerUci: cleanedUci,
+      expectedPly: opts?.expectedPly ?? null,
+    });
+
+    if (normalizedKey) {
+      const cached = this.botMoveIdempotency.get(this.botMoveIdempKey(userId, matchId, normalizedKey));
+      if (cached) {
+        if (cached.userId !== userId || cached.requestFingerprint !== fingerprint) {
+          throw new DomainError(409, 'Idempotency key already used with different move parameters', 'IDEMPOTENCY_KEY_REUSE');
+        }
+        return { duplicate: true, cachedResponse: { ...cached.responseJson, duplicate: true } };
+      }
+    }
+
     const match = this.matches.get(matchId);
     if (!match) throw new DomainError(404, 'Match not found');
     if (match.whiteUserId !== userId && match.blackUserId !== userId) {
       throw new DomainError(403, 'Not a participant in this match');
     }
     if (!match.botId) throw new DomainError(400, 'Not a bot match');
-    if (match.status !== 'active') throw new DomainError(409, 'Match is not active');
+    if (match.botId !== botId) {
+      throw new DomainError(400, 'Bot ID does not match this match', 'BOT_MISMATCH');
+    }
+    if (match.status !== 'active') {
+      throw new DomainError(409, 'Match is not active', 'MATCH_NOT_ACTIVE');
+    }
+    if (opts?.expectedPly !== undefined && opts.expectedPly !== match.moves.length) {
+      throw new DomainError(
+        409,
+        `Move sequence mismatch: expected ply ${match.moves.length}, received ${opts.expectedPly}.`,
+        'STALE_PLY',
+      );
+    }
 
     const bot = this.getBotById(match.botId)!;
     const expectedTurn = match.playerColor === 'black' ? 'b' : 'w';
@@ -816,12 +965,34 @@ export class AscendraStore {
       throw new DomainError(409, 'Not your turn', 'NOT_YOUR_TURN');
     }
 
-    const now = Date.now();
-    const elapsedMs = match.lastMoveAtMs ? Math.max(0, now - match.lastMoveAtMs) : 0;
-    const playerApplied = validateAndApplyMove(match.currentFen, playerUci, match.fenHistory, match.pgn);
+    const elapsedMs = match.lastMoveAtMs ? Math.max(0, Date.now() - match.lastMoveAtMs) : 0;
+    const playerApplied = validateAndApplyMove(match.currentFen, cleanedUci, match.fenHistory, match.pgn);
     if (!playerApplied) {
       throw new DomainError(400, 'Illegal move', 'ILLEGAL_MOVE');
     }
+
+    return {
+      duplicate: false,
+      match,
+      bot,
+      playerApplied,
+      fingerprint,
+      normalizedKey,
+      elapsedMs,
+    };
+  }
+
+  /**
+   * Atomically commits the validated player move + optional server-generated bot reply,
+   * finalizes outcomes & rewards once, and caches the exact response for idempotent retries.
+   */
+  public commitBotCampaignMove(
+    userId: string,
+    prepared: Exclude<ReturnType<AscendraStore['prepareBotCampaignMove']>, { duplicate: true }>,
+    botPick: BotMoveTelemetry | { uci: string; san: string; depth?: number; nodes?: number; elapsedMs?: number; source?: string } | null,
+  ): Record<string, unknown> {
+    const { match, bot, playerApplied, fingerprint, normalizedKey, elapsedMs } = prepared;
+    const now = Date.now();
     match.currentFen = playerApplied.fenAfter;
     match.pgn = playerApplied.pgn;
     match.lastMoveAtMs = now;
@@ -835,39 +1006,202 @@ export class AscendraStore {
       serverTimestamp: new Date(now).toISOString(),
     });
 
-    if (playerApplied.isGameOver && playerApplied.terminationReason) {
-      const outcome = this.finalizeServerBotOutcome(userId, match, bot, playerApplied.outcome!, playerApplied.terminationReason);
-      return { match, playerMove: playerApplied, botMove: null, completion: outcome };
-    }
-
-    const botPick = selectBotMove(match.currentFen, bot.targetElo);
-    if (!botPick) {
-      const outcome = this.finalizeServerBotOutcome(userId, match, bot, 'draw', 'stalemate');
-      return { match, playerMove: playerApplied, botMove: null, completion: outcome };
-    }
-    const botApplied = validateAndApplyMove(match.currentFen, botPick.uci, match.fenHistory, match.pgn);
-    if (!botApplied) {
-      throw new DomainError(500, 'Bot engine failed to produce a legal move');
-    }
-    const botNow = Date.now();
-    match.currentFen = botApplied.fenAfter;
-    match.pgn = botApplied.pgn;
-    match.lastMoveAtMs = botNow;
-    match.fenHistory.push(botApplied.fenAfter);
-    match.moves.push({
-      ply: match.moves.length + 1,
-      san: botApplied.san,
-      uci: botApplied.uci,
-      fenAfter: botApplied.fenAfter,
-      elapsedMs: 0,
-      serverTimestamp: new Date(botNow).toISOString(),
-    });
-
+    let botApplied: ReturnType<typeof validateAndApplyMove> = null;
     let completion: ReturnType<AscendraStore['finalizeServerBotOutcome']> | null = null;
-    if (botApplied.isGameOver && botApplied.terminationReason) {
-      completion = this.finalizeServerBotOutcome(userId, match, bot, botApplied.outcome!, botApplied.terminationReason);
+    let engineMeta: Record<string, unknown> | null = null;
+
+    if (playerApplied.isGameOver && playerApplied.terminationReason) {
+      completion = this.finalizeServerBotOutcome(
+        userId,
+        match,
+        bot,
+        playerApplied.outcome!,
+        playerApplied.terminationReason,
+      );
+    } else if (!botPick) {
+      completion = this.finalizeServerBotOutcome(userId, match, bot, 'draw', 'stalemate');
+    } else {
+      botApplied = validateAndApplyMove(match.currentFen, botPick.uci, match.fenHistory, match.pgn);
+      if (!botApplied) {
+        // Guaranteed safe rollback impossible? No — pick first legal move via chess rule safety only if worker returned invalid.
+        const fallback = selectBotMove(match.currentFen, 100);
+        if (!fallback) throw new DomainError(500, 'Bot engine failed to produce a legal move');
+        botApplied = validateAndApplyMove(match.currentFen, fallback.uci, match.fenHistory, match.pgn);
+        if (!botApplied) throw new DomainError(500, 'Bot engine failed to produce a legal move');
+      }
+      const botNow = Date.now();
+      match.currentFen = botApplied.fenAfter;
+      match.pgn = botApplied.pgn;
+      match.lastMoveAtMs = botNow;
+      match.fenHistory.push(botApplied.fenAfter);
+      match.moves.push({
+        ply: match.moves.length + 1,
+        san: botApplied.san,
+        uci: botApplied.uci,
+        fenAfter: botApplied.fenAfter,
+        elapsedMs: 0,
+        serverTimestamp: new Date(botNow).toISOString(),
+      });
+      if ('depth' in botPick) {
+        engineMeta = {
+          depth: botPick.depth ?? 0,
+          nodes: botPick.nodes ?? 0,
+          elapsedMs: botPick.elapsedMs ?? 0,
+          source: botPick.source ?? 'search',
+        };
+      }
+      if (botApplied.isGameOver && botApplied.terminationReason) {
+        completion = this.finalizeServerBotOutcome(
+          userId,
+          match,
+          bot,
+          botApplied.outcome!,
+          botApplied.terminationReason,
+        );
+      }
     }
-    return { match, playerMove: playerApplied, botMove: botApplied, completion };
+
+    const response: Record<string, unknown> = {
+      duplicate: false,
+      match,
+      ply: match.moves.length,
+      playerMove: playerApplied,
+      botMove: botApplied,
+      engineMeta,
+      verificationLevel: match.verificationLevel ?? 'server_authoritative',
+      completion,
+    };
+
+    if (normalizedKey) {
+      this.botMoveIdempotency.set(this.botMoveIdempKey(userId, match.id, normalizedKey), {
+        userId,
+        matchId: match.id,
+        idempotencyKey: normalizedKey,
+        requestFingerprint: fingerprint,
+        expectedPly: playerApplied.ply,
+        playerUci: playerApplied.uci,
+        responseJson: response,
+        createdAt: new Date(now).toISOString(),
+      });
+    }
+    return response;
+  }
+
+  /**
+   * Synchronous convenience wrapper used by unit tests (no worker thread wait).
+   * Production HTTP route uses `prepareBotCampaignMove` + `botEnginePool` + `commitBotCampaignMove`.
+   */
+  public applyBotCampaignMove(
+    userId: string,
+    matchId: string,
+    playerUci: string,
+    opts?: { botId?: string; expectedPly?: number; idempotencyKey?: string },
+  ) {
+    const existing = this.matches.get(matchId);
+    const botId = opts?.botId ?? existing?.botId ?? '';
+    const prep = this.prepareBotCampaignMove(userId, botId, matchId, playerUci, {
+      expectedPly: opts?.expectedPly,
+      idempotencyKey: opts?.idempotencyKey,
+    });
+    if (prep.duplicate) return prep.cachedResponse;
+    if (prep.playerApplied.isGameOver) {
+      return this.commitBotCampaignMove(userId, prep, null);
+    }
+    const botPick = selectBotMove(prep.playerApplied.fenAfter, prep.bot.targetElo);
+    return this.commitBotCampaignMove(userId, prep, botPick);
+  }
+
+  public resignBotMatch(userId: string, botId: string, matchId: string) {
+    const match = this.matches.get(matchId);
+    if (!match) throw new DomainError(404, 'Match not found');
+    if (match.whiteUserId !== userId && match.blackUserId !== userId) {
+      throw new DomainError(403, 'Not a participant in this match');
+    }
+    if (!match.botId || match.botId !== botId) {
+      throw new DomainError(400, 'Bot ID does not match this match', 'BOT_MISMATCH');
+    }
+    if (match.status !== 'active') {
+      throw new DomainError(409, 'Match is not active', 'MATCH_NOT_ACTIVE');
+    }
+    const bot = this.getBotById(match.botId)!;
+    const outcome = match.playerColor === 'black' ? 'white_win' : 'black_win';
+    const completion = this.finalizeServerBotOutcome(userId, match, bot, outcome, 'resignation');
+    return { match, ply: match.moves.length, verificationLevel: match.verificationLevel ?? 'server_authoritative', completion };
+  }
+
+  public claimBotMatchDraw(userId: string, botId: string, matchId: string) {
+    const match = this.matches.get(matchId);
+    if (!match) throw new DomainError(404, 'Match not found');
+    if (match.whiteUserId !== userId && match.blackUserId !== userId) {
+      throw new DomainError(403, 'Not a participant in this match');
+    }
+    if (!match.botId || match.botId !== botId) {
+      throw new DomainError(400, 'Bot ID does not match this match', 'BOT_MISMATCH');
+    }
+    if (match.status !== 'active') {
+      throw new DomainError(409, 'Match is not active', 'MATCH_NOT_ACTIVE');
+    }
+    const expectedTurn = match.playerColor === 'black' ? 'b' : 'w';
+    if (match.currentFen.split(' ')[1] !== expectedTurn) {
+      throw new DomainError(409, 'Only the side to move may claim a draw', 'NOT_YOUR_TURN');
+    }
+    const replay = replayAndValidateMoves(match.initialFen, match.moves.map((m) => m.uci));
+    let reason: string | null = null;
+    if (replay.isFivefoldRepetition) reason = 'fivefold_repetition';
+    else if (replay.isThreefoldRepetition) reason = 'threefold_repetition';
+    else if (replay.isSeventyFiveMoveRule) reason = 'seventy_five_move_rule';
+    else if (replay.isFiftyMoveRule) reason = 'fifty_move_rule';
+    if (!reason) {
+      throw new DomainError(400, 'No threefold repetition or 50-move draw claim is currently available.', 'DRAW_CLAIM_INVALID');
+    }
+    const bot = this.getBotById(match.botId)!;
+    const completion = this.finalizeServerBotOutcome(userId, match, bot, 'draw', reason);
+    return { match, ply: match.moves.length, verificationLevel: match.verificationLevel ?? 'server_authoritative', completion };
+  }
+
+  public decideBotDrawOffer(userId: string, botId: string, matchId: string, whiteEvalCp: number) {
+    const match = this.matches.get(matchId);
+    if (!match) throw new DomainError(404, 'Match not found');
+    if (match.whiteUserId !== userId && match.blackUserId !== userId) {
+      throw new DomainError(403, 'Not a participant in this match');
+    }
+    if (!match.botId || match.botId !== botId) {
+      throw new DomainError(400, 'Bot ID does not match this match', 'BOT_MISMATCH');
+    }
+    if (match.status !== 'active') {
+      throw new DomainError(409, 'Match is not active', 'MATCH_NOT_ACTIVE');
+    }
+    const parts = match.currentFen.split(/\s+/);
+    const fullmoves = Number.parseInt(parts[5] ?? '1', 10) || 1;
+    if (fullmoves <= 10) {
+      return {
+        accepted: false,
+        reason: `Too early to draw (move ${fullmoves})`,
+        whiteEvalCp: Math.round(whiteEvalCp),
+        match,
+        completion: null,
+      };
+    }
+    const botEvalCp = match.playerColor === 'black' ? whiteEvalCp : -whiteEvalCp;
+    if (Math.abs(botEvalCp) <= 60) {
+      const bot = this.getBotById(match.botId)!;
+      const completion = this.finalizeServerBotOutcome(userId, match, bot, 'draw', 'agreement');
+      return {
+        accepted: true,
+        reason: 'Bot accepted the draw offer.',
+        whiteEvalCp: Math.round(whiteEvalCp),
+        match,
+        completion,
+      };
+    }
+    const sideLabel = whiteEvalCp >= 0 ? 'White' : 'Black';
+    return {
+      accepted: false,
+      reason: `Bot evaluated the position at +${Math.round(Math.abs(whiteEvalCp))} for ${sideLabel}`,
+      whiteEvalCp: Math.round(whiteEvalCp),
+      match,
+      completion: null,
+    };
   }
 
   private finalizeServerBotOutcome(
@@ -884,6 +1218,10 @@ export class AscendraStore {
             (outcome === 'black_win' && match.playerColor === 'black')
           ? 'win'
           : 'loss';
+    const effectiveLevel: VerificationLevel =
+      match.isCustomPosition || !isStandardStartFen(match.initialFen)
+        ? 'custom_position_practice'
+        : 'server_authoritative';
     return this.grantValidatedBotMatchResult({
       userId,
       match,
@@ -895,7 +1233,7 @@ export class AscendraStore {
       fingerprint: hashFingerprint({ userId, matchId: match.id, serverAuthoritative: true }),
       moveElapsedMs: match.moves.map((m) => m.elapsedMs),
       plyCount: match.moves.length,
-      verificationLevel: 'server_authoritative',
+      verificationLevel: effectiveLevel,
     });
   }
 
@@ -913,9 +1251,10 @@ export class AscendraStore {
     duplicate: boolean;
     isPracticeOnly?: boolean;
     isCustomPosition?: boolean;
+    unverifiedReplayBlocked?: boolean;
     held?: boolean;
     reason?: string;
-    verificationLevel?: 'server_authoritative' | 'client_replay_unverified';
+    verificationLevel?: VerificationLevel;
     xp?: number;
     ap?: number;
     nextBotUnlocked?: string | null;
@@ -936,7 +1275,12 @@ export class AscendraStore {
       if (existingClaim.userId !== userId || (existingClaim.requestFingerprint && existingClaim.requestFingerprint !== fingerprint)) {
         throw new DomainError(409, 'Idempotency key already used with different parameters', 'IDEMPOTENCY_KEY_REUSE');
       }
-      return { duplicate: true, claim: existingClaim, match: this.matches.get(matchId) };
+      return {
+        duplicate: true,
+        unverifiedReplayBlocked: existingClaim.claimType === 'bot_unverified_replay',
+        claim: existingClaim,
+        match: this.matches.get(matchId),
+      };
     }
 
     const match = this.matches.get(matchId);
@@ -948,6 +1292,13 @@ export class AscendraStore {
       throw new DomainError(409, 'Match already completed', 'MATCH_ALREADY_COMPLETED');
     }
     if (!match.botId) throw new DomainError(400, 'Not a bot match');
+    if (match.moves.length > 0 && match.verificationLevel === 'server_authoritative') {
+      throw new DomainError(
+        409,
+        'Server-authoritative match already has moves in progress. Continue via /move or /resign.',
+        'SERVER_AUTHORITATIVE_MATCH_IN_PROGRESS',
+      );
+    }
 
     const bot = this.getBotById(match.botId)!;
     const replay = replayAndValidateMoves(match.initialFen, payload.uciMoves);
@@ -991,7 +1342,7 @@ export class AscendraStore {
       derivedOutcome = checked.outcome;
     }
 
-    // Zero-move or single-ply campaign completion is never allowed for reward-eligible standard matches.
+    // Zero-move or single-ply campaign completion is never allowed for standard matches.
     // Custom FEN practice positions (e.g., mate-in-1 puzzles) remain playable with zero rewards.
     if (!match.isCustomPosition && match.isRewardEligible && derivedResult !== 'loss' && payload.uciMoves.length < 2) {
       throw new DomainError(400, 'Match must contain legal moves from both sides.', 'INSUFFICIENT_MOVES');
@@ -1011,6 +1362,13 @@ export class AscendraStore {
       }));
     }
 
+    // PHASE 15 SECURITY INVARIANT: Client-submitted replays can NEVER claim server_authoritative status
+    // or grant trusted XP, AP, conquest wins, Kingdom unlocks, or Godslayer titles!
+    const replayVerification: VerificationLevel =
+      match.isCustomPosition || !isStandardStartFen(match.initialFen)
+        ? 'custom_position_practice'
+        : 'client_replay_unverified';
+
     return this.grantValidatedBotMatchResult({
       userId,
       match,
@@ -1022,7 +1380,7 @@ export class AscendraStore {
       fingerprint,
       moveElapsedMs: payload.moveElapsedMs ?? [],
       plyCount: payload.uciMoves.length,
-      verificationLevel: 'client_replay_unverified',
+      verificationLevel: replayVerification,
     });
   }
 
@@ -1037,14 +1395,15 @@ export class AscendraStore {
     fingerprint: string;
     moveElapsedMs: number[];
     plyCount: number;
-    verificationLevel: 'server_authoritative' | 'client_replay_unverified';
+    verificationLevel: VerificationLevel;
   }): {
     duplicate: boolean;
     isPracticeOnly?: boolean;
     isCustomPosition?: boolean;
+    unverifiedReplayBlocked?: boolean;
     held?: boolean;
     reason?: string;
-    verificationLevel?: 'server_authoritative' | 'client_replay_unverified';
+    verificationLevel?: VerificationLevel;
     xp?: number;
     ap?: number;
     nextBotUnlocked?: string | null;
@@ -1057,11 +1416,19 @@ export class AscendraStore {
     const ownership = this.armyOwnership.get(userId)!;
     const alreadyOwns = Boolean(ownership.get(bot.armyId) && !ownership.get(bot.armyId)!.revoked);
     const customFen = Boolean(match.isCustomPosition) || !isStandardStartFen(match.initialFen);
-    const isPractice = customFen || match.mode === 'bot_practice' || !match.isRewardEligible;
+    const isUnverified = verificationLevel !== 'server_authoritative';
+    const isPractice = customFen || isUnverified || match.mode === 'bot_practice' || !match.isRewardEligible;
 
     // Prevent double-granting even if a different idempotency key is sent later.
     for (const c of this.rewardClaims.values()) {
-      if (c.matchId === match.id && c.userId === userId && (c.claimType === 'bot_conquest' || c.claimType === 'bot_practice')) {
+      if (
+        c.matchId === match.id &&
+        c.userId === userId &&
+        (c.claimType === 'bot_conquest' ||
+          c.claimType === 'bot_practice' ||
+          c.claimType === 'bot_unverified_replay' ||
+          c.claimType === 'bot_custom_position')
+      ) {
         return { duplicate: true, claim: c, match };
       }
     }
@@ -1082,21 +1449,30 @@ export class AscendraStore {
     match.terminationReason = terminationReason;
     match.completedAt = new Date().toISOString();
     match.outcome = outcome;
-    match.verificationLevel = verificationLevel;
-    if (customFen) {
-      match.isCustomPosition = true;
+    match.verificationLevel = customFen
+      ? 'custom_position_practice'
+      : isUnverified
+        ? verificationLevel
+        : 'server_authoritative';
+    if (customFen || isUnverified) {
       match.isRewardEligible = false;
+      if (customFen) match.isCustomPosition = true;
     }
 
     if (isPractice) {
       progress.practiceGames += 1;
+      const claimType = customFen
+        ? 'bot_custom_position'
+        : isUnverified
+          ? 'bot_unverified_replay'
+          : 'bot_practice';
       const claim: RewardClaimRecord = {
         id: crypto.randomUUID(),
         idempotencyKey,
         requestFingerprint: fingerprint,
         userId,
         matchId: match.id,
-        claimType: 'bot_practice',
+        claimType,
         xpAmount: 0,
         apAmount: 0,
         armyId: null,
@@ -1108,12 +1484,14 @@ export class AscendraStore {
         duplicate: false,
         isPracticeOnly: true,
         isCustomPosition: customFen,
-        verificationLevel,
+        unverifiedReplayBlocked: !customFen && isUnverified,
+        verificationLevel: match.verificationLevel,
         xp: 0,
         ap: 0,
         nextBotUnlocked: null,
         armyUnlocked: false,
         claim,
+        match,
       };
     }
 
@@ -1281,6 +1659,8 @@ export class AscendraStore {
       outcome: null,
       terminationReason: null,
       isRewardEligible: params.mode === 'ranked_online',
+      isCustomPosition: false,
+      verificationLevel: 'human_online_authoritative',
       fairPlayStatus: 'clear',
       drawOfferedBy: null,
       moves: [],
@@ -3313,7 +3693,7 @@ export class AscendraStore {
       terminationReason: payload.terminationReason,
       isRewardEligible: false,
       isCustomPosition,
-      verificationLevel: 'client_replay_unverified',
+      verificationLevel: isCustomPosition ? 'custom_position_practice' : 'client_replay_unverified',
       fairPlayStatus: 'clear',
       drawOfferedBy: null,
       moves: payload.uciMoves.map((u, idx) => ({

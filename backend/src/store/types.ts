@@ -95,6 +95,25 @@ export interface ArmyOwnershipRecord {
   revokedReason: string | null;
 }
 
+export type VerificationLevel =
+  | 'server_authoritative'
+  | 'client_replay_unverified'
+  | 'offline_practice'
+  | 'custom_position_practice'
+  | 'human_online_authoritative'
+  | 'standard';
+
+export interface BotMoveIdempotencyRecord {
+  userId: string;
+  matchId: string;
+  idempotencyKey: string;
+  requestFingerprint: string;
+  expectedPly: number | null;
+  playerUci: string;
+  responseJson: Record<string, unknown>;
+  createdAt: string;
+}
+
 export interface MatchMoveRecord {
   ply: number;
   san: string;
@@ -135,7 +154,7 @@ export interface MatchRecord {
   terminationReason: string | null;
   isRewardEligible: boolean;
   isCustomPosition?: boolean;
-  verificationLevel?: 'server_authoritative' | 'client_replay_unverified' | 'standard';
+  verificationLevel?: VerificationLevel;
   fairPlayStatus: 'clear' | 'pending_verification' | 'flagged' | 'invalidated';
   drawOfferedBy: string | null;
   moves: MatchMoveRecord[];

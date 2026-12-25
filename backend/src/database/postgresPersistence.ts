@@ -48,7 +48,11 @@ export class PostgresPersistence implements AvatarStorageProvider {
   private connected = false;
   private lastFlushError: string | null = null;
   private flushDebounceMs = 2000;
+  private needsFullSnapshot = true;
+  private intermediateBotMovesSinceSnapshot = 0;
   private readonly persistedCompletedMatchIds = new Set<string>();
+  private readonly persistedMatchMoveCounts = new Map<string, number>();
+  private readonly persistedBotMoveIdempKeys = new Set<string>();
   private readonly persistedRewardClaimIds = new Set<string>();
   private readonly persistedXpTxIds = new Set<string>();
   private readonly persistedApTxIds = new Set<string>();
@@ -286,6 +290,10 @@ export class PostgresPersistence implements AvatarStorageProvider {
       for (const tx of store.apTransactions) this.persistedApTxIds.add(tx.id);
     }
 
+    // Phase 15: Overlay any newer active bot match moves & idempotency rows from normalized tables
+    // (protects against restarts occurring right after an incremental bot-move flush).
+    await this.hydrateActiveBotMatchesAndIdempotency(store);
+
     // Seed AI identities into normalized table idempotently (never resets existing ratings)
     await this.syncAiIdentitiesTable(store);
 
@@ -485,8 +493,16 @@ export class PostgresPersistence implements AvatarStorageProvider {
    *   flushes quickly without waiting for a slow interval.
    * - Idle servers do zero background writes so Neon Free compute scales to zero cleanly.
    */
-  public markDirty(store: AscendraStore, immediate = false): void {
+  public markDirty(store: AscendraStore, immediate = false, botMoveOnly = false): void {
     this.dirty = true;
+    if (botMoveOnly) {
+      this.intermediateBotMovesSinceSnapshot += 1;
+      if (this.intermediateBotMovesSinceSnapshot >= 8) {
+        this.needsFullSnapshot = true;
+      }
+    } else {
+      this.needsFullSnapshot = true;
+    }
     const delay = immediate ? 150 : this.flushDebounceMs;
     if (this.flushTimer && !immediate) return;
     if (this.flushTimer) {
@@ -506,6 +522,7 @@ export class PostgresPersistence implements AvatarStorageProvider {
       this.flushTimer = null;
     }
     this.dirty = true;
+    this.needsFullSnapshot = true;
     while (this.isFlushing) {
       await new Promise((r) => setTimeout(r, 25));
     }
@@ -536,20 +553,95 @@ export class PostgresPersistence implements AvatarStorageProvider {
     }
   }
 
+  private async hydrateActiveBotMatchesAndIdempotency(store: AscendraStore): Promise<void> {
+    try {
+      const idempRows = await this.pool.query<{
+        user_id: string;
+        match_id: string;
+        idempotency_key: string;
+        request_fingerprint: string;
+        expected_ply: number | null;
+        player_uci: string;
+        response_json: Record<string, unknown>;
+        created_at: Date | string;
+      }>(`SELECT user_id, match_id, idempotency_key, request_fingerprint, expected_ply, player_uci, response_json, created_at FROM bot_move_idempotency`);
+      for (const r of idempRows.rows) {
+        const key = `${r.user_id}:${r.match_id}:${r.idempotency_key}`;
+        if (!store.botMoveIdempotency.has(key)) {
+          store.botMoveIdempotency.set(key, {
+            userId: r.user_id,
+            matchId: r.match_id,
+            idempotencyKey: r.idempotency_key,
+            requestFingerprint: r.request_fingerprint,
+            expectedPly: r.expected_ply,
+            playerUci: r.player_uci,
+            responseJson: r.response_json,
+            createdAt: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
+          });
+        }
+        this.persistedBotMoveIdempKeys.add(key);
+      }
+
+      const activeBotRows = await this.pool.query<{
+        id: string;
+        current_fen: string;
+        pgn: string;
+        last_move_at: Date | string | null;
+        status: string;
+        outcome: string | null;
+        termination_reason: string | null;
+        completed_at: Date | string | null;
+      }>(`SELECT id, current_fen, pgn, last_move_at, status, outcome, termination_reason, completed_at FROM matches WHERE bot_id IS NOT NULL AND status = 'active'`);
+      for (const row of activeBotRows.rows) {
+        const match = store.matches.get(row.id);
+        if (!match || match.status !== 'active') continue;
+        const moveRows = await this.pool.query<{
+          ply: number;
+          san: string;
+          uci: string;
+          fen_after: string;
+          elapsed_ms: number;
+          server_timestamp: Date | string;
+        }>(`SELECT ply, san, uci, fen_after, elapsed_ms, server_timestamp FROM match_moves WHERE match_id = $1 ORDER BY ply ASC`, [row.id]);
+        if (moveRows.rows.length > match.moves.length) {
+          match.moves = moveRows.rows.map((mv) => ({
+            ply: mv.ply,
+            san: mv.san,
+            uci: mv.uci,
+            fenAfter: mv.fen_after,
+            elapsedMs: mv.elapsed_ms,
+            serverTimestamp: mv.server_timestamp instanceof Date ? mv.server_timestamp.toISOString() : String(mv.server_timestamp),
+          }));
+          match.fenHistory = [match.initialFen, ...match.moves.map((mv) => mv.fenAfter)];
+          match.currentFen = row.current_fen;
+          match.pgn = row.pgn;
+          match.lastMoveAtMs = row.last_move_at ? new Date(row.last_move_at).getTime() : match.lastMoveAtMs;
+        }
+        this.persistedMatchMoveCounts.set(match.id, match.moves.length);
+      }
+    } catch (err) {
+      console.warn('[PostgresPersistence] active bot hydration warning:', err instanceof Error ? err.message : String(err));
+    }
+  }
+
   public async flush(store: AscendraStore): Promise<void> {
-    const payload = serializeStorePayload(store);
+    const writeFullSnapshot = this.needsFullSnapshot;
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
-      await client.query(
-        `INSERT INTO runtime_state_sync (state_key, payload, updated_at)
-         VALUES ('primary', $1::jsonb, NOW())
-         ON CONFLICT (state_key) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()`,
-        [JSON.stringify(payload)],
-      );
+      if (writeFullSnapshot) {
+        const payload = serializeStorePayload(store);
+        await client.query(
+          `INSERT INTO runtime_state_sync (state_key, payload, updated_at)
+           VALUES ('primary', $1::jsonb, NOW())
+           ON CONFLICT (state_key) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()`,
+          [JSON.stringify(payload)],
+        );
+      }
 
       const updatedUserHashes = new Map<string, string>();
       for (const user of store.users.values()) {
+        if (!writeFullSnapshot) break;
         const profile = store.profiles.get(user.id);
         const prog = store.onlineProgression.get(user.id);
         const userRatings = store.ratings.get(user.id);
@@ -776,9 +868,13 @@ export class PostgresPersistence implements AvatarStorageProvider {
 
       // Mirror active or newly-completed matches (skip aborted, waiting_for_players, and already-persisted completed history!)
       const newlyCompletedIds: string[] = [];
+      const updatedMoveCounts = new Map<string, number>();
       for (const m of store.matches.values()) {
         if (m.status === 'aborted' || m.status === 'waiting_for_players') continue;
         if (m.status === 'completed' && this.persistedCompletedMatchIds.has(m.id)) continue;
+        if (!writeFullSnapshot && !m.botId) continue;
+        const prevCount = this.persistedMatchMoveCounts.get(m.id) ?? 0;
+        if (!writeFullSnapshot && m.status === 'active' && m.moves.length === prevCount) continue;
         await client.query(
           `INSERT INTO matches (
             id, mode, time_category, time_control_label, initial_seconds, increment_seconds,
@@ -858,11 +954,39 @@ export class PostgresPersistence implements AvatarStorageProvider {
               [m.id, mv.ply, mv.san, mv.uci, mv.fenAfter, Math.max(0, Math.round(mv.elapsedMs)), mv.serverTimestamp],
             );
           }
+          updatedMoveCounts.set(m.id, m.moves.length);
           newlyCompletedIds.push(m.id);
+        } else if (m.botId && m.status === 'active' && m.moves.length > prevCount) {
+          for (let i = prevCount; i < m.moves.length; i++) {
+            const mv = m.moves[i];
+            await client.query(
+              `INSERT INTO match_moves (match_id, ply, san, uci, fen_after, elapsed_ms, server_timestamp)
+               VALUES ($1,$2,$3,$4,$5,$6,$7)
+               ON CONFLICT (match_id, ply) DO NOTHING`,
+              [m.id, mv.ply, mv.san, mv.uci, mv.fenAfter, Math.max(0, Math.round(mv.elapsedMs)), mv.serverTimestamp],
+            );
+          }
+          updatedMoveCounts.set(m.id, m.moves.length);
         }
       }
 
-      for (const tok of store.passwordResetTokens.values()) {
+      // Mirror bot_move_idempotency rows (small delta, guarantees restart-safe idempotent replay!)
+      const newIdempKeys: string[] = [];
+      for (const [k, rec] of store.botMoveIdempotency.entries()) {
+        if (this.persistedBotMoveIdempKeys.has(k)) continue;
+        if (!store.users.has(rec.userId) || !store.matches.has(rec.matchId)) continue;
+        await client.query(
+          `INSERT INTO bot_move_idempotency (
+            user_id, match_id, idempotency_key, request_fingerprint, expected_ply, player_uci, response_json, created_at
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8)
+          ON CONFLICT (user_id, match_id, idempotency_key) DO NOTHING`,
+          [rec.userId, rec.matchId, rec.idempotencyKey, rec.requestFingerprint, rec.expectedPly, rec.playerUci, JSON.stringify(rec.responseJson), rec.createdAt],
+        );
+        newIdempKeys.push(k);
+      }
+
+      if (writeFullSnapshot) {
+        for (const tok of store.passwordResetTokens.values()) {
         if (!store.users.has(tok.userId)) continue;
         await client.query(
           `INSERT INTO password_reset_tokens (id, user_id, token_hash, expires_at, used_at, created_at)
@@ -989,6 +1113,7 @@ export class PostgresPersistence implements AvatarStorageProvider {
           [del.id, del.userId, del.status, del.reason, del.anonymizedLabel, del.requestedAt, del.completedAt],
         );
       }
+      }
 
       // Mirror reward_claims, xp_transactions, and ap_transactions idempotently (append-only!)
       const newClaimIds: string[] = [];
@@ -1032,7 +1157,13 @@ export class PostgresPersistence implements AvatarStorageProvider {
       }
 
       await client.query('COMMIT');
+      if (writeFullSnapshot) {
+        this.needsFullSnapshot = false;
+        this.intermediateBotMovesSinceSnapshot = 0;
+      }
       for (const [uid, h] of updatedUserHashes.entries()) this.userFlushHashes.set(uid, h);
+      for (const [mid, cnt] of updatedMoveCounts.entries()) this.persistedMatchMoveCounts.set(mid, cnt);
+      for (const k of newIdempKeys) this.persistedBotMoveIdempKeys.add(k);
       for (const id of newlyCompletedIds) this.persistedCompletedMatchIds.add(id);
       for (const id of newClaimIds) this.persistedRewardClaimIds.add(id);
       for (const id of newXpIds) this.persistedXpTxIds.add(id);
@@ -1090,6 +1221,7 @@ export interface PersistedStorePayload {
   gameReviews?: Array<[string, unknown]>;
   analysisJobs?: Array<[string, unknown]>;
   reviewEntitlements?: Array<[string, unknown]>;
+  botMoveIdempotency?: Array<[string, unknown]>;
   passwordResetTokens?: Array<[string, unknown]>;
   legalAcceptances?: unknown[];
   accountDeletionRequests?: unknown[];
@@ -1139,6 +1271,7 @@ export function serializeStorePayload(store: AscendraStore): PersistedStorePaylo
     gameReviews: [...store.gameReviews.entries()],
     analysisJobs: [...store.analysisJobs.entries()],
     reviewEntitlements: [...store.reviewEntitlements.entries()],
+    botMoveIdempotency: [...store.botMoveIdempotency.entries()],
     passwordResetTokens: [...store.passwordResetTokens.entries()],
     legalAcceptances: [...store.legalAcceptances],
     accountDeletionRequests: [...store.accountDeletionRequests],
@@ -1230,6 +1363,8 @@ export function hydrateStoreFromPayload(store: AscendraStore, data: PersistedSto
   for (const [k, v] of data.analysisJobs ?? []) store.analysisJobs.set(k, v as never);
   store.reviewEntitlements.clear();
   for (const [k, v] of data.reviewEntitlements ?? []) store.reviewEntitlements.set(k, v as never);
+  store.botMoveIdempotency.clear();
+  for (const [k, v] of data.botMoveIdempotency ?? []) store.botMoveIdempotency.set(k, v as never);
   store.passwordResetTokens.clear();
   for (const [k, v] of data.passwordResetTokens ?? []) store.passwordResetTokens.set(k, v as never);
   store.legalAcceptances.splice(0, store.legalAcceptances.length, ...((data.legalAcceptances ?? []) as never[]));

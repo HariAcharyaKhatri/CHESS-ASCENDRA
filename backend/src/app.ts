@@ -17,6 +17,7 @@ import {
 import type { RedisCoordinator } from './database/redisCoordinator.js';
 import { createExpressRateLimiter } from './security/rateLimiter.js';
 import { AscendraStore, DomainError } from './store/inMemoryStore.js';
+import { BotEnginePool, type BotEnginePoolMetrics } from './modules/chess/botEnginePool.js';
 import { SUPPORTED_COUNTRIES } from './modules/ai/countryCatalog.js';
 import {
   DEFAULT_REVIEW_ACCESS_POLICY,
@@ -36,8 +37,9 @@ interface AuthedRequest extends Request {
 }
 
 export interface AppDependencies {
-  onMutate?: (immediate?: boolean) => void;
+  onMutate?: (immediate?: boolean, botMoveOnly?: boolean) => void;
   ensurePersisted?: () => Promise<void>;
+  botEnginePool?: BotEnginePool;
   redis?: RedisCoordinator;
   getHealthStatus?: () => {
     persistence: string;
@@ -51,6 +53,19 @@ export interface AppDependencies {
 export function createApp(store: AscendraStore, config: AppConfig, deps: AppDependencies = {}) {
   const app = express();
   const isProd = config.nodeEnv === 'production';
+  const botEnginePool = deps.botEnginePool ?? new BotEnginePool({ forceInProcess: config.nodeEnv === 'test' });
+  const botMatchLocks = new Set<string>();
+  const withBotMatchLock = async <T>(matchId: string, fn: () => Promise<T>): Promise<T> => {
+    if (botMatchLocks.has(matchId)) {
+      throw new DomainError(409, 'Another action on this match is already in progress. Please retry.', 'MATCH_MOVE_IN_PROGRESS');
+    }
+    botMatchLocks.add(matchId);
+    try {
+      return await fn();
+    } finally {
+      botMatchLocks.delete(matchId);
+    }
+  };
   app.set('trust proxy', 1);
   app.use(helmet());
   const allowedOrigins = new Set<string>([
@@ -131,13 +146,16 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     app.use((req, res, next) => {
       res.on('finish', () => {
         if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS' && res.statusCode < 400) {
+          const isBotMove = /^\/api\/v1\/bots\/[^/]+\/matches\/[^/]+\/move$/.test(req.path);
           const immediate =
             req.path.includes('/auth/') ||
             req.path.includes('/armies/') ||
             req.path.includes('/resign') ||
             req.path.includes('/draw') ||
+            req.path.includes('/claim-draw') ||
+            req.path.includes('/offer-draw') ||
             req.path.includes('/complete');
-          deps.onMutate?.(immediate);
+          deps.onMutate?.(immediate, isBotMove);
         }
       });
       next();
@@ -193,6 +211,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
           realtime: config.redisUrl ? 'redis_configured' : 'in_memory_dev_mode',
           healthy: true,
         };
+    const botEngine: BotEnginePoolMetrics = botEnginePool.getMetrics();
     res.status(status.healthy ? 200 : 503).json({
       status: status.healthy ? 'ok' : 'degraded',
       service: 'chess-ascendra-backend',
@@ -200,6 +219,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       persistence: status.persistence,
       realtime: status.realtime,
       botsCount: config.registry.bots.length,
+      botEngine,
       uptimeSec: Math.round(process.uptime()),
     });
   });
@@ -453,6 +473,16 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
   );
 
   app.get(
+    '/api/v1/bots/matches/active',
+    requireAuth,
+    asyncWrap((req, res) => {
+      const botId = typeof req.query.botId === 'string' && req.query.botId.trim() ? req.query.botId.trim() : undefined;
+      const matches = store.listActiveBotMatches(req.auth!.sub, botId);
+      res.json({ matches });
+    }),
+  );
+
+  app.get(
     '/api/v1/bots/:botId',
     requireAuth,
     asyncWrap((req, res) => {
@@ -471,16 +501,51 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
   app.post(
     '/api/v1/bots/:botId/matches',
     requireAuth,
-    asyncWrap((req, res) => {
+    asyncWrap(async (req, res) => {
       const body = startBotMatchSchema.parse(req.body ?? {});
+      const botId = String(req.params.botId);
       const result = store.startBotMatch(
         req.auth!.sub,
-        String(req.params.botId),
+        botId,
         body.mode,
         body.playerColor,
         body.initialFen,
+        { skipOpeningMove: true },
       );
+      const sideToMove = result.match.currentFen.split(' ')[1];
+      const botTurn = body.playerColor === 'black' ? 'w' : 'b';
+      if (sideToMove === botTurn && result.match.status === 'active') {
+        const bot = store.getBotById(botId)!;
+        try {
+          const opening = await botEnginePool.selectMove(result.match.currentFen, bot.targetElo);
+          if (opening) {
+            result.openingBotMove = store.applyOpeningBotMove(result.match.id, opening);
+            result.ply = result.match.moves.length;
+          }
+        } catch (err) {
+          // Avoid leaving an unstarted Black match orphaned if the worker pool is saturated.
+          store.matches.delete(result.match.id);
+          if ((err as { code?: string })?.code === 'ENGINE_BUSY') {
+            throw new DomainError(503, 'Bot engine is busy; please retry starting your match.', 'ENGINE_BUSY');
+          }
+          throw err;
+        }
+      }
+      await deps.ensurePersisted?.();
       res.status(201).json(result);
+    }),
+  );
+
+  app.get(
+    '/api/v1/bots/:botId/matches/:matchId',
+    requireAuth,
+    asyncWrap((req, res) => {
+      const snapshot = store.getBotMatchSnapshot(
+        req.auth!.sub,
+        String(req.params.botId),
+        String(req.params.matchId),
+      );
+      res.json(snapshot);
     }),
   );
 
@@ -505,16 +570,88 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
   app.post(
     '/api/v1/bots/:botId/matches/:matchId/move',
     requireAuth,
-    asyncWrap((req, res) => {
+    asyncWrap(async (req, res) => {
       const schema = z.object({
         uci: z.string().trim().regex(/^[a-h][1-8][a-h][1-8][qrbn]?$/i),
+        expectedPly: z.number().int().nonnegative().max(1000).optional(),
+        idempotencyKey: z.string().trim().min(4).max(128).optional(),
       });
       const body = schema.parse(req.body ?? {});
-      const out = store.applyBotCampaignMove(
-        req.auth!.sub,
-        String(req.params.matchId),
-        body.uci.toLowerCase(),
+      const botId = String(req.params.botId);
+      const matchId = String(req.params.matchId);
+      const userId = req.auth!.sub;
+
+      const out = await withBotMatchLock(matchId, async () => {
+        const prep = store.prepareBotCampaignMove(userId, botId, matchId, body.uci.toLowerCase(), {
+          expectedPly: body.expectedPly,
+          idempotencyKey: body.idempotencyKey,
+        });
+        if (prep.duplicate) return prep.cachedResponse;
+        if (prep.playerApplied.isGameOver) {
+          return store.commitBotCampaignMove(userId, prep, null);
+        }
+        let botPick;
+        try {
+          botPick = await botEnginePool.selectMove(prep.playerApplied.fenAfter, prep.bot.targetElo);
+        } catch (err) {
+          if ((err as { code?: string })?.code === 'ENGINE_BUSY') {
+            throw new DomainError(503, 'Bot engine is busy; please retry your move shortly.', 'ENGINE_BUSY');
+          }
+          throw err;
+        }
+        return store.commitBotCampaignMove(userId, prep, botPick);
+      });
+
+      if (out.completion) {
+        await deps.ensurePersisted?.();
+      }
+      res.json(out);
+    }),
+  );
+
+  app.post(
+    '/api/v1/bots/:botId/matches/:matchId/resign',
+    requireAuth,
+    asyncWrap(async (req, res) => {
+      const matchId = String(req.params.matchId);
+      const out = await withBotMatchLock(matchId, async () =>
+        store.resignBotMatch(req.auth!.sub, String(req.params.botId), matchId),
       );
+      await deps.ensurePersisted?.();
+      res.json(out);
+    }),
+  );
+
+  app.post(
+    '/api/v1/bots/:botId/matches/:matchId/claim-draw',
+    requireAuth,
+    asyncWrap(async (req, res) => {
+      const matchId = String(req.params.matchId);
+      const out = await withBotMatchLock(matchId, async () =>
+        store.claimBotMatchDraw(req.auth!.sub, String(req.params.botId), matchId),
+      );
+      await deps.ensurePersisted?.();
+      res.json(out);
+    }),
+  );
+
+  app.post(
+    '/api/v1/bots/:botId/matches/:matchId/offer-draw',
+    requireAuth,
+    asyncWrap(async (req, res) => {
+      const botId = String(req.params.botId);
+      const matchId = String(req.params.matchId);
+      const out = await withBotMatchLock(matchId, async () => {
+        const snap = store.getBotMatchSnapshot(req.auth!.sub, botId, matchId);
+        if (snap.match.status !== 'active') {
+          throw new DomainError(409, 'Match is not active', 'MATCH_NOT_ACTIVE');
+        }
+        const evalCp = await botEnginePool.evaluateWhiteCp(snap.match.currentFen, 100);
+        return store.decideBotDrawOffer(req.auth!.sub, botId, matchId, evalCp);
+      });
+      if (out.accepted) {
+        await deps.ensurePersisted?.();
+      }
       res.json(out);
     }),
   );
@@ -522,9 +659,13 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
   app.post(
     '/api/v1/bots/:botId/matches/:matchId/complete',
     requireAuth,
-    asyncWrap((req, res) => {
+    asyncWrap(async (req, res) => {
       const body = completeBotMatchSchema.parse(req.body);
-      const result = store.completeBotMatch(req.auth!.sub, String(req.params.matchId), body);
+      const matchId = String(req.params.matchId);
+      const result = await withBotMatchLock(matchId, async () =>
+        store.completeBotMatch(req.auth!.sub, matchId, body),
+      );
+      await deps.ensurePersisted?.();
       res.json(result);
     }),
   );

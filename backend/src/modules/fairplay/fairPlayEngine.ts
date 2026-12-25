@@ -113,6 +113,6 @@ export function screenMatchForFairPlay(
     explanation:
       flags.length === 0
         ? 'No suspicious Fair Play signals detected.'
-        : `Flagged for multi-signal review: ${flags.join(', ')} (risk=${clampedScore}). Single-game metrics never trigger automatic bans.`,
+        : 'Match held for multi-signal fair-play review. Single-game metrics never trigger automatic bans.',
   };
 }

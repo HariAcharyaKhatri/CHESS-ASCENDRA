@@ -908,6 +908,7 @@ class AppStateNotifier extends Notifier<AppState> {
       if (token == null || token.isEmpty) return false;
       final summary = await apiClient.getJson('/auth/me');
       _applyServerUser(summary);
+      unawaited(refreshServerBotProgress());
       return true;
     } on ApiException catch (e) {
       if (e.statusCode == 401 || e.statusCode == 403) {
@@ -916,6 +917,52 @@ class AppStateNotifier extends Notifier<AppState> {
         );
       }
       return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Synchronizes authoritative campaign bot progression & owned armies from the server
+  /// without ever discarding higher legitimate unlocked history.
+  Future<bool> refreshServerBotProgress() async {
+    if (state.isGuest) return false;
+    try {
+      final token = await apiClient.loadToken();
+      if (token == null || token.isEmpty) return false;
+      final res = await apiClient.getJson('/bots');
+      final rawBots = res['bots'];
+      if (rawBots is! List) return false;
+      final bpMap = Map<String, BotProgressState>.from(state.botProgress);
+      final ownedMap = Map<String, ArmyOwnershipRecord>.from(state.ownedArmies);
+      for (final item in rawBots) {
+        if (item is! Map) continue;
+        final botId = item['id']?.toString();
+        final armyId = item['armyId']?.toString();
+        final progRaw = item['progress'];
+        if (botId == null || progRaw is! Map) continue;
+        final prev = bpMap[botId] ?? BotProgressState(botId: botId, unlocked: item['order'] == 1);
+        bpMap[botId] = prev.copyWith(
+          unlocked: progRaw['unlocked'] == true,
+          defeatedOnce: progRaw['defeatedOnce'] == true,
+          conquestWins: (progRaw['conquestWins'] as num?)?.toInt() ?? prev.conquestWins,
+          rewardEligibleWinsPostOwnership:
+              (progRaw['rewardEligibleWinsPostOwnership'] as num?)?.toInt() ??
+                  prev.rewardEligibleWinsPostOwnership,
+          drawCount: (progRaw['drawCount'] as num?)?.toInt() ?? prev.drawCount,
+          lossCount: (progRaw['lossCount'] as num?)?.toInt() ?? prev.lossCount,
+          practiceGames: (progRaw['practiceGames'] as num?)?.toInt() ?? prev.practiceGames,
+        );
+        if (armyId != null && progRaw['armyOwned'] == true && !ownedMap.containsKey(armyId)) {
+          ownedMap[armyId] = ArmyOwnershipRecord(
+            armyId: armyId,
+            unlockPath: 'conquest',
+            acquiredAt: DateTime.now(),
+          );
+        }
+      }
+      state = state.copyWith(botProgress: bpMap, ownedArmies: ownedMap);
+      await _persistState();
+      return true;
     } catch (_) {
       return false;
     }
@@ -1167,6 +1214,110 @@ class AppStateNotifier extends Notifier<AppState> {
       counters: SavedPlayerCounters.fromJson(onlineRaw),
     );
     _persistState();
+  }
+
+  /// Records a completed **server-authoritative** campaign game using exact rewards
+  /// returned by the backend (zero client-side reward fabrication).
+  ({int xp, int ap, String? unlockedBotName, String? unlockedArmyName, bool isPracticeOnly})
+      recordServerAuthoritativeBotResult({
+    required String matchId,
+    required BotEntry bot,
+    required String result, // 'win' | 'draw' | 'loss'
+    required String terminationReason,
+    required String pgn,
+    required String finalFen,
+    required List<String> uciMoves,
+    required Map<String, dynamic> completion,
+    String? whiteArmyId,
+    String? blackArmyId,
+    required String whiteName,
+    required String blackName,
+    String? initialFen,
+  }) {
+    final isPracticeOnly = completion['isPracticeOnly'] == true;
+    final xpDelta = (completion['xp'] as num?)?.toInt() ?? 0;
+    final apDelta = (completion['ap'] as num?)?.toInt() ?? 0;
+    final nextBotId = completion['nextBotUnlocked']?.toString();
+    final armyUnlocked = completion['armyUnlocked'] == true;
+    String? unlockedBotName;
+    String? unlockedArmyName;
+    int? jumpFromOrder;
+    int? jumpToOrder;
+
+    final bpMap = Map<String, BotProgressState>.from(state.botProgress);
+    final ownedMap = Map<String, ArmyOwnershipRecord>.from(state.ownedArmies);
+    final notifs = List<String>.from(state.notifications);
+    final titles = List<String>.from(state.titles);
+
+    if (!state.claimedMatchIds.contains(matchId)) {
+      if (nextBotId != null) {
+        final nextBot = _boot.config.bots.where((b) => b.id == nextBotId).firstOrNull;
+        if (nextBot != null) {
+          unlockedBotName = '${nextBot.kingName} (${nextBot.targetElo} ELO)';
+          final prevNext = bpMap[nextBot.id] ?? BotProgressState(botId: nextBot.id);
+          bpMap[nextBot.id] = prevNext.copyWith(unlocked: true);
+          notifs.insert(0, 'New campaign opponent unlocked: $unlockedBotName!');
+          jumpFromOrder = bot.order;
+          jumpToOrder = nextBot.order;
+        }
+      }
+      if (armyUnlocked) {
+        ownedMap[bot.armyId] = ArmyOwnershipRecord(
+          armyId: bot.armyId,
+          unlockPath: 'conquest',
+          acquiredAt: DateTime.now(),
+        );
+        unlockedArmyName = bot.armyName;
+        notifs.insert(0, 'Army unlocked via Conquest: ${bot.armyName}!');
+        if (bot.isFinalBoss && !titles.contains('Godslayer')) {
+          titles.add('Godslayer');
+        }
+      }
+      final summary = StoredMatchSummary(
+        id: matchId,
+        mode: isPracticeOnly ? 'Bot Practice' : 'Campaign Conquest',
+        whiteName: whiteName,
+        blackName: blackName,
+        result: result,
+        terminationReason: terminationReason,
+        pgn: pgn,
+        initialFen: initialFen,
+        finalFen: finalFen,
+        uciMoves: uciMoves,
+        botId: bot.id,
+        whiteArmyId: whiteArmyId,
+        blackArmyId: blackArmyId,
+        xpDelta: xpDelta,
+        apDelta: apDelta,
+        isVerifiedServer: !isPracticeOnly,
+        isPracticeOnly: isPracticeOnly,
+        playedAt: DateTime.now(),
+      );
+      state = state.copyWith(
+        totalXp: state.totalXp + xpDelta,
+        apBalance: state.apBalance + apDelta,
+        botProgress: bpMap,
+        ownedArmies: ownedMap,
+        claimedMatchIds: {...state.claimedMatchIds, matchId},
+        matchHistory: [summary, ...state.matchHistory],
+        notifications: notifs,
+        titles: titles,
+        pendingCampaignJumpFromOrder: jumpFromOrder ?? state.pendingCampaignJumpFromOrder,
+        pendingCampaignJumpToOrder: jumpToOrder ?? state.pendingCampaignJumpToOrder,
+      );
+      _boot.database.saveMatch(summary).catchError((_) {});
+      _persistState();
+    }
+
+    // Reconcile full authoritative totals straight from backend.
+    unawaited(refreshServerProfile());
+    return (
+      xp: xpDelta,
+      ap: apDelta,
+      unlockedBotName: unlockedBotName,
+      unlockedArmyName: unlockedArmyName,
+      isPracticeOnly: isPracticeOnly,
+    );
   }
 
   /// Records a completed Bot game (campaign conquest or practice).

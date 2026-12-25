@@ -5,6 +5,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 import '../../core/audio/sound_haptics_service.dart';
 import '../../core/theme/app_theme.dart';
+import '../../data/network/api_client.dart';
+import '../../data/network/campaign_match_client.dart';
 import '../../domain/ai/chess_ai_engine.dart';
 import '../../domain/analysis/game_review_service.dart';
 import '../../domain/chess/chess_game_controller.dart';
@@ -91,6 +93,11 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
   int _whiteMs = 0;
   int _blackMs = 0;
   bool _checkingDrawOffer = false;
+  bool _serverAuthoritativeActive = false;
+  bool _serverStarting = false;
+  String? _serverMatchId;
+  String? _serverStatusNote;
+  ({String uci, int expectedPly, String idempotencyKey})? _pendingRetryMove;
   VoiceSessionController? _voice;
   bool _creatingVoice = false;
   bool _listenWhenReady = false;
@@ -99,6 +106,17 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
   bool _lowTimeWarnedBlack = false;
 
   bool get _voiceEligible => isVoiceEligibleTimeControl(widget.config.timeControl);
+
+  bool get _canUseServerCampaign {
+    if (!widget.config.isRewardEligibleConquest || widget.config.bot == null) return false;
+    final fen = widget.config.initialFen?.trim() ?? '';
+    if (fen.isNotEmpty) return false;
+    final app = ref.read(appStateProvider);
+    return !app.isGuest && app.sessionActive;
+  }
+
+  CampaignMatchClient get _campaignClient =>
+      CampaignMatchClient(ref.read(appStateProvider.notifier).apiClient);
 
   @override
   void initState() {
@@ -239,6 +257,11 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     _checkingDrawOffer = false;
     _lowTimeWarnedWhite = false;
     _lowTimeWarnedBlack = false;
+    _serverAuthoritativeActive = false;
+    _serverStarting = false;
+    _serverMatchId = null;
+    _serverStatusNote = null;
+    _pendingRetryMove = null;
     _clockTimer?.cancel();
     if (widget.config.timeControl.initialSeconds > 0) {
       _clockTimer = Timer.periodic(const Duration(milliseconds: 200), (_) {
@@ -273,10 +296,90 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       });
     }
 
-    if (widget.config.bot != null && _game.turn != widget.config.playerSide && !_game.isGameOver) {
+    if (_canUseServerCampaign) {
+      Future.microtask(_bootstrapServerCampaignMatch);
+    } else if (widget.config.bot != null && _game.turn != widget.config.playerSide && !_game.isGameOver) {
       Future.microtask(_triggerBotMove);
     } else {
       _voice?.onTurnChanged();
+    }
+  }
+
+  Future<void> _bootstrapServerCampaignMatch() async {
+    final bot = widget.config.bot;
+    if (bot == null || !mounted) return;
+    setState(() {
+      _serverStarting = true;
+      _aiThinking = true;
+      _serverStatusNote = 'Connecting verified campaign match...';
+    });
+    try {
+      final active = await _campaignClient.listActiveMatches(botId: bot.id);
+      if (!mounted) return;
+      final resumable = active
+          .where((m) =>
+              m['mode'] == 'bot_campaign' &&
+              m['isCustomPosition'] != true &&
+              m['status'] == 'active')
+          .firstOrNull;
+      if (resumable != null && resumable['id'] != null) {
+        final sid = resumable['id'].toString();
+        final pColor = resumable['playerColor']?.toString() == 'black' ? Side.black : Side.white;
+        _matchId = sid;
+        _serverMatchId = sid;
+        _flipped = pColor == Side.black;
+        final rawMoves = (resumable['moves'] as List?) ?? const [];
+        for (final mv in rawMoves) {
+          if (mv is Map && mv['uci'] != null) {
+            _game.playUci(mv['uci'].toString());
+          }
+        }
+        setState(() {
+          _serverAuthoritativeActive = true;
+          _serverStarting = false;
+          _aiThinking = false;
+          _serverStatusNote = rawMoves.isNotEmpty
+              ? 'Resumed verified campaign match (ply ${rawMoves.length})'
+              : null;
+        });
+        _voice?.onTurnChanged();
+        return;
+      }
+
+      final started = await _campaignClient.startMatch(
+        botId: bot.id,
+        mode: 'campaign',
+        playerColor: widget.config.playerSide == Side.black ? 'black' : 'white',
+      );
+      if (!mounted) return;
+      _matchId = started.matchId;
+      _serverMatchId = started.matchId;
+      if (started.openingBotMoveUci != null && started.openingBotMoveUci!.isNotEmpty) {
+        _game.playUci(started.openingBotMoveUci!);
+      }
+      setState(() {
+        _serverAuthoritativeActive = started.verificationLevel == 'server_authoritative' && !started.forcedPracticeOnly;
+        _serverStarting = false;
+        _aiThinking = false;
+        _serverStatusNote = started.forcedPracticeOnly
+            ? 'Practice only — no server rewards for this match.'
+            : null;
+      });
+      _voice?.onTurnChanged();
+    } catch (_) {
+      if (!mounted) return;
+      // Gracefully fall back to offline on-device engine (strictly provisional, zero server rewards).
+      setState(() {
+        _serverAuthoritativeActive = false;
+        _serverStarting = false;
+        _aiThinking = false;
+        _serverStatusNote = 'Offline practice — local provisional only (no server XP/AP/unlocks).';
+      });
+      if (_game.turn != widget.config.playerSide && !_game.isGameOver) {
+        unawaited(_triggerBotMove());
+      } else {
+        _voice?.onTurnChanged();
+      }
     }
   }
 
@@ -350,9 +453,10 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
   }
 
   void _onPlayerMove(Square from, Square to, Role? promotion) {
-    if (_aiThinking || _game.isGameOver) return;
+    if (_aiThinking || _serverStarting || _pendingRetryMove != null || _game.isGameOver) return;
     if (widget.config.bot != null && _game.turn != widget.config.playerSide) return;
 
+    final expectedPly = _game.moves.length;
     final movingSide = _game.turn;
     final ok = _game.playSquares(from, to, promotion: promotion);
     if (!ok) {
@@ -385,6 +489,26 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       );
     }
 
+    if (_serverAuthoritativeActive && _serverMatchId != null && widget.config.bot != null && playedRec != null) {
+      final promoSuffix = playedRec.promotionRole == null
+          ? ''
+          : switch (playedRec.promotionRole!) {
+              Role.queen => 'q',
+              Role.rook => 'r',
+              Role.bishop => 'b',
+              Role.knight => 'n',
+              _ => '',
+            };
+      final uci = '${playedRec.from.name}${playedRec.to.name}$promoSuffix';
+      final key = CampaignMatchClient.buildMoveKey(
+        matchId: _serverMatchId!,
+        expectedPly: expectedPly,
+        uci: uci,
+      );
+      unawaited(_submitAuthoritativeMove(uci: uci, expectedPly: expectedPly, idempotencyKey: key));
+      return;
+    }
+
     if (_game.isGameOver) {
       _handleGameFinished();
     } else if (widget.config.bot != null) {
@@ -392,6 +516,102 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       _triggerBotMove();
     } else {
       _voice?.onTurnChanged();
+    }
+  }
+
+  Future<void> _submitAuthoritativeMove({
+    required String uci,
+    required int expectedPly,
+    required String idempotencyKey,
+  }) async {
+    final bot = widget.config.bot;
+    final matchId = _serverMatchId;
+    if (bot == null || matchId == null || !mounted) return;
+    setState(() {
+      _aiThinking = true;
+      _pendingRetryMove = (uci: uci, expectedPly: expectedPly, idempotencyKey: idempotencyKey);
+      _serverStatusNote = null;
+    });
+    try {
+      final res = await _campaignClient.submitMove(
+        botId: bot.id,
+        matchId: matchId,
+        uci: uci,
+        expectedPly: expectedPly,
+        idempotencyKey: idempotencyKey,
+      );
+      if (!mounted) return;
+      _pendingRetryMove = null;
+      if (res.botMoveUci != null && res.botMoveUci!.isNotEmpty) {
+        if (_game.playUci(res.botMoveUci!)) {
+          _playMoveFeedback();
+          final botRec = _game.lastMove;
+          if (botRec != null) {
+            _voice?.announceMoveRecord(
+              botRec,
+              isMyMove: false,
+              isCheck: _game.isCheck,
+              isCheckmate: _game.termination == GameTermination.checkmate,
+            );
+          }
+        }
+      }
+      setState(() => _aiThinking = false);
+      if (res.completion != null || _game.isGameOver) {
+        _handleGameFinished(serverCompletion: res.completion);
+      } else {
+        _voice?.onTurnChanged();
+      }
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      if (e.statusCode == 409 && e.message.toLowerCase().contains('sequence')) {
+        await _resyncServerBoard(bot.id, matchId);
+      } else if (e.statusCode == 503 || e.statusCode >= 500) {
+        setState(() {
+          _aiThinking = false;
+          _serverStatusNote = 'Server busy — tap Retry to resend move safely.';
+        });
+      } else {
+        await _resyncServerBoard(bot.id, matchId);
+        if (mounted) {
+          setState(() => _serverStatusNote = e.message);
+        }
+      }
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _aiThinking = false;
+        _serverStatusNote = 'Connection lost — tap Retry when back online (no victory awarded offline).';
+      });
+    }
+  }
+
+  Future<void> _resyncServerBoard(String botId, String matchId) async {
+    try {
+      final snap = await _campaignClient.getSnapshot(botId: botId, matchId: matchId);
+      if (!mounted) return;
+      final match = (snap['match'] as Map?) ?? const {};
+      final moves = (match['moves'] as List?) ?? const [];
+      _game = ChessGameController(
+        initialFen: widget.config.initialFen,
+        allowUndo: false,
+        allowHints: false,
+      );
+      for (final mv in moves) {
+        if (mv is Map && mv['uci'] != null) _game.playUci(mv['uci'].toString());
+      }
+      setState(() {
+        _pendingRetryMove = null;
+        _aiThinking = false;
+        _serverStatusNote = 'Synchronized with latest server move.';
+      });
+      _voice?.onTurnChanged();
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _aiThinking = false;
+        _serverStatusNote = 'Could not sync board — tap Retry.';
+      });
     }
   }
 
@@ -470,6 +690,32 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     }
     final bot = widget.config.bot;
     if (bot == null) return;
+    if (_serverAuthoritativeActive && _serverMatchId != null) {
+      setState(() => _checkingDrawOffer = true);
+      try {
+        final res = await _campaignClient.offerDraw(botId: bot.id, matchId: _serverMatchId!);
+        if (!mounted) return;
+        setState(() => _checkingDrawOffer = false);
+        if (res['accepted'] == true) {
+          _handleGameFinished(
+            serverCompletion: res['completion'] is Map
+                ? Map<String, dynamic>.from(res['completion'] as Map)
+                : null,
+          );
+        } else {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(res['reason']?.toString() ?? 'Draw offer declined.')),
+          );
+        }
+      } catch (_) {
+        if (!mounted) return;
+        setState(() => _checkingDrawOffer = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not reach server for draw decision.')),
+        );
+      }
+      return;
+    }
     if (_game.position.fullmoves <= 10) {
       _game.declineDraw();
       ScaffoldMessenger.of(context).showSnackBar(
@@ -527,12 +773,31 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       ),
     );
     if (confirmed == true && mounted) {
+      if (_serverAuthoritativeActive && _serverMatchId != null && widget.config.bot != null) {
+        try {
+          final res = await _campaignClient.resign(botId: widget.config.bot!.id, matchId: _serverMatchId!);
+          if (!mounted) return;
+          setState(() => _game.resign(widget.config.playerSide));
+          _handleGameFinished(
+            serverCompletion: res['completion'] is Map
+                ? Map<String, dynamic>.from(res['completion'] as Map)
+                : null,
+          );
+          return;
+        } catch (_) {
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Could not reach server to resign — please retry.')),
+          );
+          return;
+        }
+      }
       setState(() => _game.resign(widget.config.isPassAndPlay ? _game.turn : widget.config.playerSide));
       _handleGameFinished();
     }
   }
 
-  void _handleGameFinished() {
+  void _handleGameFinished({Map<String, dynamic>? serverCompletion}) {
     if (_resultShown) return;
     _resultShown = true;
     _clockTimer?.cancel();
@@ -574,25 +839,46 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
         dedupeKey: '$_matchId:end',
       );
       final armies = _resolveArmies(app);
-      final outcome = notifier.recordBotMatchResult(
-        matchId: _matchId,
-        bot: widget.config.bot!,
-        result: resStr,
-        requestedPractice: widget.config.isPractice,
-        terminationReason: _game.terminationLabel(),
-        pgn: _game.exportPgn(whiteName: whiteName, blackName: blackName),
-        initialFen: _game.initialFen,
-        finalFen: _game.fen,
-        uciMoves: _game.uciMoves,
-        whiteArmyId: armies.whiteArmyId,
-        blackArmyId: armies.blackArmyId,
-        whiteName: whiteName,
-        blackName: blackName,
+      final isCustomFen = (widget.config.initialFen?.trim() ?? '').isNotEmpty;
+      final outcome = serverCompletion != null
+          ? notifier.recordServerAuthoritativeBotResult(
+              matchId: _matchId,
+              bot: widget.config.bot!,
+              result: resStr,
+              terminationReason: _game.terminationLabel(),
+              pgn: _game.exportPgn(whiteName: whiteName, blackName: blackName),
+              initialFen: _game.initialFen,
+              finalFen: _game.fen,
+              uciMoves: _game.uciMoves,
+              completion: serverCompletion,
+              whiteArmyId: armies.whiteArmyId,
+              blackArmyId: armies.blackArmyId,
+              whiteName: whiteName,
+              blackName: blackName,
+            )
+          : notifier.recordBotMatchResult(
+              matchId: _matchId,
+              bot: widget.config.bot!,
+              result: resStr,
+              requestedPractice: widget.config.isPractice || isCustomFen,
+              terminationReason: _game.terminationLabel(),
+              pgn: _game.exportPgn(whiteName: whiteName, blackName: blackName),
+              initialFen: _game.initialFen,
+              finalFen: _game.fen,
+              uciMoves: _game.uciMoves,
+              whiteArmyId: armies.whiteArmyId,
+              blackArmyId: armies.blackArmyId,
+              whiteName: whiteName,
+              blackName: blackName,
+            );
+      rewardSummary = CampaignMatchClient.formatRewardSummary(
+        isPracticeOnly: outcome.isPracticeOnly,
+        isCustomPosition: isCustomFen,
+        isServerAuthoritative: serverCompletion != null && !outcome.isPracticeOnly,
+        xp: outcome.xp,
+        ap: outcome.ap,
       );
-      if (outcome.isPracticeOnly) {
-        rewardSummary = 'No rewards — Practice mode (no XP, AP, conquest wins, achievements, or army unlock awarded).';
-      } else {
-        rewardSummary = '+${outcome.xp} XP • +${outcome.ap} AP (provisional offline)';
+      if (!outcome.isPracticeOnly && serverCompletion != null) {
         unlockedBotBanner = outcome.unlockedBotName;
         unlockedArmyBanner = outcome.unlockedArmyName;
         hasNewJump = outcome.unlockedBotName != null || ref.read(appStateProvider).hasPendingCampaignJump;
@@ -848,6 +1134,41 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
               capturedArmyId: topSide == Side.white ? blackArmyId : whiteArmyId,
               capturedColor: topSide.opposite,
             ),
+            if (_serverStatusNote != null)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                color: (_pendingRetryMove != null ? AscendraColors.warning : AscendraColors.info)
+                    .withValues(alpha: 0.14),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        _serverStatusNote!,
+                        style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                    if (_pendingRetryMove != null)
+                      TextButton(
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size(52, 28),
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                        ),
+                        onPressed: () {
+                          final retry = _pendingRetryMove;
+                          if (retry != null) {
+                            unawaited(_submitAuthoritativeMove(
+                              uci: retry.uci,
+                              expectedPly: retry.expectedPly,
+                              idempotencyKey: retry.idempotencyKey,
+                            ));
+                          }
+                        },
+                        child: const Text('Retry'),
+                      ),
+                  ],
+                ),
+              ),
             if (_hintText != null)
               Container(
                 width: double.infinity,
@@ -899,6 +1220,8 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
                             app.voicePreferences.blindfoldHideMode == BlindfoldHideMode.hideBoard,
                         interactive: !_game.isGameOver &&
                             !_aiThinking &&
+                            !_serverStarting &&
+                            _pendingRetryMove == null &&
                             (widget.config.bot == null || _game.turn == widget.config.playerSide),
                         lastFrom: _game.lastMove?.from,
                         lastTo: _game.lastMove?.to,
@@ -1025,7 +1348,27 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
                       label: 'Claim Draw',
                       onTap: () {
                         final claimant = widget.config.bot != null ? widget.config.playerSide : _game.turn;
-                        if (_game.claimDraw(bySide: claimant)) {
+                        if (_serverAuthoritativeActive && _serverMatchId != null && widget.config.bot != null) {
+                          unawaited(() async {
+                            try {
+                              final res = await _campaignClient.claimDraw(
+                                botId: widget.config.bot!.id,
+                                matchId: _serverMatchId!,
+                              );
+                              if (!mounted) return;
+                              _handleGameFinished(
+                                serverCompletion: res['completion'] is Map
+                                    ? Map<String, dynamic>.from(res['completion'] as Map)
+                                    : null,
+                              );
+                            } catch (_) {
+                              if (!mounted) return;
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(content: Text('Could not claim draw on server.')),
+                              );
+                            }
+                          }());
+                        } else if (_game.claimDraw(bySide: claimant)) {
                           setState(() {});
                           _handleGameFinished();
                         }

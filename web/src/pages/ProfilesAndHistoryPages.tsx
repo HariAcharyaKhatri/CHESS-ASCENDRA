@@ -8,6 +8,12 @@ import { PlayerAvatar } from '../components/PlayerAvatar';
 import { AvatarUploadModal } from '../components/AvatarUploadModal';
 import { RatingSparkline, type RatingPoint } from '../components/RatingSparkline';
 import { GameHistoryTable, type HistoryMatchRow } from '../components/GameHistoryTable';
+import { CampaignPlayPanel } from '../components/CampaignPlayPanel';
+import {
+  listActiveCampaignMatches,
+  startCampaignMatch,
+  type CampaignMoveResponse,
+} from '../services/campaignClient';
 
 const RELIC_TIERS = [
   { id: 'unranked', name: 'Unranked', minWins: 0 },
@@ -531,15 +537,67 @@ export const GameHistoryPage: React.FC = () => {
 };
 
 export const CampaignPage: React.FC = () => {
-  const { user } = useAuth();
+  const { user, refreshUser } = useAuth();
   const [bots, setBots] = useState<any[]>([]);
+  const [activeMatches, setActiveMatches] = useState<CampaignMoveResponse['match'][]>([]);
+  const [openMatch, setOpenMatch] = useState<CampaignMoveResponse['match'] | null>(null);
+  const [customFen, setCustomFen] = useState('');
+  const [startingBotId, setStartingBotId] = useState<string | null>(null);
+  const [campErr, setCampErr] = useState<string | null>(null);
+
+  const loadCampaign = () => {
+    if (user) {
+      apiRequest<{ bots: any[] }>('/api/v1/bots')
+        .then((d) => setBots(d.bots ?? []))
+        .catch(() => {
+          apiRequest('/api/v1/config/registry', { auth: false }).then((d) => setBots(d.bots ?? [])).catch(() => {});
+        });
+      listActiveCampaignMatches()
+        .then((d) => setActiveMatches(d.matches ?? []))
+        .catch(() => {});
+    } else {
+      apiRequest('/api/v1/config/registry', { auth: false }).then((d) => setBots(d.bots ?? [])).catch(() => {});
+      setActiveMatches([]);
+    }
+  };
 
   useEffect(() => {
-    apiRequest('/api/v1/config/registry', { auth: false }).then((d) => setBots(d.bots ?? [])).catch(() => {});
-  }, []);
+    loadCampaign();
+  }, [user]);
+
+  const handleStartBot = async (botId: string, mode: 'campaign' | 'practice', initialFen?: string) => {
+    if (!user) return;
+    setCampErr(null);
+    setStartingBotId(botId);
+    try {
+      const existing = !initialFen?.trim()
+        ? activeMatches.find((m) => m.botId === botId && m.status === 'active' && !m.isCustomPosition)
+        : undefined;
+      if (existing) {
+        setOpenMatch(existing);
+        return;
+      }
+      const res = await startCampaignMatch({
+        botId,
+        mode,
+        playerColor: 'white',
+        initialFen,
+      });
+      setOpenMatch(res.match);
+      setActiveMatches((prev) => [res.match, ...prev.filter((m) => m.id !== res.match.id)]);
+    } catch (e: any) {
+      setCampErr(e?.message || 'Could not start server-authoritative match.');
+    } finally {
+      setStartingBotId(null);
+    }
+  };
 
   const highestDefeated = user?.profile.highestDefeatedBotElo ?? 0;
-  const currentIdx = Math.max(0, bots.findIndex((b) => b.targetElo > highestDefeated));
+  const currentIdx = Math.max(
+    0,
+    bots.findIndex((b) => (b.progress ? b.progress.unlocked && !b.progress.defeatedOnce : b.targetElo > highestDefeated)),
+  );
+  const openBot = openMatch ? bots.find((b) => b.id === openMatch.botId) : null;
 
   return (
     <div className="kingdom-stage">
@@ -575,11 +633,53 @@ export const CampaignPage: React.FC = () => {
         )}
       </div>
 
+      {campErr && <div className="notice notice-error" style={{ marginBottom: 12 }}>{campErr}</div>}
+
+      {user && activeMatches.length > 0 && !openMatch && (
+        <div className="notice" style={{ marginBottom: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <span className="small">Active server campaign match ready to resume (ply {activeMatches[0].moves.length}).</span>
+          <button className="btn btn-primary btn-sm" onClick={() => setOpenMatch(activeMatches[0])}>Resume Match</button>
+        </div>
+      )}
+
+      {openMatch && user && (
+        <CampaignPlayPanel
+          match={openMatch}
+          botName={openBot?.kingName ?? openMatch.botId}
+          botElo={openBot?.targetElo ?? 100}
+          playerName={user.profile.displayName || user.username}
+          onClose={() => { setOpenMatch(null); loadCampaign(); }}
+          onMatchUpdated={(m) => {
+            setOpenMatch(m);
+            setActiveMatches((prev) =>
+              m.status === 'active'
+                ? [m, ...prev.filter((x) => x.id !== m.id)]
+                : prev.filter((x) => x.id !== m.id),
+            );
+          }}
+          onFinalized={() => { void refreshUser(); loadCampaign(); }}
+        />
+      )}
+
+      {user && !openMatch && (
+        <div style={{ display: 'flex', gap: 8, marginBottom: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+          <input
+            className="input"
+            style={{ maxWidth: 360, padding: '6px 10px', fontSize: '0.82rem' }}
+            placeholder="Optional custom FEN (practice only, zero rewards)"
+            value={customFen}
+            onChange={(e) => setCustomFen(e.target.value)}
+          />
+        </div>
+      )}
+
       <div className="grid grid-3" style={{ gap: 14 }}>
         {bots.map((b, idx) => {
-          const owned = Boolean(user?.ownedArmyIds.includes(b.armyId));
+          const owned = Boolean(b.progress?.armyOwned ?? user?.ownedArmyIds.includes(b.armyId));
+          const unlocked = Boolean(b.progress?.unlocked ?? idx === 0);
           const isCurrent = idx === currentIdx && !owned;
           const gateLocked = b.requiredOnlineGamesGate > 0 && (user?.onlineProgression.verifiedRankedGames ?? 0) < b.requiredOnlineGamesGate;
+          const hasActive = activeMatches.some((m) => m.botId === b.id && m.status === 'active');
           return (
             <div
               key={b.id}
@@ -613,6 +713,23 @@ export const CampaignPage: React.FC = () => {
                   'Sequential Conquest'
                 )}
               </div>
+              {user && unlocked && (
+                <div style={{ display: 'flex', gap: 6, marginTop: 10 }}>
+                  <button
+                    className={`btn btn-sm ${isCurrent || hasActive ? 'btn-primary' : ''}`}
+                    disabled={startingBotId === b.id}
+                    onClick={() => void handleStartBot(b.id, gateLocked || customFen.trim() ? 'practice' : 'campaign', customFen.trim() || undefined)}
+                  >
+                    {hasActive
+                      ? 'Resume'
+                      : customFen.trim()
+                        ? 'Practice FEN'
+                        : gateLocked
+                          ? 'Practice'
+                          : 'Challenge'}
+                  </button>
+                </div>
+              )}
             </div>
           );
         })}
