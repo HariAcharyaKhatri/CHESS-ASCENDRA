@@ -1,45 +1,33 @@
-# CHESS ASCENDRA — Test Results (Phase 11)
+# CHESS ASCENDRA — Test Results (Phase 12)
 
 ## Automated Test Suites
-- **Backend (`0fb82fa`, CI `51770601266`):** `tsc --noEmit` (0 errors), `npm run build` (OK), **`npm test`: 14/14 files, 45/45 tests passed** (includes `phase11_prefs_and_history.test.ts`). `npm audit --omit=dev`: **0 vulnerabilities**.
-- **Website (`0fb82fa`, CI `51770601266`):** `tsc --noEmit` (0 errors), **`npm test`: 7/7 files, 24/24 tests passed** (includes `phase11.test.ts`), `vite build` clean (`index-D1vzbitG.js` `265.70 kB`, `index-B-kTVLmk.css` `37.08 kB`). `npm audit --omit=dev`: **0 vulnerabilities**.
-- **Android CI (`ad479b4`, Run `51772436500`):** GREEN. `flutter analyze`: **`No issues found! (ran in 11.0s)`**. **`flutter test`: `153 tests passed`** (includes `phase11_voice_and_theme_test.dart`, updated `redesign_layout_and_journey_test.dart`, `phase4_voice_recovery_test.dart`, and `voice_parser_and_resolver_test.dart`).
-  - Intermediate CI iterations resolved: `51770601266` (`0fb82fa` → `539a4ba`, 4 analyze errors), `51771235087` (`539a4ba` → `53bbfd5`, 12 test updates incl. `"Bishop from f4"`), `51771716379` (`53bbfd5` → `ad479b4`, 1-line `'Which piece?'` fallback in `voice_bar_widget.dart`).
+- **Backend (`d6809ba`, local & CI `51781424133`):** `tsc --noEmit` (0 errors), `npm run build` (OK), **`npm test`: 15/15 files, 47/47 tests passed** (includes `phase12_presence_and_profile.test.ts`). CI Backend job `160083523775` GREEN (25s).
+- **Android CI (`98bc823`, Run `51783741835`):** GREEN. `flutter analyze`: **`No issues found! (ran in 9.1s)`**. **`flutter test`: `156 tests passed`** (includes `phase12_mobile_redesign_test.dart`, updated `widget_test.dart`, `redesign_layout_and_journey_test.dart`, `social_and_1600_gate_test.dart`, `phase3_voice_and_theme_test.dart`, `phase10_gameplay_and_social_test.dart`).
+  - Intermediate CI fixes resolved cleanly:
+    - `51781424133` (`d6809ba` → `4bbd136`): 18 analyzer items (imports, `.initialSeconds <= 0`, `UsernameValidator.validate`, `AiProfileScreen(aiIdentityId:)`).
+    - `51782562343` (`4bbd136` → `6269a58`): 1 unnecessary `services.dart` import.
+    - `51782965900` (`6269a58` → `98bc823`): `149 passed, 7 failed` — fixed `HomeScreen` AppBar `9.0px` overflow (`Flexible`/`FittedBox`), all 27 `BotPickerScreen` grid cell `3.3px` bottom overflows (`0.66` aspect ratio + `44px` medallion), `PlayModeScreen` compact spacing at `320×568`, `5 min (Blitz)` label in test, and `RatingsStatsScreen` viewport/aspect ratio.
 
-## Signed Release `v1.0.68` (Exact SHA-256)
-- `CHESS-ASCENDRA-arm64.apk`: `64,383,982` B (`versionCode=4068`, SHA-256 `78af6e4c567c27cfdb4db13471e7e3e4a6d2287e2c6b556ed2ed3c273a2e39ce`) — local hash verified exact match after download.
-- `CHESS-ASCENDRA.apk`: `139,964,023` B (`versionCode=2068`, SHA-256 `db050c5289706607e9aea81d9aa8442c543e67bb6912abe456383a13fa478c93`).
-- `CHESS-ASCENDRA.aab`: `115,827,890` B (SHA-256 `7d7b78b2ba3d22a519daa36dd1eba80e7862a49601b8e3fa47392808e53e4662`).
-- **POCO X6 5G (`26d538bd`, `1220×2712`):** `adb install -r` **Success**, `versionCode=4068`, `versionName=1.0.68`, `lastUpdateTime=2026-12-25 16:26:42`, `minSdk=24`, `targetSdk=36`.
-- **On-Device Screenshot Visually Verified (`phone_phase11_home.png`, `741,677` B):**
-  - Clean `Ascendra` Home dashboard: `Play online (3+2 >)`, **Ragnar (`1000 Elo · Ironfjord`)** banner, `Level 2 · 202/300 XP · Online ready`, compact **2×2 grid** (`Play Bots`, `Play a Friend`, `Private Room`, `Pass & Play`), `Kingdom journey (4 / 27)`, `Kingdoms collection (1 / 27)`, `Recent games & review (5)`, bottom nav (`Home`, `Play`, `Kingdoms`, `Social`, `Profile`). Zero `Daily puzzle` / `Lessons` / `Coach` / `Clubs` clutter; all existing save data preserved.
+## Live Production Multi-Session Presence & Edit Profile E2E (`verify_phase12_live_presence.mjs`)
+- Target: `https://chess-ascendra.onrender.com` (Render + Upstash Redis + Neon PostgreSQL)
+- Results:
+  - `reg: 201`
+  - `before`: `{ online: false, status: "offline", lastSeenAt: null }`
+  - `bothConnected` (mobile + laptop simulation): `{ online: true, status: "online", lastSeenAt: "2026-12-25T12:09:35.230Z" }`
+  - `oneDeviceLeft` (closed 1 socket): **`{ online: true, status: "online" }`** (stays Online!)
+  - `allClosed` (closed last socket): **`{ online: false, status: "offline", lastSeenAt: "2026-12-25T12:09:37.064Z" }`**
+  - `editProfile` (`PUT /api/v1/profiles/me` w/ `firstName`, manual `location`, `bio`): `status: 200`, `firstName: "Test"`, `location: "Manual City"`
+  - `cleanupDeleted`: **`200`** (disposable test account cleanly removed!)
 
-## Live Production Verification
-- **Render Backend (`https://chess-ascendra.onrender.com`):**
-  - `GET /api/v1/health`: `200` (`postgresql_connected`, `redis_connected`, `botsCount: 27`).
-  - Unauthenticated guards: `GET /api/v1/profiles/me/preferences` → `401`, `GET /api/v1/matches` → `401`, dummy UUID `rating-history` → `404`, dummy UUID `friends` → `404`.
-  - Authenticated disposable smoke check (`verify_phase11_live_backend.mjs`): `register: 201`, `GET preferences: 200` (`["preferences","preferredTheme"]`), `PUT preferences {ivory_light, classic_olive}: 200`, re-read `GET preferences: 200` (persisted!), invalid theme `PUT: 400`, `rating-history: 200` (`["bullet","blitz","rapid","classical","ai_competitive"]`), `friends: 200`, filtered `matches: 200`.
-    - Note: the one disposable `p11chk_*` smoke-test account hit `400` on cleanup because the script passed `confirmation` instead of `confirmText: 'DELETE'`; script updated afterward to use `confirmText: 'DELETE'`.
-- **Live GitHub Pages Playwright Audit (`verify_phase11_live_pages.mjs`):**
-  - `pageErrors: []`, `consoleErrors: []`, `overflows: []` across all 13 desktop (`1440×900`) & mobile (`390×844`) views (`home`, `settings`, `local`, `bots`, `kingdoms`, `leaderboard`, `social`).
-  - `hasPuzzlesOrClubs: false`.
-  - All 6 themes switched live inside Settings with verified `data-theme`, `bodyBg`, `bodyColor`, and `headingColor`:
-    - `classic_olive`: `rgb(48,46,43)` / `rgb(245,243,239)`
-    - `obsidian_emerald`: `rgb(23,27,34)` / `rgb(241,244,248)`
-    - `midnight_blue`: `rgb(17,24,39)` / `rgb(241,245,251)`
-    - `royal_gold`: `rgb(24,22,19)` / `rgb(247,242,232)`
-    - `graphite`: `rgb(28,30,33)` / `rgb(242,243,245)`
-    - `ivory_light`: `rgb(243,241,236)` / `rgb(29,33,37)` (headings also `rgb(29,33,37)`)
-  - **`Apply Theme` persistence check:** Clicked `Apply Theme` on `Ivory Light`, reloaded `/`, confirmed `data-theme="ivory_light"`, `bg="rgb(243, 241, 236)"`, `color="rgb(29, 33, 37)"`, `hColor="rgb(29, 33, 37)"` (`live_d_home_ivory_persisted.png`).
-  - **Prior Phase 11 local E2E (`0fb82fa`):** `mlStats: { plies: "4", boxH: 240, cells: [30,30,30,30] }`, `voiceMatches: 1`.
+## Signed Release `v1.0.73` (Exact SHA-256)
+- `CHESS-ASCENDRA-arm64.apk`: `64,647,972` B (`versionCode=4073`, SHA-256 `f5d6fadf009c087f75a15896f633cf7a18426828e16546e676f3ace59ff33698`) — exact local SHA-256 match verified.
+- `CHESS-ASCENDRA.apk`: `140,834,200` B (`versionCode=2073`, SHA-256 `26d4095ebcc49796992f691789d2c262b40a4307ef4a553488f6576cee3f2c79`).
+- `CHESS-ASCENDRA.aab`: `116,498,709` B (SHA-256 `9938adc53caf5f6cde182d618043ad8161d49228ce89d6d4e94b7bd4b67c3149`).
+- **POCO X6 5G (`26d538bd`, `1220×2712`):** `adb install -r` **Success**, `versionCode=4073`, `versionName=1.0.73`, `lastUpdateTime=2026-12-25 17:57:47`, `minSdk=24`, `targetSdk=36`, **`0` `flutter:E` or `AndroidRuntime:E` launch errors**.
+- **On-Device Screenshot Visually Verified (`phone_phase12_home.png`, `258,156` B):**
+  - Clean blue-dark `#101722` Home dashboard: custom photo avatar + Relic badge, symbol-only Ascendra logo + serif title, Friends + Notifications (`2`) shortcuts, horizontal cards (`Play Bots`, `Ragnar 1000 Elo · 4/27`, `Victory · Review`), 4-card Ratings (`1200` each), live Friends strip showing `kajalkhatri` + country flag + status dot, 2 recent Campaign Conquest wins (`Fang`, `Piko`) w/ `Review` buttons, prominent blue `Play` button, crisp 5-tab nav (`Home`, `Play`, `Kingdoms`, `Social`, `More`).
 
-## Prior Phase 10 Baselines (Unchanged)
-- Loopback scale load tests (`100/250/500/1000` players, `0` errors, `1,754–2,336` moves/s) and live Neon DB audit (`13,352,960` B / `12.73 MB` baseline; `10k` games projected `~515.5 MB`).
-- Stockfish 18 Lite WASM (`7,295,411` B, `d22` in `1,341 ms`, `d24` cap at `15 s`) and lazy Full NNUE (`107.76 MB`, `maxDepth: 19`, `MultiPV 2`).
-
-## Honest Limits / Not Executed Live
-- Interactive human **PC-browser ↔ physical POCO X6 5G** match (requires two live human-operated devices simultaneously).
-- Android `v1.0.68` `Social`, `Profile`, `Settings`, and live `Voice Chess` taps via ADB (HyperOS blocks `INJECT_EVENTS`).
-- Physical Android gallery avatar upload, touch drag/premove, and spoken-audio Voice Chess mic recognition test.
-- Android Settings full 11-section sub-screen parity (currently compact 6-theme live picker + existing Studio).
-- Maia-2 integration, Cloudflare R2 setup, COOP/COEP multithread WASM hosting, SMTP password reset, and 6 draft legal docs pending owner details.
+## Honest Limits / Not Executed Automatically
+- Only the launch screen (`Home`) was captured via ADB on POCO X6 5G because HyperOS blocks `adb shell input tap` (`SecurityException: INJECT_EVENTS`). All other 23 redesigned screens are covered by CI widget tests (`156/156` passing) and await manual owner taps on-device.
+- Interactive two-device PC↔Android live match, Android gallery photo upload, and spoken Voice Chess mic recognition remain owner checks.
+- Minimal web client `presence:update` socket listener wasn't modified (per strict "Do not redesign the website" scope); laptop already reads the fixed backend `online` / `presenceStatus` on load/refresh.
