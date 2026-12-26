@@ -278,7 +278,7 @@ export const CampaignPlayPanel: React.FC<Props> = ({
         blackName={match.playerColor === 'black' ? playerName : botName}
         moveCount={match.moves.length}
         pgn={match.pgn}
-        reviewHref="/review"
+        reviewHref={match.id ? `/review?matchId=${encodeURIComponent(match.id)}` : '/review'}
         analysisHref="/analysis"
       />
     </div>

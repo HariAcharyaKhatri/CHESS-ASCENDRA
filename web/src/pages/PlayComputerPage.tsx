@@ -59,6 +59,7 @@ export const PlayComputerPage: React.FC = () => {
   const [resultMeta, setResultMeta] = useState<{ title: string; subtitle: string; score: string } | null>(null);
   const [resultOpen, setResultOpen] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
+  const [savedMatchId, setSavedMatchId] = useState<string | null>(null);
   const sfRef = useRef<StockfishWorkerClient | null>(null);
   type Session = { key: string; color: 'w' | 'b'; opponent: AiOpp; ply: number; finished: boolean };
   const sessionRef = useRef<Session | null>(null);
@@ -126,7 +127,7 @@ export const PlayComputerPage: React.FC = () => {
   const persistCompletion = async (session: Session, finalUcis: string[], declaredResult: 'win' | 'loss' | 'draw', reason: string) => {
     if (!user || finalUcis.length < 4) return;
     try {
-      await apiRequest('/api/v1/ai/matches/complete', {
+      const saved = await apiRequest<{ match?: { id?: string } }>('/api/v1/ai/matches/complete', {
         method: 'POST',
         body: {
           aiIdentityId: session.opponent.id,
@@ -142,7 +143,10 @@ export const PlayComputerPage: React.FC = () => {
           idempotencyKey: session.key,
         },
       });
-      if (sessionRef.current === session) setSavedNotice('AI match saved & dynamic AI rating updated. Human competitive ratings unaffected.');
+      if (sessionRef.current === session) {
+        if (saved?.match?.id) setSavedMatchId(saved.match.id);
+        setSavedNotice('AI match saved & dynamic AI rating updated. Human competitive ratings unaffected.');
+      }
     } catch (e: any) {
       if (sessionRef.current === session) setSavedNotice(`Match could not be saved: ${e.message}`);
     }
@@ -252,7 +256,7 @@ export const PlayComputerPage: React.FC = () => {
     setThinking(false);
     setPlayerColor(color); setFlipped(color === 'b');
     setGame(g); setUciHistory([]); setSanHistory([]);
-    setResultMeta(null); setResultOpen(false); setSavedNotice(null);
+    setResultMeta(null); setResultOpen(false); setSavedNotice(null); setSavedMatchId(null);
     setPlaying(true);
     if (color === 'b') void makeAiMove(session, g.fen(), [], []);
   };
@@ -436,7 +440,7 @@ export const PlayComputerPage: React.FC = () => {
         blackName={playerColor === 'b' ? (user?.profile.displayName ?? 'You') : (selected?.displayName ?? 'AI')}
         moveCount={uciHistory.length}
         pgn={game.pgn()}
-        reviewHref="/review"
+        reviewHref={savedMatchId ? `/review?matchId=${encodeURIComponent(savedMatchId)}` : '/review'}
         analysisHref="/analysis"
         opponentProfileHref={selected ? `/ai/${selected.id}` : undefined}
         onRematch={() => startGame(playerColor)}

@@ -2,6 +2,46 @@ import 'package:material_ui/material_ui.dart';
 import '../../domain/analysis/game_review_service.dart';
 import '../../domain/chess/chess_game_controller.dart';
 
+/// Crisp vector icon / bold symbol badge for every move classification tier.
+/// Ensures consistent rendering across Android devices without tofu or emoji fallbacks.
+class MoveQualityGlyph extends StatelessWidget {
+  final MoveQuality quality;
+  final double size;
+  final Color color;
+
+  const MoveQualityGlyph({
+    super.key,
+    required this.quality,
+    this.size = 12,
+    this.color = const Color(0xFF0A1218),
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final IconData? icon = switch (quality) {
+      MoveQuality.best => Icons.star_rounded,
+      MoveQuality.excellent => Icons.thumb_up_rounded,
+      MoveQuality.good => Icons.check_rounded,
+      MoveQuality.book => Icons.menu_book_rounded,
+      MoveQuality.forced => Icons.arrow_forward_rounded,
+      MoveQuality.missedOpportunity => Icons.close_rounded,
+      _ => null,
+    };
+    if (icon != null) {
+      return Icon(icon, size: size, color: color);
+    }
+    return Text(
+      quality.badgeSymbol,
+      style: TextStyle(
+        fontSize: size * 0.9,
+        fontWeight: FontWeight.w900,
+        color: color,
+        height: 1.0,
+      ),
+    );
+  }
+}
+
 /// Compact Chess.com-style top move strip placed directly under the AppBar.
 /// Supports proper FEN fullmove / black-to-move numbering, optional Game Review
 /// quality badges, tap-to-jump, and smooth auto-scrolling to the active move.
@@ -164,19 +204,15 @@ class _TopMoveStripState extends State<TopMoveStrip> {
                                   if (analyzed != null && badgeSymbol != null && analyzed.quality != MoveQuality.forced) ...[
                                     const SizedBox(width: 3),
                                     Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 3.5, vertical: 0.5),
+                                      padding: const EdgeInsets.symmetric(horizontal: 3.5, vertical: 1),
                                       decoration: BoxDecoration(
                                         color: qualityColor,
                                         borderRadius: BorderRadius.circular(4),
                                       ),
-                                      child: Text(
-                                        badgeSymbol,
-                                        style: const TextStyle(
-                                          fontSize: 8.5,
-                                          fontWeight: FontWeight.w900,
-                                          color: Color(0xFF0A1218),
-                                          height: 1.1,
-                                        ),
+                                      child: MoveQualityGlyph(
+                                        quality: analyzed.quality,
+                                        size: 9.5,
+                                        color: const Color(0xFF0A1218),
                                       ),
                                     ),
                                   ],

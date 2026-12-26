@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { LABEL_META, type MoveLabel } from '../chess/classifier';
+import { MoveBadgeGlyph } from './MoveBadge';
 
 export interface MoveListItem {
   ply: number;
@@ -79,8 +80,8 @@ export const MoveList: React.FC<MoveListProps> = ({
               >
                 <span className="move-san">{w.san}</span>
                 {w.label && LABEL_META[w.label] && w.label !== 'forced' && (
-                  <span className="move-badge" style={{ color: LABEL_META[w.label].color }}>
-                    {LABEL_META[w.label].short}
+                  <span className="move-badge" style={{ color: LABEL_META[w.label].color, display: 'inline-flex', alignItems: 'center' }} title={LABEL_META[w.label].name}>
+                    <MoveBadgeGlyph label={w.label} size={11} color={LABEL_META[w.label].color} />
                   </span>
                 )}
               </button>
@@ -94,8 +95,8 @@ export const MoveList: React.FC<MoveListProps> = ({
                 >
                   <span className="move-san">{b.san}</span>
                   {b.label && LABEL_META[b.label] && b.label !== 'forced' && (
-                    <span className="move-badge" style={{ color: LABEL_META[b.label].color }}>
-                      {LABEL_META[b.label].short}
+                    <span className="move-badge" style={{ color: LABEL_META[b.label].color, display: 'inline-flex', alignItems: 'center' }} title={LABEL_META[b.label].name}>
+                      <MoveBadgeGlyph label={b.label} size={11} color={LABEL_META[b.label].color} />
                     </span>
                   )}
                 </button>

@@ -245,12 +245,18 @@ void main() {
     );
     await tester.pump();
 
-    expect(find.byType(TopMoveStrip), findsOneWidget);
-    expect(find.textContaining('! GREAT'), findsOneWidget);
+    // Summary mode opens first with Move Classifications & Start Review.
     expect(find.text('Move Classifications'), findsOneWidget);
     expect(find.text('Blunder'), findsOneWidget);
     expect(find.text('Mistake'), findsOneWidget);
     expect(find.text('Good'), findsOneWidget);
+    expect(find.text('Start Review'), findsOneWidget);
+
+    // Enter move-by-move Review mode to see TopMoveStrip, coach bubble, & quality badges.
+    await tester.tap(find.text('Start Review'));
+    await tester.pumpAndSettle();
+    expect(find.byType(TopMoveStrip), findsOneWidget);
+    expect(find.textContaining('! GREAT'), findsOneWidget);
 
     // Open secondary engine line on the board without altering the main move.
     await tester.tap(find.byTooltip('Engine lines'));

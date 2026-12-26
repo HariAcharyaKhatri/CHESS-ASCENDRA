@@ -79,6 +79,7 @@ export interface ChessBoardProps {
   premove?: { from: string; to: string; promotion?: string } | null;
   lastMove?: { from: string; to: string } | null;
   bestMoveArrow?: { from: string; to: string } | null;
+  squareBadge?: { square: string; symbol: string; color: string; title?: string; icon?: React.ReactNode } | null;
   interactionMode?: BoardInteractionMode;
   autoQueen?: boolean;
   animateMoves?: boolean;
@@ -104,6 +105,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
   premove = null,
   lastMove,
   bestMoveArrow,
+  squareBadge = null,
   interactionMode = 'both',
   autoQueen = false,
   animateMoves = true,
@@ -161,9 +163,13 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
           });
           const t = setTimeout(() => setGlide(null), 150);
           prevFenRef.current = fen;
-          return () => clearTimeout(t);
+          return () => {
+            clearTimeout(t);
+            setGlide(null);
+          };
         }
       }
+      setGlide(null);
       prevFenRef.current = fen;
     }
   }, [fen, lastMove, animateMoves, game]);
@@ -411,6 +417,16 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                 )}
                 {target && !target.capture && <span className="legal-dot" />}
                 {target && target.capture && <span className="legal-ring" />}
+                {squareBadge && squareBadge.square === sq && (
+                  <span
+                    className="sq-review-badge"
+                    style={{ background: squareBadge.color }}
+                    title={squareBadge.title}
+                    aria-label={squareBadge.title}
+                  >
+                    {squareBadge.icon ?? squareBadge.symbol}
+                  </span>
+                )}
               </div>
             );
           }),

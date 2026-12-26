@@ -1,14 +1,26 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Chess } from 'chess.js';
-import { ChevronFirst, ChevronLast, ChevronLeft, ChevronRight, Play, RotateCw, SkipBack, SkipForward } from 'lucide-react';
+import {
+  ArrowLeft,
+  ChevronFirst,
+  ChevronLast,
+  ChevronLeft,
+  ChevronRight,
+  Compass,
+  Lightbulb,
+  RotateCw,
+  SkipBack,
+  SkipForward,
+} from 'lucide-react';
 import { ChessBoard } from '../components/ChessBoard';
 import { CountryFlag } from '../components/CountryFlag';
 import { MoveList } from '../components/MoveList';
+import { MoveBadgeGlyph } from '../components/MoveBadge';
 import { EngineLinesPanel, VariationControls, type ExploredVariation } from '../components/EngineLinesPanel';
 import { PlayerAvatar } from '../components/PlayerAvatar';
 import { StockfishWorkerClient, type EngineLine } from '../engine/stockfishWorker';
-import { formatWhiteScore, LABEL_META, type MoveLabel } from '../chess/classifier';
+import { formatWhiteScore, LABEL_META, type EngineScore, type MoveLabel } from '../chess/classifier';
 import { estimatePerformanceRatingDetails, scoreToCentipawns, formatAccuracy } from '../chess/accuracyCore.mjs';
 import { apiRequest } from '../services/api';
 import { useAuth } from '../services/authContext';
@@ -21,12 +33,53 @@ import {
   beginForegroundReview,
 } from '../services/reviewSync';
 
-const CLASS_ORDER: MoveLabel[] = ['brilliant', 'great', 'best', 'excellent', 'good', 'book', 'forced', 'inaccuracy', 'mistake', 'missed_win', 'blunder'];
+const CLASS_ORDER: MoveLabel[] = [
+  'brilliant',
+  'great',
+  'best',
+  'excellent',
+  'good',
+  'book',
+  'inaccuracy',
+  'mistake',
+  'missed_win',
+  'blunder',
+  'forced',
+];
+
+function computeEvalPercentWhite(score: EngineScore | null): number {
+  if (!score) return 50;
+  if (score.type === 'mate') {
+    if (score.value === 0) return 50;
+    return score.value > 0 ? 97 : 3;
+  }
+  const cp = Math.max(-1000, Math.min(1000, score.value));
+  return Math.max(4, Math.min(96, 50 + 50 * Math.tanh(cp / 420)));
+}
+
+function formatCompactEval(score: EngineScore | null): string {
+  if (!score) return '0.0';
+  if (score.type === 'mate') {
+    if (score.value === 0) return 'M0';
+    return score.value > 0 ? `M${score.value}` : `M${Math.abs(score.value)}`;
+  }
+  const val = Math.abs(score.value / 100);
+  return val >= 10 ? val.toFixed(0) : val.toFixed(1);
+}
 
 /**
- * Clean, Chess.com-caliber automatic Game Review.
- * Excludes manual PGN editors, engine depth/line selectors, accuracy pickers, and job queues.
- * All manual PGN/FEN/engine controls live strictly on `/analysis`.
+ * Chess.com-style two-mode Game Review UI:
+ * - Summary mode (default on open):
+ *   - Desktop ("Game Review - Chess Terms"): large board + vertical eval bar beside
+ *     filled evaluation graph, White/Black accuracy boxes, symmetric [W | badge+label | B]
+ *     move-classification table, and prominent green Start Review button.
+ *   - Mobile ("Game Review Now On Mobile Apps"): header, full-width board, player accuracy
+ *     boxes, symmetric classification counts, evaluation graph, and Start Review CTA.
+ * - Move-by-move Review mode ("Game Review Now With New Features"):
+ *   - Coach feedback speech bubble (above board on mobile, top of panel on desktop),
+ *     board with floating classification badge & best-move arrow, horizontal/vertical eval bar,
+ *     Moves & on-demand Lines tabs, and sticky bottom controls with prominent green Next button.
+ * Uses strictly real review/engine data — never invents evaluations or classifications.
  */
 export const GameReviewPage: React.FC = () => {
   const { user } = useAuth();
@@ -56,6 +109,12 @@ export const GameReviewPage: React.FC = () => {
   const [whitePerf, setWhitePerf] = useState<number | null>(null);
   const [blackPerf, setBlackPerf] = useState<number | null>(null);
   const [openingInfo, setOpeningInfo] = useState<{ eco: string; name: string } | null>(null);
+
+  // Two distinct modes matching Chess.com references:
+  // 'summary' = board + graph + accuracy + classifications + Start Review
+  // 'review'  = coach speech bubble + move-by-move navigation + prominent Next button
+  const [viewMode, setViewMode] = useState<'summary' | 'review'>('summary');
+  const [panelTab, setPanelTab] = useState<'coach' | 'moves' | 'lines'>('coach');
   const [selPly, setSelPly] = useState(0);
   const [variation, setVariation] = useState<ExploredVariation | null>(null);
   const [positionLines, setPositionLines] = useState<EngineLine[]>([]);
@@ -63,12 +122,9 @@ export const GameReviewPage: React.FC = () => {
   const [lineStatus, setLineStatus] = useState('');
   const [showBest, setShowBest] = useState(false);
   const [flipped, setFlipped] = useState(false);
-  const [guidedOpen, setGuidedOpen] = useState(false);
 
   const sfRef = useRef<StockfishWorkerClient | null>(null);
-  const cancelRef = useRef(false);
 
-  // Clean list of completed games when no matchId is selected (NEVER loads a demo PGN!)
   useEffect(() => {
     if (matchId || !user) return;
     setLoadingList(true);
@@ -81,12 +137,14 @@ export const GameReviewPage: React.FC = () => {
       .finally(() => setLoadingList(false));
   }, [matchId, user]);
 
-  // Automatic load + cache check + strongest practical Stockfish analysis (no user button!)
   useEffect(() => {
     if (!matchId) return;
-    if (!user) { setStage('error'); setErr('Sign in to view your game review.'); return; }
+    if (!user) {
+      setStage('error');
+      setErr('Sign in to view your game review.');
+      return;
+    }
 
-    cancelRef.current = false;
     let cancelled = false;
     const endForeground = beginForegroundReview();
     setErr(null);
@@ -95,7 +153,8 @@ export const GameReviewPage: React.FC = () => {
     setRows([]);
     setWhitePerf(null);
     setBlackPerf(null);
-    setGuidedOpen(false);
+    setViewMode('summary');
+    setPanelTab('coach');
     setSelPly(0);
 
     const hydrateAndAnalyze = async () => {
@@ -105,7 +164,6 @@ export const GameReviewPage: React.FC = () => {
         setMatch(m);
         setFlipped(m.blackUserId === user.id);
 
-        // Check existing persisted review first
         const revData = await apiRequest<any>(`/api/v1/matches/${encodeURIComponent(matchId)}/review`).catch(() => null);
         if (cancelled) return;
         const profile = REVIEW_PROFILES[requestedReview];
@@ -119,10 +177,35 @@ export const GameReviewPage: React.FC = () => {
         const cachedRows = hasStrongCached ? reconstructCachedReview(m, pref) : null;
         if (cachedRows) {
           setRows(cachedRows);
+          setSelPly(cachedRows.length); // Summary shows final position cleanly.
           setCompletedLevel(pref.analysisLevel === 'full' ? 'full' : 'normal');
           setAccuracyModel(pref.accuracyFormulaVersion ?? 'unknown');
           setWhiteAcc(pref.whiteAccuracy ?? null);
           setBlackAcc(pref.blackAccuracy ?? null);
+          const wCpl = cachedRows.filter((r) => r.side === 'w').map((r) => r.cpl);
+          const bCpl = cachedRows.filter((r) => r.side === 'b').map((r) => r.cpl);
+          const wAcpl = wCpl.length ? wCpl.reduce((a, b) => a + b, 0) / wCpl.length : null;
+          const bAcpl = bCpl.length ? bCpl.reduce((a, b) => a + b, 0) / bCpl.length : null;
+          if (pref.whiteAccuracy != null) {
+            setWhitePerf(
+              estimatePerformanceRatingDetails({
+                accuracy: pref.whiteAccuracy,
+                acpl: wAcpl,
+                evaluatedMoveCount: wCpl.length,
+                accuracyMode: 'standard',
+              }).rating,
+            );
+          }
+          if (pref.blackAccuracy != null) {
+            setBlackPerf(
+              estimatePerformanceRatingDetails({
+                accuracy: pref.blackAccuracy,
+                acpl: bAcpl,
+                evaluatedMoveCount: bCpl.length,
+                accuracyMode: 'standard',
+              }).rating,
+            );
+          }
           setOpeningInfo(pref.openingName ? { eco: pref.ecoCode ?? '', name: pref.openingName } : null);
           setEngineLabel(`${pref.engineVersion || 'Stockfish 18'}`);
           setActualDepthLabel(`avg depth ${pref.actualAvgDepth ?? '—'}`);
@@ -130,7 +213,6 @@ export const GameReviewPage: React.FC = () => {
           return;
         }
 
-        // Normal reviews use bundled Lite; the large Full NNUE download is opt-in.
         const pgnText = String(m.pgn || '');
         if (!pgnText && (!Array.isArray(m.moves) || m.moves.length === 0)) {
           setStage('error');
@@ -175,6 +257,7 @@ export const GameReviewPage: React.FC = () => {
         if (cancelled) return;
 
         setRows(result.rows);
+        setSelPly(result.rows.length);
         setCompletedLevel(client.engineVariant === 'full' ? 'full' : 'normal');
         setAccuracyModel('chess-review-v3.2-standard');
         setWhiteAcc(result.whiteAccuracy);
@@ -184,8 +267,22 @@ export const GameReviewPage: React.FC = () => {
         const bCpl = result.rows.filter((r) => r.side === 'b').map((r) => r.cpl);
         const wAcpl = wCpl.length ? wCpl.reduce((a, b) => a + b, 0) / wCpl.length : null;
         const bAcpl = bCpl.length ? bCpl.reduce((a, b) => a + b, 0) / bCpl.length : null;
-        setWhitePerf(estimatePerformanceRatingDetails({ accuracy: result.whiteAccuracy, acpl: wAcpl, evaluatedMoveCount: wCpl.length, accuracyMode: 'standard' }).rating);
-        setBlackPerf(estimatePerformanceRatingDetails({ accuracy: result.blackAccuracy, acpl: bAcpl, evaluatedMoveCount: bCpl.length, accuracyMode: 'standard' }).rating);
+        setWhitePerf(
+          estimatePerformanceRatingDetails({
+            accuracy: result.whiteAccuracy,
+            acpl: wAcpl,
+            evaluatedMoveCount: wCpl.length,
+            accuracyMode: 'standard',
+          }).rating,
+        );
+        setBlackPerf(
+          estimatePerformanceRatingDetails({
+            accuracy: result.blackAccuracy,
+            acpl: bAcpl,
+            evaluatedMoveCount: bCpl.length,
+            accuracyMode: 'standard',
+          }).rating,
+        );
         setEngineLabel(`${result.engineVersion} (${client.engineVariant === 'full' ? 'Full NNUE' : requestedReview === 'full' ? 'Lite fallback' : 'Lite'})`);
         setActualDepthLabel(`avg depth ${result.avgDepth}`);
         setStage('ready');
@@ -201,27 +298,38 @@ export const GameReviewPage: React.FC = () => {
       } catch (e: any) {
         if (cancelled || e?.message === 'CANCELLED') return;
         setStage('error');
-        setErr(e?.status === 409 ? 'Game Review is locked while this match is still active.' : (e?.message || 'Unable to prepare Game Review.'));
+        setErr(
+          e?.status === 409
+            ? 'Game Review is locked while this match is still active.'
+            : (e?.message || 'Unable to prepare Game Review.'),
+        );
       }
     };
 
     void hydrateAndAnalyze().finally(endForeground);
     return () => {
       endForeground();
-      cancelRef.current = true;
       cancelled = true;
       sfRef.current?.dispose();
     };
   }, [matchId, user?.id, requestedReview, reviewAttempt]);
 
-  // Keyboard navigation during guided move-by-move review
   useEffect(() => {
     if (stage !== 'ready' || !rows.length) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'ArrowRight') setSelPly((p) => Math.min(rows.length, p + 1));
-      else if (e.key === 'ArrowLeft') setSelPly((p) => Math.max(0, p - 1));
-      else if (e.key === 'Home') setSelPly(0);
-      else if (e.key === 'End') setSelPly(rows.length);
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (e.key === 'ArrowRight') {
+        setViewMode('review');
+        setSelPly((p) => Math.min(rows.length, p + 1));
+      } else if (e.key === 'ArrowLeft') {
+        setViewMode('review');
+        setSelPly((p) => Math.max(0, p - 1));
+      } else if (e.key === 'Home') {
+        setViewMode('review');
+        setSelPly(0);
+      } else if (e.key === 'End') {
+        setSelPly(rows.length);
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -230,26 +338,70 @@ export const GameReviewPage: React.FC = () => {
   const activeRow = selPly > 0 ? rows[selPly - 1] : null;
   useEffect(() => setShowBest(false), [selPly]);
   const lineFen = activeRow?.fenBefore ?? rows[0]?.fenBefore ?? new Chess().fen();
-  useEffect(() => { setVariation(null); setPositionLines([]); setWantLines(false); }, [lineFen, matchId]);
+  useEffect(() => {
+    setVariation(null);
+    setPositionLines([]);
+    setWantLines(false);
+  }, [lineFen, matchId]);
   useEffect(() => {
     if (!wantLines || stage !== 'ready') return;
     let cancelled = false;
     const endForeground = beginForegroundReview();
     const worker = new StockfishWorkerClient('lite');
     setLineStatus('Calculating three variations…');
-    void worker.analyze({fen: lineFen, depth: 10, multipv: 3})
-      .then(res => { if (!cancelled) { setPositionLines(res.lines); setLineStatus(''); } })
-      .catch(() => { if (!cancelled) setLineStatus('Unable to calculate lines. Turn off and retry.'); })
-      .finally(() => { worker.dispose(); endForeground(); });
-    return () => { cancelled = true; worker.dispose(); endForeground(); };
+    void worker
+      .analyze({ fen: lineFen, depth: 10, multipv: 3 })
+      .then((res) => {
+        if (!cancelled) {
+          setPositionLines(res.lines);
+          setLineStatus('');
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setLineStatus('Unable to calculate lines. Turn off and retry.');
+      })
+      .finally(() => {
+        worker.dispose();
+        endForeground();
+      });
+    return () => {
+      cancelled = true;
+      worker.dispose();
+      endForeground();
+    };
   }, [wantLines, stage, lineFen]);
-  const activeFen = activeRow ? (showBest ? activeRow.fenBefore : activeRow.fenAfter) : (rows[0]?.fenBefore ?? new Chess().fen());
+
+  const activeFen = activeRow
+    ? (showBest ? activeRow.fenBefore : activeRow.fenAfter)
+    : (rows[0]?.fenBefore ?? new Chess().fen());
   const activeArrow =
-    showBest && activeRow && activeRow.bestMoveUci.length >= 4 && activeRow.label !== 'best' && activeRow.label !== 'brilliant'
+    viewMode === 'review' &&
+    showBest &&
+    activeRow &&
+    activeRow.bestMoveUci.length >= 4 &&
+    activeRow.label !== 'best' &&
+    activeRow.label !== 'brilliant'
       ? { from: activeRow.bestMoveUci.slice(0, 2), to: activeRow.bestMoveUci.slice(2, 4) }
       : null;
+  const squareBadge =
+    viewMode === 'review' &&
+    !variation &&
+    !showBest &&
+    activeRow &&
+    activeRow.uci.length >= 4 &&
+    LABEL_META[activeRow.label]
+      ? {
+          square: activeRow.uci.slice(2, 4),
+          symbol: LABEL_META[activeRow.label].short,
+          icon: <MoveBadgeGlyph label={activeRow.label} size={12} color="#0b1117" />,
+          color: LABEL_META[activeRow.label].color,
+          title: `${activeRow.san} — ${LABEL_META[activeRow.label].name}`,
+        }
+      : null;
   const criticalMoments = useMemo(() => rows.filter((r) => r.isCritical), [rows]);
-  const wdl = activeRow?.wdl ?? { white: 33.3, draw: 33.4, black: 33.3 };
+  const whiteBarPct = computeEvalPercentWhite(activeRow?.evalAfter ?? null);
+  const whiteWinning = whiteBarPct >= 50;
+  const evalShortText = formatCompactEval(activeRow?.evalAfter ?? null);
 
   const countsBySide = useMemo(() => {
     const w: Partial<Record<MoveLabel, number>> = {};
@@ -261,17 +413,23 @@ export const GameReviewPage: React.FC = () => {
     return { w, b };
   }, [rows]);
 
-  const graphPoints = useMemo(() => {
+  const areaPathWhite = useMemo(() => {
     if (!rows.length) return '';
-    return rows.map((r, idx) => {
+    const pts = rows.map((r, idx) => {
       const x = (idx / Math.max(1, rows.length - 1)) * 100;
       const cp = Math.max(-1000, Math.min(1000, scoreToCentipawns(r.evalAfter)));
-      const y = 50 - (cp / 1000) * 44;
+      const y = 50 - (cp / 1000) * 46;
       return `${x.toFixed(1)},${y.toFixed(1)}`;
-    }).join(' ');
+    });
+    return `M 0,100 L ${pts.join(' L ')} L 100,100 Z`;
   }, [rows]);
 
-  // Empty selection screen: show completed games cleanly (zero demo PGN, zero dev controls)
+  const startGuidedReview = (tab: 'coach' | 'moves' | 'lines' = 'coach', ply = 1) => {
+    setViewMode('review');
+    setPanelTab(tab);
+    setSelPly(rows.length ? Math.max(0, Math.min(rows.length, ply)) : 0);
+  };
+
   if (!matchId) {
     if (!user) {
       return (
@@ -283,7 +441,7 @@ export const GameReviewPage: React.FC = () => {
       );
     }
     return (
-      <div style={{ maxWidth: 760 }}>
+      <div style={{ maxWidth: 760, margin: '0 auto' }}>
         <div className="page-header">
           <div>
             <h1>Game Review</h1>
@@ -293,38 +451,45 @@ export const GameReviewPage: React.FC = () => {
         </div>
         <div className="card" style={{ padding: 0 }}>
           {loadingList ? (
-            <div style={{ padding: 20 }}><div className="skeleton" style={{ width: '60%' }} /></div>
+            <div style={{ padding: 20 }}>
+              <div className="skeleton" style={{ width: '60%', marginBottom: 8 }} />
+              <div className="skeleton" style={{ width: '40%' }} />
+            </div>
           ) : completedMatches.length === 0 ? (
             <div style={{ padding: 24, textAlign: 'center' }}>
-              <p className="secondary small" style={{ marginTop: 0 }}>No completed games yet. Finish a game to unlock automatic Game Review.</p>
+              <p className="secondary small" style={{ marginTop: 0 }}>
+                No completed games yet. Finish a game to unlock automatic Game Review.
+              </p>
               <Link to="/play" className="btn btn-primary btn-sm">Play Online</Link>
             </div>
-          ) : completedMatches.map((m, idx) => {
-            const w = m.participants?.white ?? { displayName: 'White', countryCode: 'UN', avatarVersion: 0 };
-            const b = m.participants?.black ?? { displayName: 'Black', countryCode: 'UN', avatarVersion: 0 };
-            return (
-              <Link key={m.id} to={`/review?matchId=${encodeURIComponent(m.id)}`} className="review-list-row">
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-                  <PlayerAvatar userId={w.id} avatarVersion={w.avatarVersion} displayName={w.displayName} size={32} />
-                  <div style={{ minWidth: 0 }}>
-                    <div style={{ fontWeight: 700, fontSize: '0.92rem', display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
-                      <CountryFlag code={w.countryCode} width={15} height={11} />
-                      <span>{w.displayName}</span>
-                      <span className="muted tiny">vs</span>
-                      <CountryFlag code={b.countryCode} width={15} height={11} />
-                      <span>{b.displayName}</span>
-                    </div>
-                    <div className="tiny muted">
-                      {m.timeControlLabel} · {m.moves?.length ?? 0} plies · {m.outcome?.replace('_', ' ') ?? m.status}
+          ) : (
+            completedMatches.map((m, idx) => {
+              const w = m.participants?.white ?? { displayName: 'White', countryCode: 'UN', avatarVersion: 0 };
+              const b = m.participants?.black ?? { displayName: 'Black', countryCode: 'UN', avatarVersion: 0 };
+              return (
+                <Link key={m.id} to={`/review?matchId=${encodeURIComponent(m.id)}`} className="review-list-row">
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                    <PlayerAvatar userId={w.id} avatarVersion={w.avatarVersion} displayName={w.displayName} size={32} />
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontWeight: 700, fontSize: '0.92rem', display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                        <CountryFlag code={w.countryCode} width={15} height={11} />
+                        <span>{w.displayName}</span>
+                        <span className="muted tiny">vs</span>
+                        <CountryFlag code={b.countryCode} width={15} height={11} />
+                        <span>{b.displayName}</span>
+                      </div>
+                      <div className="tiny muted">
+                        {m.timeControlLabel} · {m.moves?.length ?? 0} plies · {m.outcome?.replace('_', ' ') ?? m.status}
+                      </div>
                     </div>
                   </div>
-                </div>
-                <span className={`badge ${idx === 0 ? 'badge-gold' : ''}`}>
-                  {idx === 0 ? 'Latest' : 'Review'}
-                </span>
-              </Link>
-            );
-          })}
+                  <span className={`badge ${idx === 0 ? 'badge-gold' : ''}`}>
+                    {idx === 0 ? 'Latest' : 'Review'}
+                  </span>
+                </Link>
+              );
+            })
+          )}
         </div>
       </div>
     );
@@ -332,21 +497,35 @@ export const GameReviewPage: React.FC = () => {
 
   const pWhite = match?.participants?.white ?? { displayName: 'White', countryCode: 'UN', rating: null, avatarVersion: 0 };
   const pBlack = match?.participants?.black ?? { displayName: 'Black', countryCode: 'UN', rating: null, avatarVersion: 0 };
+  const topPlayer = flipped ? pWhite : pBlack;
+  const bottomPlayer = flipped ? pBlack : pWhite;
+  const topIsWhite = flipped;
+  const bottomIsWhite = !flipped;
 
   if (stage === 'loading' || stage === 'preparing') {
     const pct = totalCount > 0 ? Math.min(100, Math.round((doneCount / totalCount) * 100)) : 0;
     return (
-      <div className="card" style={{ maxWidth: 520, margin: '40px auto', textAlign: 'center', padding: 28 }}>
-        <h2 style={{ marginTop: 0 }}>Preparing your Game Review</h2>
-        <p className="secondary small" style={{ marginBottom: 14 }}>
-          Analyzing opening, middlegame and endgame…
-        </p>
-        <div style={{ height: 7, background: 'var(--sidebar)', borderRadius: 99, overflow: 'hidden', marginBottom: 10 }}>
-          <div style={{ width: `${Math.max(6, pct)}%`, height: '100%', background: 'var(--accent)', transition: 'width 200ms' }} />
+      <div className="gr-shell">
+        <div className="gr-header">
+          <div className="gr-header-title">
+            <Link to="/review" className="btn btn-sm btn-ghost btn-icon" aria-label="Back to games">
+              <ArrowLeft size={18} />
+            </Link>
+            <h1>Game Review</h1>
+          </div>
         </div>
-        <div className="tiny muted">
-          {totalCount > 0 && doneCount > 0 ? `Move ${doneCount} / ${totalCount} · ` : ''}
-          {stageMsg}
+        <div className="card" style={{ maxWidth: 520, width: '100%', margin: '28px auto', textAlign: 'center', padding: 28 }}>
+          <h2 style={{ marginTop: 0 }}>Preparing your Game Review</h2>
+          <p className="secondary small" style={{ marginBottom: 14 }}>
+            Analyzing opening, middlegame and endgame…
+          </p>
+          <div style={{ height: 8, background: 'var(--sidebar)', borderRadius: 99, overflow: 'hidden', marginBottom: 10 }}>
+            <div style={{ width: `${Math.max(6, pct)}%`, height: '100%', background: '#5d9948', transition: 'width 200ms' }} />
+          </div>
+          <div className="tiny muted">
+            {totalCount > 0 && doneCount > 0 ? `Move ${doneCount} / ${totalCount} · ` : ''}
+            {stageMsg}
+          </div>
         </div>
       </div>
     );
@@ -354,168 +533,524 @@ export const GameReviewPage: React.FC = () => {
 
   if (stage === 'error') {
     return (
-      <div className="card" style={{ maxWidth: 500, margin: '40px auto', textAlign: 'center', padding: 26 }}>
-        <div className="notice notice-error" style={{ marginBottom: 14 }}>{err}</div>
-        <Link to="/review" className="btn btn-primary btn-sm">Back to Games</Link>
+      <div className="gr-shell">
+        <div className="gr-header">
+          <div className="gr-header-title">
+            <Link to="/review" className="btn btn-sm btn-ghost btn-icon" aria-label="Back to games">
+              <ArrowLeft size={18} />
+            </Link>
+            <h1>Game Review</h1>
+          </div>
+        </div>
+        <div className="card" style={{ maxWidth: 500, width: '100%', margin: '28px auto', textAlign: 'center', padding: 26 }}>
+          <div className="notice notice-error" style={{ marginBottom: 14 }}>{err}</div>
+          <div style={{ display: 'flex', justifyContent: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => retryReview((n) => n + 1)}>
+              Retry Review
+            </button>
+            <Link to="/review" className="btn btn-sm">Back to Games</Link>
+          </div>
+        </div>
       </div>
     );
   }
 
   const moveItems = rows.map((r) => ({ ply: r.ply, san: r.san, label: r.label }));
+  const resultLabel = match?.outcome === 'white_win' ? '1 – 0' : match?.outcome === 'black_win' ? '0 – 1' : '½ – ½';
+
   const jumpCritical = (dir: -1 | 1) => {
-    const targets = dir === 1
-      ? criticalMoments.filter((c) => c.ply > selPly)
-      : [...criticalMoments].reverse().filter((c) => c.ply < selPly);
-    if (targets[0]) setSelPly(targets[0].ply);
+    const targets =
+      dir === 1
+        ? criticalMoments.filter((c) => c.ply > selPly)
+        : [...criticalMoments].reverse().filter((c) => c.ply < selPly);
+    if (targets[0]) {
+      setViewMode('review');
+      setSelPly(targets[0].ply);
+    }
   };
 
-  return (
+  const handleGraphClick = (e: React.MouseEvent<SVGSVGElement>) => {
+    if (!rows.length) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+    startGuidedReview('coach', Math.min(rows.length, Math.max(1, Math.round(ratio * (rows.length - 1)) + 1)));
+  };
+
+  const handleNext = () => {
+    if (variation) {
+      setVariation({
+        ...variation,
+        index: Math.min(variation.plies.length - 1, variation.index + 1),
+      });
+      return;
+    }
+    if (selPly < rows.length) setSelPly((p) => p + 1);
+  };
+
+  const handlePrev = () => {
+    if (variation) {
+      setVariation({ ...variation, index: Math.max(0, variation.index - 1) });
+      return;
+    }
+    if (selPly > 0) setSelPly((p) => p - 1);
+  };
+
+  const renderEvalGraph = () => (
+    <div className="gr-graph-area-wrap">
+      <svg
+        viewBox="0 0 100 100"
+        className="gr-graph-box"
+        preserveAspectRatio="none"
+        onClick={handleGraphClick}
+        role="img"
+        aria-label="Evaluation graph — click to jump to a move"
+      >
+        <path d={areaPathWhite} fill="#eef1f5" />
+        <line x1="0" y1="50" x2="100" y2="50" stroke="rgba(110,120,132,0.5)" strokeWidth="1" />
+        {rows.length > 0 && selPly > 0 && viewMode === 'review' && (
+          <line
+            x1={((selPly - 1) / Math.max(1, rows.length - 1)) * 100}
+            y1="0"
+            x2={((selPly - 1) / Math.max(1, rows.length - 1)) * 100}
+            y2="100"
+            stroke="#5d9948"
+            strokeWidth="1.6"
+          />
+        )}
+      </svg>
+    </div>
+  );
+
+  const renderClassTable = () => (
     <div>
-      <div className="page-header">
-        <div>
-          <h1>Game Review</h1>
-          <div className="page-sub">
-            {openingInfo ? `${openingInfo.eco} · ${openingInfo.name} · ` : ''}
-            {match?.timeControlLabel} · {rows.length} plies · {completedLevel === 'full' ? 'Full' : 'Normal'} · {engineLabel} ({actualDepthLabel})
-          </div>
+      <div className="gr-class-table gr-class-head">
+        <span style={{ textAlign: 'center' }}>White</span>
+        <span style={{ textAlign: 'center' }}>Classification</span>
+        <span style={{ textAlign: 'center' }}>Black</span>
+      </div>
+      <div className="gr-class-table" style={{ marginTop: 6 }}>
+        {CLASS_ORDER.filter((k) => {
+          // Always show the core Chess.com tiers cleanly in Summary mode, hide empty rare rows.
+          if (k === 'brilliant' || k === 'great' || k === 'best' || k === 'excellent' || k === 'good' || k === 'book' || k === 'inaccuracy' || k === 'mistake' || k === 'missed_win' || k === 'blunder') {
+            return true;
+          }
+          return (countsBySide.w[k] ?? 0) > 0 || (countsBySide.b[k] ?? 0) > 0;
+        }).map((k) => (
+          <React.Fragment key={k}>
+            <span className="gr-class-count">{countsBySide.w[k] ?? 0}</span>
+            <span className="gr-class-row-center">
+              <span className="gr-class-pill" style={{ background: LABEL_META[k].color }}>
+                <MoveBadgeGlyph label={k} size={12} color="#0b1117" />
+              </span>
+              <span style={{ color: LABEL_META[k].color }}>{LABEL_META[k].name}</span>
+            </span>
+            <span className="gr-class-count">{countsBySide.b[k] ?? 0}</span>
+          </React.Fragment>
+        ))}
+      </div>
+    </div>
+  );
+
+  const renderCoachCard = (className: string) => {
+    const meta = activeRow ? LABEL_META[activeRow.label] : null;
+    return (
+      <div className={`gr-coach-card ${className}`} data-testid={`coach-card-${className}`}>
+        <div className="gr-coach-avatar" aria-hidden="true">
+          <Compass size={22} />
         </div>
-        <div style={{ display: 'flex', gap: 6 }}>
-          <Link to="/review" className="btn btn-sm">All Games</Link>
-          {completedLevel === 'normal' && <button className="btn btn-sm" title="Optional first-time download: 108 MiB; deeper analysis" onClick={() => { setFullMatchId(matchId); retryReview(n => n+1); }}>Full Review</button>}
-          <button className="btn btn-primary btn-sm" onClick={() => { setGuidedOpen(true); if (selPly === 0 && rows.length) setSelPly(1); }}>
-            <Play size={14} /> Start Review
+        <div className="gr-coach-bubble">
+          {activeRow && meta ? (
+            <>
+              <div className="gr-coach-headline">
+                <span className="gr-coach-badge" style={{ background: meta.color }}>
+                  <MoveBadgeGlyph label={activeRow.label} size={11} color="#0b1117" />
+                  <span>{meta.name}</span>
+                </span>
+                <span>
+                  {activeRow.moveNumber}
+                  {activeRow.side === 'w' ? '.' : '...'} {activeRow.san}
+                </span>
+                <span className="tiny muted" style={{ marginLeft: 'auto', fontVariantNumeric: 'tabular-nums' }}>
+                  {formatWhiteScore(activeRow.evalAfter)}
+                </span>
+              </div>
+              <div className="gr-coach-text">
+                {activeRow.commentary || 'Engine-evaluated position.'}
+                {activeRow.bestMoveSan && activeRow.label !== 'best' && activeRow.label !== 'brilliant'
+                  ? ` Best move: ${activeRow.bestMoveSan}.`
+                  : ''}
+                {activeRow.pvSan.length > 1 ? ` Line: ${activeRow.pvSan.slice(0, 5).join(' ')}` : ''}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="gr-coach-headline">
+                <span>Game Review · {resultLabel}</span>
+              </div>
+              <div className="gr-coach-text">
+                {openingInfo ? `${openingInfo.eco} ${openingInfo.name}. ` : ''}
+                White {formatAccuracy(whiteAcc, '—')} vs Black {formatAccuracy(blackAcc, '—')}. Tap Next to walk through each move.
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  const renderNavBar = (extraClass: string) => (
+    <div className={`gr-nav-bar ${extraClass}`}>
+      <div className="gr-nav-tools">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+          <button type="button" className="btn btn-sm" onClick={() => setViewMode('summary')}>
+            Summary
+          </button>
+          <button type="button" className="btn btn-sm btn-icon" title="Previous critical moment" aria-label="Previous critical moment" onClick={() => jumpCritical(-1)}>
+            <SkipBack size={15} />
+          </button>
+          <button type="button" className="btn btn-sm btn-icon" title="Next critical moment" aria-label="Next critical moment" onClick={() => jumpCritical(1)}>
+            <SkipForward size={15} />
+          </button>
+          <span className="tiny muted" style={{ fontVariantNumeric: 'tabular-nums', paddingLeft: 2 }}>
+            {variation ? `Line ${variation.index + 1}/${variation.plies.length}` : `${selPly} / ${rows.length}`}
+          </span>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+          {activeRow && activeRow.bestMoveUci && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              aria-pressed={showBest}
+              onClick={() => setShowBest((v) => !v)}
+            >
+              <Lightbulb size={14} /> {showBest ? 'Played' : 'Best'}
+            </button>
+          )}
+          <button type="button" className="btn btn-sm btn-ghost btn-icon" onClick={() => setFlipped((f) => !f)} title="Flip board" aria-label="Flip board">
+            <RotateCw size={15} />
           </button>
         </div>
       </div>
+      <div className="gr-nav-primary">
+        <button type="button" className="btn btn-sm btn-icon" style={{ minHeight: 44 }} title="First move" aria-label="First move" onClick={() => setSelPly(0)} disabled={Boolean(variation) || selPly === 0}>
+          <ChevronFirst size={18} />
+        </button>
+        <button type="button" className="btn btn-sm btn-icon" style={{ minHeight: 44 }} title="Previous move" aria-label="Previous move" onClick={handlePrev} disabled={variation ? variation.index === 0 : selPly === 0}>
+          <ChevronLeft size={18} />
+        </button>
+        <button
+          type="button"
+          className="gr-next-btn"
+          onClick={handleNext}
+          disabled={variation ? variation.index >= variation.plies.length - 1 : selPly >= rows.length}
+        >
+          <span>{variation ? 'Next Line Move' : selPly === 0 ? 'Start Review' : selPly >= rows.length ? 'Done' : 'Next'}</span>
+          <ChevronRight size={18} />
+        </button>
+        <button type="button" className="btn btn-sm btn-icon" style={{ minHeight: 44 }} title="Last move" aria-label="Last move" onClick={() => setSelPly(rows.length)} disabled={Boolean(variation) || selPly >= rows.length}>
+          <ChevronLast size={18} />
+        </button>
+      </div>
+    </div>
+  );
 
-      {/* Match Result Header */}
-      <div className="card card-tight" style={{ marginBottom: 14 }}>
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr auto 1fr', alignItems: 'center', gap: 12 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-            <PlayerAvatar userId={pWhite.id} avatarVersion={pWhite.avatarVersion} displayName={pWhite.displayName} size={42} />
-            <div style={{ minWidth: 0 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontWeight: 800 }}>
-                <CountryFlag code={pWhite.countryCode} width={16} height={12} />
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{pWhite.displayName}</span>
-              </div>
-              <div className="tiny muted">White{pWhite.rating ? ` · ${pWhite.rating}` : ''}</div>
+  return (
+    <div className="gr-shell" data-view-mode={viewMode}>
+      <div className="gr-header">
+        <div className="gr-header-title">
+          <Link to="/review" className="btn btn-sm btn-ghost btn-icon" aria-label="All games" title="All games">
+            <ArrowLeft size={18} />
+          </Link>
+          <div style={{ minWidth: 0 }}>
+            <h1>Game Review</h1>
+            <div className="gr-header-sub">
+              {openingInfo ? `${openingInfo.eco} · ${openingInfo.name} · ` : ''}
+              {match?.timeControlLabel} · {rows.length} plies · {completedLevel === 'full' ? 'Full' : 'Normal'} · {engineLabel} ({actualDepthLabel})
             </div>
           </div>
-          <div style={{ textAlign: 'center' }}>
-            <div style={{ fontSize: '1.25rem', fontWeight: 900 }}>
-              {match?.outcome === 'white_win' ? '1 – 0' : match?.outcome === 'black_win' ? '0 – 1' : '½ – ½'}
-            </div>
-            <div className="tiny muted">{match?.terminationReason?.replace('_', ' ') ?? 'Completed'}</div>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 10, minWidth: 0, textAlign: 'right' }}>
-            <div style={{ minWidth: 0 }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 5, fontWeight: 800 }}>
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{pBlack.displayName}</span>
-                <CountryFlag code={pBlack.countryCode} width={16} height={12} />
-              </div>
-              <div className="tiny muted">Black{pBlack.rating ? ` · ${pBlack.rating}` : ''}</div>
-            </div>
-            <PlayerAvatar userId={pBlack.id} avatarVersion={pBlack.avatarVersion} displayName={pBlack.displayName} size={42} />
-          </div>
+        </div>
+        <div className="gr-header-actions">
+          {completedLevel === 'normal' && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              title="Optional first-time download: 108 MiB; deeper analysis"
+              onClick={() => {
+                setFullMatchId(matchId);
+                retryReview((n) => n + 1);
+              }}
+            >
+              Full Review
+            </button>
+          )}
+          <Link to="/review" className="btn btn-sm">All Games</Link>
         </div>
       </div>
 
-      <div className="play-layout play-layout-wide">
-        <div className="board-col">
-          <ChessBoard
-            fen={variation ? variation.plies[variation.index]?.fen ?? lineFen : activeFen}
-            flipped={flipped}
-            interactive={false}
-            lastMove={!variation && !showBest && activeRow && activeRow.uci.length >= 4 ? { from: activeRow.uci.slice(0, 2), to: activeRow.uci.slice(2, 4) } : null}
-            bestMoveArrow={variation ? null : activeArrow}
-          />
-          {variation && <VariationControls variation={variation} onChange={setVariation} onBack={() => setVariation(null)} />}
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-            <div style={{ display: 'flex', gap: 4 }}>
-              <button className="btn btn-sm btn-icon" title="First move" onClick={() => setSelPly(0)}><ChevronFirst size={16} /></button>
-              <button className="btn btn-sm btn-icon" title="Previous critical" onClick={() => jumpCritical(-1)}><SkipBack size={15} /></button>
-              <button className="btn btn-sm btn-icon" title="Previous move" onClick={() => setSelPly((p) => Math.max(0, p - 1))}><ChevronLeft size={16} /></button>
-              <button className="btn btn-sm btn-icon" title="Next move" onClick={() => setSelPly((p) => Math.min(rows.length, p + 1))}><ChevronRight size={16} /></button>
-              <button className="btn btn-sm btn-icon" title="Next critical" onClick={() => jumpCritical(1)}><SkipForward size={15} /></button>
-              <button className="btn btn-sm btn-icon" title="Last move" onClick={() => setSelPly(rows.length)}><ChevronLast size={16} /></button>
-            </div>
-            {activeRow && activeRow.bestMoveUci && <button className="btn btn-sm" aria-pressed={showBest} onClick={() => setShowBest((v) => !v)}>{showBest ? 'Played move' : 'Show best move'}</button>}
-            <button className="btn btn-sm btn-ghost" onClick={() => setFlipped(!flipped)} title="Flip board"><RotateCw size={15} /></button>
-          </div>
-        </div>
+      <div className="gr-workspace">
+        <div className="gr-board-col">
+          {viewMode === 'review' && renderCoachCard('gr-coach-mobile')}
 
-        <div className="grid" style={{ gap: 12 }}>
-          <div className="card card-tight">
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 10 }}>
-              <div className="card-elevated" style={{ padding: 10, textAlign: 'center' }}>
-                <div className="tiny muted">White Accuracy</div>
-                <div style={{ fontSize: '1.55rem', fontWeight: 900 }}>{formatAccuracy(whiteAcc, '—')}</div>
-                {whitePerf && <div className="tiny muted">Est. Perf: ~{whitePerf}</div>}
-              </div>
-              <div className="card-elevated" style={{ padding: 10, textAlign: 'center' }}>
-                <div className="tiny muted">Black Accuracy</div>
-                <div style={{ fontSize: '1.55rem', fontWeight: 900 }}>{formatAccuracy(blackAcc, '—')}</div>
-                {blackPerf && <div className="tiny muted">Est. Perf: ~{blackPerf}</div>}
+          {viewMode === 'review' && (
+            <div className="gr-eval-horiz" aria-hidden="true">
+              <div className="gr-eval-horiz-fill" style={{ width: `${whiteBarPct.toFixed(1)}%` }} />
+              <span className="gr-eval-horiz-label">{formatWhiteScore(activeRow?.evalAfter ?? null)}</span>
+            </div>
+          )}
+
+          <div className="gr-player-strip gr-board-aligned">
+            <div className="gr-player-left">
+              <PlayerAvatar userId={topPlayer.id} avatarVersion={topPlayer.avatarVersion} displayName={topPlayer.displayName} size={28} />
+              <div className="gr-player-name">
+                <span className={`gr-side-dot ${topIsWhite ? 'white' : 'black'}`} aria-hidden="true" />
+                <CountryFlag code={topPlayer.countryCode} width={15} height={11} />
+                <span className="name-text">{topPlayer.displayName}</span>
+                {topPlayer.rating ? <span className="tiny muted">({topPlayer.rating})</span> : null}
               </div>
             </div>
-            <div className="tiny muted" style={{ marginBottom: 8 }} title="Accuracy is Ascendra's engine-based estimate, not Chess.com CAPS2; engine depth and evaluations may differ.">Ascendra accuracy · {accuracyModel === 'unknown' ? 'saved model unknown' : accuracyModel}</div>
-            <div className="wdl-bar" title={`W ${wdl.white}% / D ${wdl.draw}% / B ${wdl.black}%`}>
-              <div style={{ width: `${wdl.white}%`, background: '#E2E8F0' }} />
-              <div style={{ width: `${wdl.draw}%`, background: '#7D8998' }} />
-              <div style={{ width: `${wdl.black}%`, background: '#1A2027' }} />
-            </div>
-            <div className="tiny muted" style={{ display: 'flex', justifyContent: 'space-between', margin: '4px 0 8px' }}>
-              <span>Win {wdl.white}%</span><span>Draw {wdl.draw}%</span><span>Black {wdl.black}%</span>
-            </div>
-            <svg viewBox="0 0 100 100" style={{ width: '100%', height: 84, background: 'var(--sidebar)', borderRadius: 6, border: '1px solid var(--border-subtle)' }} preserveAspectRatio="none">
-              <line x1="0" y1="50" x2="100" y2="50" stroke="rgba(168,179,192,0.22)" strokeDasharray="2 2" />
-              <polyline fill="none" stroke="#70B58B" strokeWidth="1.9" points={graphPoints} />
-            </svg>
+            <span className={`gr-acc-pill ${topIsWhite ? 'white' : 'black'}`}>
+              {formatAccuracy(topIsWhite ? whiteAcc : blackAcc, '—')}
+            </span>
           </div>
 
-          {activeRow ? (
-            <div className="card-elevated">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4, flexWrap: 'wrap' }}>
-                <span className="badge" style={{ borderColor: LABEL_META[activeRow.label].color, color: LABEL_META[activeRow.label].color }}>
-                  {LABEL_META[activeRow.label].short} {LABEL_META[activeRow.label].name}
+          <div className="gr-board-with-eval">
+            <div className="gr-eval-wrap" aria-label={`Evaluation ${formatWhiteScore(activeRow?.evalAfter ?? null)}`}>
+              <div className="gr-eval-bar">
+                <div
+                  className={`gr-eval-fill ${flipped ? 'top' : 'bottom'}`}
+                  style={{ height: `${whiteBarPct.toFixed(1)}%` }}
+                />
+                <span
+                  className={`gr-eval-label ${
+                    flipped
+                      ? (whiteWinning ? 'flipped-white' : 'flipped-black')
+                      : (whiteWinning ? 'light-side' : 'dark-side')
+                  }`}
+                >
+                  {evalShortText}
                 </span>
-                <strong>{activeRow.moveNumber}{activeRow.side === 'w' ? '.' : '...'} {activeRow.san}</strong>
-                <span className="tiny muted">Eval {formatWhiteScore(activeRow.evalAfter)} · d{activeRow.depth}</span>
-              </div>
-              <div className="small secondary">
-                {activeRow.commentary || 'Engine-evaluated position.'}
-                {activeRow.bestMoveSan && activeRow.label !== 'best' ? ` Best move: ${activeRow.bestMoveSan}.` : ''}
-                {activeRow.pvSan.length > 1 ? ` Line: ${activeRow.pvSan.slice(0, 5).join(' ')}` : ''}
               </div>
             </div>
-          ) : guidedOpen ? (
-            <div className="card-elevated small muted">Starting position — press Next Move (→) to step through the game.</div>
-          ) : null}
 
-          <div className="card card-tight">
-            <div className="chip-row" style={{justifyContent:'space-between'}}>
-              <strong className="small">Engine variations</strong>
-              <button className="btn btn-sm" aria-pressed={wantLines} onClick={() => { setVariation(null); setPositionLines([]); setWantLines(v=>!v); }}>{wantLines ? 'Close lines' : 'Analyze position (3 lines)'}</button>
-            </div>
-            {wantLines && <><p className="tiny muted">{lineStatus || 'Explore any legal move in a line; main game is preserved.'}</p><EngineLinesPanel fen={lineFen} lines={positionLines} onExplore={setVariation} /></>}
-          </div>
-          <div className="card card-tight">
-            <div className="tiny muted" style={{ fontWeight: 700, marginBottom: 6 }}>CLASSIFICATIONS</div>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr auto auto', gap: '3px 12px', fontSize: '0.8rem' }}>
-              {CLASS_ORDER.filter((k) => (countsBySide.w[k] ?? 0) > 0 || (countsBySide.b[k] ?? 0) > 0).map((k) => (
-                <React.Fragment key={k}>
-                  <span style={{ color: LABEL_META[k].color, fontWeight: 700 }}>{LABEL_META[k].short} {LABEL_META[k].name}</span>
-                  <span>{countsBySide.w[k] ?? 0}</span>
-                  <span>{countsBySide.b[k] ?? 0}</span>
-                </React.Fragment>
-              ))}
+            <div className="gr-board-square">
+              <ChessBoard
+                fen={variation ? variation.plies[variation.index]?.fen ?? lineFen : activeFen}
+                flipped={flipped}
+                interactive={false}
+                lastMove={
+                  !variation && !showBest && activeRow && activeRow.uci.length >= 4
+                    ? { from: activeRow.uci.slice(0, 2), to: activeRow.uci.slice(2, 4) }
+                    : null
+                }
+                bestMoveArrow={variation ? null : activeArrow}
+                squareBadge={squareBadge}
+              />
             </div>
           </div>
 
-          <div className="card card-tight">
-            <MoveList moves={moveItems} selectedPly={selPly} onSelectPly={setSelPly} autoFollowLatest={false} height={210} />
+          <div className="gr-player-strip gr-board-aligned">
+            <div className="gr-player-left">
+              <PlayerAvatar userId={bottomPlayer.id} avatarVersion={bottomPlayer.avatarVersion} displayName={bottomPlayer.displayName} size={28} />
+              <div className="gr-player-name">
+                <span className={`gr-side-dot ${bottomIsWhite ? 'white' : 'black'}`} aria-hidden="true" />
+                <CountryFlag code={bottomPlayer.countryCode} width={15} height={11} />
+                <span className="name-text">{bottomPlayer.displayName}</span>
+                {bottomPlayer.rating ? <span className="tiny muted">({bottomPlayer.rating})</span> : null}
+              </div>
+            </div>
+            <span className={`gr-acc-pill ${bottomIsWhite ? 'white' : 'black'}`}>
+              {formatAccuracy(bottomIsWhite ? whiteAcc : blackAcc, '—')}
+            </span>
           </div>
+
+          {variation && viewMode === 'review' && (
+            <div className="gr-board-aligned">
+              <VariationControls variation={variation} onChange={setVariation} onBack={() => setVariation(null)} />
+            </div>
+          )}
+
+          {viewMode === 'review' && renderNavBar('gr-nav-mobile card-elevated')}
         </div>
+
+        {/* Right Panel (Desktop) / Below Board (Mobile) */}
+        <aside className="gr-panel" aria-label="Game Review panel">
+          {viewMode === 'summary' ? (
+            <>
+              <div className="gr-panel-scroll">
+                {/* Summary Mode — matches Chess.com "Game Review - Chess Terms" & mobile summary */}
+                {renderEvalGraph()}
+
+                <div className="gr-summary-players">
+                  <div className="gr-summary-player">
+                    <PlayerAvatar userId={pWhite.id} avatarVersion={pWhite.avatarVersion} displayName={pWhite.displayName} size={34} />
+                    <span className="gr-summary-name">
+                      <span className="gr-side-dot white" style={{ display: 'inline-block', marginRight: 5, verticalAlign: 'middle' }} aria-hidden="true" />
+                      {pWhite.displayName}
+                    </span>
+                    <div className="gr-summary-score white" aria-label="White Accuracy">
+                      {formatAccuracy(whiteAcc, '—')}
+                    </div>
+                    {whitePerf && <span className="tiny muted">Est. ~{whitePerf}</span>}
+                  </div>
+                  <div className="gr-summary-vs">
+                    <span className="gr-summary-result">{resultLabel}</span>
+                    <span className="tiny muted">{match?.terminationReason?.replace('_', ' ') ?? 'Completed'}</span>
+                  </div>
+                  <div className="gr-summary-player">
+                    <PlayerAvatar userId={pBlack.id} avatarVersion={pBlack.avatarVersion} displayName={pBlack.displayName} size={34} />
+                    <span className="gr-summary-name">
+                      <span className="gr-side-dot black" style={{ display: 'inline-block', marginRight: 5, verticalAlign: 'middle' }} aria-hidden="true" />
+                      {pBlack.displayName}
+                    </span>
+                    <div className="gr-summary-score black" aria-label="Black Accuracy">
+                      {formatAccuracy(blackAcc, '—')}
+                    </div>
+                    {blackPerf && <span className="tiny muted">Est. ~{blackPerf}</span>}
+                  </div>
+                </div>
+
+                {renderClassTable()}
+
+                <div className="tiny muted" style={{ textAlign: 'center' }} title="Accuracy is Ascendra's engine-based estimate, not Chess.com CAPS2; engine depth and evaluations may differ.">
+                  Ascendra accuracy · {accuracyModel === 'unknown' ? 'saved model unknown' : accuracyModel}
+                </div>
+
+                <div className="gr-mobile-summary-cta">
+                  <button
+                    type="button"
+                    className="gr-next-btn gr-start-btn"
+                    onClick={() => startGuidedReview('coach', 1)}
+                  >
+                    <span>Start Review</span>
+                    <ChevronRight size={20} />
+                  </button>
+                  <div className="gr-summary-links">
+                    <button type="button" className="gr-summary-link" onClick={() => startGuidedReview('moves', selPly || 1)}>
+                      Moves ({rows.length})
+                    </button>
+                    <button type="button" className="gr-summary-link" onClick={() => startGuidedReview('lines', selPly || 1)}>
+                      Engine Lines
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="gr-summary-footer gr-summary-footer-desktop">
+                <button
+                  type="button"
+                  className="gr-next-btn gr-start-btn"
+                  onClick={() => startGuidedReview('coach', 1)}
+                >
+                  <span>Start Review</span>
+                  <ChevronRight size={20} />
+                </button>
+                <div className="gr-summary-links">
+                  <button type="button" className="gr-summary-link" onClick={() => startGuidedReview('moves', selPly || 1)}>
+                    Moves ({rows.length})
+                  </button>
+                  <button type="button" className="gr-summary-link" onClick={() => startGuidedReview('lines', selPly || 1)}>
+                    Engine Lines
+                  </button>
+                </div>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="gr-panel-tabs" role="tablist">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={panelTab === 'coach'}
+                  className={`gr-panel-tab ${panelTab === 'coach' ? 'active' : ''}`}
+                  onClick={() => setPanelTab('coach')}
+                >
+                  Coach
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={panelTab === 'moves'}
+                  className={`gr-panel-tab ${panelTab === 'moves' ? 'active' : ''}`}
+                  onClick={() => setPanelTab('moves')}
+                >
+                  Moves ({rows.length})
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={panelTab === 'lines'}
+                  className={`gr-panel-tab ${panelTab === 'lines' ? 'active' : ''}`}
+                  onClick={() => setPanelTab('lines')}
+                >
+                  Lines
+                </button>
+              </div>
+
+              <div className="gr-panel-scroll">
+                {panelTab === 'coach' && (
+                  <>
+                    {renderCoachCard('gr-coach-desktop')}
+                    {renderEvalGraph()}
+                    <div className="gr-acc-grid">
+                      <div className="gr-acc-box white-box">
+                        <div className="tiny muted">White Accuracy</div>
+                        <div className="gr-acc-num">{formatAccuracy(whiteAcc, '—')}</div>
+                      </div>
+                      <div className="gr-acc-box">
+                        <div className="tiny muted">Black Accuracy</div>
+                        <div className="gr-acc-num">{formatAccuracy(blackAcc, '—')}</div>
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                {panelTab === 'moves' && (
+                  <MoveList
+                    moves={moveItems}
+                    selectedPly={selPly}
+                    onSelectPly={(ply) => setSelPly(ply)}
+                    autoFollowLatest={false}
+                    height={360}
+                  />
+                )}
+
+                {panelTab === 'lines' && (
+                  <>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                      <strong className="small">Engine variations</strong>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        aria-pressed={wantLines}
+                        onClick={() => {
+                          setVariation(null);
+                          setPositionLines([]);
+                          setWantLines((v) => !v);
+                        }}
+                      >
+                        {wantLines ? 'Close lines' : 'Analyze position (3 lines)'}
+                      </button>
+                    </div>
+                    {wantLines ? (
+                      <>
+                        <p className="tiny muted" style={{ margin: 0 }}>
+                          {lineStatus || 'Explore any legal move in a line; main game is preserved.'}
+                        </p>
+                        <EngineLinesPanel fen={lineFen} lines={positionLines} onExplore={setVariation} />
+                      </>
+                    ) : (
+                      <p className="tiny muted" style={{ margin: 0 }}>
+                        Calculate up to three legal candidate lines from the current position on demand.
+                      </p>
+                    )}
+                  </>
+                )}
+              </div>
+
+              {renderNavBar('gr-nav-desktop')}
+            </>
+          )}
+        </aside>
       </div>
     </div>
   );

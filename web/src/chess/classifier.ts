@@ -23,15 +23,15 @@ export type MoveLabel =
 export const LABEL_META: Record<MoveLabel, { short: string; name: string; color: string }> = {
   brilliant: { short: '!!', name: 'Brilliant', color: '#26C6DA' },
   great: { short: '!', name: 'Great', color: '#5C9CE6' },
-  best: { short: '★', name: 'Best', color: '#7FA88A' },
-  excellent: { short: '✓', name: 'Excellent', color: '#8FC29B' },
-  good: { short: '•', name: 'Good', color: '#AAB8AD' },
-  book: { short: '📖', name: 'Book', color: '#C8AB72' },
-  forced: { short: '□', name: 'Forced', color: '#9BA59E' },
-  inaccuracy: { short: '?!', name: 'Inaccuracy', color: '#E0C060' },
-  mistake: { short: '?', name: 'Mistake', color: '#E59454' },
+  best: { short: '★', name: 'Best', color: '#56C271' },
+  excellent: { short: '✓', name: 'Excellent', color: '#7FD18E' },
+  good: { short: '✓', name: 'Good', color: '#A0D5A6' },
+  book: { short: 'B', name: 'Book', color: '#C8AB72' },
+  forced: { short: '→', name: 'Forced', color: '#8FA3B5' },
+  inaccuracy: { short: '?!', name: 'Inaccuracy', color: '#F3C94A' },
+  mistake: { short: '?', name: 'Mistake', color: '#F2994A' },
   missed_win: { short: '×', name: 'Miss', color: '#E07A85' },
-  blunder: { short: '??', name: 'Blunder', color: '#E06C75' },
+  blunder: { short: '??', name: 'Blunder', color: '#EF5350' },
 };
 
 export function classifyReviewedMove(params: {
