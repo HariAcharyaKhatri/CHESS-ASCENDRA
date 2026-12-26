@@ -219,8 +219,10 @@ describe('Master Production Features: AI Population, Dynamic Ratings, Profiles, 
     expect(downgrade.body.accepted).toBe(false);
     expect(downgrade.body.review.actualAvgDepth).toBe(22);
 
-    // Preferred review returns Full (depth 22) and policy keeps ads OFF & review FREE
-    const fetched = await request(app).get(`/api/v1/matches/${match.id}/review`).set('Authorization', `Bearer ${tok2}`).expect(200);
+    // Owner's preferred review returns Full; unverified client reviews are not shared.
+    const fetched = await request(app).get(`/api/v1/matches/${match.id}/review`).set('Authorization', `Bearer ${tok1}`).expect(200);
+    const opponentView = await request(app).get(`/api/v1/matches/${match.id}/review`).set('Authorization', `Bearer ${tok2}`).expect(200);
+    expect(opponentView.body.preferred).toBeNull();
     expect(fetched.body.preferred.analysisLevel).toBe('full');
     expect(fetched.body.normal.analysisLevel).toBe('normal');
     expect(fetched.body.policy.allowed).toBe(true);
@@ -240,32 +242,56 @@ describe('Master Production Features: AI Population, Dynamic Ratings, Profiles, 
     expect(fallback.source).toBe('free_fallback');
   });
 
-  it('supports human-first automatic matchmaking transitioning to AI after search window', async () => {
+  it('offers AI without leaving the human queue; only the exact offered AI may be accepted once', async () => {
     const solo = store.createUser({ username: 'SoloBullet', email: 'solo@test.com', password: 'Password123!' });
     const tok = signAccessToken({ sub: solo.id, username: solo.username, role: 'player', isGuest: false }, jwtSecret);
     const sock = ioClient(`http://127.0.0.1:${port}`, { auth: { token: tok }, transports: ['websocket'] });
-    await waitForEvent(sock, 'connect');
-
-    const queuedP = waitForEvent<{ fallbackAfterSeconds: number }>(sock, 'matchmaking:queued');
-    const aiMatchP = waitForEvent<{ autoFallback: boolean; isAi: boolean; aiOpponent: { id: string; isAi: boolean } }>(
-      sock,
-      'matchmaking:ai_matched',
-      8000,
-    );
-    sock.emit('matchmaking:join', {
-      mode: 'ranked',
-      timeCategory: 'bullet',
-      timeControlLabel: '1+0',
-      initialSeconds: 60,
-      incrementSeconds: 0,
-      humanOnly: false,
-    });
-    const queued = await queuedP;
-    expect(queued.fallbackAfterSeconds).toBe(5);
-    const aiMatch = await aiMatchP;
-    expect(aiMatch.autoFallback).toBe(true);
-    expect(aiMatch.isAi).toBe(true);
-    expect(aiMatch.aiOpponent.isAi).toBe(true);
-    sock.disconnect();
+    const join = { mode: 'ranked', timeCategory: 'bullet', timeControlLabel: '1+0', initialSeconds: 60, incrementSeconds: 0, humanOnly: false };
+    try {
+      await waitForEvent(sock, 'connect');
+      const queuedP = waitForEvent<{ fallbackAfterSeconds: number }>(sock, 'matchmaking:queued');
+      const offerP = waitForEvent<any>(sock, 'matchmaking:fallback_ready', 8000);
+      let started = 0;
+      sock.on('matchmaking:ai_matched', () => started++);
+      sock.emit('matchmaking:join', join);
+      expect((await queuedP).fallbackAfterSeconds).toBe(5);
+      const offer = await offerP;
+      expect(offer.aiOpponent.isAi).toBe(true);
+      expect(started).toBe(0);
+      const ack = (event: string, payload: any) => new Promise<any>(resolve => sock.emit(event, payload, resolve));
+      const wrong = [...store.aiIdentities.keys()].find(id => id !== offer.aiOpponent.id)!;
+      const denied = await ack('matchmaking:accept_ai', { offerId: offer.offerId, aiIdentityId: wrong });
+      expect(denied.ok).toBe(false);
+      expect(started).toBe(0);
+      const accept = { offerId: offer.offerId, aiIdentityId: offer.aiOpponent.id };
+      const confirmedP = waitForEvent<any>(sock, 'matchmaking:ai_matched');
+      expect((await ack('matchmaking:accept_ai', accept)).ok).toBe(true);
+      expect(await confirmedP).toEqual(offer);
+      expect((await ack('matchmaking:accept_ai', accept)).ok).toBe(false);
+      expect(started).toBe(1);
+    } finally { sock.disconnect(); }
   }, 12000);
+
+  it('human arrival wins after an AI offer; human-only ticket cannot accept a stale offer', async () => {
+    const a = store.createUser({ username: 'OfferRaceA', email: 'racea@test.com', password: 'Password123!' });
+    const b = store.createUser({ username: 'OfferRaceB', email: 'raceb@test.com', password: 'Password123!' });
+    const makeSocket = (u: typeof a) => ioClient(`http://127.0.0.1:${port}`, { auth: { token: signAccessToken({ sub: u.id, username: u.username, role: 'player', isGuest: false }, jwtSecret) }, transports: ['websocket'] });
+    const first = makeSocket(a), second = makeSocket(b);
+    const join = { mode: 'casual', timeCategory: 'bullet', timeControlLabel: '1+1', initialSeconds: 60, incrementSeconds: 1, humanOnly: false };
+    try {
+      await Promise.all([waitForEvent(first, 'connect'), waitForEvent(second, 'connect')]);
+      const offerP = waitForEvent<any>(first, 'matchmaking:fallback_ready', 8000);
+      first.emit('matchmaking:join', join);
+      const offer = await offerP;
+      const matchP = waitForEvent<any>(first, 'matchmaking:matched');
+      const secondMatchP = waitForEvent<any>(second, 'matchmaking:matched');
+      second.emit('matchmaking:join', { ...join, humanOnly: true });
+      const [match, secondMatch] = await Promise.all([matchP, secondMatchP]);
+      expect(match.matchId).toBe(secondMatch.matchId);
+      expect(match.incrementSeconds).toBe(1);
+      const accepted = await new Promise<any>(resolve => first.emit('matchmaking:accept_ai', { offerId: offer.offerId, aiIdentityId: offer.aiOpponent.id }, resolve));
+      expect(accepted.ok).toBe(false);
+    } finally { first.disconnect(); second.disconnect(); }
+  }, 12000);
+
 });

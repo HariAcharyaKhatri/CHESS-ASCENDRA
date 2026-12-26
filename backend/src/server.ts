@@ -5,6 +5,7 @@ import { createApp } from './app.js';
 import { attachSocketServer } from './realtime/socketServer.js';
 import { PostgresPersistence } from './database/postgresPersistence.js';
 import { RedisCoordinator } from './database/redisCoordinator.js';
+import { createRecoveryEmailSender } from './modules/auth/recoveryEmail.js';
 import { BotEnginePool } from './modules/chess/botEnginePool.js';
 
 async function bootstrap() {
@@ -35,12 +36,13 @@ async function bootstrap() {
     );
   }
 
-  const onPersist = (immediate = false, botMoveOnly = false) => {
-    postgres?.markDirty(store, immediate, botMoveOnly);
+  const onPersist = (immediate = false, moveOnly = false) => {
+    postgres?.markDirty(store, immediate, moveOnly);
   };
 
   const app = createApp(store, config, {
     onMutate: onPersist,
+    sendPasswordReset: createRecoveryEmailSender(process.env.RESEND_API_KEY, process.env.PASSWORD_RESET_FROM),
     ensurePersisted: postgres ? () => postgres.flushNow(store) : undefined,
     botEnginePool,
     redis,

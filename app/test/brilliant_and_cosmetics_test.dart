@@ -40,6 +40,26 @@ void main() {
     driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
   });
 
+  test('puzzle rating and streak award exactly once; hints give no credit', () {
+    final container = ProviderContainer(overrides: [bootstrapProvider.overrideWithValue(_makeBoot())]);
+    addTearDown(container.dispose);
+    final notifier = container.read(appStateProvider.notifier);
+    final before = container.read(appStateProvider);
+    notifier.recordPuzzleResult(puzzleId: 'qa-puzzle-1', solved: true);
+    final first = container.read(appStateProvider);
+    expect(first.puzzleRating, before.puzzleRating + 18);
+    expect(first.puzzleStreak, before.puzzleStreak + 1);
+    notifier.recordPuzzleResult(puzzleId: 'qa-puzzle-1', solved: true);
+    notifier.recordPuzzleResult(puzzleId: 'qa-puzzle-1', solved: false);
+    expect(container.read(appStateProvider).puzzleRating, first.puzzleRating);
+    expect(container.read(appStateProvider).puzzleStreak, first.puzzleStreak);
+    notifier.recordPuzzleHint('qa-puzzle-2');
+    notifier.recordPuzzleResult(puzzleId: 'qa-puzzle-2', solved: true);
+    expect(container.read(appStateProvider).solvedPuzzleIds, contains('qa-puzzle-2'));
+    expect(container.read(appStateProvider).puzzleRating, first.puzzleRating);
+    expect(container.read(appStateProvider).puzzleStreak, first.puzzleStreak);
+  });
+
   group('Phase 1 — Standard Defaults & 9 Independent Cosmetics', () {
     test('New player defaults to Standard Classic everywhere, Starlight stays optional separate from 0/27', () {
       const c = EquippedCosmetics();

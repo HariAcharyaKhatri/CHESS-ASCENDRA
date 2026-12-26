@@ -228,6 +228,7 @@ export interface FriendRequestRecord {
   receiverId: string;
   status: 'pending' | 'accepted' | 'rejected' | 'cancelled';
   createdAt: string;
+  respondedAt?: string | null;
 }
 
 export interface FriendChallengeRecord {

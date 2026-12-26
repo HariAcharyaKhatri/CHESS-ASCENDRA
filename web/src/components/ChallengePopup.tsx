@@ -26,7 +26,7 @@ export const ChallengePopup: React.FC = () => {
     if (!activePopup) return;
     setBusy(false);
     const start = Date.now();
-    const duration = Math.min(8000, Math.max(1500, Date.parse(activePopup.expiresAt) - start));
+    const duration = Math.max(0, Math.min(8000, Date.parse(activePopup.expiresAt) - start));
     setRemainingMs(duration);
     const tick = setInterval(() => {
       const left = duration - (Date.now() - start);
@@ -98,6 +98,7 @@ export const ChallengePopup: React.FC = () => {
             </div>
           </div>
 
+          <div className="tiny muted" style={{ marginTop: 8 }}>Popup closes in {Math.ceil(remainingMs / 1000)}s. Request remains in Social → Challenges until expiry.</div>
           <div className="challenge-popup-progress">
             <div style={{ width: `${Math.max(0, Math.min(100, (remainingMs / 8000) * 100))}%` }} />
           </div>

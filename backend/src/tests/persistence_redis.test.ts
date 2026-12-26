@@ -86,6 +86,50 @@ describe('Backend Persistence & Redis Coordinator', () => {
     expect(dup.duplicate).toBe(true);
   });
 
+  it('preserves reports and tournament memberships across runtime-state JSON restart', () => {
+    const cfg = loadConfig();
+    const before = new AscendraStore(cfg);
+    const alice = before.createUser({ username: 'ReportAlice', email: 'report-alice@example.test', password: 'Password123!' });
+    const bob = before.createUser({ username: 'ReportBob', email: 'report-bob@example.test', password: 'Password123!' });
+    const report = {
+      id: 'fixture-report',
+      reporterId: alice.id,
+      reportedUserId: bob.id,
+      matchId: null,
+      category: 'abuse' as const,
+      details: 'Synthetic regression fixture',
+      status: 'reviewed' as const,
+      createdAt: '2026-01-01T00:00:00.000Z',
+    };
+    before.reports.set(report.id, report);
+    const tournament = before.tournaments.get('tourn_season_1_blitz')!;
+    tournament.participants.push({ userId: alice.id, score: 2.5, wins: 2, draws: 1, losses: 0 });
+    tournament.participants.push({ userId: bob.id, score: 0.5, wins: 0, draws: 1, losses: 2 });
+    tournament.status = 'active';
+    before.tournaments.set('fixture-private', { ...tournament, id: 'fixture-private', visibility: 'private', participants: [] });
+
+    const payload = JSON.parse(JSON.stringify(serializeStorePayload(before)));
+    const after = new AscendraStore(cfg);
+    hydrateStoreFromPayload(after, payload);
+    expect(after.reports.get(report.id)).toEqual(report);
+    expect(after.tournaments.get(tournament.id)).toEqual(tournament);
+    expect(after.tournaments.get('fixture-private')?.visibility).toBe('private');
+    expect(after.tournaments.get(tournament.id)?.participants).toHaveLength(2);
+
+    // Snapshots from the old version still hydrate and retain the built-in catalog.
+    delete payload.reports;
+    delete payload.tournaments;
+    const legacy = new AscendraStore(cfg);
+    hydrateStoreFromPayload(legacy, payload);
+    expect(legacy.reports.size).toBe(0);
+    expect(legacy.tournaments.get(tournament.id)?.participants).toEqual([]);
+
+    // Explicit empty state is different from a legacy missing field.
+    payload.tournaments = [];
+    hydrateStoreFromPayload(legacy, payload);
+    expect(legacy.tournaments.size).toBe(0);
+  });
+
   it('handles presence & distributed lock mutual exclusion cleanly in Redis fallback mode and reports health status without polling', async () => {
     const coord = new RedisCoordinator(null);
     await coord.connect();

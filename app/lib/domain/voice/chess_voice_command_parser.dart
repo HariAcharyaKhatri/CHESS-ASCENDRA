@@ -109,9 +109,9 @@ class ParsedUnrecognized extends ParsedVoiceInput {
   const ParsedUnrecognized(super.rawTranscript, this.reason);
 }
 
-/// Complete English / Hindi / Hinglish / NATO phonetic voice parser strictly preserving
+/// Complete English / NATO phonetic voice parser strictly preserving
 /// case-sensitive distinctions (`B4` pawn vs `B F four` Bishop to f4, `N` Knight, `K` King),
-/// `to` vs `two`, mandatory capture flags (`takes`, `x`, `kills`, `मारो`, `ले लो`),
+/// `to` vs `two`, mandatory capture flags (`takes`, `x`, `kills`),
 /// explicit coordinates, source disambiguation, castling, and promotions.
 class ChessVoiceCommandParser {
   final VoiceDictionary dictionary;
@@ -157,19 +157,6 @@ class ChessVoiceCommandParser {
     'on',
     'to',
     'step',
-    'chal',
-    'chalo',
-    'khel',
-    'khelo',
-    'karo',
-    'pe',
-    'par',
-    'bhai',
-    'yaar',
-    'कृपया',
-    'चलो',
-    'चाल',
-    'खेलो',
   };
 
   late final Map<String, Role> _roleLookup;
@@ -180,38 +167,19 @@ class ChessVoiceCommandParser {
     _roleLookup = {
       'k': Role.king,
       'king': Role.king,
-      'राजा': Role.king,
-      'किंग': Role.king,
-      'बादशाह': Role.king,
       'q': Role.queen,
       'queen': Role.queen,
-      'रानी': Role.queen,
-      'वजीर': Role.queen,
-      'वज़ीर': Role.queen,
-      'क्वीन': Role.queen,
       'r': Role.rook,
       'rook': Role.rook,
-      'हाथी': Role.rook,
-      'रुक': Role.rook,
-      'रूक': Role.rook,
       'b': Role.bishop,
       'bishop': Role.bishop,
-      'ऊंट': Role.bishop,
-      'ऊँट': Role.bishop,
-      'बिशप': Role.bishop,
       'n': Role.knight,
       'knight': Role.knight,
       'horse': Role.knight,
       'night': Role.knight,
-      'घोड़ा': Role.knight,
-      'घोडा': Role.knight,
-      'नाइट': Role.knight,
       'p': Role.pawn,
       'pawn': Role.pawn,
       'pon': Role.pawn,
-      'प्यादा': Role.pawn,
-      'सिपाही': Role.pawn,
-      'पॉन': Role.pawn,
     };
     for (final entry in dictionary.roleAliases.entries) {
       final r = _roleFromCode(entry.key);
@@ -222,14 +190,14 @@ class ChessVoiceCommandParser {
     }
 
     _fileLookup = {
-      'a': 'a', 'alpha': 'a', 'alfa': 'a', 'ay': 'a', 'ए': 'a',
-      'b': 'b', 'bravo': 'b', 'bee': 'b', 'be': 'b', 'बी': 'b',
-      'c': 'c', 'charlie': 'c', 'see': 'c', 'sea': 'c', 'सी': 'c',
-      'd': 'd', 'delta': 'd', 'dee': 'd', 'डी': 'd',
-      'e': 'e', 'echo': 'e', 'ee': 'e', 'ई': 'e',
-      'f': 'f', 'foxtrot': 'f', 'eff': 'f', 'एफ': 'f',
-      'g': 'g', 'golf': 'g', 'gee': 'g', 'जी': 'g',
-      'h': 'h', 'hotel': 'h', 'aitch': 'h', 'एच': 'h',
+      'a': 'a', 'alpha': 'a', 'alfa': 'a', 'ay': 'a',
+      'b': 'b', 'bravo': 'b', 'bee': 'b', 'be': 'b',
+      'c': 'c', 'charlie': 'c', 'see': 'c', 'sea': 'c',
+      'd': 'd', 'delta': 'd', 'dee': 'd',
+      'e': 'e', 'echo': 'e', 'ee': 'e',
+      'f': 'f', 'foxtrot': 'f', 'eff': 'f',
+      'g': 'g', 'golf': 'g', 'gee': 'g',
+      'h': 'h', 'hotel': 'h', 'aitch': 'h',
     };
     for (final entry in dictionary.fileAliases.entries) {
       for (final a in entry.value) {
@@ -238,14 +206,14 @@ class ChessVoiceCommandParser {
     }
 
     _rankLookup = {
-      '1': 1, 'one': 1, 'won': 1, 'एक': 1, 'वन': 1, '१': 1,
-      '2': 2, 'two': 2, 'too': 2, 'दो': 2, 'टू': 2, '२': 2,
-      '3': 3, 'three': 3, 'tree': 3, 'तीन': 3, 'थ्री': 3, '३': 3,
-      '4': 4, 'four': 4, 'for': 4, 'fore': 4, 'चार': 4, 'फोर': 4, '४': 4,
-      '5': 5, 'five': 5, 'पाँच': 5, 'पांच': 5, 'फाइव': 5, '५': 5,
-      '6': 6, 'six': 6, 'छह': 6, 'छ': 6, 'सिक्स': 6, '६': 6,
-      '7': 7, 'seven': 7, 'सात': 7, 'सेवन': 7, '७': 7,
-      '8': 8, 'eight': 8, 'ate': 8, 'आठ': 8, 'एट': 8, '८': 8,
+      '1': 1, 'one': 1, 'won': 1,
+      '2': 2, 'two': 2, 'too': 2,
+      '3': 3, 'three': 3, 'tree': 3,
+      '4': 4, 'four': 4, 'for': 4, 'fore': 4,
+      '5': 5, 'five': 5,
+      '6': 6, 'six': 6,
+      '7': 7, 'seven': 7,
+      '8': 8, 'eight': 8, 'ate': 8,
     };
     for (final entry in dictionary.rankAliases.entries) {
       final num = int.tryParse(entry.key);
@@ -278,81 +246,45 @@ class ChessVoiceCommandParser {
   static const _utilityPhrases = <String, VoiceUtilityCommand>{
     'repeat': VoiceUtilityCommand.repeat,
     'say again': VoiceUtilityCommand.repeat,
-    'दोहराओ': VoiceUtilityCommand.repeat,
-    'फिर से बोलो': VoiceUtilityCommand.repeat,
     'last move': VoiceUtilityCommand.lastMove,
-    'पिछली चाल': VoiceUtilityCommand.lastMove,
     'my time': VoiceUtilityCommand.myTime,
     'how much time': VoiceUtilityCommand.myTime,
-    'मेरा समय': VoiceUtilityCommand.myTime,
-    'मेरा टाइम': VoiceUtilityCommand.myTime,
     'opponent time': VoiceUtilityCommand.opponentTime,
     'their time': VoiceUtilityCommand.opponentTime,
-    'उसका समय': VoiceUtilityCommand.opponentTime,
-    'विरोधी का समय': VoiceUtilityCommand.opponentTime,
     'whose turn': VoiceUtilityCommand.whoseTurn,
     'whose move': VoiceUtilityCommand.whoseTurn,
-    'किसकी बारी': VoiceUtilityCommand.whoseTurn,
-    'किसकी चाल': VoiceUtilityCommand.whoseTurn,
     'read board': VoiceUtilityCommand.readBoard,
-    'बोर्ड पढ़ो': VoiceUtilityCommand.readBoard,
     'read white pieces': VoiceUtilityCommand.readWhitePieces,
     'white pieces': VoiceUtilityCommand.readWhitePieces,
-    'सफेद मोहरे': VoiceUtilityCommand.readWhitePieces,
     'read black pieces': VoiceUtilityCommand.readBlackPieces,
     'black pieces': VoiceUtilityCommand.readBlackPieces,
-    'काले मोहरे': VoiceUtilityCommand.readBlackPieces,
     'where is my king': VoiceUtilityCommand.whereIsMyKing,
-    'मेरा राजा कहाँ है': VoiceUtilityCommand.whereIsMyKing,
-    'मेरा राजा कहां है': VoiceUtilityCommand.whereIsMyKing,
     'flip board': VoiceUtilityCommand.flipBoard,
-    'बोर्ड घुमाओ': VoiceUtilityCommand.flipBoard,
-    'बोर्ड पलटो': VoiceUtilityCommand.flipBoard,
     'cancel': VoiceUtilityCommand.cancel,
     'cancel move': VoiceUtilityCommand.cancel,
     'clear selection': VoiceUtilityCommand.cancel,
     'start again': VoiceUtilityCommand.cancel,
     'no': VoiceUtilityCommand.cancel,
-    'रद्द': VoiceUtilityCommand.cancel,
-    'नहीं': VoiceUtilityCommand.cancel,
-    'कैंसल': VoiceUtilityCommand.cancel,
     'confirm': VoiceUtilityCommand.confirm,
     'yes': VoiceUtilityCommand.confirm,
-    'haan': VoiceUtilityCommand.confirm,
-    'हाँ': VoiceUtilityCommand.confirm,
-    'हां': VoiceUtilityCommand.confirm,
-    'कन्फर्म': VoiceUtilityCommand.confirm,
     'stop listening': VoiceUtilityCommand.stopListening,
     'stop mic': VoiceUtilityCommand.stopListening,
-    'सुनना बंद करो': VoiceUtilityCommand.stopListening,
-    'माइक बंद करो': VoiceUtilityCommand.stopListening,
     'offer draw': VoiceUtilityCommand.offerDraw,
     'draw offer': VoiceUtilityCommand.offerDraw,
-    'ड्रॉ ऑफर': VoiceUtilityCommand.offerDraw,
-    'ड्रॉ': VoiceUtilityCommand.offerDraw,
     'accept draw': VoiceUtilityCommand.acceptDraw,
-    'ड्रॉ मंजूर': VoiceUtilityCommand.acceptDraw,
-    'ड्रॉ स्वीकार': VoiceUtilityCommand.acceptDraw,
     'decline draw': VoiceUtilityCommand.declineDraw,
     'reject draw': VoiceUtilityCommand.declineDraw,
-    'ड्रॉ अस्वीकार': VoiceUtilityCommand.declineDraw,
     'resign': VoiceUtilityCommand.resign,
     'i resign': VoiceUtilityCommand.resign,
-    'हार मानता हूँ': VoiceUtilityCommand.resign,
-    'हार': VoiceUtilityCommand.resign,
-    'रिजाइन': VoiceUtilityCommand.resign,
     'undo': VoiceUtilityCommand.undo,
     'take back': VoiceUtilityCommand.undo,
-    'वापस लो': VoiceUtilityCommand.undo,
-    'अनडू': VoiceUtilityCommand.undo,
     'restart': VoiceUtilityCommand.restart,
     'new game': VoiceUtilityCommand.restart,
-    'फिर से शुरू करो': VoiceUtilityCommand.restart,
   };
 
   /// Canonical English utility phrases included in Vosk's chess-only grammar.
   static List<String> get englishUtilityPhrases => _utilityPhrases.keys
-      .where((k) => RegExp(r'^[a-z ]+$').hasMatch(k) && k != 'haan')
+      .where((k) => RegExp(r'^[a-z ]+$').hasMatch(k))
       .toList(growable: false);
 
   ParsedVoiceInput parse(
@@ -364,6 +296,9 @@ class ChessVoiceCommandParser {
     if (trimmed.isEmpty) {
       return ParsedUnrecognized(raw, 'Empty transcript.');
     }
+    if (RegExp(r'[^\x00-\x7F]').hasMatch(trimmed)) {
+      return ParsedUnrecognized(raw, 'Use an English chess command.');
+    }
     if (trimmed.toLowerCase().contains('[unk]')) {
       return ParsedUnrecognized(raw, 'Unknown speech marker [unk].');
     }
@@ -371,7 +306,7 @@ class ChessVoiceCommandParser {
     // 1. Check exact / normalized utility commands first.
     final loweredClean = trimmed
         .toLowerCase()
-        .replaceAll(RegExp(r'[.,!?।]+'), ' ')
+        .replaceAll(RegExp(r'[.,!?]+'), ' ')
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
     final util = _utilityPhrases[loweredClean];
@@ -379,7 +314,7 @@ class ChessVoiceCommandParser {
       return ParsedUtilityCommand(trimmed, util);
     }
 
-    // 2. If waiting strictly for a promotion piece name ("queen", "knight", "रानी", "घोड़ा").
+    // 2. If waiting strictly for a promotion piece name ("queen", "knight").
     if (awaitingPromotion) {
       final promoOnly = _parseStandaloneRole(loweredClean);
       if (promoOnly != null &&
@@ -417,7 +352,10 @@ class ChessVoiceCommandParser {
       // BEFORE _tryParseCaseSensitiveSan can treat "b4" as a pawn push!
       // If it doesn't match a pending candidate's source square, VoiceSessionController
       // re-parses it with awaitingClarification: false so new moves like "e4" still work!
-      final bareSq = _parseCompactSquare(normClar);
+      final squareTokens = normClar.split(' ');
+      final bareSq = _parseCompactSquare(normClar) ??
+          (squareTokens.length == 2 && _fileLookup.containsKey(squareTokens.first) && _rankLookup.containsKey(squareTokens.last)
+            ? Square.parse('${_fileLookup[squareTokens.first]}${_rankLookup[squareTokens.last]}') : null);
       if (bareSq != null) {
         return ParsedClarificationSource(trimmed, sourceSquare: bareSq);
       }
@@ -437,7 +375,7 @@ class ChessVoiceCommandParser {
     final sanResult = _tryParseCaseSensitiveSan(trimmed);
     if (sanResult != null) return sanResult;
 
-    // 4. Castling phrases (English, Hindi, Hinglish, O-O, zero zero, oh oh, bare "castle").
+    // 4. Castling phrases (English, O-O, zero zero, oh oh, bare "castle").
     if (_matchesCastleQueenside(loweredClean)) {
       return ParsedMoveCommand(trimmed, const [
         MoveCommandInterpretation(
@@ -458,7 +396,7 @@ class ChessVoiceCommandParser {
         ),
       ]);
     }
-    if (loweredClean == 'castle' || loweredClean == 'castling' || loweredClean == 'कैसल' || loweredClean == 'कैसलिंग') {
+    if (loweredClean == 'castle' || loweredClean == 'castling') {
       return ParsedMoveCommand(trimmed, const [
         MoveCommandInterpretation(
           role: Role.king,
@@ -485,7 +423,7 @@ class ChessVoiceCommandParser {
         .replaceFirst(RegExp(r'\s+(checkmate|check|mate|plus|hash)$'), '')
         .trim();
 
-    // 5. Tokenized spoken parsing (English, Hindi, Hinglish, NATO phonetic, Devanagari digits).
+    // 5. Tokenized spoken parsing (English and NATO phonetic).
     final tokens = _tokenize(strippedSuffix.isNotEmpty ? strippedSuffix : trimmed);
     if (tokens.isEmpty) {
       return ParsedUnrecognized(trimmed, 'No recognizable tokens.');
@@ -521,7 +459,7 @@ class ChessVoiceCommandParser {
   }
 
   Role? _parseStandaloneRole(String lowered) {
-    final cleaned = lowered.replaceFirst(RegExp(r'^(promote to|promotion|to|make it|make|बनाओ)\s+'), '').trim();
+    final cleaned = lowered.replaceFirst(RegExp(r'^(promote to|promotion|to|make it|make)\s+'), '').trim();
     return _roleLookup[cleaned];
   }
 
@@ -652,10 +590,6 @@ class ChessVoiceCommandParser {
       'zero zero',
       'oh oh',
       '0 0',
-      'छोटी कैसलिंग',
-      'छोटी कासलिंग',
-      'शॉर्ट कैसल',
-      'शार्ट कैसल',
       ...?dictionary.castleAliases['O-O']?.map((e) => e.toLowerCase()),
     ];
     return kws.any((k) => norm == k || (k.length > 4 && norm.contains(k)));
@@ -675,31 +609,24 @@ class ChessVoiceCommandParser {
       'zero zero zero',
       'oh oh oh',
       '0 0 0',
-      'बड़ी कैसलिंग',
-      'बडी कैसलिंग',
-      'लॉन्ग कैसल',
       ...?dictionary.castleAliases['O-O-O']?.map((e) => e.toLowerCase()),
     ];
     return kws.any((k) => norm == k || (k.length > 5 && norm.contains(k)));
   }
 
   List<String> _tokenize(String input) {
-    // Preserve letter boundaries while stripping punctuation and Hindi danda.
+    // Preserve letter boundaries while stripping punctuation.
     var s = input
         .replaceAll('=', ' equals ')
         .replaceAll('-', ' ')
-        .replaceAll(RegExp(r'[.,!?।:;()\[\]{}]+'), ' ')
+        .replaceAll(RegExp(r'[.,!?:;()\[\]{}]+'), ' ')
         .trim();
 
-    // Normalize common multi-word Hindi/English phrases into single markers cleanly.
-    // Note: Dart RegExp `\b` does not match Devanagari word boundaries, so replace Hindi phrases directly.
+    // Normalize common multi-word English phrases into single markers cleanly.
     s = s
         .replaceAll(RegExp(r'\b(takes on|take on|captures on|capture on)\b', caseSensitive: false), ' __CAP__ ')
         .replaceAll(RegExp(r'\bbe\s+shop\b', caseSensitive: false), ' __BISHOP_FUZZY__ ')
-        .replaceAll('ले लो', ' __CAP__ ')
-        .replaceAll(RegExp(r'\b(promote to|promotes to|promoted to|make a|equals)\b', caseSensitive: false), ' __PROMO__ ')
-        .replaceAll('बनाओ', ' __PROMO__ ')
-        .replaceAll('प्रमोशन', ' __PROMO__ ');
+        .replaceAll(RegExp(r'\b(promote to|promotes to|promoted to|make a|equals)\b', caseSensitive: false), ' __PROMO__ ');
 
     // Split embedded square+letter tokens cautiously (e.g., "e2e4" or "e4"), keeping words intact.
     final raw = s.split(RegExp(r'\s+')).where((t) => t.isNotEmpty).toList();
@@ -715,26 +642,20 @@ class ChessVoiceCommandParser {
           low == 'cross' ||
           low == 'cuts' ||
           low == 'x' ||
-          low == 'एक्स' ||
-          low == 'टेक्स' ||
-          low == 'कैप्चर' ||
-          low == 'मारो' ||
-          low == 'मारना' ||
-          low == 'काटो' ||
           tok == '__CAP__') {
         out.add('__CAP__');
       } else if (tok == '__PROMO__') {
         out.add('__PROMO__');
-      } else if (low == 'from' || low == 'से') {
+      } else if (low == 'from') {
         out.add('__FROM__');
-      } else if (low == 'on' || low == 'at' || low == 'पर' || low == 'the' || low == 'my' || low == 'to') {
+      } else if (low == 'on' || low == 'at' || low == 'the' || low == 'my' || low == 'to') {
         // NOTE: "to" is intentionally kept as '__TO__' so we never confuse "to" with rank "two"!
-        if (low == 'to' || low == 'पर') {
+        if (low == 'to') {
           out.add('__TO__');
         }
       } else if (low == 'equals') {
         out.add('__PROMO__');
-      } else if (low == 'and' || low == 'then' || low == 'ko' || low == 'को') {
+      } else if (low == 'and' || low == 'then') {
         continue;
       } else {
         out.add(tok);
@@ -745,14 +666,14 @@ class ChessVoiceCommandParser {
 
   Square? _parseCompactSquare(String tok) {
     final low = tok.toLowerCase();
-    final m = RegExp(r'^([a-h])([1-8१-८])$').firstMatch(low);
+    final m = RegExp(r'^([a-h])([1-8])$').firstMatch(low);
     if (m == null) return null;
     final rank = _rankLookup[m.group(2)!];
     if (rank == null) return null;
     return Square.parse('${m.group(1)!}$rank');
   }
 
-  /// Extracts squares from tokens (handling `"e4"`, `"e four"`, `"ई फोर"`, `"echo four"`, `"jee four"`).
+  /// Extracts squares from tokens (handling `"e4"`, `"e four"`, `"echo four"`).
   List<({Square square, int startIdx, int endIdx, bool usedUncertainAlias})> _extractSquares(List<String> tokens) {
     final out = <({Square square, int startIdx, int endIdx, bool usedUncertainAlias})>[];
     int i = 0;
@@ -838,7 +759,7 @@ class ChessVoiceCommandParser {
   }
 
   List<MoveCommandInterpretation> _interpretSpokenTokens(List<String> tokens) {
-    // Handle Hindi suffix order: e.g. "ई फोर पर प्यादा" or "घोड़ा एफ थ्री पर" -> tokens stay clean!
+    // Handle source and piece word order.
     final hasCapture = tokens.contains('__CAP__');
     Role? promotion;
     final promoIdx = tokens.indexOf('__PROMO__');
@@ -993,7 +914,7 @@ class ChessVoiceCommandParser {
       }
     }
 
-    // Check trailing tokens after the last square (Hindi order or fillers or unknown words).
+    // Check trailing tokens after the last square (fillers or unknown words).
     if (squares.last.endIdx + 1 < mainTokens.length) {
       for (int i = squares.last.endIdx + 1; i < mainTokens.length; i++) {
         if (trailingPromoIdx != null && i == trailingPromoIdx) continue;

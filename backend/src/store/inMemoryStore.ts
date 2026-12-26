@@ -191,6 +191,24 @@ export class AscendraStore {
     return 60;
   }
 
+  public areUsersBlocked(a: string, b: string): boolean {
+    return Boolean(this.blocks.get(a)?.has(b) || this.blocks.get(b)?.has(a));
+  }
+
+  public assertHumanMatchAvailable(a: string, b: string): void {
+    if (a === b) throw new DomainError(400, 'Cannot play against yourself');
+    if (this.users.get(a)?.status !== 'active' || this.users.get(b)?.status !== 'active') {
+      throw new DomainError(403, 'One of the players is unavailable', 'ACCOUNT_UNAVAILABLE');
+    }
+    if (this.areUsersBlocked(a, b)) {
+      throw new DomainError(403, 'Cannot play against this player', 'USER_BLOCKED');
+    }
+    if (this.getActiveCompetitiveMatchForUser(a) || this.getActiveCompetitiveMatchForUser(b)) {
+      throw new DomainError(409, 'One of the players already has an active or waiting match', 'ALREADY_IN_MATCH');
+    }
+  }
+
+  // Includes ranked, casual, and friend matches; single-human campaign/practice games do not count.
   public getActiveCompetitiveMatchForUser(userId: string): MatchRecord | null {
     for (const m of this.matches.values()) {
       if (!m.whiteUserId || !m.blackUserId) continue;
@@ -236,6 +254,35 @@ export class AscendraStore {
 
   public getBotByArmyId(armyId: string) {
     return this.config.registry.bots.find((b) => b.armyId === armyId) ?? null;
+  }
+
+  public upgradeGuest(userId: string, params: { username: string; email: string; passwordHash: string }): UserRecord {
+    const user = this.users.get(userId);
+    if (!user || !user.isGuest || user.status !== 'active') {
+      throw new DomainError(409, 'Only an active guest session can be upgraded', 'NOT_ACTIVE_GUEST');
+    }
+    const check = validateUsername(params.username);
+    if (!check.valid) throw new DomainError(400, check.error ?? 'Invalid username', 'INVALID_USERNAME');
+    const email = params.email.trim().toLowerCase();
+    for (const other of this.users.values()) {
+      if (other.id === userId) continue;
+      if (other.username.toLowerCase() === check.normalized.toLowerCase()) {
+        throw new DomainError(409, 'Username already taken', 'USERNAME_EXISTS');
+      }
+      if (other.email?.toLowerCase() === email) {
+        throw new DomainError(409, 'Email already registered', 'EMAIL_EXISTS');
+      }
+    }
+    const profile = this.profiles.get(userId)!;
+    if (profile.displayName === user.username) profile.displayName = check.normalized;
+    user.username = check.normalized;
+    user.email = email;
+    user.passwordHash = params.passwordHash;
+    user.isGuest = false;
+    user.emailVerified = false;
+    user.tokenVersion = (user.tokenVersion ?? 1) + 1;
+    user.passwordChangedAt = new Date().toISOString();
+    return user;
   }
 
   public createUser(params: {
@@ -487,6 +534,7 @@ export class AscendraStore {
       read: false,
       createdAt: new Date().toISOString(),
     });
+    if (list.length > 100) list.length = 100;
   }
 
   public getSnapshot(userId: string) {
@@ -1528,7 +1576,9 @@ export class AscendraStore {
     }
 
     const isFirstDefeat = derivedResult === 'win' && !progress.defeatedOnce;
-    const reward = computeBotReward(this.config.economy, {
+    const reward = derivedResult === 'loss' && terminationReason === 'resignation' && plyCount < 10
+      ? { xp: 0, ap: 0, reason: 'early_bot_resignation_no_reward' }
+      : computeBotReward(this.config.economy, {
       targetElo: bot.targetElo,
       result: derivedResult,
       plyCount,
@@ -1627,6 +1677,7 @@ export class AscendraStore {
     blackUserId: string;
     requireReadiness?: boolean;
   }): MatchRecord {
+    this.assertHumanMatchAvailable(params.whiteUserId, params.blackUserId);
     const now = Date.now();
     const waitReady = Boolean(params.requireReadiness);
     const match: MatchRecord = {
@@ -1959,7 +2010,9 @@ export class AscendraStore {
 
     // Schedule durable automatic Normal Review asynchronously (never blocks completion/ratings/rewards!)
     if (outcome !== 'aborted' && match.moves.length >= 2) {
-      this.ensureAnalysisJob(match, 'normal', 3, match.whiteUserId);
+      for (const participant of new Set([match.whiteUserId, match.blackUserId])) {
+        if (participant) this.ensureAnalysisJob(match, 'normal', 3, participant);
+      }
     }
 
     const wId = match.whiteUserId;
@@ -1982,7 +2035,6 @@ export class AscendraStore {
       return;
     }
 
-    const cat = match.timeCategory as TimeCategory;
     const elapsedList = match.moves.map((m) => m.elapsedMs);
 
     const wRecentQuick = this.countRecentQuickLosses(wId);
@@ -2033,6 +2085,25 @@ export class AscendraStore {
       });
       return;
     }
+
+    this.applyVerifiedRankedResult(match);
+  }
+
+  /** Apply the same ranked result pipeline after normal screening or a moderator clears a hold.
+   * Rating scope plus the two persisted rating deltas are the idempotency marker.
+   * The registration counters are intentionally handled only by finalizeOnlineMatch.
+   */
+  private applyVerifiedRankedResult(match: MatchRecord): boolean {
+    const { whiteUserId: wId, blackUserId: bId, outcome } = match;
+    if (match.mode !== 'ranked_online' || match.timeCategory === 'untimed' ||
+        match.status !== 'completed' || match.fairPlayStatus !== 'clear' ||
+        !match.isRewardEligible || !wId || !bId || wId === bId ||
+        (outcome !== 'white_win' && outcome !== 'black_win' && outcome !== 'draw') ||
+        match.ratingScope === 'human_competitive' || match.ratingDeltaWhite != null ||
+        match.ratingDeltaBlack != null) return false;
+    const wProg = this.onlineProgression.get(wId)!;
+    const bProg = this.onlineProgression.get(bId)!;
+    const cat = match.timeCategory as TimeCategory;
 
     // Verified Ranked Game! Update Glicko-2 ratings
     const wRatingMap = this.ratings.get(wId)!;
@@ -2102,6 +2173,31 @@ export class AscendraStore {
     if (wReward.ap > 0) this.mutateAp(wId, wReward.ap, wReward.reason, match.id);
     this.creditXp(bId, bReward.xp, bReward.reason, match.id);
     if (bReward.ap > 0) this.mutateAp(bId, bReward.ap, bReward.reason, match.id);
+    return true;
+  }
+
+  private releasePendingCounters(match: MatchRecord): void {
+    if (match.mode !== 'ranked_online' || match.timeCategory === 'untimed') return;
+    for (const userId of new Set([match.whiteUserId, match.blackUserId])) {
+      if (!userId) continue;
+      const prog = this.onlineProgression.get(userId);
+      if (prog) prog.pendingVerificationGames = Math.max(0, prog.pendingVerificationGames - 1);
+    }
+  }
+
+  private releaseClearedMatch(matchId: string, repairLegacyClear = false): void {
+    const match = this.matches.get(matchId);
+    if (!match || match.status !== 'completed' ||
+        match.fairPlayStatus === 'invalidated' || match.fairPlayStatus === 'flagged') return;
+    // Clearing one case must not override other unresolved or sanctioned cases on this match.
+    const cases = [...this.investigations.values()].filter((i) => i.matchId === matchId);
+    if (cases.length === 0 || cases.some((i) => i.status !== 'cleared')) return;
+
+    const wasPending = match.fairPlayStatus === 'pending_verification';
+    if (!wasPending && !repairLegacyClear) return;
+    match.fairPlayStatus = 'clear';
+    const applied = this.applyVerifiedRankedResult(match);
+    if (wasPending || (repairLegacyClear && applied)) this.releasePendingCounters(match);
   }
 
   private countRecentQuickLosses(userId: string): number {
@@ -2137,11 +2233,11 @@ export class AscendraStore {
   }
 
   private countReportsAgainst(userId: string): number {
-    let count = 0;
+    const uniqueReporters = new Set<string>();
     for (const r of this.reports.values()) {
-      if (r.reportedUserId === userId) count++;
+      if (r.reportedUserId === userId && r.status !== 'dismissed' && r.reporterId !== userId) uniqueReporters.add(r.reporterId);
     }
-    return count;
+    return uniqueReporters.size;
   }
 
   /**
@@ -2159,23 +2255,33 @@ export class AscendraStore {
   ) {
     const inv = this.investigations.get(investigationId);
     if (!inv) throw new DomainError(404, 'Investigation not found');
+    if (inv.status === 'cleared' || inv.status === 'sanctioned') {
+      if (inv.status !== decision) throw new DomainError(409, 'Investigation already resolved', 'INVESTIGATION_ALREADY_RESOLVED');
+      if (decision === 'cleared') {
+        // A previous application version marked held matches clear without applying
+        // ratings or rewards. An explicit repeat clear can safely repair such records.
+        if (inv.matchId) this.releaseClearedMatch(inv.matchId, true);
+        return { investigation: inv };
+      }
+      const sanction = [...this.sanctions.values()].find((s) => s.investigationId === inv.id);
+      return { investigation: inv, ...(sanction ? { sanction } : {}) };
+    }
+
+    const user = this.users.get(inv.userId);
+    const profile = this.profiles.get(inv.userId);
+    if (decision === 'sanctioned' && (!user || !profile)) throw new DomainError(404, 'Target user not found');
+
     inv.status = decision;
     inv.resolutionNotes = notes;
     inv.resolvedAt = new Date().toISOString();
 
     if (decision === 'cleared') {
-      if (inv.matchId) {
-        const m = this.matches.get(inv.matchId);
-        if (m) m.fairPlayStatus = 'clear';
-      }
+      if (inv.matchId) this.releaseClearedMatch(inv.matchId);
       this.logAudit(actorUserId, 'investigation_cleared', 'investigation', inv.id, { notes });
       return { investigation: inv };
     }
 
-    const user = this.users.get(inv.userId);
-    const profile = this.profiles.get(inv.userId);
     if (!user || !profile) throw new DomainError(404, 'Target user not found');
-
     user.status = 'banned';
 
     // Revoke XP & AP earned through flagged matches (or full balance if confirmed severe cheat)
@@ -2206,6 +2312,7 @@ export class AscendraStore {
       if (m.whiteUserId !== user.id && m.blackUserId !== user.id) continue;
       if (m.mode !== 'ranked_online') continue;
       if (m.status === 'completed') {
+        if (m.fairPlayStatus === 'pending_verification') this.releasePendingCounters(m);
         m.status = 'invalidated';
         m.fairPlayStatus = 'invalidated';
         prog.invalidatedGames += 1;
@@ -2604,7 +2711,7 @@ export class AscendraStore {
     if (challenger.status !== 'active' || opponent.status !== 'active') {
       throw new DomainError(403, 'Cannot challenge an unavailable or suspended account', 'ACCOUNT_UNAVAILABLE');
     }
-    if (this.blocks.get(opponentId)?.has(challengerId) || this.blocks.get(challengerId)?.has(opponentId)) {
+    if (this.areUsersBlocked(challengerId, opponentId)) {
       throw new DomainError(403, 'Cannot challenge this player', 'USER_BLOCKED');
     }
     // Phase 8: STRICTLY accepted mutual friends only!
@@ -2805,7 +2912,9 @@ export class AscendraStore {
     if (
       this.blocks.get(ch.opponentId)?.has(ch.challengerId) ||
       this.blocks.get(ch.challengerId)?.has(ch.opponentId) ||
-      !this.friendships.get(ch.challengerId)?.has(ch.opponentId)
+      !this.friendships.get(ch.challengerId)?.has(ch.opponentId) ||
+      !this.friendships.get(ch.opponentId)?.has(ch.challengerId) ||
+      this.profiles.get(ch.opponentId)?.privacySettings?.allowChallenges === false
     ) {
       ch.status = 'cancelled';
       throw new DomainError(403, 'Friendship is no longer active');
@@ -3062,11 +3171,21 @@ export class AscendraStore {
     };
   }
 
+  public getPrivateRoom(roomCode: string): PrivateRoomRecord | undefined {
+    const code = roomCode.trim().toUpperCase();
+    const room = this.privateRooms.get(code);
+    if (room?.status === 'open' && !room.matchId && Date.now() - Date.parse(room.createdAt) >= 30 * 60_000) {
+      this.privateRooms.delete(code);
+      return undefined;
+    }
+    return room;
+  }
+
   public createPrivateRoom(hostUserId: string, timeControlLabel: string, initialSeconds: number, incrementSeconds: number) {
     // Expire unused open rooms older than 30 minutes without touching active matches.
     const cutoff = Date.now() - 30 * 60 * 1000;
     for (const [k, r] of this.privateRooms.entries()) {
-      if (r.status === 'open' && Date.parse(r.createdAt) < cutoff) {
+      if (r.status === 'open' && !r.matchId && Date.parse(r.createdAt) <= cutoff) {
         this.privateRooms.delete(k);
       }
     }
@@ -3103,7 +3222,7 @@ export class AscendraStore {
   }
 
   public joinPrivateRoom(roomCode: string, guestUserId: string) {
-    const room = this.privateRooms.get(roomCode.trim().toUpperCase());
+    const room = this.getPrivateRoom(roomCode);
     if (!room) throw new DomainError(404, 'Room not found');
     if (room.status !== 'open') throw new DomainError(409, 'Room is no longer open');
     if (room.hostUserId === guestUserId) throw new DomainError(400, 'Cannot join your own room');
@@ -3282,12 +3401,12 @@ export class AscendraStore {
     return { id: 'unranked', name: 'Unranked', minWins: 0 };
   }
 
-  public getReviewStatusForMatch(matchId: string): 'completed' | 'pending' | 'none' {
+  public getReviewStatusForMatch(matchId: string, viewerId: string | null): 'completed' | 'pending' | 'none' {
     for (const rev of this.gameReviews.values()) {
-      if (rev.matchId === matchId) return 'completed';
+      if (rev.matchId === matchId && this.reviewVisibleTo(rev, viewerId) && rev.completionStatus === 'completed') return 'completed';
     }
     for (const job of this.analysisJobs.values()) {
-      if (job.matchId === matchId && (job.status === 'PENDING' || job.status === 'QUEUED' || job.status === 'PROCESSING')) {
+      if (job.matchId === matchId && viewerId && job.requestedByUserId === viewerId && (job.status === 'PENDING' || job.status === 'QUEUED' || job.status === 'PROCESSING')) {
         return 'pending';
       }
     }
@@ -3296,12 +3415,16 @@ export class AscendraStore {
 
   public getRatingHistoryForUser(userId: string) {
     const summary = this.getUserSummary(userId);
-    const series: Record<'bullet' | 'blitz' | 'rapid' | 'classical' | 'ai_competitive', Array<{ matchId: string; timestamp: string; rating: number; delta: number; outcome: string }>> = {
+    const series: Record<'bullet' | 'blitz' | 'rapid' | 'classical' | 'ai_competitive' | 'ai_bullet' | 'ai_blitz' | 'ai_rapid' | 'ai_classical', Array<{ matchId: string; timestamp: string; rating: number; delta: number; outcome: string }>> = {
       bullet: [],
       blitz: [],
       rapid: [],
       classical: [],
       ai_competitive: [],
+      ai_bullet: [],
+      ai_blitz: [],
+      ai_rapid: [],
+      ai_classical: [],
     };
     const completed = [...this.matches.values()]
       .filter((m) => (m.whiteUserId === userId || m.blackUserId === userId) && m.status === 'completed')
@@ -3322,9 +3445,14 @@ export class AscendraStore {
         delta: Math.round(delta ?? 0),
         outcome,
       };
-      if (m.ratingScope === 'ai_competitive' || m.matchClassification === 'HUMAN_VS_AI_FALLBACK' || m.matchClassification === 'HUMAN_VS_AI_PRACTICE') {
-        series.ai_competitive.push(point);
-      } else if (m.timeCategory === 'bullet' || m.timeCategory === 'blitz' || m.timeCategory === 'rapid' || m.timeCategory === 'classical') {
+      const isAiMatch = m.ratingScope === 'ai_competitive' || m.matchClassification === 'HUMAN_VS_AI_FALLBACK' || m.matchClassification === 'HUMAN_VS_AI_PRACTICE';
+      if (m.timeCategory !== 'bullet' && m.timeCategory !== 'blitz' && m.timeCategory !== 'rapid' && m.timeCategory !== 'classical') continue;
+      if (isAiMatch) {
+        if (m.ratingScope !== 'ai_competitive') continue;
+        series[`ai_${m.timeCategory}`].push(point);
+        // Legacy clients display a single Rapid AI Practice value; don't mix pools.
+        if (m.timeCategory === 'rapid') series.ai_competitive.push(point);
+      } else {
         series[m.timeCategory].push(point);
       }
     }
@@ -3337,6 +3465,10 @@ export class AscendraStore {
         rapid: Math.round(summary.ratings.rapid.rating),
         classical: Math.round(summary.ratings.classical.rating),
         ai_competitive: Math.round(summary.profile.aiPracticeRatings.rapid.rating),
+        ai_bullet: Math.round(summary.profile.aiPracticeRatings.bullet.rating),
+        ai_blitz: Math.round(summary.profile.aiPracticeRatings.blitz.rating),
+        ai_rapid: Math.round(summary.profile.aiPracticeRatings.rapid.rating),
+        ai_classical: Math.round(summary.profile.aiPracticeRatings.classical.rating),
       },
       series,
     };
@@ -3465,6 +3597,7 @@ export class AscendraStore {
       rated?: boolean;
       result?: 'win' | 'loss' | 'draw';
     } = {},
+    viewerId: string | null = userId,
   ) {
     const safePage = Math.max(1, page);
     const safeLimit = Math.max(1, Math.min(50, limit));
@@ -3496,7 +3629,7 @@ export class AscendraStore {
     const sliced = all.slice(start, start + safeLimit).map((m) => ({
       ...this.enrichMatchPayload(m),
       totalPlies: m.moves.length,
-      reviewStatus: this.getReviewStatusForMatch(m.id),
+      reviewStatus: this.getReviewStatusForMatch(m.id, viewerId),
     }));
     return {
       page: safePage,
@@ -3822,8 +3955,8 @@ export class AscendraStore {
   ): AnalysisJobRecord {
     const pgnHash = match.pgnHash ?? computeCanonicalPgnHash(match.initialFen, match.moves.map((m) => m.uci));
     match.pgnHash = pgnHash;
-    const key = `${match.id}:${level}:${pgnHash}`;
-    const existing = this.analysisJobs.get(key);
+    const key = `${match.id}:${level}:${pgnHash}:${requestedByUserId ?? 'server'}`;
+    const existing = [...this.analysisJobs.values()].find(j => j.matchId === match.id && j.analysisLevel === level && j.pgnHash === pgnHash && j.requestedByUserId === requestedByUserId);
     if (existing) {
       // Reuse existing job; bump priority if user explicitly requested Full Review.
       if (priority < existing.priority && existing.status !== 'COMPLETED') {
@@ -3858,17 +3991,22 @@ export class AscendraStore {
     return job;
   }
 
-  public getReviewsForMatch(matchId: string): {
+  private reviewVisibleTo(review: StoredGameReviewRecord, viewerId: string | null): boolean {
+    return review.verificationStatus === 'verified' ||
+      (review.verificationStatus === 'unverified' && viewerId !== null && review.submittedByUserId === viewerId);
+  }
+
+  public getReviewsForMatch(matchId: string, viewerId: string | null): {
     preferred: StoredGameReviewRecord | null;
     normal: StoredGameReviewRecord | null;
     full: StoredGameReviewRecord | null;
     jobs: AnalysisJobRecord[];
   } {
-    const list = [...this.gameReviews.values()].filter((r) => r.matchId === matchId);
+    const list = [...this.gameReviews.values()].filter((r) => r.matchId === matchId && this.reviewVisibleTo(r, viewerId));
     const normal = pickPreferredReview(list.filter((r) => r.analysisLevel === 'normal'));
     const full = pickPreferredReview(list.filter((r) => r.analysisLevel === 'full'));
     const preferred = pickPreferredReview(list);
-    const jobs = [...this.analysisJobs.values()].filter((j) => j.matchId === matchId);
+    const jobs = [...this.analysisJobs.values()].filter((j) => j.matchId === matchId && viewerId !== null && j.requestedByUserId === viewerId);
     return { preferred, normal, full, jobs };
   }
 
@@ -3889,7 +4027,7 @@ export class AscendraStore {
 
     const existingSameLevel = pickPreferredReview(
       [...this.gameReviews.values()].filter(
-        (r) => r.matchId === matchId && r.pgnHash === expectedHash && r.analysisLevel === record.analysisLevel,
+        (r) => r.matchId === matchId && r.pgnHash === expectedHash && r.analysisLevel === record.analysisLevel && this.reviewVisibleTo(r, userId),
       ),
     );
     if (!canSupersedeReview(existingSameLevel, record)) {
@@ -3911,9 +4049,9 @@ export class AscendraStore {
     };
     this.gameReviews.set(saved.id, saved);
 
-    const jobKey = `${matchId}:${record.analysisLevel}:${expectedHash}`;
-    const job = this.analysisJobs.get(jobKey);
-    if (job) {
+    for (const job of this.analysisJobs.values()) {
+      if (job.matchId !== matchId || job.analysisLevel !== record.analysisLevel || job.pgnHash !== expectedHash ||
+        (record.verificationStatus !== 'verified' && job.requestedByUserId !== userId)) continue;
       job.status = 'COMPLETED';
       job.progressPct = 100;
       job.completedPositions = record.positions.length;
@@ -3927,6 +4065,18 @@ export class AscendraStore {
 
   public getPendingAnalysisJobsForUser(userId: string, limit = 10): AnalysisJobRecord[] {
     const now = Date.now();
+    // Existing saves may predate per-participant jobs. Create an independent
+    // baseline job only for eligible completed games lacking a visible review.
+    for (const match of this.matches.values()) {
+      if (match.status === 'completed' && match.outcome !== 'aborted' && match.moves.length >= 2 &&
+        (match.whiteUserId === userId || match.blackUserId === userId) &&
+        !this.getReviewsForMatch(match.id, userId).preferred) {
+        const job = this.ensureAnalysisJob(match, 'normal', 3, userId);
+        if (job.status === 'COMPLETED') { // legacy global completion with no owned result
+          job.status = 'PENDING'; job.attemptCount = 0; job.progressPct = 0; job.completedPositions = 0; job.lastCheckpoint = 0;
+        }
+      }
+    }
     // Automatically recover stale expired leases
     for (const j of this.analysisJobs.values()) {
       if (j.status === 'PROCESSING' && j.leaseExpiresAt && Date.parse(j.leaseExpiresAt) < now) {
@@ -3940,7 +4090,7 @@ export class AscendraStore {
       .filter((j) => j.status === 'PENDING' || j.status === 'PAUSED' || j.status === 'QUEUED')
       .filter((j) => {
         const m = this.matches.get(j.matchId);
-        return m && (m.whiteUserId === userId || m.blackUserId === userId);
+        return m && j.requestedByUserId === userId && (m.whiteUserId === userId || m.blackUserId === userId) && !this.getReviewsForMatch(m.id, userId)[j.analysisLevel];
       })
       .sort((a, b) => a.priority - b.priority || a.createdAt.localeCompare(b.createdAt))
       .slice(0, limit);
@@ -3951,7 +4101,7 @@ export class AscendraStore {
     if (!job) throw new DomainError(404, 'Analysis job not found');
     const match = this.matches.get(job.matchId);
     if (!match) throw new DomainError(404, 'Match not found');
-    if (match.whiteUserId !== userId && match.blackUserId !== userId) {
+    if (job.requestedByUserId !== userId || (match.whiteUserId !== userId && match.blackUserId !== userId)) {
       throw new DomainError(403, 'Not authorized to claim this job');
     }
     if (job.status === 'COMPLETED') return job;
@@ -3972,7 +4122,7 @@ export class AscendraStore {
     if (!job) throw new DomainError(404, 'Analysis job not found');
     const match = this.matches.get(job.matchId);
     if (!match) throw new DomainError(404, 'Match not found');
-    if (match.whiteUserId !== userId && match.blackUserId !== userId) {
+    if (job.requestedByUserId !== userId || (match.whiteUserId !== userId && match.blackUserId !== userId)) {
       throw new DomainError(403, 'Not authorized to update this job');
     }
     if (job.status === 'COMPLETED') return job;

@@ -4,7 +4,7 @@ import 'package:flutter/services.dart';
 /// Lazily loads the supplied runtime voice JSON dictionaries (NO CSVs or test fixtures bundled in APK):
 /// - `assets/voice/commands.json`: 434 case-sensitive short keys -> 4,084 `ROLE:uci` candidates
 /// - `assets/voice/capture_commands.json`: 516 capture keys -> 3,920 `ROLE:uci` candidates
-/// - `assets/voice/vocabulary.json`: English, Hindi, Hinglish, NATO phonetic & Devanagari aliases
+/// - `assets/voice/vocabulary.json`: English and NATO phonetic aliases
 class VoiceDictionary {
   final Map<String, List<String>> baseCandidates;
   final Map<String, List<String>> captureCandidates;

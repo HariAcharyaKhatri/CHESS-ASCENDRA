@@ -125,7 +125,9 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('AI Practice'), findsOneWidget);
+    for (final tc in ['Bullet', 'Blitz', 'Rapid', 'Classical']) {
+      expect(find.text('AI $tc'), findsWidgets);
+    }
     expect(find.textContaining('Provisional'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });

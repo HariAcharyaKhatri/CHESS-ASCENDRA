@@ -192,7 +192,7 @@ class PlaySettingsScreen extends ConsumerWidget {
               title: const Text('Allow Direct Friend Challenges'),
               subtitle: const Text('Server-enforced for incoming 1v1 challenges'),
               value: allowChallenges,
-              onChanged: (v) => notifier.updatePrivacySettings({'allowChallenges': v}),
+              onChanged: (v) => _savePrivacy(context, notifier, {'allowChallenges': v}),
             ),
           ),
         ],
@@ -223,32 +223,32 @@ class SocialSettingsScreen extends ConsumerWidget {
                   title: const Text('Allow Friend Requests'),
                   subtitle: const Text('Enforced on the server when players search for you'),
                   value: p['allowFriendRequests'] != false,
-                  onChanged: (v) => notifier.updatePrivacySettings({'allowFriendRequests': v}),
+                  onChanged: (v) => _savePrivacy(context, notifier, {'allowFriendRequests': v}),
                 ),
                 const Divider(height: 1),
                 SwitchListTile(
                   title: const Text('Allow Challenges from Friends'),
                   value: p['allowChallenges'] != false,
-                  onChanged: (v) => notifier.updatePrivacySettings({'allowChallenges': v}),
+                  onChanged: (v) => _savePrivacy(context, notifier, {'allowChallenges': v}),
                 ),
                 const Divider(height: 1),
                 SwitchListTile(
                   title: const Text('Show Online Presence'),
                   subtitle: const Text('Let other players see when you are Online or In Game'),
                   value: p['showOnlineStatus'] != false,
-                  onChanged: (v) => notifier.updatePrivacySettings({'showOnlineStatus': v}),
+                  onChanged: (v) => _savePrivacy(context, notifier, {'showOnlineStatus': v}),
                 ),
                 const Divider(height: 1),
                 SwitchListTile(
                   title: const Text('Show Country Flag'),
                   value: p['showCountry'] != false,
-                  onChanged: (v) => notifier.updatePrivacySettings({'showCountry': v}),
+                  onChanged: (v) => _savePrivacy(context, notifier, {'showCountry': v}),
                 ),
                 const Divider(height: 1),
                 SwitchListTile(
                   title: const Text('Show Recent Games on Profile'),
                   value: p['showRecentGames'] != false,
-                  onChanged: (v) => notifier.updatePrivacySettings({'showRecentGames': v}),
+                  onChanged: (v) => _savePrivacy(context, notifier, {'showRecentGames': v}),
                 ),
               ],
             ),
@@ -269,7 +269,7 @@ class SocialSettingsScreen extends ConsumerWidget {
                         ChoiceChip(
                           label: Text(opt.$2),
                           selected: friendsVis == opt.$1,
-                          onSelected: (_) => notifier.updatePrivacySettings({'friendsListVisibility': opt.$1}),
+                          onSelected: (_) => _savePrivacy(context, notifier, {'friendsListVisibility': opt.$1}),
                         ),
                     ],
                   ),
@@ -656,4 +656,13 @@ class _AccountSettingsScreenState extends ConsumerState<AccountSettingsScreen> {
       ),
     );
   }
+}
+
+Future<void> _savePrivacy(BuildContext context, AppStateNotifier notifier,
+    Map<String, dynamic> patch) async {
+  final error = await notifier.updatePrivacySettings(patch);
+  if (!context.mounted) return;
+  ScaffoldMessenger.of(context).showSnackBar(
+    SnackBar(content: Text(error ?? 'Privacy settings saved.')),
+  );
 }

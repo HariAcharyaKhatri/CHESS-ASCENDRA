@@ -11,6 +11,20 @@ import {
 import { aggregateMetricsByMode, scoreToCentipawns } from '../chess/accuracyCore.mjs';
 import { estimateWdlFromCp } from '../chess/wdlUtils';
 
+export const REVIEW_PROFILES = {
+  normal: { variant: 'lite', depth: 8, multipv: 1, hashMb: 16 },
+  full: { variant: 'full', depth: 20, multipv: 2, hashMb: 64 },
+} as const;
+
+// Keep foreground review and opportunistic background work from competing for CPU.
+let foregroundReviews = 0;
+export function beginForegroundReview(): () => void {
+  foregroundReviews++;
+  let ended = false;
+  return () => { if (!ended) { ended = true; foregroundReviews = Math.max(0, foregroundReviews - 1); } };
+}
+export function hasForegroundReview(): boolean { return foregroundReviews > 0; }
+
 const PIECE_VALUES: Record<string, number> = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
 
 /**
@@ -74,6 +88,39 @@ export interface FullReviewedPly {
   isCritical: boolean;
 }
 
+/** Replay canonical moves, never trust absent/stale FEN fields in a compact server review. */
+export function reconstructCachedReview(match: any, pref: any): FullReviewedPly[] | null {
+  try {
+    const game = new Chess(match.initialFen || undefined);
+    const moves = Array.isArray(match.moves) && match.moves.length
+      ? match.moves.map((m: any) => String(m.uci))
+      : (() => { const pgn = new Chess(); pgn.loadPgn(match.pgn); return pgn.history({ verbose: true }).map(m => m.lan); })();
+    const positions = [...pref.positions].sort((a, b) => a.ply - b.ply);
+    if (positions.length !== moves.length) return null;
+    return moves.map((uci: string, i: number) => {
+      const p = positions[i];
+      if (p.ply !== i + 1 || (p.playedUci ?? p.uci) !== uci) throw new Error('Review history mismatch');
+      const fenBefore = game.fen();
+      const move = game.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] || undefined });
+      const evalBeforeCp = p.evalBeforeCp ?? 0, evalAfterCp = p.evalAfterCp ?? 0;
+      const side = move.color;
+      const label = (p.classification ?? p.label ?? 'good') as MoveLabel;
+      return {
+        ply: i + 1, moveNumber: Number(fenBefore.split(' ')[5]), side,
+        uci, san: move.san, fenBefore, fenAfter: game.fen(),
+        bestMoveUci: p.bestUci ?? p.bestMoveUci ?? '',
+        bestMoveSan: p.bestSan ?? p.bestMoveSan ?? null,
+        label, evalBefore: { type: 'cp', value: evalBeforeCp }, evalAfter: { type: 'cp', value: evalAfterCp },
+        cpl: p.cpl ?? Math.max(0, (side === 'w' ? 1 : -1) * (evalBeforeCp - evalAfterCp)),
+        depth: p.depth ?? pref.actualAvgDepth ?? 0, selDepth: p.selDepth ?? null, nodes: p.nodes ?? null, timeMs: p.timeMs ?? null,
+        accuracy: p.accuracy ?? 0, winProbBefore: 0, winProbAfter: 0,
+        wdl: p.wdl ?? estimateWdlFromCp(evalAfterCp), pvSan: p.pvSan ?? [], commentary: p.commentary ?? '',
+        isCritical: p.isCritical ?? ['blunder', 'mistake', 'missed_win', 'brilliant', 'great'].includes(label),
+      };
+    });
+  } catch { return null; }
+}
+
 export async function runPositionByPositionAnalysis(params: {
   initialFen?: string;
   uciOrPgnMoves: { pgn?: string; uciMoves?: string[] };
@@ -90,6 +137,8 @@ export async function runPositionByPositionAnalysis(params: {
   blackAccuracy: number | null;
   opening: { eco: string; name: string } | null;
   engineVersion: string;
+  engineVariant: 'lite' | 'full';
+  nnueNetworkId: string;
   avgDepth: number;
   minDepth: number;
   maxDepth: number;
@@ -110,10 +159,8 @@ export async function runPositionByPositionAnalysis(params: {
   }
   const moves = game.history({ verbose: true });
   const uciMoves = moves.map((m) => `${m.from}${m.to}${m.promotion ?? ''}`);
-  const openings = await loadOpenings();
+  const [openings] = await Promise.all([loadOpenings(), params.worker.init()]);
   const op = detectOpeningFromSan(moves.map((m) => m.san), openings);
-
-  await params.worker.init();
   const replay = new Chess(startFen);
   const posMeta: Array<{
     fen: string;
@@ -151,7 +198,8 @@ export async function runPositionByPositionAnalysis(params: {
         fen, depth: params.targetDepth, multipv: params.multipv ?? 1,
       });
       const top = res.lines[0];
-      const sc = top?.score ?? { type: 'cp', value: 0 };
+      if (!top?.score || !top.depth) throw new Error('Stockfish returned no completed evaluation');
+      const sc = top.score;
       let bestSan: string | null = null;
       const pvSan: string[] = [];
       if (res.bestMove && res.bestMove.length >= 4) {
@@ -167,7 +215,7 @@ export async function runPositionByPositionAnalysis(params: {
       const wdlRaw = top?.wdl ?? estimateWdlFromCp(scoreToCentipawns(sc));
       posMeta.push({
         fen, eval: sc, bestMove: res.bestMove, bestSan, pvSan,
-        depth: top?.depth ?? res.depth ?? params.targetDepth,
+        depth: top?.depth ?? res.depth ?? 0,
         selDepth: top?.seldepth ?? null,
         nodes: res.nodes ?? top?.nodes ?? null,
         timeMs: res.durationMs ?? null,
@@ -206,7 +254,7 @@ export async function runPositionByPositionAnalysis(params: {
 
     rows.push({
       ply: i + 1,
-      moveNumber: Math.floor(i / 2) + 1,
+      moveNumber: Number(before.fen.split(' ')[5]),
       side: mv.color,
       san: mv.san,
       uci: uciMoves[i],
@@ -252,6 +300,8 @@ export async function runPositionByPositionAnalysis(params: {
     blackAccuracy,
     opening: op ? { eco: op.eco, name: op.name } : null,
     engineVersion: params.worker.engineVersion,
+    engineVariant: params.worker.engineVariant,
+    nnueNetworkId: params.worker.nnueNetworkId,
     avgDepth,
     minDepth: depths.length ? Math.min(...depths) : 0,
     maxDepth: depths.length ? Math.max(...depths) : 0,
@@ -279,10 +329,10 @@ export async function submitReviewToServer(params: {
     method: 'POST',
     body: {
       pgnHash,
-      analysisLevel: params.analysisLevel,
+      analysisLevel: params.analysisLevel === 'full' && result.engineVariant === 'full' ? 'full' : 'normal',
       engineName: 'Stockfish WASM',
       engineVersion: result.engineVersion.slice(0, 64),
-      nnueNetworkId: 'stockfish-18-lite-single-embedded',
+      nnueNetworkId: result.nnueNetworkId,
       requestedTargetDepth: params.targetDepth,
       actualMinDepth: result.minDepth,
       actualMaxDepth: result.maxDepth,
@@ -329,39 +379,43 @@ export async function submitReviewToServer(params: {
 
 /**
  * Authorized client worker that claims pending `normal` analysis jobs (never during
- * active competitive games!), executes Stockfish 18 Lite WASM at Depth 10 / MultiPV 1,
+ * active competitive games!), executes Stockfish 18 Lite WASM at Depth 8 / MultiPV 1,
  * and saves real completed reviews permanently to PostgreSQL.
  */
 export async function executePendingAnalysisJob(
   job: { id: string; matchId: string; analysisLevel: 'normal' | 'full'; match?: { initialFen?: string; uciMoves?: string[]; pgn?: string } | null },
   onProgress?: (msg: string) => void,
+  isCancelled?: () => boolean,
 ): Promise<{ ok: boolean; message: string }> {
   await apiRequest(`/api/v1/reviews/jobs/${job.id}/claim`, {
     method: 'POST',
     body: { workerIdentity: 'web_stockfish18_lite_single', leaseMs: 180_000 },
   });
-  const worker = new StockfishWorkerClient();
+  const profile = REVIEW_PROFILES[job.analysisLevel];
+  const worker = new StockfishWorkerClient(profile.variant, {hashMb: profile.hashMb});
   try {
     const uciMoves = job.match?.uciMoves ?? [];
-    const depth = job.analysisLevel === 'full' ? 14 : 10;
+    const depth = profile.depth;
     const analysis = await runPositionByPositionAnalysis({
       initialFen: job.match?.initialFen,
       uciOrPgnMoves: { uciMoves, pgn: job.match?.pgn },
       targetDepth: depth,
-      multipv: 1,
+      multipv: profile.multipv,
       mode: 'standard',
       worker,
       onProgress: (msg) => onProgress?.(msg),
+      isCancelled,
     });
+    if (isCancelled?.()) throw new Error('CANCELLED');
     await submitReviewToServer({
       matchId: job.matchId,
       analysisLevel: job.analysisLevel,
       targetDepth: depth,
-      multipv: 1,
+      multipv: profile.multipv,
       mode: 'standard',
       result: analysis,
     });
-    return { ok: true, message: `Completed ${job.analysisLevel} review (avg depth ${analysis.avgDepth}).` };
+    return { ok: true, message: `Completed ${worker.engineVariant === 'full' ? 'full' : 'normal'} review (avg depth ${analysis.avgDepth}).` };
   } catch (err: any) {
     await apiRequest(`/api/v1/reviews/jobs/${job.id}/fail`, {
       method: 'POST',

@@ -12,6 +12,7 @@ import { useAuth } from '../services/authContext';
 import { soundService } from '../services/soundService';
 import { StockfishWorkerClient } from '../engine/stockfishWorker';
 import { loadGameplayPrefs } from '../utils/gameplayPrefs';
+import { clockAfterMove, readClock, boardTermination, localTimeoutResult, type RunningClock } from '../chess/onlineAiGame';
 
 interface BotEntry {
   id: string;
@@ -57,6 +58,11 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
   const [blackMs, setBlackMs] = useState(0);
   const [timeoutLoser, setTimeoutLoser] = useState<'w' | 'b' | null>(null);
   const engineRef = useRef<StockfishWorkerClient | null>(null);
+  const gameRef = useRef(game);
+  const finishedRef = useRef(false);
+  const clockRef = useRef<RunningClock | null>(null);
+  const clockHistoryRef = useRef<Array<RunningClock | null>>([]);
+  const gameTimeControlRef = useRef(0);
 
   useEffect(() => {
     if (!isBotMode) return;
@@ -83,29 +89,68 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
 
   const isGameOver = game.isGameOver() || resignedBy !== null || timeoutLoser !== null;
 
+  const setVisibleClocks = (remaining: { white: number; black: number }) => {
+    setWhiteMs(remaining.white); setBlackMs(remaining.black);
+  };
+  const checkLocalTimeout = (now = performance.now()) => {
+    const clock = clockRef.current;
+    if (!clock || finishedRef.current) return false;
+    const remaining = readClock(clock, now);
+    setVisibleClocks(remaining);
+    if (remaining[clock.turn] > 0) return false;
+    finishedRef.current = true;
+    clockRef.current = null;
+    setTimeoutLoser(clock.turn === 'white' ? 'w' : 'b');
+    setThinking(false); setResultOpen(true); soundService.playGameEnd();
+    return true;
+  };
+
   useEffect(() => {
-    if (!started || isGameOver || tc.seconds === 0 || game.history().length === 0) return;
-    const id = window.setInterval(() => {
-      const turn = game.turn();
-      if (turn === 'w') {
-        setWhiteMs((prev) => {
-          const next = Math.max(0, prev - 250);
-          if (next === 0) { setTimeoutLoser('w'); setResultOpen(true); soundService.playGameEnd(); }
-          return next;
-        });
-      } else {
-        setBlackMs((prev) => {
-          const next = Math.max(0, prev - 250);
-          if (next === 0) { setTimeoutLoser('b'); setResultOpen(true); soundService.playGameEnd(); }
-          return next;
-        });
-      }
-    }, 250);
+    if (!started || isGameOver || tc.seconds === 0) return;
+    const id = window.setInterval(checkLocalTimeout, 250);
     return () => window.clearInterval(id);
-  }, [started, isGameOver, tc.seconds, game, fen]);
+  }, [started, isGameOver, tc.seconds, game]);
+
+  // A local match begins timing on its first legal move, as before. Preserve the
+  // clock before each move so practice undo restores timing as well as the board.
+  const playLocalMove = (target: Chess, move: { from: Square; to: Square; promotion?: string }) => {
+    if (target !== gameRef.current || finishedRef.current || target.isGameOver()) return false;
+    const now = performance.now();
+    if (checkLocalTimeout(now)) return false;
+    const before = clockRef.current;
+    let advanced: RunningClock | null = null;
+    if (tc.seconds > 0) {
+      const base = before ?? { white: tc.seconds * 1000, black: tc.seconds * 1000, turn: target.turn() === 'w' ? 'white' as const : 'black' as const, startedAt: now };
+      advanced = clockAfterMove(base, now, tc.inc * 1000);
+      if (!advanced) return false;
+    }
+    let mv;
+    try { mv = target.move(move); } catch { return false; }
+    // Undo returns to the saved clock at the start of the undone ply,
+    // including any pre-existing increment, not the time after thinking.
+    if (target.history().length === 1) gameTimeControlRef.current = tcIdx;
+    clockHistoryRef.current.push(before ? { ...before } : null);
+    clockRef.current = advanced;
+    if (advanced) setVisibleClocks(advanced);
+    setFen(target.fen()); setLastMove({ from: mv.from, to: mv.to });
+    if (target.isCheck()) soundService.playCheck();
+    else if (mv.captured) soundService.playCapture();
+    else if (mv.flags.includes('k') || mv.flags.includes('q')) soundService.playCastle();
+    else soundService.playMove();
+    if (target.isGameOver()) {
+      finishedRef.current = true; clockRef.current = null;
+      setThinking(false); setResultOpen(true); soundService.playGameEnd();
+    }
+    return true;
+  };
 
   const startFreshGame = () => {
     const next = new Chess();
+    gameRef.current = next;
+    finishedRef.current = false;
+    clockRef.current = null;
+    clockHistoryRef.current = [];
+    gameTimeControlRef.current = tcIdx;
     setGame(next);
     setFen(next.fen());
     setLastMove(null);
@@ -154,25 +199,15 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
         const from = chosenUci.slice(0, 2) as Square;
         const to = chosenUci.slice(2, 4) as Square;
         const promotion = chosenUci.length >= 5 ? (chosenUci[4] as 'q' | 'r' | 'b' | 'n') : undefined;
-        const mv = game.move({ from, to, promotion });
-        if (mv) {
-          setFen(game.fen());
-          setLastMove({ from: mv.from, to: mv.to });
-          if (game.isCheck()) soundService.playCheck();
-          else if (mv.captured) soundService.playCapture();
-          else if (mv.flags.includes('k') || mv.flags.includes('q')) soundService.playCastle();
-          else soundService.playMove();
-          if (game.isGameOver()) { setResultOpen(true); soundService.playGameEnd(); }
-        }
+        playLocalMove(game, { from, to, promotion });
       } catch {
         const legal = game.moves({ verbose: true });
         if (!cancelled && legal.length > 0) {
           const pick = legal[Math.floor(Math.random() * legal.length)];
-          const mv = game.move(pick);
-          if (mv) { setFen(game.fen()); setLastMove({ from: mv.from, to: mv.to }); }
+          playLocalMove(game, pick);
         }
       } finally {
-        if (!cancelled) setThinking(false);
+        if (!cancelled && gameRef.current === game && !finishedRef.current) setThinking(false);
       }
     };
 
@@ -182,30 +217,22 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
 
   const handleMove = (from: string, to: string, promotion?: string) => {
     if (isGameOver || (isBotMode && (thinking || game.turn() !== playerColor))) return false;
-    try {
-      const mv = game.move({ from: from as Square, to: to as Square, promotion: promotion as 'q' | 'r' | 'b' | 'n' | undefined });
-      if (!mv) return false;
-      if (tc.inc > 0) {
-        if (mv.color === 'w') setWhiteMs((v) => v + tc.inc * 1000);
-        else setBlackMs((v) => v + tc.inc * 1000);
-      }
-      setFen(game.fen());
-      setLastMove({ from: mv.from, to: mv.to });
-      if (game.isCheck()) soundService.playCheck();
-      else if (mv.captured) soundService.playCapture();
-      else if (mv.flags.includes('k') || mv.flags.includes('q')) soundService.playCastle();
-      else soundService.playMove();
-      if (game.isGameOver()) { setResultOpen(true); soundService.playGameEnd(); }
-      return true;
-    } catch {
-      return false;
-    }
+    return playLocalMove(game, { from: from as Square, to: to as Square, promotion });
   };
 
   const handleUndo = () => {
     if (thinking || game.history().length === 0) return;
     game.undo();
-    if (isBotMode && game.turn() !== playerColor && game.history().length > 0) game.undo();
+    let previousClock = clockHistoryRef.current.pop() ?? null;
+    if (isBotMode && game.turn() !== playerColor && game.history().length > 0) {
+      game.undo();
+      previousClock = clockHistoryRef.current.pop() ?? null;
+    }
+    finishedRef.current = false;
+    clockRef.current = previousClock ? { ...previousClock, startedAt: performance.now() } : null;
+    const previousTimeControl = TIME_OPTIONS[gameTimeControlRef.current];
+    setTcIdx(gameTimeControlRef.current);
+    setVisibleClocks(previousClock ?? { white: previousTimeControl.seconds * 1000, black: previousTimeControl.seconds * 1000 });
     setFen(game.fen());
     const hist = game.history({ verbose: true });
     const prev = hist[hist.length - 1];
@@ -221,25 +248,13 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
 
   const outcome = useMemo<'white_win' | 'black_win' | 'draw' | null>(() => {
     if (resignedBy) return resignedBy === 'w' ? 'black_win' : 'white_win';
-    if (timeoutLoser) return timeoutLoser === 'w' ? 'black_win' : 'white_win';
+    if (timeoutLoser) return localTimeoutResult(game, timeoutLoser).outcome;
     if (game.isCheckmate()) return game.turn() === 'w' ? 'black_win' : 'white_win';
     if (game.isDraw() || game.isStalemate() || game.isInsufficientMaterial() || game.isThreefoldRepetition()) return 'draw';
     return null;
   }, [resignedBy, timeoutLoser, fen, game]);
 
-  const termReason = resignedBy
-    ? 'resignation'
-    : timeoutLoser
-      ? 'timeout'
-      : game.isCheckmate()
-        ? 'checkmate'
-        : game.isStalemate()
-          ? 'stalemate'
-          : game.isThreefoldRepetition()
-            ? 'threefold_repetition'
-            : game.isInsufficientMaterial()
-              ? 'insufficient_material'
-              : 'draw';
+  const termReason = resignedBy ? 'resignation' : timeoutLoser ? localTimeoutResult(game, timeoutLoser).reason : (boardTermination(game)?.reason ?? 'draw');
 
   const topIsWhite = flipped;
   const topIsBot = isBotMode && (topIsWhite ? playerColor !== 'w' : playerColor !== 'b');
@@ -341,7 +356,7 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
             </div>
             <div className="chip-row">
               {(['w', 'b'] as const).map((c) => (
-                <button key={c} type="button" className={`chip ${playerColor === c ? 'active' : ''}`} onClick={() => setPlayerColor(c)}>
+                <button key={c} type="button" className={`chip ${playerColor === c ? 'active' : ''}`} onClick={() => setPlayerColor(c)} disabled={thinking || (started && !isGameOver && game.history().length > 0)}>
                   {c === 'w' ? 'Play White' : 'Play Black'}
                 </button>
               ))}
@@ -353,7 +368,7 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
           <label className="label">Time Control</label>
           <div className="chip-row">
             {TIME_OPTIONS.map((opt, idx) => (
-              <button key={opt.label} type="button" className={`chip ${tcIdx === idx ? 'active' : ''}`} onClick={() => setTcIdx(idx)}>
+              <button key={opt.label} type="button" className={`chip ${tcIdx === idx ? 'active' : ''}`} onClick={() => { setTcIdx(idx); if (!game.history().length) { setWhiteMs(opt.seconds * 1000); setBlackMs(opt.seconds * 1000); } }} disabled={thinking || (started && !isGameOver && game.history().length > 0)}>
                 {opt.label}
               </button>
             ))}
@@ -369,7 +384,7 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6 }}>
           <button className="btn btn-sm" onClick={() => setFlipped((f) => !f)}><RotateCcw size={14} /> Flip</button>
           <button className="btn btn-sm" disabled={game.history().length === 0 || thinking} onClick={handleUndo}><Undo2 size={14} /> Undo</button>
-          <button className="btn btn-sm btn-danger" disabled={!started || isGameOver} onClick={() => { setResignedBy(isBotMode ? playerColor : game.turn()); setResultOpen(true); soundService.playGameEnd(); }}>
+          <button className="btn btn-sm btn-danger" disabled={!started || isGameOver} onClick={() => { if (checkLocalTimeout()) return; finishedRef.current = true; clockRef.current = null; setThinking(false); setResignedBy(isBotMode ? playerColor : game.turn()); setResultOpen(true); soundService.playGameEnd(); }}>
             <Flag size={14} /> Resign
           </button>
         </div>

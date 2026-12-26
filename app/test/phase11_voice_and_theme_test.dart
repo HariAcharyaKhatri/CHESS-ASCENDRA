@@ -124,7 +124,7 @@ void main() {
   });
 
   test('Clarification mode immediately escapes on a new complete legal or illegal command and exposes heard/parsed/status', () async {
-    const fen = 'rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2';
+    const fen = '4k3/8/8/8/1B3B2/8/4P3/R2QK1NR w - - 0 1';
     final game = ChessGameController(initialFen: fen);
     final bridge = _TestVoiceBridge();
     final played = <String>[];
@@ -154,19 +154,19 @@ void main() {
         onFlipBoard: () {},
         onOfferDraw: () {},
         onAcceptDraw: () {},
-        onDeclineDraw: () {},
+        onDeclineDraw: () => false,
         onResign: () {},
         onUndo: () {},
         onRestart: () {},
       ),
     );
     try {
-      // Trigger queen destination clarification (d1 -> e2/f3/g4/h5).
-      await ctrl.processTranscript('queen');
+      // Complete ambiguous destination: either bishop can move to d2.
+      await ctrl.processTranscript('bishop d2');
       await Future<void>.delayed(Duration.zero);
       expect(ctrl.pendingClarificationMoves.isNotEmpty, isTrue);
       expect(ctrl.lastOutcomeStatus, VoiceOutcomeStatus.clarification);
-      expect(ctrl.lastRecognizedText, 'queen');
+      expect(ctrl.lastRecognizedText, 'bishop d2');
 
       // Escape with ILLEGAL complete command "Queen a1": must clear clarification, record transcript + rejected!
       await ctrl.processTranscript('Queen a1');
@@ -178,7 +178,7 @@ void main() {
       expect(played, isEmpty);
 
       // Re-enter clarification, then escape with LEGAL complete command "Knight f3"!
-      await ctrl.processTranscript('queen');
+      await ctrl.processTranscript('bishop d2');
       await Future<void>.delayed(Duration.zero);
       expect(ctrl.pendingClarificationMoves.isNotEmpty, isTrue);
       await ctrl.processTranscript('Knight f3');

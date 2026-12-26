@@ -37,7 +37,8 @@ interface AuthedRequest extends Request {
 }
 
 export interface AppDependencies {
-  onMutate?: (immediate?: boolean, botMoveOnly?: boolean) => void;
+  onMutate?: (immediate?: boolean, moveOnly?: boolean) => void;
+  sendPasswordReset?: (email: string, token: string) => Promise<void>;
   ensurePersisted?: () => Promise<void>;
   botEnginePool?: BotEnginePool;
   redis?: RedisCoordinator;
@@ -146,7 +147,8 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     app.use((req, res, next) => {
       res.on('finish', () => {
         if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS' && res.statusCode < 400) {
-          const isBotMove = /^\/api\/v1\/bots\/[^/]+\/matches\/[^/]+\/move$/.test(req.path);
+          const moveMatch = req.path.match(/^\/api\/v1\/(?:bots\/[^/]+\/)?matches\/([^/]+)\/move$/);
+          const moveOnly = Boolean(moveMatch && store.matches.get(moveMatch[1])?.status === 'active');
           const immediate =
             req.path.includes('/auth/') ||
             req.path.includes('/armies/') ||
@@ -155,34 +157,42 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
             req.path.includes('/claim-draw') ||
             req.path.includes('/offer-draw') ||
             req.path.includes('/complete');
-          deps.onMutate?.(immediate, isBotMove);
+          deps.onMutate?.(immediate || Boolean(moveMatch && !moveOnly), moveOnly);
         }
       });
       next();
     });
   }
 
-  const requireAuth = (req: AuthedRequest, res: Response, next: NextFunction) => {
-    const header = req.headers.authorization;
-    if (!header?.startsWith('Bearer ')) {
-      return res.status(401).json({ error: 'Authentication required' });
-    }
+  // Optional/public routes must apply the same session validity rules as protected routes.
+  // An invalid bearer is anonymous on public routes, never a privileged viewer.
+  const authenticateHeader = (header: string | undefined):
+    { payload: ReturnType<typeof verifyAccessToken>; error?: never } | { payload?: never; error: string } => {
+    if (!header?.startsWith('Bearer ')) return { error: 'Authentication required' };
     try {
-      const token = header.slice('Bearer '.length).trim();
-      const payload = verifyAccessToken(token, config.jwtSecret);
+      const payload = verifyAccessToken(header.slice('Bearer '.length).trim(), config.jwtSecret);
       const user = store.users.get(payload.sub);
-      if (!user) return res.status(401).json({ error: 'Account no longer exists' });
+      if (!user) return { error: 'Account no longer exists' };
       if (user.status === 'deleted' || user.status === 'banned') {
-        return res.status(401).json({ error: 'Account unavailable or restricted' });
+        return { error: 'Account unavailable or restricted' };
       }
       if ((payload.tv ?? 1) !== (user.tokenVersion ?? 1)) {
-        return res.status(401).json({ error: 'Session expired after password change. Please sign in again.' });
+        return { error: 'Session expired after password change. Please sign in again.' };
       }
-      req.auth = payload;
-      return next();
+      return { payload };
     } catch {
-      return res.status(401).json({ error: 'Invalid or expired token' });
+      return { error: 'Invalid or expired token' };
     }
+  };
+
+  const optionalViewerId = (req: AuthedRequest): string | null =>
+    authenticateHeader(req.headers.authorization).payload?.sub ?? null;
+
+  const requireAuth = (req: AuthedRequest, res: Response, next: NextFunction) => {
+    const auth = authenticateHeader(req.headers.authorization);
+    if (!auth.payload) return res.status(401).json({ error: auth.error });
+    req.auth = auth.payload;
+    return next();
   };
 
   const requireModerator = (req: AuthedRequest, res: Response, next: NextFunction) => {
@@ -260,11 +270,14 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         throw new DomainError(400, check.error ?? 'Invalid username', 'INVALID_USERNAME');
       }
       const passwordHash = await hashPasswordAsync(body.password);
-      const user = store.createUser({
-        username: check.normalized,
-        email: body.email,
-        passwordHashOverride: passwordHash,
-      });
+      // Revalidate after asynchronous hashing: another request may have upgraded
+      // or revoked the same guest token while hashing was in progress.
+      const authorization = req.headers.authorization;
+      const guestAuth = authorization ? authenticateHeader(authorization) : null;
+      if (guestAuth && !guestAuth.payload) throw new DomainError(401, guestAuth.error, 'INVALID_GUEST_SESSION');
+      const user = guestAuth?.payload
+        ? store.upgradeGuest(guestAuth.payload.sub, { username: check.normalized, email: body.email, passwordHash })
+        : store.createUser({ username: check.normalized, email: body.email, passwordHashOverride: passwordHash });
       // Phase 10: guarantee account rows exist durably in PostgreSQL before returning 201
       // so immediate post-registration avatar uploads never hit FK 500 errors.
       await deps.ensurePersisted?.();
@@ -358,16 +371,31 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     '/api/v1/auth/forgot-password',
     recoveryIpLimiter,
     recoveryAccountLimiter,
-    asyncWrap((req, res) => {
+    asyncWrap(async (req, res) => {
       const schema = z.object({ email: z.string().email().max(254) });
       const body = schema.parse(req.body);
-      // Issue hashed single-use token if account exists, but NEVER reveal existence or return raw token!
-      store.createPasswordResetRequest(body.email);
+      const configured = Boolean(deps.sendPasswordReset);
+      if (configured) {
+        const issued = store.createPasswordResetRequest(body.email);
+        if (issued.rawToken) {
+          // Persist before delivering the one-time secret. Never log or return it.
+          // Keep the outward response independent of account existence or delivery failure.
+          void (async () => {
+            try {
+              await deps.ensurePersisted?.();
+              await deps.sendPasswordReset!(body.email.trim().toLowerCase(), issued.rawToken!);
+            } catch {
+              console.warn('[PasswordRecovery] delivery or persistence failed');
+            }
+          })();
+        }
+      }
       res.json({
         accepted: true,
-        emailDeliveryConfigured: false,
-        message:
-          'Automated email delivery is not currently configured on free hosting. If an account exists for that email, recovery requires email provider setup.',
+        emailDeliveryConfigured: configured,
+        message: configured
+          ? 'If an account exists, a recovery token will be emailed. Check your spam folder.'
+          : 'Automated email delivery is not currently configured. Recovery requires email provider setup.',
       });
     }),
   );
@@ -383,6 +411,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       const body = schema.parse(req.body);
       const newHash = await hashPasswordAsync(body.newPassword);
       store.resetPasswordWithToken(body.token, body.newPassword, newHash);
+      await deps.ensurePersisted?.();
       res.json({
         reset: true,
         message: 'Password updated and previous sessions invalidated. Please sign in with your new password.',
@@ -393,9 +422,10 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
   app.post(
     '/api/v1/auth/guest',
     guestLimiter,
-    asyncWrap((_req, res) => {
+    asyncWrap(async (_req, res) => {
       const suffix = crypto.randomBytes(3).toString('hex').toUpperCase();
       const user = store.createUser({ username: `Guest_${suffix}`, isGuest: true });
+      await deps.ensurePersisted?.();
       const token = signAccessToken(
         { sub: user.id, username: user.username, role: user.role, isGuest: true },
         config.jwtSecret,
@@ -740,7 +770,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         .map((m) => ({
           ...store.enrichMatchPayload(m),
           totalPlies: m.moves.length,
-          reviewStatus: store.getReviewStatusForMatch(m.id),
+          reviewStatus: store.getReviewStatusForMatch(m.id, userId),
         }));
       res.json({ matches: list });
     }),
@@ -910,15 +940,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
   app.get(
     '/api/v1/presence',
     asyncWrap((req, res) => {
-      let viewerId: string | null = null;
-      const header = req.headers.authorization;
-      if (header?.startsWith('Bearer ')) {
-        try {
-          viewerId = verifyAccessToken(header.slice('Bearer '.length).trim(), config.jwtSecret).sub;
-        } catch {
-          viewerId = null;
-        }
-      }
+      const viewerId = optionalViewerId(req);
       const rawIds = String(req.query.ids ?? '').trim();
       const ids = rawIds
         ? rawIds.split(',').map((s) => s.trim()).filter(Boolean).slice(0, 100)
@@ -978,7 +1000,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       const { receiverId } = schema.parse(req.body);
       if (receiverId === req.auth!.sub) throw new DomainError(400, 'Cannot add yourself');
       const receiver = store.users.get(receiverId);
-      if (!receiver || receiver.status === 'deleted' || receiver.status === 'banned') {
+      if (!receiver || receiver.status !== 'active' || store.users.get(req.auth!.sub)?.status !== 'active') {
         throw new DomainError(404, 'User not found');
       }
       if (store.friendships.get(req.auth!.sub)?.has(receiverId)) {
@@ -993,11 +1015,20 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
           throw new DomainError(409, 'Friend request already pending');
         }
       }
-      if (store.blocks.get(receiverId)?.has(req.auth!.sub)) {
+      if (store.areUsersBlocked(receiverId, req.auth!.sub)) {
         throw new DomainError(403, 'Cannot send friend request');
       }
       if (store.profiles.get(receiverId)?.privacySettings?.allowFriendRequests === false) {
         throw new DomainError(403, 'This player is not accepting friend requests.');
+      }
+      const rejectedSince = Date.now() - 24 * 60 * 60 * 1000;
+      for (const existing of store.friendRequests.values()) {
+        // Legacy rejected records lack response time. Fall back to creation time.
+        if (existing.status === 'rejected' && existing.senderId === req.auth!.sub &&
+            existing.receiverId === receiverId &&
+            Date.parse(existing.respondedAt ?? existing.createdAt) > rejectedSince) {
+          throw new DomainError(429, 'This player declined your request. Wait 24 hours before retrying.', 'FRIEND_REQUEST_COOLDOWN');
+        }
       }
       const id = crypto.randomUUID();
       const record = {
@@ -1035,7 +1066,14 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       const fr = store.friendRequests.get(String(req.params.requestId));
       if (!fr || fr.receiverId !== req.auth!.sub) throw new DomainError(404, 'Request not found');
       if (fr.status !== 'pending') throw new DomainError(409, 'Already responded');
+      if (accept && (store.areUsersBlocked(fr.senderId, fr.receiverId) ||
+          store.users.get(fr.senderId)?.status !== 'active' || store.users.get(fr.receiverId)?.status !== 'active')) {
+        fr.status = 'cancelled';
+        fr.respondedAt = new Date().toISOString();
+        throw new DomainError(403, 'Friend request is no longer available', 'FRIEND_REQUEST_UNAVAILABLE');
+      }
       fr.status = accept ? 'accepted' : 'rejected';
+      fr.respondedAt = new Date().toISOString();
       if (accept) {
         store.friendships.get(fr.senderId)!.add(fr.receiverId);
         store.friendships.get(fr.receiverId)!.add(fr.senderId);
@@ -1061,11 +1099,43 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     requireAuth,
     asyncWrap((req, res) => {
       const target = String(req.params.userId);
+      if (target === req.auth!.sub) throw new DomainError(400, 'Cannot block yourself');
+      if (!store.users.has(target)) throw new DomainError(404, 'User not found');
       store.blocks.get(req.auth!.sub)!.add(target);
+      for (const fr of store.friendRequests.values()) {
+        if (fr.status === 'pending' && (
+          (fr.senderId === req.auth!.sub && fr.receiverId === target) ||
+          (fr.receiverId === req.auth!.sub && fr.senderId === target)
+        )) { fr.status = 'cancelled'; fr.respondedAt = new Date().toISOString(); }
+      }
       store.friendships.get(req.auth!.sub)!.delete(target);
       store.friendships.get(target)?.delete(req.auth!.sub);
       store.invalidatePendingChallengesBetween(req.auth!.sub, target, 'cancelled');
       res.json({ blocked: true });
+    }),
+  );
+
+  app.get(
+    '/api/v1/users/me/blocked',
+    requireAuth,
+    asyncWrap((req, res) => {
+      const users = [...(store.blocks.get(req.auth!.sub) ?? [])].flatMap(id => {
+        const user = store.users.get(id);
+        const profile = store.profiles.get(id);
+        return user && user.status !== 'deleted'
+          ? [{ id: user.id, username: user.username, displayName: profile?.displayName ?? user.username }]
+          : [];
+      });
+      res.json({ users });
+    }),
+  );
+
+  app.delete(
+    '/api/v1/users/:userId/block',
+    requireAuth,
+    asyncWrap((req, res) => {
+      store.blocks.get(req.auth!.sub)?.delete(String(req.params.userId));
+      res.json({ blocked: false });
     }),
   );
 
@@ -1138,7 +1208,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     '/api/v1/rooms/:code',
     requireAuth,
     asyncWrap((req, res) => {
-      const room = store.privateRooms.get(String(req.params.code).trim().toUpperCase());
+      const room = store.getPrivateRoom(String(req.params.code));
       if (!room) throw new DomainError(404, 'Room not found');
       const isParticipant = room.hostUserId === req.auth!.sub || room.guestUserId === req.auth!.sub;
       if (!isParticipant) {
@@ -1192,15 +1262,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       const search = typeof req.query.q === 'string' ? req.query.q : undefined;
       const page = Number(req.query.page ?? 1) || 1;
       const limit = Number(req.query.limit ?? 50) || 50;
-      let viewerUserId: string | null = null;
-      const header = req.headers.authorization;
-      if (header?.startsWith('Bearer ')) {
-        try {
-          viewerUserId = verifyAccessToken(header.slice('Bearer '.length).trim(), config.jwtSecret).sub;
-        } catch {
-          viewerUserId = null;
-        }
-      }
+      const viewerUserId = optionalViewerId(req);
       res.json(
         store.queryLeaderboard({
           timeCategory: cat,
@@ -1220,7 +1282,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     '/api/v1/notifications',
     requireAuth,
     asyncWrap((req, res) => {
-      res.json({ notifications: store.notifications.get(req.auth!.sub) ?? [] });
+      res.json({ notifications: (store.notifications.get(req.auth!.sub) ?? []).slice(0, 100) });
     }),
   );
 
@@ -1386,15 +1448,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
   app.get(
     '/api/v1/profiles/:userId',
     asyncWrap((req, res) => {
-      let viewerId: string | null = null;
-      const header = req.headers.authorization;
-      if (header?.startsWith('Bearer ')) {
-        try {
-          viewerId = verifyAccessToken(header.slice('Bearer '.length).trim(), config.jwtSecret).sub;
-        } catch {
-          viewerId = null;
-        }
-      }
+      const viewerId = optionalViewerId(req);
       res.json(store.getPublicHumanProfile(String(req.params.userId), viewerId));
     }),
   );
@@ -1464,15 +1518,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     asyncWrap((req, res) => {
       const targetId = String(req.params.userId);
       if (!store.users.has(targetId)) throw new DomainError(404, 'User not found');
-      let viewerId: string | null = null;
-      const header = req.headers.authorization;
-      if (header?.startsWith('Bearer ')) {
-        try {
-          viewerId = verifyAccessToken(header.slice('Bearer '.length).trim(), config.jwtSecret).sub;
-        } catch {
-          viewerId = null;
-        }
-      }
+      const viewerId = optionalViewerId(req);
       const targetProf = store.profiles.get(targetId);
       const vis = targetProf?.privacySettings?.friendsListVisibility ?? 'everyone';
       const isSelf = viewerId === targetId;
@@ -1533,7 +1579,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
           timeCategory,
           rated,
           result,
-        }),
+        }, req.auth!.sub),
       );
     }),
   );
@@ -1658,7 +1704,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         throw new DomainError(409, 'Game Review is strictly unavailable while a match is active.', 'MATCH_ACTIVE');
       }
       const isParticipant = match.whiteUserId === req.auth!.sub || match.blackUserId === req.auth!.sub;
-      if (!isParticipant && req.auth!.role === 'player') {
+      if (!isParticipant && req.auth!.role !== 'moderator' && req.auth!.role !== 'admin') {
         throw new DomainError(403, 'Not authorized to access this match review');
       }
       const policy = evaluateReviewAccessPolicy({
@@ -1667,7 +1713,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       });
       res.json({
         policy,
-        ...store.getReviewsForMatch(matchId),
+        ...store.getReviewsForMatch(matchId, req.auth!.sub),
       });
     }),
   );
@@ -1685,7 +1731,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         throw new DomainError(409, 'Analysis jobs can only be created for completed matches.', 'MATCH_ACTIVE');
       }
       const isParticipant = match.whiteUserId === req.auth!.sub || match.blackUserId === req.auth!.sub;
-      if (!isParticipant && req.auth!.role === 'player') {
+      if (!isParticipant && req.auth!.role !== 'moderator' && req.auth!.role !== 'admin') {
         throw new DomainError(403, 'Not authorized to schedule review for this match');
       }
       const access = evaluateReviewAccessPolicy({

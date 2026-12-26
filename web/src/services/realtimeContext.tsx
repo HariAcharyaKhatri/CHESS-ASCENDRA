@@ -93,6 +93,7 @@ export const RealtimeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const navigatedMatchesRef = useRef<Set<string>>(new Set());
   const seenChallengeIdsRef = useRef<Set<string>>(new Set());
+  const pendingBySenderRef = useRef<Map<string, IncomingChallengeItem>>(new Map());
 
   const navigateToMatchOnce = useCallback((matchId: string, initialMatchPayload?: any) => {
     if (!matchId || navigatedMatchesRef.current.has(matchId)) return;
@@ -108,6 +109,10 @@ export const RealtimeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const enqueueChallenge = useCallback((raw: any) => {
     const norm = normalizeChallenge(raw);
     if (!norm) return;
+    const senderKey = norm.challengerId || norm.id;
+    const pending = pendingBySenderRef.current.get(senderKey);
+    if (pending && Date.parse(pending.expiresAt) > Date.now()) return;
+    pendingBySenderRef.current.set(senderKey, norm);
     setIncomingChallenges((prev) => {
       if (prev.some((c) => c.id === norm.id)) return prev;
       // Phase 10: enforce at most 1 active pending challenge per sender on the client as well.
@@ -123,6 +128,9 @@ export const RealtimeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, []);
 
   const removeChallenge = useCallback((challengeId: string) => {
+    for (const [key, item] of pendingBySenderRef.current) {
+      if (item.id === challengeId) pendingBySenderRef.current.delete(key);
+    }
     setIncomingChallenges((prev) => prev.filter((c) => c.id !== challengeId));
     setOutgoingChallenges((prev) => prev.filter((c) => c.id !== challengeId));
     setPopupQueue((prev) => prev.filter((id) => id !== challengeId));
@@ -133,9 +141,12 @@ export const RealtimeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     try {
       const data = await apiRequest<{ incoming?: any[]; outgoing?: any[]; recentlyAccepted?: any[] }>('/api/v1/friends/challenges');
       const now = Date.now();
+      const senderKeys = new Set<string>();
       const validIncoming = (data.incoming ?? [])
         .map(normalizeChallenge)
-        .filter((x): x is IncomingChallengeItem => x !== null && Date.parse(x.expiresAt) > now);
+        .filter((x): x is IncomingChallengeItem => x !== null && Date.parse(x.expiresAt) > now)
+        .filter(x => { const key = x.challengerId || x.id; if (senderKeys.has(key)) return false; senderKeys.add(key); return true; });
+      pendingBySenderRef.current = new Map(validIncoming.map(item => [item.challengerId || item.id, item]));
       setIncomingChallenges(validIncoming);
       setOutgoingChallenges(data.outgoing ?? []);
       for (const item of validIncoming) {
@@ -158,9 +169,10 @@ export const RealtimeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   // Periodically prune expired incoming challenges client-side every 1s (zero network!)
   useEffect(() => {
-    if (incomingChallenges.length === 0) return;
+    if (incomingChallenges.length === 0 && outgoingChallenges.length === 0) return;
     const t = setInterval(() => {
       const now = Date.now();
+      setOutgoingChallenges((prev) => prev.filter((c) => Date.parse(c.expiresAt) > now));
       setIncomingChallenges((prev) => {
         const next = prev.filter((c) => Date.parse(c.expiresAt) > now);
         if (next.length !== prev.length) {
@@ -171,13 +183,15 @@ export const RealtimeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       });
     }, 1000);
     return () => clearInterval(t);
-  }, [incomingChallenges.length]);
+  }, [incomingChallenges.length, outgoingChallenges.length]);
 
   useEffect(() => {
     const token = getStoredToken();
     if (!user || !token) {
       setSocket(null);
       setConnected(false);
+      pendingBySenderRef.current.clear();
+      seenChallengeIdsRef.current.clear();
       setIncomingChallenges([]);
       setOutgoingChallenges([]);
       setPopupQueue([]);
@@ -252,10 +266,11 @@ export const RealtimeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   // Opportunistic silent background review pass when signed in & idle (zero "Process Now" needed!)
   useEffect(() => {
     if (!user || isInActiveGame) return;
-    const t = setTimeout(() => {
-      void runSilentBackgroundReviewPass({ isInActiveGame });
-    }, 8000);
-    return () => clearTimeout(t);
+    let cancelled = false;
+    const pass = () => void runSilentBackgroundReviewPass({ isInActiveGame, isCancelled: () => cancelled });
+    const t = setTimeout(pass, 8000);
+    const retry = setInterval(pass, 30_000);
+    return () => { cancelled = true; clearTimeout(t); clearInterval(retry); };
   }, [user, isInActiveGame]);
 
   const dismissPopup = useCallback((challengeId: string) => {

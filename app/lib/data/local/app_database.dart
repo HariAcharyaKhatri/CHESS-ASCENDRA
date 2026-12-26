@@ -13,7 +13,7 @@ class LocalDriftDatabase extends GeneratedDatabase {
       : super(executor ?? driftDatabase(name: 'chess_ascendra_local'));
 
   @override
-  int get schemaVersion => 1;
+  int get schemaVersion => 4;
 
   @override
   Iterable<TableInfo<Table, dynamic>> get allTables => const [];
@@ -23,7 +23,8 @@ class LocalDriftDatabase extends GeneratedDatabase {
         onCreate: (m) async {
           await customStatement('''
             CREATE TABLE IF NOT EXISTS local_matches (
-              id TEXT PRIMARY KEY,
+              owner_key TEXT NOT NULL,
+              id TEXT NOT NULL,
               mode TEXT NOT NULL,
               white_name TEXT NOT NULL,
               black_name TEXT NOT NULL,
@@ -37,9 +38,17 @@ class LocalDriftDatabase extends GeneratedDatabase {
               ap_delta INTEGER NOT NULL DEFAULT 0,
               is_verified_server INTEGER NOT NULL DEFAULT 0,
               is_practice_only INTEGER NOT NULL DEFAULT 0,
-              played_at TEXT NOT NULL
+              played_at TEXT NOT NULL,
+              initial_fen TEXT,
+              white_army_id TEXT,
+              black_army_id TEXT,
+              ai_sync_status TEXT,
+              client_match_id TEXT,
+              ai_rating_delta REAL,
+              PRIMARY KEY (owner_key, id)
             )
           ''');
+          await _createAiOutbox();
           await customStatement('''
             CREATE TABLE IF NOT EXISTS kv_store (
               key TEXT PRIMARY KEY,
@@ -48,16 +57,107 @@ class LocalDriftDatabase extends GeneratedDatabase {
             )
           ''');
         },
+        onUpgrade: (m, from, to) async {
+          if (from < 2) {
+            // Older rows have no account identity; quarantine rather than expose
+            // another account's history. Keep legacy data intact for recovery.
+            await customStatement('ALTER TABLE local_matches RENAME TO legacy_local_matches_v1');
+            await customStatement("""
+              CREATE TABLE local_matches (
+                owner_key TEXT NOT NULL, id TEXT NOT NULL, mode TEXT NOT NULL,
+                white_name TEXT NOT NULL, black_name TEXT NOT NULL, result TEXT NOT NULL,
+                termination_reason TEXT NOT NULL, pgn TEXT NOT NULL, final_fen TEXT NOT NULL,
+                uci_moves_json TEXT NOT NULL, bot_id TEXT, xp_delta INTEGER NOT NULL DEFAULT 0,
+                ap_delta INTEGER NOT NULL DEFAULT 0, is_verified_server INTEGER NOT NULL DEFAULT 0,
+                is_practice_only INTEGER NOT NULL DEFAULT 0, played_at TEXT NOT NULL,
+                initial_fen TEXT, white_army_id TEXT, black_army_id TEXT,
+                PRIMARY KEY (owner_key, id)
+              )
+            """);
+          }
+          if (from < 3) {
+            await customStatement('ALTER TABLE local_matches ADD COLUMN ai_sync_status TEXT');
+            await customStatement('ALTER TABLE local_matches ADD COLUMN client_match_id TEXT');
+            await _createAiOutbox();
+          }
+          if (from < 4) {
+            await customStatement('ALTER TABLE local_matches ADD COLUMN ai_rating_delta REAL');
+          }
+        },
       );
 
-  Future<void> saveMatch(StoredMatchSummary match) async {
+  Future<void> _createAiOutbox() => customStatement("""
+    CREATE TABLE IF NOT EXISTS ai_result_outbox (
+      owner_key TEXT NOT NULL, client_id TEXT NOT NULL,
+      payload_json TEXT NOT NULL, summary_json TEXT NOT NULL,
+      status TEXT NOT NULL, PRIMARY KEY(owner_key, client_id)
+    )
+  """);
+
+  /// Persist the replay and its visible local row in a single transaction BEFORE networking.
+  Future<StoredMatchSummary> enqueueAiResult(String owner, StoredMatchSummary summary,
+      Map<String, dynamic>? payload) => transaction(() async {
+    final rows = await customSelect(
+      'SELECT summary_json FROM ai_result_outbox WHERE owner_key = ? AND client_id = ?',
+      variables: [Variable.withString(owner), Variable.withString(summary.id)],
+    ).get();
+    if (rows.isNotEmpty) {
+      return StoredMatchSummary.fromJson(
+        jsonDecode(rows.single.read<String>('summary_json')) as Map<String, dynamic>);
+    }
+    final next = summary.withAiSync(payload == null ? 'unrated' : 'pending');
+    if (payload != null && (!owner.startsWith('user:') || payload['idempotencyKey'] != summary.id)) {
+      throw ArgumentError('Invalid owner or idempotency key for AI result');
+    }
+    await customStatement('INSERT INTO ai_result_outbox VALUES (?, ?, ?, ?, ?)',
+      [owner, summary.id, jsonEncode(payload ?? {}), jsonEncode(next.toJson()), next.aiSyncStatus]);
+    await saveMatch(next, ownerKey: owner);
+    return next;
+  });
+
+  Future<List<({StoredMatchSummary summary, Map<String, dynamic> payload})>> pendingAiResults(String owner) async {
+    final rows = await customSelect(
+      "SELECT summary_json, payload_json FROM ai_result_outbox WHERE owner_key = ? AND status = 'pending' ORDER BY rowid",
+      variables: [Variable.withString(owner)],
+    ).get();
+    return rows.map((row) => (
+      summary: StoredMatchSummary.fromJson(jsonDecode(row.read<String>('summary_json')) as Map<String, dynamic>),
+      payload: jsonDecode(row.read<String>('payload_json')) as Map<String, dynamic>,
+    )).toList();
+  }
+
+  /// Terminal status and ID replacement are atomic, including process death/restart.
+  Future<StoredMatchSummary> finishAiResult(String owner, StoredMatchSummary local,
+      {required String status, String? serverId, double? ratingDelta}) => transaction(() async {
+    final rows = await customSelect(
+      'SELECT status, summary_json FROM ai_result_outbox WHERE owner_key = ? AND client_id = ?',
+      variables: [Variable.withString(owner), Variable.withString(local.id)],
+    ).get();
+    if (rows.isEmpty) throw StateError('AI outbox entry missing');
+    if (rows.single.read<String>('status') != 'pending') {
+      return StoredMatchSummary.fromJson(
+        jsonDecode(rows.single.read<String>('summary_json')) as Map<String, dynamic>);
+    }
+    if (status == 'confirmed' && (serverId == null || serverId.isEmpty)) {
+      throw ArgumentError('Confirmed AI result requires canonical server ID');
+    }
+    final updated = local.withAiSync(status, serverId: serverId, ratingDelta: ratingDelta);
+    await customStatement('UPDATE ai_result_outbox SET status = ?, summary_json = ?, payload_json = ? WHERE owner_key = ? AND client_id = ?',
+      [status, jsonEncode(updated.toJson()), '{}', owner, local.id]);
+    await customStatement('DELETE FROM local_matches WHERE owner_key = ? AND id = ?', [owner, local.id]);
+    await saveMatch(updated, ownerKey: owner);
+    return updated;
+  });
+
+  Future<void> saveMatch(StoredMatchSummary match, {String ownerKey = 'guest'}) async {
     await customStatement(
       '''INSERT OR REPLACE INTO local_matches (
-        id, mode, white_name, black_name, result, termination_reason, pgn,
+        owner_key, id, mode, white_name, black_name, result, termination_reason, pgn,
         final_fen, uci_moves_json, bot_id, xp_delta, ap_delta,
-        is_verified_server, is_practice_only, played_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+        is_verified_server, is_practice_only, played_at, initial_fen, white_army_id, black_army_id, ai_sync_status, client_match_id, ai_rating_delta
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
       [
+        ownerKey,
         match.id,
         match.mode,
         match.whiteName,
@@ -73,14 +173,20 @@ class LocalDriftDatabase extends GeneratedDatabase {
         match.isVerifiedServer ? 1 : 0,
         match.isPracticeOnly ? 1 : 0,
         match.playedAt.toIso8601String(),
+        match.initialFen,
+        match.whiteArmyId,
+        match.blackArmyId,
+        match.aiSyncStatus,
+        match.clientMatchId,
+        match.aiRatingDelta,
       ],
     );
   }
 
-  Future<List<StoredMatchSummary>> loadMatches({int limit = 100}) async {
+  Future<List<StoredMatchSummary>> loadMatches({int limit = 100, String ownerKey = 'guest'}) async {
     final rows = await customSelect(
-      'SELECT * FROM local_matches ORDER BY played_at DESC LIMIT ?',
-      variables: [Variable.withInt(limit)],
+      'SELECT * FROM local_matches WHERE owner_key = ? ORDER BY played_at DESC LIMIT ?',
+      variables: [Variable.withString(ownerKey), Variable.withInt(limit)],
     ).get();
     return rows.map((r) {
       final movesRaw = jsonDecode(r.read<String>('uci_moves_json')) as List<dynamic>;
@@ -93,12 +199,18 @@ class LocalDriftDatabase extends GeneratedDatabase {
         terminationReason: r.read<String>('termination_reason'),
         pgn: r.read<String>('pgn'),
         finalFen: r.read<String>('final_fen'),
+        initialFen: r.readNullable<String>('initial_fen'),
+        whiteArmyId: r.readNullable<String>('white_army_id'),
+        blackArmyId: r.readNullable<String>('black_army_id'),
         uciMoves: movesRaw.map((e) => e.toString()).toList(),
         botId: r.readNullable<String>('bot_id'),
         xpDelta: r.read<int>('xp_delta'),
         apDelta: r.read<int>('ap_delta'),
         isVerifiedServer: r.read<int>('is_verified_server') == 1,
         isPracticeOnly: r.read<int>('is_practice_only') == 1,
+        aiSyncStatus: r.readNullable<String>('ai_sync_status'),
+        clientMatchId: r.readNullable<String>('client_match_id'),
+        aiRatingDelta: r.readNullable<double>('ai_rating_delta'),
         playedAt: DateTime.tryParse(r.read<String>('played_at')) ?? DateTime.now(),
       );
     }).toList();
@@ -130,6 +242,14 @@ class LocalPreferences {
   static const _autoRotateKey = 'ascendra_auto_rotate_pnp';
   static const _soundEnabledKey = 'ascendra_sound_enabled';
   static const _depthCapKey = 'ascendra_ai_depth_cap';
+  static const _humanOnlyKey = 'ascendra_matchmaking_human_only';
+
+  Future<bool> getHumanOnly() async =>
+      (await SharedPreferences.getInstance()).getBool(_humanOnlyKey) ?? false;
+
+  Future<void> setHumanOnly(bool value) async {
+    await (await SharedPreferences.getInstance()).setBool(_humanOnlyKey, value);
+  }
 
   Future<bool> getDarkMode() async {
     final prefs = await SharedPreferences.getInstance();

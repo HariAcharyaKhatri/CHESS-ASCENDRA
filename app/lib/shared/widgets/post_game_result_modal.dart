@@ -97,7 +97,9 @@ Future<void> showPostGameResultModal(
   BuildContext context, {
   required PostGameResultData data,
   required VoidCallback onGameReview,
-  required VoidCallback onRematch,
+  Widget? ratingLabelWidget,
+  VoidCallback? onRematch,
+  String rematchLabel = 'Rematch',
   required VoidCallback onNewGame,
   required VoidCallback onReturnHome,
   VoidCallback? onViewOpponentProfile,
@@ -255,7 +257,7 @@ Future<void> showPostGameResultModal(
                             children: [
                               const Text('Rating', style: TextStyle(fontSize: 10.5, color: AscendraColors.slate)),
                               const SizedBox(height: 2),
-                              Text(
+                              ratingLabelWidget ?? Text(
                                 data.ratingLabel!,
                                 textAlign: TextAlign.center,
                                 style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
@@ -320,17 +322,19 @@ Future<void> showPostGameResultModal(
               const SizedBox(height: 8),
               Row(
                 children: [
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      icon: const Icon(Icons.refresh, size: 17),
-                      label: const Text('Rematch'),
-                      onPressed: () {
-                        Navigator.pop(ctx);
-                        onRematch();
-                      },
+                  if (onRematch != null) ...[
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        icon: const Icon(Icons.refresh, size: 17),
+                        label: Text(rematchLabel),
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          onRematch();
+                        },
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 8),
+                    const SizedBox(width: 8),
+                  ],
                   Expanded(
                     child: OutlinedButton.icon(
                       icon: const Icon(Icons.add_circle_outline, size: 17),

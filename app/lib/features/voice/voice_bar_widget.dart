@@ -123,7 +123,7 @@ class VoiceControlPanel extends StatelessWidget {
 
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
       decoration: BoxDecoration(
         color: scheme.surface,
         border: Border(
@@ -227,6 +227,13 @@ class VoiceControlPanel extends StatelessWidget {
               ),
             ],
           ),
+          if (isActive)
+            Text(
+              '${ctrl.activeRecognitionEngineLabel} · Try “knight golf four”',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 10.5, color: scheme.onSurfaceVariant),
+            ),
           if (showReadout) ...[
             const SizedBox(height: 3),
             Row(

@@ -1,24 +1,28 @@
 import { apiRequest } from './api';
-import { executePendingAnalysisJob } from './reviewSync';
+import { executePendingAnalysisJob, hasForegroundReview } from './reviewSync';
 
 let workerRunning = false;
 
-/**
- * Silent opportunistic background reviewer (runs strictly when signed in and NOT in an active game).
- * Claims durable pending baseline jobs (Stockfish 18 Lite d10, MultiPV 1) and saves them
- * permanently to PostgreSQL — zero "Process Now" clicks required from the user!
- */
-export async function runSilentBackgroundReviewPass(opts: { isInActiveGame: boolean }): Promise<boolean> {
-  if (workerRunning || opts.isInActiveGame) return false;
+/** Drain pending jobs while idle, stopping before the next claim when a game starts. */
+export async function runSilentBackgroundReviewPass(opts: { isInActiveGame: boolean; isCancelled?: () => boolean }): Promise<boolean> {
+  const cancelled = () => opts.isInActiveGame || Boolean(opts.isCancelled?.()) || hasForegroundReview();
+  if (workerRunning || cancelled()) return false;
   workerRunning = true;
+  let didWork = false;
+  const seen = new Set<string>();
   try {
-    const data = await apiRequest<{ jobs?: any[] }>('/api/v1/reviews/jobs/pending?limit=1');
-    const job = data?.jobs?.[0];
-    if (!job || opts.isInActiveGame) return false;
-    const res = await executePendingAnalysisJob(job);
-    return res.ok;
+    while (!cancelled()) {
+      const data = await apiRequest<{ jobs?: any[] }>('/api/v1/reviews/jobs/pending?limit=20');
+      const job = data?.jobs?.find((j) => j.analysisLevel === 'normal'); // Full is explicitly requested from the review screen
+      if (!job || cancelled() || seen.has(job.id)) break;
+      seen.add(job.id);
+      const res = await executePendingAnalysisJob(job, undefined, cancelled);
+      if (!res.ok) break;
+      didWork = true;
+    }
+    return didWork;
   } catch {
-    return false;
+    return didWork;
   } finally {
     workerRunning = false;
   }

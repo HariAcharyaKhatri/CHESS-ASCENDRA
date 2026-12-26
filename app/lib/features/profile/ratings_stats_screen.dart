@@ -60,7 +60,9 @@ class _RatingsStatsScreenState extends ConsumerState<RatingsStatsScreen> {
       ('blitz', 'Blitz', Icons.bolt_rounded, AscendraColors.gold, app.ratings['blitz'] ?? 1200),
       ('rapid', 'Rapid', Icons.timer_outlined, AscendraColors.success, app.ratings['rapid'] ?? 1200),
       ('classical', 'Classical', Icons.hourglass_bottom_rounded, AscendraColors.mint, app.ratings['classical'] ?? 1200),
-      ('ai_competitive', 'AI Practice', Icons.smart_toy_outlined, scheme.onSurfaceVariant, app.aiPracticeRating),
+      for (final category in ['bullet', 'blitz', 'rapid', 'classical'])
+        ('ai_$category', 'AI ${category[0].toUpperCase()}${category.substring(1)}', Icons.smart_toy_outlined,
+            scheme.onSurfaceVariant, app.aiPracticeRatings[category] ?? 1200),
     ];
 
     final peak = points.isEmpty
@@ -164,7 +166,7 @@ class _RatingsStatsScreenState extends ConsumerState<RatingsStatsScreen> {
                       child: CustomPaint(
                         painter: _RatingLinePainter(
                           values: points.map((p) => p.rating).toList(),
-                          lineColor: _selectedCat == 'ai_competitive' ? scheme.onSurfaceVariant : scheme.primary,
+                          lineColor: _selectedCat.startsWith('ai_') ? scheme.onSurfaceVariant : scheme.primary,
                           gridColor: scheme.outline.withValues(alpha: 0.45),
                         ),
                       ),
@@ -190,7 +192,8 @@ class _RatingsStatsScreenState extends ConsumerState<RatingsStatsScreen> {
                   const Divider(height: 18),
                   const Text('Separate Progression', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
                   const SizedBox(height: 6),
-                  _kvRow('AI Practice Rating (Separate)', '${app.aiPracticeRating.round()}'),
+                  for (final category in ['bullet', 'blitz', 'rapid', 'classical'])
+                    _kvRow('AI ${category[0].toUpperCase()}${category.substring(1)}', '${(app.aiPracticeRatings[category] ?? 1200).round()}'),
                   _kvRow('Kingdoms Owned', '${app.ownedArmies.length} / 27', color: AscendraColors.gold),
                   _kvRow('Highest Bot Defeated', '${app.highestDefeatedBotElo} Elo'),
                 ],

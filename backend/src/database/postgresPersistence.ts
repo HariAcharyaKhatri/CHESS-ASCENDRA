@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import type { AscendraStore } from '../store/inMemoryStore.js';
-import type { UserRatingsMap } from '../store/types.js';
+import type { MatchRecord, MatchMoveRecord, ReportRecord, TournamentRecord, UserRatingsMap } from '../store/types.js';
 import type { AvatarStorageProvider, StoredAvatarRecord } from '../modules/avatars/avatarService.js';
 import { buildPgPoolConfig } from './postgresConfig.js';
 import { loadLegalCatalog } from '../modules/legal/legalService.js';
@@ -49,7 +49,6 @@ export class PostgresPersistence implements AvatarStorageProvider {
   private lastFlushError: string | null = null;
   private flushDebounceMs = 2000;
   private needsFullSnapshot = true;
-  private intermediateBotMovesSinceSnapshot = 0;
   private readonly persistedCompletedMatchIds = new Set<string>();
   private readonly persistedMatchMoveCounts = new Map<string, number>();
   private readonly persistedBotMoveIdempKeys = new Set<string>();
@@ -156,7 +155,7 @@ export class PostgresPersistence implements AvatarStorageProvider {
             lease_expires_at, attempt_count, max_attempts, progress_pct, completed_positions,
             total_positions, last_checkpoint, failure_reason, retry_at, requested_by_user_id, created_at, updated_at
           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
-          ON CONFLICT (match_id, analysis_level, pgn_hash) DO UPDATE SET
+          ON CONFLICT (id) DO UPDATE SET
             priority = EXCLUDED.priority,
             status = EXCLUDED.status,
             worker_identity = EXCLUDED.worker_identity,
@@ -290,9 +289,8 @@ export class PostgresPersistence implements AvatarStorageProvider {
       for (const tx of store.apTransactions) this.persistedApTxIds.add(tx.id);
     }
 
-    // Phase 15: Overlay any newer active bot match moves & idempotency rows from normalized tables
-    // (protects against restarts occurring right after an incremental bot-move flush).
-    await this.hydrateActiveBotMatchesAndIdempotency(store);
+    // Overlay newer normalized active-match moves before restarting clocks.
+    await this.hydrateActiveMatchesAndIdempotency(store);
 
     // Seed AI identities into normalized table idempotently (never resets existing ratings)
     await this.syncAiIdentitiesTable(store);
@@ -300,6 +298,7 @@ export class PostgresPersistence implements AvatarStorageProvider {
     // Sync versioned legal documents catalog idempotently (preserves draft/published status cleanly)
     await this.syncLegalDocumentsTable();
 
+    rebaseRecoveredOnlineClocks(store, Date.now());
     this.connected = true;
   }
 
@@ -493,16 +492,9 @@ export class PostgresPersistence implements AvatarStorageProvider {
    *   flushes quickly without waiting for a slow interval.
    * - Idle servers do zero background writes so Neon Free compute scales to zero cleanly.
    */
-  public markDirty(store: AscendraStore, immediate = false, botMoveOnly = false): void {
+  public markDirty(store: AscendraStore, immediate = false, moveOnly = false): void {
     this.dirty = true;
-    if (botMoveOnly) {
-      this.intermediateBotMovesSinceSnapshot += 1;
-      if (this.intermediateBotMovesSinceSnapshot >= 8) {
-        this.needsFullSnapshot = true;
-      }
-    } else {
-      this.needsFullSnapshot = true;
-    }
+    if (!moveOnly) this.needsFullSnapshot = true;
     const delay = immediate ? 150 : this.flushDebounceMs;
     if (this.flushTimer && !immediate) return;
     if (this.flushTimer) {
@@ -553,7 +545,7 @@ export class PostgresPersistence implements AvatarStorageProvider {
     }
   }
 
-  private async hydrateActiveBotMatchesAndIdempotency(store: AscendraStore): Promise<void> {
+  private async hydrateActiveMatchesAndIdempotency(store: AscendraStore): Promise<void> {
     try {
       const idempRows = await this.pool.query<{
         user_id: string;
@@ -582,17 +574,19 @@ export class PostgresPersistence implements AvatarStorageProvider {
         this.persistedBotMoveIdempKeys.add(key);
       }
 
-      const activeBotRows = await this.pool.query<{
+      const activeRows = await this.pool.query<{
         id: string;
         current_fen: string;
         pgn: string;
+        white_time_ms: number | string;
+        black_time_ms: number | string;
         last_move_at: Date | string | null;
         status: string;
         outcome: string | null;
         termination_reason: string | null;
         completed_at: Date | string | null;
-      }>(`SELECT id, current_fen, pgn, last_move_at, status, outcome, termination_reason, completed_at FROM matches WHERE bot_id IS NOT NULL AND status = 'active'`);
-      for (const row of activeBotRows.rows) {
+      }>(`SELECT id, current_fen, pgn, white_time_ms, black_time_ms, last_move_at, status, outcome, termination_reason, completed_at FROM matches WHERE status = 'active'`);
+      for (const row of activeRows.rows) {
         const match = store.matches.get(row.id);
         if (!match || match.status !== 'active') continue;
         const moveRows = await this.pool.query<{
@@ -603,30 +597,32 @@ export class PostgresPersistence implements AvatarStorageProvider {
           elapsed_ms: number;
           server_timestamp: Date | string;
         }>(`SELECT ply, san, uci, fen_after, elapsed_ms, server_timestamp FROM match_moves WHERE match_id = $1 ORDER BY ply ASC`, [row.id]);
-        if (moveRows.rows.length > match.moves.length) {
-          match.moves = moveRows.rows.map((mv) => ({
-            ply: mv.ply,
-            san: mv.san,
-            uci: mv.uci,
-            fenAfter: mv.fen_after,
-            elapsedMs: mv.elapsed_ms,
-            serverTimestamp: mv.server_timestamp instanceof Date ? mv.server_timestamp.toISOString() : String(mv.server_timestamp),
-          }));
-          match.fenHistory = [match.initialFen, ...match.moves.map((mv) => mv.fenAfter)];
-          match.currentFen = row.current_fen;
-          match.pgn = row.pgn;
-          match.lastMoveAtMs = row.last_move_at ? new Date(row.last_move_at).getTime() : match.lastMoveAtMs;
-        }
-        this.persistedMatchMoveCounts.set(match.id, match.moves.length);
+        overlayRecoveredActiveMoves(match, row, moveRows.rows.map((mv) => ({
+          ply: mv.ply, san: mv.san, uci: mv.uci, fenAfter: mv.fen_after,
+          elapsedMs: mv.elapsed_ms,
+          serverTimestamp: mv.server_timestamp instanceof Date ? mv.server_timestamp.toISOString() : String(mv.server_timestamp),
+        })));
+        // Only count rows actually present in the normalized table.
+        this.persistedMatchMoveCounts.set(match.id, moveRows.rows.length);
       }
     } catch (err) {
-      console.warn('[PostgresPersistence] active bot hydration warning:', err instanceof Error ? err.message : String(err));
+      // Serving stale matches after a failed recovery can silently lose accepted moves.
+      throw new Error('Active match recovery failed', { cause: err });
     }
   }
 
   public async flush(store: AscendraStore): Promise<void> {
     const writeFullSnapshot = this.needsFullSnapshot;
-    const client = await this.pool.connect();
+    // Consume this flag before the first await. Mutations arriving during the
+    // transaction can schedule their own full snapshot and must not be erased.
+    this.needsFullSnapshot = false;
+    let client: pg.PoolClient;
+    try {
+      client = await this.pool.connect();
+    } catch (err) {
+      this.needsFullSnapshot ||= writeFullSnapshot;
+      throw err;
+    }
     try {
       await client.query('BEGIN');
       if (writeFullSnapshot) {
@@ -652,7 +648,7 @@ export class PostgresPersistence implements AvatarStorageProvider {
           .createHash('sha1')
           .update(
             JSON.stringify({
-              u: [user.username, user.email, user.passwordHash, user.status, user.tokenVersion, user.emailVerified, user.passwordChangedAt],
+              u: [user.username, user.email, user.passwordHash, user.isGuest, user.status, user.tokenVersion, user.emailVerified, user.passwordChangedAt],
               p: profile ? { ...profile, favoriteArmyIds: [...profile.favoriteArmyIds] } : null,
               o: prog ?? null,
               r: userRatings ?? null,
@@ -670,6 +666,8 @@ export class PostgresPersistence implements AvatarStorageProvider {
           `INSERT INTO users (id, player_code, username, email, password_hash, is_guest, role, status, token_version, email_verified, password_changed_at)
            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
            ON CONFLICT (id) DO UPDATE SET
+             username = EXCLUDED.username,
+             is_guest = EXCLUDED.is_guest,
              email = EXCLUDED.email,
              password_hash = EXCLUDED.password_hash,
              token_version = EXCLUDED.token_version,
@@ -869,12 +867,16 @@ export class PostgresPersistence implements AvatarStorageProvider {
       // Mirror active or newly-completed matches (skip aborted, waiting_for_players, and already-persisted completed history!)
       const newlyCompletedIds: string[] = [];
       const updatedMoveCounts = new Map<string, number>();
-      for (const m of store.matches.values()) {
-        if (m.status === 'aborted' || m.status === 'waiting_for_players') continue;
-        if (m.status === 'completed' && this.persistedCompletedMatchIds.has(m.id)) continue;
-        if (!writeFullSnapshot && !m.botId) continue;
-        const prevCount = this.persistedMatchMoveCounts.get(m.id) ?? 0;
-        if (!writeFullSnapshot && m.status === 'active' && m.moves.length === prevCount) continue;
+      for (const source of store.matches.values()) {
+        if (source.status === 'aborted' || source.status === 'waiting_for_players') continue;
+        if (source.status === 'completed' && this.persistedCompletedMatchIds.has(source.id)) continue;
+        // Completed games and reward changes must be written with the full
+        // snapshot. A newly completed game will be picked up by the next flush.
+        if (!writeFullSnapshot && source.status !== 'active') continue;
+        const prevCount = this.persistedMatchMoveCounts.get(source.id) ?? 0;
+        if (!writeFullSnapshot && source.moves.length === prevCount) continue;
+        // Freeze state and move count together before an asynchronous SQL write.
+        const m = { ...source, moves: [...source.moves] };
         await client.query(
           `INSERT INTO matches (
             id, mode, time_category, time_control_label, initial_seconds, increment_seconds,
@@ -956,7 +958,7 @@ export class PostgresPersistence implements AvatarStorageProvider {
           }
           updatedMoveCounts.set(m.id, m.moves.length);
           newlyCompletedIds.push(m.id);
-        } else if (m.botId && m.status === 'active' && m.moves.length > prevCount) {
+        } else if (m.status === 'active' && m.moves.length > prevCount) {
           for (let i = prevCount; i < m.moves.length; i++) {
             const mv = m.moves[i];
             await client.query(
@@ -1004,7 +1006,7 @@ export class PostgresPersistence implements AvatarStorageProvider {
             lease_expires_at, attempt_count, max_attempts, progress_pct, completed_positions,
             total_positions, last_checkpoint, failure_reason, retry_at, requested_by_user_id, created_at, updated_at
           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
-          ON CONFLICT (match_id, analysis_level, pgn_hash) DO UPDATE SET
+          ON CONFLICT (id) DO UPDATE SET
             priority = EXCLUDED.priority,
             status = EXCLUDED.status,
             worker_identity = EXCLUDED.worker_identity,
@@ -1118,6 +1120,7 @@ export class PostgresPersistence implements AvatarStorageProvider {
       // Mirror reward_claims, xp_transactions, and ap_transactions idempotently (append-only!)
       const newClaimIds: string[] = [];
       for (const cl of store.rewardClaims.values()) {
+        if (!writeFullSnapshot) break;
         if (this.persistedRewardClaimIds.has(cl.id) || !store.users.has(cl.userId)) continue;
         const linkedMatchId = cl.matchId && store.matches.has(cl.matchId) ? cl.matchId : null;
         await client.query(
@@ -1132,6 +1135,7 @@ export class PostgresPersistence implements AvatarStorageProvider {
 
       const newXpIds: string[] = [];
       for (const tx of store.xpTransactions) {
+        if (!writeFullSnapshot) break;
         if (this.persistedXpTxIds.has(tx.id) || !store.users.has(tx.userId)) continue;
         const linkedMatchId = tx.matchId && store.matches.has(tx.matchId) ? tx.matchId : null;
         await client.query(
@@ -1145,6 +1149,7 @@ export class PostgresPersistence implements AvatarStorageProvider {
 
       const newApIds: string[] = [];
       for (const tx of store.apTransactions) {
+        if (!writeFullSnapshot) break;
         if (this.persistedApTxIds.has(tx.id) || !store.users.has(tx.userId)) continue;
         const linkedMatchId = tx.matchId && store.matches.has(tx.matchId) ? tx.matchId : null;
         await client.query(
@@ -1157,10 +1162,6 @@ export class PostgresPersistence implements AvatarStorageProvider {
       }
 
       await client.query('COMMIT');
-      if (writeFullSnapshot) {
-        this.needsFullSnapshot = false;
-        this.intermediateBotMovesSinceSnapshot = 0;
-      }
       for (const [uid, h] of updatedUserHashes.entries()) this.userFlushHashes.set(uid, h);
       for (const [mid, cnt] of updatedMoveCounts.entries()) this.persistedMatchMoveCounts.set(mid, cnt);
       for (const k of newIdempKeys) this.persistedBotMoveIdempKeys.add(k);
@@ -1170,6 +1171,7 @@ export class PostgresPersistence implements AvatarStorageProvider {
       for (const id of newApIds) this.persistedApTxIds.add(id);
       this.connected = true;
     } catch (err) {
+      this.needsFullSnapshot ||= writeFullSnapshot;
       await client.query('ROLLBACK');
       throw err;
     } finally {
@@ -1184,12 +1186,48 @@ export class PostgresPersistence implements AvatarStorageProvider {
     }
     try {
       if (this.dirty || store.users.size > 0) {
-        await this.flush(store);
+        await this.flushNow(store);
       }
     } finally {
       this.connected = false;
       await this.pool.end();
     }
+  }
+}
+
+/** A normalized move stream can be newer than the last full snapshot. */
+export function overlayRecoveredActiveMoves(
+  match: MatchRecord,
+  row: { current_fen: string; pgn: string; white_time_ms: number | string; black_time_ms: number | string; last_move_at: Date | string | null },
+  moves: MatchMoveRecord[],
+): void {
+  if (match.status !== 'active' || moves.length <= match.moves.length) return;
+  if (moves.some((m, i) => m.ply !== i + 1) || moves.at(-1)?.fenAfter !== row.current_fen ||
+      match.moves.some((m, i) => m.uci !== moves[i]?.uci)) {
+    throw new Error('Invalid persisted active move history');
+  }
+  const added = moves.length - match.moves.length;
+  match.moves = moves;
+  match.fenHistory = [match.initialFen, ...moves.map(m => m.fenAfter)];
+  match.currentFen = row.current_fen;
+  match.pgn = row.pgn;
+  match.whiteTimeMs = Number(row.white_time_ms);
+  match.blackTimeMs = Number(row.black_time_ms);
+  match.lastMoveAtMs = row.last_move_at ? new Date(row.last_move_at).getTime() : match.lastMoveAtMs;
+  if (!match.botId) {
+    match.drawOfferedBy = null;
+    match.revision = (match.revision ?? 1) + added;
+  }
+}
+
+/** Downtime is not either player's thinking time. Resume from the last
+ * durable clock checkpoint, with a fresh reconnect grace interval. */
+export function rebaseRecoveredOnlineClocks(store: AscendraStore, now: number): void {
+  for (const match of store.matches.values()) {
+    if (match.botId || match.status !== 'active') continue;
+    if (match.initialSeconds > 0) match.lastMoveAtMs = now;
+    if (match.disconnectedWhiteAtMs != null) match.disconnectedWhiteAtMs = now;
+    if (match.disconnectedBlackAtMs != null) match.disconnectedBlackAtMs = now;
   }
 }
 
@@ -1212,6 +1250,9 @@ export interface PersistedStorePayload {
   blocks: Array<[string, string[]]>;
   privateRooms?: Array<[string, unknown]>;
   notifications: Array<[string, unknown[]]>;
+  // Optional for snapshots written before reports/tournaments were persisted.
+  reports?: Array<[string, ReportRecord]>;
+  tournaments?: Array<[string, TournamentRecord]>;
   sanctions: Array<[string, unknown]>;
   investigations: Array<[string, unknown]>;
   appeals: Array<[string, unknown]>;
@@ -1262,6 +1303,10 @@ export function serializeStorePayload(store: AscendraStore): PersistedStorePaylo
     blocks: [...store.blocks.entries()].map(([uid, set]) => [uid, [...set]]),
     privateRooms: [...store.privateRooms.entries()],
     notifications: [...store.notifications.entries()],
+    reports: [...store.reports.entries()].map(([id, report]) => [id, { ...report }]),
+    tournaments: [...store.tournaments.entries()].map(([id, tournament]) => [
+      id, { ...tournament, participants: tournament.participants.map((p) => ({ ...p })) },
+    ]),
     sanctions: [...store.sanctions.entries()],
     investigations: [...store.investigations.entries()],
     appeals: [...store.appeals.entries()],
@@ -1340,7 +1385,17 @@ export function hydrateStoreFromPayload(store: AscendraStore, data: PersistedSto
   for (const [k, v] of data.privateRooms ?? []) store.privateRooms.set(k, v as never);
 
   store.notifications.clear();
-  for (const [uid, list] of data.notifications) store.notifications.set(uid, list as never[]);
+  for (const [uid, list] of data.notifications) store.notifications.set(uid, list.slice(0, 100) as never[]);
+
+  store.reports.clear();
+  for (const [k, v] of data.reports ?? []) store.reports.set(k, v);
+
+  // Legacy payloads omitted tournaments; retain the freshly seeded catalog
+  // on startup. New snapshots are authoritative including an explicit empty list.
+  if (data.tournaments !== undefined) {
+    store.tournaments.clear();
+    for (const [k, v] of data.tournaments) store.tournaments.set(k, v);
+  }
 
   store.sanctions.clear();
   for (const [k, v] of data.sanctions) store.sanctions.set(k, v as never);

@@ -21,12 +21,53 @@ class _VoiceChessSettingsScreenState extends ConsumerState<VoiceChessSettingsScr
   VoicePermissionStatus? _permStatus;
   List<VoiceDeviceOption> _voices = const [];
   bool _testingTts = false;
+  VoiceModelStatus? _modelStatus;
+  StreamSubscription<VoicePlatformEvent>? _modelSubscription;
+  Timer? _modelPoll;
+  bool _preparingModel = false;
 
   @override
   void initState() {
     super.initState();
     unawaited(VoiceAttemptLog.instance.load());
     _refreshDeviceInfo();
+    _modelSubscription = _bridge.events.listen((event) {
+      if (mounted && event.type == 'model_status' && event.modelStatus != null) {
+        setState(() => _modelStatus = event.modelStatus);
+      }
+    });
+    _refreshModelStatus();
+    _modelPoll = Timer.periodic(const Duration(seconds: 2), (_) => _refreshModelStatus());
+  }
+
+  @override
+  void dispose() {
+    _modelPoll?.cancel();
+    final subscription = _modelSubscription;
+    if (subscription != null) unawaited(subscription.cancel());
+    super.dispose();
+  }
+
+  Future<void> _refreshModelStatus() async {
+    try {
+      final status = await _bridge.getVoskModelStatus();
+      if (mounted) setState(() => _modelStatus = status);
+    } catch (_) {
+      // Android recognition remains available when model preparation is unsupported.
+    }
+  }
+
+  Future<void> _prepareModel() async {
+    if (_preparingModel) return;
+    setState(() => _preparingModel = true);
+    try {
+      final status = await _bridge.prepareVoskModel();
+      if (mounted) setState(() => _modelStatus = status);
+    } catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not prepare model: $e')));
+    } finally {
+      if (mounted) setState(() => _preparingModel = false);
+    }
   }
 
   Future<void> _refreshDeviceInfo() async {
@@ -35,18 +76,16 @@ class _VoiceChessSettingsScreenState extends ConsumerState<VoiceChessSettingsScr
     if (!mounted) return;
     setState(() {
       _permStatus = perm;
-      _voices = voices;
+      _voices = voices.where((v) => v.locale.toLowerCase().startsWith('en')).toList(growable: false);
     });
   }
 
   Future<void> _testSpeech(VoicePreferences prefs) async {
     setState(() => _testingTts = true);
-    final phrase = prefs.announcementStyle == VoiceAnnouncementStyle.hindi
-        ? 'वॉइस चेस तैयार है। सफेद की बारी है।'
-        : 'Voice chess ready. White Bishop from C One to F Four.';
+    const phrase = 'Voice chess ready. White Bishop from C One to F Four.';
     await _bridge.speak(
       text: phrase,
-      locale: prefs.announcementStyle == VoiceAnnouncementStyle.hindi ? 'hi-IN' : prefs.language,
+      locale: prefs.language,
       voiceName: prefs.voiceName,
       rate: prefs.speakingSpeed,
       pitch: prefs.pitch,
@@ -138,7 +177,7 @@ class _VoiceChessSettingsScreenState extends ConsumerState<VoiceChessSettingsScr
           const Text('Recognition Engine', style: TextStyle(fontWeight: FontWeight.w700)),
           const SizedBox(height: 6),
           const Text(
-            'Vosk uses a chess-only offline English (India) grammar. Hindi always uses Android SpeechRecognizer.',
+            'Vosk recognizes English chess commands offline; Android SpeechRecognizer is an English fallback. Preparing the model does not turn on the microphone.',
             style: TextStyle(fontSize: 11, color: Colors.grey),
           ),
           const SizedBox(height: 8),
@@ -161,6 +200,28 @@ class _VoiceChessSettingsScreenState extends ConsumerState<VoiceChessSettingsScr
               ),
             ],
           ),
+          const SizedBox(height: 10),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text('Offline model: ${_modelStatus?.status ?? "Checking…"}', style: const TextStyle(fontWeight: FontWeight.w700)),
+                if (_modelStatus?.message != null) Text(_modelStatus!.message!, style: const TextStyle(fontSize: 12)),
+                if (_modelStatus?.progress != null && _modelStatus?.isReady != true) ...[
+                  const SizedBox(height: 6),
+                  LinearProgressIndicator(value: (_modelStatus!.progress! / 100).clamp(0.0, 1.0).toDouble()),
+                  Text('${_modelStatus!.progress}%'),
+                ],
+                if (_modelStatus?.isReady != true)
+                  OutlinedButton(
+                    onPressed: _preparingModel || const ['downloading', 'extracting', 'loading'].contains(_modelStatus?.status) ? null : _prepareModel,
+                    child: Text(_modelStatus?.status == 'failed' ? 'Retry offline model' : 'Prepare offline model'),
+                  ),
+              ]),
+            ),
+          ),
+          const SizedBox(height: 8),
+          const Text('Speak English: “knight golf four”, “echo four”, “bishop takes charlie six”, “from bravo one to charlie three”.', style: TextStyle(fontSize: 12)),
           const SizedBox(height: 14),
           const Text('Recognition Language', style: TextStyle(fontWeight: FontWeight.w700)),
           const SizedBox(height: 8),
@@ -170,7 +231,6 @@ class _VoiceChessSettingsScreenState extends ConsumerState<VoiceChessSettingsScr
               for (final entry in {
                 'en-IN': 'English (India)',
                 'en-US': 'English (US)',
-                'hi-IN': 'Hindi (हिंदी)',
               }.entries)
                 ChoiceChip(
                   label: Text(entry.value),
@@ -190,7 +250,6 @@ class _VoiceChessSettingsScreenState extends ConsumerState<VoiceChessSettingsScr
                 VoiceAnnouncementStyle.shortNotation: 'Short ("B F Four")',
                 VoiceAnnouncementStyle.standard: 'Standard ("Bishop F Four")',
                 VoiceAnnouncementStyle.detailed: 'Detailed',
-                VoiceAnnouncementStyle.hindi: 'Hindi (ऊँट एफ पाँच)',
               }.entries)
                 ChoiceChip(
                   label: Text(entry.value),

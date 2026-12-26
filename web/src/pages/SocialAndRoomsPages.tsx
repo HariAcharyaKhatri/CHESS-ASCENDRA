@@ -24,11 +24,22 @@ export const FriendsPage: React.FC = () => {
     respondChallenge,
     refreshChallenges,
   } = useRealtime();
-  const [tab, setTab] = useState<'friends' | 'requests' | 'challenges' | 'alerts'>('friends');
+  const [tab, setTab] = useState<'friends' | 'requests' | 'challenges' | 'alerts' | 'blocked'>('friends');
+  const [challengeNow, setChallengeNow] = useState(Date.now());
+  useEffect(() => {
+    if (!incomingChallenges.length && !outgoingChallenges.length) return;
+    setChallengeNow(Date.now());
+    const timer = setInterval(() => setChallengeNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [incomingChallenges.length, outgoingChallenges.length]);
+  const secondsLeft = (expiresAt: string) => Math.max(0, Math.ceil((Date.parse(expiresAt) - challengeNow) / 1000));
   const [friends, setFriends] = useState<any[]>([]);
+  const [blocked, setBlocked] = useState<any[]>([]);
+  const [blockedError, setBlockedError] = useState<string | null>(null);
   const [incoming, setIncoming] = useState<any[]>([]);
   const [outgoing, setOutgoing] = useState<any[]>([]);
   const [alerts, setAlerts] = useState<any[]>([]);
+  const [sending, setSending] = useState<string[]>([]);
   const [selectedTc, setSelectedTc] = useState(CHALLENGE_PRESETS[2]);
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<any[]>([]);
@@ -52,6 +63,14 @@ export const FriendsPage: React.FC = () => {
   };
 
   useEffect(() => { void loadAll(); }, [user]);
+  const loadBlocked = async () => {
+    try {
+      setBlockedError(null);
+      const data = await apiRequest('/api/v1/users/me/blocked');
+      setBlocked(data.users ?? []);
+    } catch (e: any) { setBlockedError(e.message); }
+  };
+  useEffect(() => { setBlocked([]); if (user && tab === 'blocked') void loadBlocked(); }, [user, tab]);
 
   const searchUsers = async () => {
     if (!query.trim()) return;
@@ -94,6 +113,7 @@ export const FriendsPage: React.FC = () => {
         <button className={`tab ${tab === 'alerts' ? 'active' : ''}`} onClick={() => setTab('alerts')}>
           Alerts{alerts.length > 0 ? <span className="tab-count">{alerts.length}</span> : null}
         </button>
+        <button className={`tab ${tab === 'blocked' ? 'active' : ''}`} onClick={() => setTab('blocked')}>Blocked</button>
       </div>
 
       {msg && <div className="notice notice-ok" style={{ marginBottom: 10 }}>{msg}</div>}
@@ -123,6 +143,8 @@ export const FriendsPage: React.FC = () => {
               <p className="muted small">No friends added yet.</p>
             ) : friends.map((f) => {
               const fid = f.userId ?? f.id;
+              const pendingChallenge = outgoingChallenges.find(c => c.opponentId === fid && Date.parse(c.expiresAt) > Date.now());
+              const isSending = sending.includes(fid);
               return (
                 <div key={fid} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 0', borderBottom: '1px solid var(--border-subtle)', gap: 8 }}>
                   <Link to={`/profile/${fid}`} style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
@@ -134,10 +156,13 @@ export const FriendsPage: React.FC = () => {
                   </Link>
                   <button
                     className="btn btn-primary btn-sm"
+                    disabled={Boolean(pendingChallenge) || isSending}
                     onClick={async () => {
+                      if (pendingChallenge || isSending) return;
+                      setSending(prev => [...prev, fid]);
                       setErr(null);
                       try {
-                        await apiRequest(`/api/v1/friends/${fid}/challenge`, {
+                        const result = await apiRequest(`/api/v1/friends/${fid}/challenge`, {
                           method: 'POST',
                           body: {
                             timeControlLabel: selectedTc.label,
@@ -145,14 +170,16 @@ export const FriendsPage: React.FC = () => {
                             incrementSeconds: selectedTc.incrementSeconds,
                           },
                         });
-                        setMsg(`Challenge sent to ${f.username} (${selectedTc.label}). Expires in 30s.`);
-                        void refreshChallenges();
+                        setMsg(`Challenge pending for ${f.username} (${result.timeControlLabel ?? selectedTc.label}). Requests expire after 30 seconds.`);
+                        await refreshChallenges();
                       } catch (e: any) {
                         setErr(e.message);
+                      } finally {
+                        setSending(prev => prev.filter(id => id !== fid));
                       }
                     }}
                   >
-                    <Swords size={13} /> {selectedTc.label}
+                    <Swords size={13} /> {pendingChallenge ? 'Pending' : isSending ? 'Sending…' : selectedTc.label}
                   </button>
                 </div>
               );
@@ -234,6 +261,7 @@ export const FriendsPage: React.FC = () => {
                       <span>{c.challengerDisplayName}</span>
                     </div>
                     <div className="tiny muted">{c.timeControlLabel} · Rating {c.challengerRating} · Casual</div>
+                    <span className="badge badge-gold" aria-label="Challenge time remaining">{secondsLeft(c.expiresAt)}s left</span>
                   </div>
                 </div>
                 <div style={{ display: 'flex', gap: 6 }}>
@@ -250,7 +278,7 @@ export const FriendsPage: React.FC = () => {
               <p className="muted small">No outgoing challenges.</p>
             ) : outgoingChallenges.map((c) => (
               <div key={c.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 0', borderBottom: '1px solid var(--border-subtle)' }}>
-                <span className="small"><strong>{c.username ?? 'Friend'}</strong> · {c.timeControlLabel} (waiting)</span>
+                <div><strong>{c.username ?? 'Friend'}</strong><div className="small muted">{c.timeControlLabel} · Waiting for acceptance</div><span className="badge badge-gold" aria-label="Challenge time remaining">{secondsLeft(c.expiresAt)}s left</span></div>
                 <button className="btn btn-sm" onClick={async () => {
                   try {
                     await apiRequest(`/api/v1/friends/challenges/${c.id}/respond`, { method: 'POST', body: { accept: false } });
@@ -263,6 +291,21 @@ export const FriendsPage: React.FC = () => {
         </div>
       )}
 
+      {tab === 'blocked' && (
+        <div className="card">
+          <h3 style={{ marginTop: 0 }}>Blocked players</h3>
+          <p className="small secondary">Blocked players cannot send requests or join online matches with you. Unblocking does not restore friendship.</p>
+          {blockedError ? <p className="notice notice-error">{blockedError}</p> : blocked.length === 0 ? <p className="small muted">No blocked players.</p> : blocked.map(b => (
+            <div key={b.id} style={{display:'flex',alignItems:'center',justifyContent:'space-between',gap:8,padding:'8px 0'}}>
+              <span><strong>{b.displayName}</strong> <span className="tiny muted">@{b.username}</span></span>
+              <button className="btn btn-sm" onClick={async () => {
+                try { await apiRequest(`/api/v1/users/${b.id}/block`, { method: 'DELETE' }); await loadBlocked(); }
+                catch (e: any) { setBlockedError(e.message); }
+              }}>Unblock</button>
+            </div>
+          ))}
+        </div>
+      )}
       {tab === 'alerts' && (
         <div className="card">
           {alerts.length === 0 ? <p className="muted small">No alerts.</p> : alerts.map((a, i) => (
@@ -286,6 +329,27 @@ export const PrivateRoomsPage: React.FC = () => {
   const [copied, setCopied] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!room?.roomCode || !user) return;
+    let cancelled = false;
+    const code = room.roomCode;
+    const poll = async () => {
+      try {
+        const result = await apiRequest(`/api/v1/rooms/${encodeURIComponent(code)}`);
+        if (!cancelled && result.match?.id) nav(`/play?matchId=${encodeURIComponent(result.match.id)}`, { replace: true });
+      } catch (e: any) {
+        if (!cancelled && e.status === 404) {
+          setRoom(null);
+          setMsg(null);
+          setErr('Room expired. Generate a new room ID.');
+        }
+      }
+    };
+    const timer = setInterval(() => void poll(), 3000);
+    void poll();
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [room?.roomCode, user, nav]);
 
   if (!user) {
     return (
@@ -352,7 +416,8 @@ export const PrivateRoomsPage: React.FC = () => {
           </button>
           {room?.roomCode && (
             <div className="card-elevated" style={{ marginTop: 12, textAlign: 'center' }}>
-              <div className="tiny muted">Active Room ({room.timeControlLabel})</div>
+              <div className="tiny muted">Active Room ({room.timeControlLabel}) · expires after 30 min unused</div>
+              {tc.label !== room.timeControlLabel && <p className="tiny muted">Generate a new ID to use {tc.label}.</p>}
               <div style={{ fontSize: '1.6rem', fontWeight: 900, letterSpacing: '0.14em', margin: '6px 0', color: 'var(--accent)' }}>{room.roomCode}</div>
               <button className="btn btn-sm" onClick={() => { navigator.clipboard?.writeText(room.roomCode); setCopied(true); setTimeout(() => setCopied(false), 1500); }}>
                 {copied ? <Check size={14} /> : <Copy size={14} />} {copied ? 'Copied!' : 'Copy Code'}

@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/theme/app_theme.dart';
 import '../../domain/analysis/game_review_service.dart';
+import '../../domain/analysis/review_variation.dart';
+import '../../domain/updates/app_update_service.dart';
 import '../../domain/chess/chess_game_controller.dart';
 import '../../domain/models/bot_model.dart';
 import '../../shared/widgets/chess_board_widget.dart';
@@ -127,7 +129,7 @@ class _GameHistoryScreenState extends ConsumerState<GameHistoryScreen> {
                             style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
                           ),
                           subtitle: Text(
-                            '${m.mode} • ${m.terminationReason} • $fullMoves moves',
+                            '${m.mode} • ${m.aiSyncLabel ?? m.terminationReason} • $fullMoves moves',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(fontSize: 11.5, color: scheme.onSurfaceVariant),
@@ -180,6 +182,110 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
   int _progressTotal = 0;
   String? _error;
   int _cursor = -1; // -1 = initial position
+  ReviewVariation? _variation;
+  int _variationPly = 0; // zero = analyzed root, distinct from the main game cursor
+  final Map<int, List<MoveAlternative>> _exploredLines = {};
+  int? _loadingLinesAt;
+  String? _lineError;
+  final ScrollController _reviewScroll = ScrollController();
+  final GlobalKey _linesKey = GlobalKey();
+  bool get _analysisBlocked => AppUpdateService.isInActiveGame;
+
+  Future<void> _revealLines() async {
+    if (!_reviewScroll.hasClients) return;
+    // ListView estimates max extent until the tail is built, so reveal in passes.
+    for (int i = 0; i < 3 && mounted; i++) {
+      final target = _linesKey.currentContext;
+      if (target != null && target.mounted) {
+        await Scrollable.ensureVisible(target, duration: const Duration(milliseconds: 180));
+        return;
+      }
+      await _reviewScroll.animateTo(_reviewScroll.position.maxScrollExtent,
+        duration: const Duration(milliseconds: 180), curve: Curves.easeOut);
+    }
+  }
+
+  void _setMainCursor(int cursor) {
+    setState(() {
+      _cursor = cursor;
+      _variation = null;
+      _variationPly = 0;
+      _lineError = null;
+    });
+  }
+
+  void _openVariation(ReviewVariation line) {
+    setState(() {
+      _variation = line;
+      _variationPly = 1; // show first move immediately
+    });
+    if (_reviewScroll.hasClients) {
+      _reviewScroll.animateTo(0, duration: const Duration(milliseconds: 180), curve: Curves.easeOut);
+    }
+  }
+
+  Future<void> _searchLines(AnalyzedMove move) async {
+    if (_loadingLinesAt != null || _analysisBlocked) return;
+    final index = _cursor;
+    setState(() { _loadingLinesAt = index; _lineError = null; });
+    try {
+      final lines = await GameReviewService.analyzePositionLines(
+        fen: move.fenBefore, isActiveRankedGame: _analysisBlocked,
+      );
+      if (!mounted) return;
+      setState(() {
+        if (lines.isNotEmpty) {
+          _exploredLines[index] = lines;
+        } else if (_cursor == index) {
+          _lineError = 'No extra engine lines available. Saved review is unchanged.';
+        }
+      });
+    } catch (_) {
+      if (mounted && _cursor == index) setState(() => _lineError = 'Unable to analyze this position.');
+    } finally {
+      if (mounted) setState(() => _loadingLinesAt = null);
+    }
+  }
+
+  Widget _analysisLinesCard(AnalyzedMove move) {
+    final lines = ReviewVariation.fromMove(move, extra: _exploredLines[_cursor]);
+    final activeGame = _analysisBlocked;
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.all(10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(children: [
+              const Expanded(child: Text('Engine lines', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14))),
+              TextButton.icon(
+                icon: const Icon(Icons.insights_outlined, size: 16),
+                label: Text(_loadingLinesAt == _cursor ? 'Searching…' : 'Analyze 3 lines'),
+                onPressed: _loadingLinesAt != null || activeGame ? null : () => _searchLines(move),
+              ),
+            ]),
+            const Text('Position before the selected move · evaluation from White’s perspective', style: TextStyle(fontSize: 11.5, color: Colors.grey)),
+            if (activeGame)
+              const Text('Extra engine search available after leaving the active game.', style: TextStyle(fontSize: 11.5, color: Colors.grey)),
+            if (_lineError != null) Text(_lineError!, style: const TextStyle(fontSize: 12, color: Colors.grey)),
+            if (lines.isEmpty)
+              const Text('No saved engine lines for this move.', style: TextStyle(fontSize: 12)),
+            for (final line in lines)
+              ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                selected: identical(line, _variation) || (_variation?.ucis.join(' ') == line.ucis.join(' ')),
+                title: Text('${line.label}  ${line.evaluation}', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+                subtitle: Text('${line.sans.join(' ')}\n${line.depth == null ? 'Depth unrecorded' : 'Depth ${line.depth}'} · ${line.source}', style: const TextStyle(fontSize: 12)),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => _openVariation(line),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
 
   String get _initialFen => widget.match.initialFen ?? Chess.initial.fen;
 
@@ -203,11 +309,123 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
       _progressTotal = _report!.moves.length;
       if (_report!.moves.isNotEmpty) _cursor = _report!.moves.length - 1;
     } else {
-      _startReviewStream();
+      unawaited(_loadCachedOrAnalyze());
     }
   }
 
+  Future<void> _loadCachedOrAnalyze() async {
+    if (widget.reviewStreamFactory == null &&
+        widget.match.mode.toLowerCase().contains('online')) {
+      try {
+        final api = ref.read(appStateProvider.notifier).apiClient;
+        final token = await api.loadToken();
+        if (token != null && token.isNotEmpty) {
+          final response = await api.getJson('/matches/${widget.match.id}/review')
+              .timeout(const Duration(seconds: 5));
+          if (!mounted) return;
+          final full = response['full'];
+          if (full is Map) {
+            final report = _decodeCachedReview(full);
+            if (report != null) {
+              setState(() {
+                _report = report;
+                _progressDone = report.moves.length;
+                _progressTotal = report.moves.length;
+              });
+              _recordOwnReviewStats(report);
+              return;
+            }
+          }
+        }
+      } catch (_) {
+        // Cache unavailable or incompatible: use on-device review.
+      }
+    }
+    if (mounted) _startReviewStream();
+  }
+
+  GameReviewReport? _decodeCachedReview(Map raw) {
+    final positions = raw['positions'];
+    final timeline = _timeline.moves;
+    if (positions is! List || positions.isEmpty ||
+        positions.length != timeline.length ||
+        timeline.length != widget.match.uciMoves.length) {
+      return null;
+    }
+    final whiteAccuracy = raw['whiteAccuracy'];
+    final blackAccuracy = raw['blackAccuracy'];
+    if ((whiteAccuracy != null && whiteAccuracy is! num) || (blackAccuracy != null && blackAccuracy is! num)) return null;
+    final moves = <AnalyzedMove>[];
+    final graph = <int>[];
+    final graphWin = <double>[];
+    for (int i = 0; i < positions.length; i++) {
+      final row = positions[i];
+      final move = timeline[i];
+      if (row is! Map || row['ply'] != i + 1 ||
+          row['playedUci'] != move.uci ||
+          row['side'] != (move.movedBy == Side.white ? 'w' : 'b')) {
+        return null;
+      }
+      final before = row['evalBeforeCp'];
+      final after = row['evalAfterCp'];
+      if (before is! num || after is! num) return null;
+      final classification = row['classification'].toString().toLowerCase()
+          .replaceAll(RegExp(r'[^a-z]'), '');
+      final quality = MoveQuality.values.where((q) =>
+          q.name.toLowerCase() == classification ||
+          q.displayLabel.toLowerCase().replaceAll(RegExp(r'[^a-z]'), '') == classification).firstOrNull;
+      if (quality == null) return null;
+      final beforeCp = before.toInt();
+      final afterCp = after.toInt();
+      final moverDelta = move.movedBy == Side.white ? beforeCp - afterCp : afterCp - beforeCp;
+      final win = GameReviewService.winPercentFromCp(afterCp);
+      if (i == 0) {
+        graph.add(beforeCp);
+        graphWin.add(GameReviewService.winPercentFromCp(beforeCp));
+      }
+      graph.add(afterCp);
+      graphWin.add(win);
+      moves.add(AnalyzedMove(
+        ply: i + 1,
+        san: move.san,
+        uci: move.uci,
+        fenBefore: i == 0 ? _initialFen : timeline[i - 1].fenAfter,
+        fenAfter: move.fenAfter,
+        playedBy: move.movedBy,
+        evalBeforeCp: beforeCp,
+        evalAfterCp: afterCp,
+        winPercentAfter: win,
+        moveAccuracy: (row['accuracy'] as num?)?.toDouble(),
+        cpLoss: moverDelta < 0 ? 0 : moverDelta,
+        isBookMove: quality == MoveQuality.book,
+        principalVariationSan: (row['pvSan'] is List)
+            ? (row['pvSan'] as List).map((e) => e.toString()).toList()
+            : const [],
+        bestAlternativeUci: row['bestUci']?.toString(),
+        bestAlternativeSan: row['bestSan']?.toString(),
+        actualDepth: (row['depth'] as num?)?.toInt(),
+        quality: quality,
+        explanation: 'Saved Full Review · ${quality.displayLabel}',
+        analysisSource: 'Saved ${raw['engineName'] ?? 'server'} Full Review',
+      ));
+    }
+    return GameReviewReport(
+      openingName: raw['openingName']?.toString() ?? _openingPreview,
+      evalGraphCp: graph,
+      evalGraphWinPercent: graphWin,
+      moves: moves,
+      whiteAccuracy: (whiteAccuracy as num?)?.toDouble(),
+      blackAccuracy: (blackAccuracy as num?)?.toDouble(),
+      accuracyVersion: raw['accuracyFormulaVersion']?.toString() ?? 'unversioned',
+      analysisSource: 'Saved ${raw['engineName'] ?? 'server'} Full Review',
+    );
+  }
+
   void _startReviewStream() {
+    if (_analysisBlocked) {
+      setState(() => _error = 'Game analysis is unavailable while another game is active.');
+      return;
+    }
     final factory = widget.reviewStreamFactory ?? GameReviewService.analyzeGameStream;
     try {
       final stream = factory(
@@ -223,10 +441,7 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
             _progressTotal = evt.total;
             if (evt.report != null) {
               _report = evt.report;
-              ref.read(appStateProvider.notifier).recordReviewStats(
-                    brilliant: evt.report!.totalBrilliant,
-                    great: evt.report!.totalGreat,
-                  );
+              _recordOwnReviewStats(evt.report!);
               unawaited(_syncReviewToServer(evt.report!));
             }
           });
@@ -239,6 +454,22 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
     } catch (e) {
       _error = e.toString();
     }
+  }
+
+  void _recordOwnReviewStats(GameReviewReport report) {
+    final app = ref.read(appStateProvider);
+    final names = {app.username.trim().toLowerCase(), app.displayName.trim().toLowerCase()}
+        .where((name) => name.isNotEmpty).toSet();
+    if (widget.match.mode.toLowerCase().contains('pass')) return;
+    final isWhite = names.contains(widget.match.whiteName.trim().toLowerCase());
+    final isBlack = names.contains(widget.match.blackName.trim().toLowerCase());
+    if (isWhite == isBlack) return; // Never guess someone's side.
+    final side = isWhite ? Side.white : Side.black;
+    ref.read(appStateProvider.notifier).recordReviewStats(
+      matchId: widget.match.id,
+      brilliant: report.countFor(side, MoveQuality.brilliant),
+      great: report.countFor(side, MoveQuality.great),
+    );
   }
 
   /// Best-effort sync of completed on-device review into PostgreSQL shared cache.
@@ -274,6 +505,7 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
           'pvSan': m.principalVariationSan.take(12).toList(),
           'wdl': {'white': wdl.white, 'draw': wdl.draw, 'black': wdl.black},
           'classification': m.quality.name,
+          if (m.actualDepth != null) 'depth': m.actualDepth,
           if (m.moveAccuracy != null) 'accuracy': m.moveAccuracy,
           'isCritical': m.quality == MoveQuality.brilliant ||
               m.quality == MoveQuality.blunder ||
@@ -282,15 +514,19 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
       }).toList();
 
       final isStockfish = report.analysisSource.toLowerCase().contains('stockfish');
+      final depths = report.moves.map((m) => m.actualDepth).whereType<int>().toList()..sort();
       await api.postJson('/matches/${widget.match.id}/review/submit', {
         'pgnHash': pgnHash,
         'analysisLevel': 'normal',
         'engineName': isStockfish ? 'Stockfish Light' : 'Hybrid Local Dart',
         'engineVersion': isStockfish ? 'multistockfish-light' : 'depth3-qsearch',
-        'accuracyFormulaVersion': GameReviewService.accuracyFormulaVersion,
+        'accuracyFormulaVersion': report.accuracyVersion,
         'classificationFormulaVersion': GameReviewService.classificationFormulaVersion,
         'wdlModelVersion': GameReviewService.wdlModelVersion,
         'executionEnv': 'android_on_device',
+        if (depths.isNotEmpty) 'actualMinDepth': depths.first,
+        if (depths.isNotEmpty) 'actualMaxDepth': depths.last,
+        if (depths.isNotEmpty) 'actualAvgDepth': depths.reduce((a, b) => a + b) / depths.length,
         'whiteAccuracy': report.whiteAccuracy,
         'blackAccuracy': report.blackAccuracy,
         'openingName': report.openingName,
@@ -305,6 +541,7 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
   @override
   void dispose() {
     _reviewSub?.cancel();
+    _reviewScroll.dispose();
     super.dispose();
   }
 
@@ -424,7 +661,9 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
         ? report.moves[_cursor]
         : null;
     final rawMove = _cursor >= 0 && _cursor < rawMoves.length ? rawMoves[_cursor] : null;
-    final fen = analyzedMove?.fenAfter ?? rawMove?.fenAfter ?? _initialFen;
+    final variation = _variation;
+    final inVariation = variation != null;
+    final fen = inVariation ? variation.positions[_variationPly].fen : analyzedMove?.fenAfter ?? rawMove?.fenAfter ?? _initialFen;
     final pos = Chess.fromSetup(Setup.parseFen(fen));
 
     final bot = widget.match.botId != null ? boot.config.botById(widget.match.botId!) : null;
@@ -439,15 +678,16 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
         analyzedMove.bestAlternativeUci == analyzedMove.uci;
 
     final arrows = <BoardArrow>[];
-    if (analyzedMove != null && analyzedMove.bestAlternativeUci != null && !isPlayedBest) {
+    if (!inVariation && analyzedMove != null && analyzedMove.bestAlternativeUci != null && !isPlayedBest) {
       final alt = NormalMove.fromUci(analyzedMove.bestAlternativeUci!);
       arrows.add(BoardArrow(from: alt.from, to: alt.to, color: const Color(0xCC4CA873)));
     }
 
-    final lastFrom = analyzedMove != null
+    final branchLast = inVariation && _variationPly > 0 ? NormalMove.fromUci(variation.ucis[_variationPly - 1]) : null;
+    final lastFrom = inVariation ? branchLast?.from : analyzedMove != null
         ? NormalMove.fromUci(analyzedMove.uci).from
         : rawMove?.from;
-    final lastTo = analyzedMove != null
+    final lastTo = inVariation ? branchLast?.to : analyzedMove != null
         ? NormalMove.fromUci(analyzedMove.uci).to
         : rawMove?.to;
 
@@ -458,6 +698,18 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
       appBar: AppBar(
         title: const Text('Game Review'),
         actions: [
+          if (analyzedMove != null)
+            IconButton(
+              tooltip: 'Engine lines',
+              icon: const Icon(Icons.insights_outlined),
+              onPressed: _revealLines,
+            ),
+          if (inVariation)
+            IconButton(
+              tooltip: 'Return to game',
+              icon: const Icon(Icons.undo),
+              onPressed: () => _setMainCursor(_cursor),
+            ),
           IconButton(
             tooltip: 'Copy PGN',
             icon: const Icon(Icons.copy_all),
@@ -489,10 +741,11 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
               labelAt: _timeline.moveLabelAt,
               activeIndex: _cursor,
               analyzedMoves: report?.moves,
-              onTapMove: (idx) => setState(() => _cursor = idx),
+              onTapMove: _setMainCursor,
             ),
             Expanded(
               child: ListView(
+                controller: _reviewScroll,
                 padding: const EdgeInsets.fromLTRB(2, 6, 2, 12),
                 children: [
                   Padding(
@@ -544,7 +797,7 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
                               child: Padding(
                                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
                                 child: Text(
-                                  'White Accuracy: ${report.whiteAccuracy}%',
+                                  'White Accuracy: ${report.whiteAccuracy == null ? 'N/A' : '${report.whiteAccuracy}%'}',
                                   style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12),
                                 ),
                               ),
@@ -557,7 +810,7 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
                               child: Padding(
                                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
                                 child: Text(
-                                  'Black Accuracy: ${report.blackAccuracy}%',
+                                  'Black Accuracy: ${report.blackAccuracy == null ? 'N/A' : '${report.blackAccuracy}%'}',
                                   style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12),
                                 ),
                               ),
@@ -565,6 +818,11 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
                           ),
                         ],
                       ),
+                    ),
+                  if (report != null)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      child: Text('Accuracy model: ${report.accuracyVersion} · ${report.analysisSource}', style: const TextStyle(fontSize: 11, color: Colors.grey)),
                     ),
                   // Compact win-probability evaluation graph (mates hit edges)
                   Padding(
@@ -580,6 +838,11 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
                       ),
                     ),
                   ),
+                  if (inVariation)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      child: Text('Variation · ${variation.label} · ${variation.evaluation}', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+                    ),
                   // Maximum-width board with outside coordinates & floating quality badge!
                   ChessBoardWidget(
                     board: pos.board,
@@ -602,7 +865,7 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
                     isPromotionMove: (_, _) => false,
                     arrows: arrows,
                     squareBadgeBuilder: (sq, sqSize) {
-                      if (analyzedMove == null || sq != lastTo) return null;
+                      if (inVariation || analyzedMove == null || sq != lastTo) return null;
                       final badgeSize = (sqSize * 0.42).clamp(16.0, 22.0);
                       return Container(
                         width: badgeSize,
@@ -626,8 +889,25 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
                       );
                     },
                   ),
+                  if (inVariation)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(10, 8, 10, 0),
+                      child: Card(
+                        child: Padding(
+                          padding: const EdgeInsets.all(10),
+                          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                            Row(children: [
+                              Expanded(child: Text('Exploring ${variation.label} · ${variation.evaluation}', style: const TextStyle(fontWeight: FontWeight.w700))),
+                              TextButton(onPressed: () => _setMainCursor(_cursor), child: const Text('Return to game')),
+                            ]),
+                            Text(_variationPly == 0 ? 'Root position' : variation.sans.take(_variationPly).join(' ')),
+                            Text('Original game is unchanged. Line evaluation refers to its root, not the current replay move.', style: const TextStyle(fontSize: 11, color: Colors.grey)),
+                          ]),
+                        ),
+                      ),
+                    ),
                   // Move classification coaching card (tap Brilliant/any move to inspect details!)
-                  if (analyzedMove != null)
+                  if (!inVariation && analyzedMove != null)
                     Padding(
                       padding: const EdgeInsets.fromLTRB(10, 8, 10, 0),
                       child: InkWell(
@@ -684,7 +964,7 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
                         ),
                       ),
                     )
-                  else if (rawMove != null)
+                  else if (!inVariation && rawMove != null)
                     Padding(
                       padding: const EdgeInsets.fromLTRB(10, 8, 10, 0),
                       child: Card(
@@ -704,6 +984,11 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
                       padding: const EdgeInsets.fromLTRB(10, 8, 10, 0),
                       child: _QualitySummaryCard(report: report),
                     ),
+                  if (analyzedMove != null)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(10, 8, 10, 0),
+                      child: KeyedSubtree(key: _linesKey, child: _analysisLinesCard(analyzedMove)),
+                    ),
                 ],
               ),
             ),
@@ -718,26 +1003,26 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
                 mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                 children: [
                   IconButton(
-                    tooltip: 'Start',
+                    tooltip: inVariation ? 'Line start' : 'Start',
                     icon: const Icon(Icons.first_page),
-                    onPressed: () => setState(() => _cursor = -1),
+                    onPressed: inVariation ? () => setState(() => _variationPly = 0) : () => _setMainCursor(-1),
                   ),
                   IconButton(
-                    tooltip: 'Back',
+                    tooltip: inVariation ? 'Previous line move' : 'Back',
                     icon: const Icon(Icons.chevron_left),
-                    onPressed: _cursor >= 0 ? () => setState(() => _cursor--) : null,
+                    onPressed: inVariation ? (_variationPly > 0 ? () => setState(() => _variationPly--) : null) : (_cursor >= 0 ? () => _setMainCursor(_cursor - 1) : null),
                   ),
-                  Text('${_cursor + 1} / $moveCount',
+                  Text(inVariation ? 'Line $_variationPly / ${variation.ucis.length}' : '${_cursor + 1} / $moveCount',
                       style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
                   IconButton(
-                    tooltip: 'Forward',
+                    tooltip: inVariation ? 'Next line move' : 'Forward',
                     icon: const Icon(Icons.chevron_right),
-                    onPressed: _cursor + 1 < moveCount ? () => setState(() => _cursor++) : null,
+                    onPressed: inVariation ? (_variationPly < variation.ucis.length ? () => setState(() => _variationPly++) : null) : (_cursor + 1 < moveCount ? () => _setMainCursor(_cursor + 1) : null),
                   ),
                   IconButton(
-                    tooltip: 'End',
+                    tooltip: inVariation ? 'Line end' : 'End',
                     icon: const Icon(Icons.last_page),
-                    onPressed: moveCount > 0 ? () => setState(() => _cursor = moveCount - 1) : null,
+                    onPressed: inVariation ? () => setState(() => _variationPly = variation.ucis.length) : (moveCount > 0 ? () => _setMainCursor(moveCount - 1) : null),
                   ),
                 ],
               ),

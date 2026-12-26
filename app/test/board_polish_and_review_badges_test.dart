@@ -212,6 +212,10 @@ void main() {
           cpLoss: 0,
           bestAlternativeUci: 'e2e4',
           bestAlternativeSan: 'e4',
+          alternatives: const [
+            MoveAlternative(uci: 'e2e4', san: 'e4', evalWhiteCp: 29, depth: 17, pvUci: ['e2e4', 'e7e5']),
+            MoveAlternative(uci: 'd2d4', san: 'd4', evalWhiteCp: 20, depth: 16, pvUci: ['d2d4', 'd7d5']),
+          ],
           quality: MoveQuality.great,
           explanation: 'Great move!',
         ),
@@ -247,5 +251,24 @@ void main() {
     expect(find.text('Blunder'), findsOneWidget);
     expect(find.text('Mistake'), findsOneWidget);
     expect(find.text('Good'), findsOneWidget);
+
+    // Open secondary engine line on the board without altering the main move.
+    await tester.tap(find.byTooltip('Engine lines'));
+    await tester.pumpAndSettle();
+    final line2 = find.textContaining('Line 2  +0.20');
+    await tester.scrollUntilVisible(line2, 140, scrollable: find.byType(Scrollable).last);
+    await tester.pumpAndSettle();
+    await tester.tap(line2);
+    await tester.pumpAndSettle();
+    ChessBoardWidget boardWidget() => tester.widget<ChessBoardWidget>(find.byType(ChessBoardWidget));
+    expect(boardWidget().board.pieceAt(Square.d4)?.role, Role.pawn);
+    expect(boardWidget().board.pieceAt(Square.e4), isNull);
+    await tester.tap(find.byTooltip('Next line move'));
+    await tester.pumpAndSettle();
+    expect(boardWidget().board.pieceAt(Square.d5)?.color, Side.black);
+    await tester.tap(find.byTooltip('Return to game'));
+    await tester.pumpAndSettle();
+    expect(boardWidget().board.pieceAt(Square.e4)?.role, Role.pawn);
+    expect(boardWidget().board.pieceAt(Square.d4), isNull);
   });
 }

@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import '../../core/theme/app_theme.dart';
+import '../../data/network/api_client.dart';
 import '../../domain/models/bot_model.dart';
 import '../../state/app_state.dart';
 import 'online_gameplay_screen.dart';
@@ -29,6 +30,8 @@ class PrivateRoomScreen extends ConsumerStatefulWidget {
 class _PrivateRoomScreenState extends ConsumerState<PrivateRoomScreen> {
   final _joinCtrl = TextEditingController();
   late TimeControlPreset _selectedTc;
+  TimeControlPreset? _roomTc;
+  late final AscendraApiClient _api;
   String? _roomCode;
   bool _creating = false;
   bool _joining = false;
@@ -41,6 +44,7 @@ class _PrivateRoomScreenState extends ConsumerState<PrivateRoomScreen> {
   void initState() {
     super.initState();
     _selectedTc = widget.initialTimeControl;
+    _api = ref.read(appStateProvider.notifier).apiClient;
     _roomCode = widget.initialRoomCode;
     if (_roomCode != null && _roomCode!.isNotEmpty) {
       _startPolling(_roomCode!);
@@ -52,12 +56,16 @@ class _PrivateRoomScreenState extends ConsumerState<PrivateRoomScreen> {
   @override
   void dispose() {
     _pollTimer?.cancel();
+    final code = _roomCode;
+    if (!_matchLaunched && code != null) {
+      unawaited(_api.deleteJson('/rooms/$code').catchError((_) => <String, dynamic>{}));
+    }
     _joinCtrl.dispose();
     super.dispose();
   }
 
   Future<void> _generateNewRoom() async {
-    if (_creating || _joining) return;
+    if (!mounted || _creating || _joining || _matchLaunched) return;
     setState(() {
       _creating = true;
       _error = null;
@@ -65,14 +73,18 @@ class _PrivateRoomScreenState extends ConsumerState<PrivateRoomScreen> {
     });
     final api = ref.read(appStateProvider.notifier).apiClient;
     final previousCode = _roomCode;
+    final requestedTc = _selectedTc;
     try {
       final res = await api.postJson('/rooms', {
-        'timeControlLabel': _selectedTc.label,
-        'initialSeconds': _selectedTc.initialSeconds,
-        'incrementSeconds': _selectedTc.incrementSeconds,
+        'timeControlLabel': requestedTc.label,
+        'initialSeconds': requestedTc.initialSeconds,
+        'incrementSeconds': requestedTc.incrementSeconds,
       });
       final newCode = res['roomCode']?.toString() ?? '';
-      if (!mounted) return;
+      if (!mounted || _matchLaunched) {
+        if (newCode.isNotEmpty) unawaited(api.deleteJson('/rooms/$newCode').catchError((_) => <String, dynamic>{}));
+        return;
+      }
       if (newCode.isEmpty) {
         setState(() {
           _creating = false;
@@ -86,8 +98,9 @@ class _PrivateRoomScreenState extends ConsumerState<PrivateRoomScreen> {
       }
       setState(() {
         _roomCode = newCode;
+        _roomTc = requestedTc;
         _creating = false;
-        _status = 'Waiting for your friend to join ($newCode • ${_selectedTc.label})...';
+        _status = 'Waiting for your friend to join ($newCode • ${requestedTc.label})...';
       });
       _startPolling(newCode);
     } catch (e) {
@@ -102,13 +115,26 @@ class _PrivateRoomScreenState extends ConsumerState<PrivateRoomScreen> {
 
   void _startPolling(String code) {
     _pollTimer?.cancel();
-    _pollTimer = Timer.periodic(const Duration(seconds: 3), (_) async {
+    _pollTimer = Timer.periodic(const Duration(seconds: 3), (timer) async {
       if (!mounted || _matchLaunched || _roomCode != code) {
-        _pollTimer?.cancel();
+        timer.cancel();
         return;
       }
       try {
         final res = await ref.read(appStateProvider.notifier).apiClient.getJson('/rooms/$code');
+        if (!mounted || _matchLaunched || _roomCode != code) return;
+        final room = res['room'];
+        if (room is Map) {
+          final base = (room['initialSeconds'] as num?)?.toInt() ?? _selectedTc.initialSeconds;
+          final increment = (room['incrementSeconds'] as num?)?.toInt() ?? 0;
+          final label = room['timeControlLabel']?.toString() ?? '${base ~/ 60}+$increment';
+          final serverTc = TimeControlPreset(label: label,
+            category: base <= 120 ? TimeCategory.bullet : base <= 300 ? TimeCategory.blitz : base <= 900 ? TimeCategory.rapid : TimeCategory.classical,
+            initialSeconds: base, incrementSeconds: increment);
+          if (_roomTc?.label != serverTc.label || _roomTc?.initialSeconds != base || _roomTc?.incrementSeconds != increment) {
+            setState(() => _roomTc = serverTc);
+          }
+        }
         final match = res['match'];
         if (match is Map && match['id'] != null && mounted && !_matchLaunched) {
           _matchLaunched = true;
@@ -118,7 +144,7 @@ class _PrivateRoomScreenState extends ConsumerState<PrivateRoomScreen> {
             MaterialPageRoute(
               builder: (_) => OnlineGameplayScreen(
                 mode: 'casual',
-                timeControl: _selectedTc,
+                timeControl: _roomTc ?? _selectedTc,
                 existingMatchId: match['id']?.toString(),
                 assignedColor: null,
                 initialFen: match['currentFen']?.toString(),
@@ -128,6 +154,11 @@ class _PrivateRoomScreenState extends ConsumerState<PrivateRoomScreen> {
               ),
             ),
           );
+        }
+      } on ApiException catch (e) {
+        if (e.statusCode == 404 && mounted && _roomCode == code && !_matchLaunched) {
+          timer.cancel();
+          setState(() { _roomCode = null; _roomTc = null; _status = null; _error = 'Room expired. Generate a new room ID.'; });
         }
       } catch (_) {}
     });
@@ -200,7 +231,9 @@ class _PrivateRoomScreenState extends ConsumerState<PrivateRoomScreen> {
   void _shareRoomInvite() {
     final code = _roomCode;
     if (code == null || code.isEmpty) return;
-    final text = 'Play me in Chess Ascendra! Join Private Room: $code (${_selectedTc.label})';
+    final tc = _roomTc;
+    if (tc == null) return;
+    final text = 'Play me in Chess Ascendra! Join Private Room: $code (${tc.label})';
     Clipboard.setData(ClipboardData(text: text));
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('Room invite copied — paste in WhatsApp, Telegram, or chat!')),
@@ -262,7 +295,7 @@ class _PrivateRoomScreenState extends ConsumerState<PrivateRoomScreen> {
                         child: OutlinedButton.icon(
                           icon: const Icon(Icons.share, size: 17),
                           label: const Text('Share'),
-                          onPressed: _roomCode == null ? null : _shareRoomInvite,
+                          onPressed: _roomCode == null || _roomTc == null || _creating ? null : _shareRoomInvite,
                         ),
                       ),
                     ],
@@ -280,12 +313,14 @@ class _PrivateRoomScreenState extends ConsumerState<PrivateRoomScreen> {
                           ),
                         )
                         .toList(),
-                    onChanged: (label) {
+                    onChanged: _creating || _joining ? null : (label) {
                       if (label == null) return;
                       final found = presets.where((p) => p.label == label).firstOrNull;
                       if (found != null) setState(() => _selectedTc = found);
                     },
                   ),
+                  if (_roomTc != null && _roomTc!.label != _selectedTc.label)
+                    Text('Current room: ${_roomTc!.label}. Generate a new ID to use ${_selectedTc.label}.', style: const TextStyle(fontSize: 12)),
                   const SizedBox(height: 10),
                   OutlinedButton.icon(
                     icon: const Icon(Icons.refresh, size: 18),

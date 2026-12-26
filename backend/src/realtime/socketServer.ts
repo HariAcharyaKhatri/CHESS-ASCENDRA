@@ -27,12 +27,13 @@ interface QueueTicket {
   rating: number;
   humanOnly: boolean;
   fallbackEmitted: boolean;
+  offer?: ReturnType<typeof makeAiOffer>;
   joinedAt: number;
 }
 
 export interface SocketServerDeps {
   redis?: RedisCoordinator;
-  onPersist?: (immediate?: boolean) => void;
+  onPersist?: (immediate?: boolean, moveOnly?: boolean) => void;
 }
 
 type AckFn = (response: Record<string, unknown>) => void;
@@ -52,12 +53,36 @@ const matchmakingJoinSchema = z.object({
   humanOnly: z.boolean().optional(),
 });
 
-const acceptAiSchema = z
-  .object({
-    aiIdentityId: z.string().uuid().optional(),
-  })
-  .optional()
-  .default({});
+const acceptAiSchema = z.object({
+  offerId: z.string().uuid(),
+  aiIdentityId: z.string().uuid(),
+});
+
+function makeAiOffer(ticket: QueueTicket, ai: ReturnType<typeof selectClosestAiOpponent>, waitSec: number) {
+  return {
+    offerId: crypto.randomUUID(),
+    mode: ticket.mode,
+    waitSeconds: Math.round(waitSec),
+    searchRange: Math.round(150 + waitSec * 15),
+    isAi: true,
+    color: Math.random() < 0.5 ? 'white' : 'black',
+    timeCategory: ticket.timeCategory,
+    timeControlLabel: ticket.timeControlLabel,
+    initialSeconds: ticket.initialSeconds,
+    incrementSeconds: ticket.incrementSeconds,
+    aiOpponent: {
+      id: ai.id,
+      displayName: ai.displayName,
+      countryCode: ai.countryCode,
+      countryFlag: ai.countryFlag,
+      personality: ai.personality,
+      calibratedStrengthElo: ai.calibratedStrengthElo,
+      rating: ai.ratings[ticket.timeCategory].rating,
+      engineConfig: ai.engineConfig,
+      isAi: true,
+    },
+  };
+}
 
 const matchIdSchema = z.object({
   matchId: z.string().uuid(),
@@ -196,11 +221,14 @@ export function attachSocketServer(
         const waitSec = (now - ticket.joinedAt) / 1000;
         const threshold = AI_FALLBACK_SECONDS[ticket.timeCategory] ?? 10;
         if (waitSec >= threshold) {
-          // Atomic human-first transition: remove from human queue BEFORE emitting AI match
-          // so no race can ever create simultaneous human and AI games!
-          list.splice(i, 1);
+          // Explicit offer only: keep the human ticket available until a valid acceptance.
+          if (!io.sockets.sockets.has(ticket.socketId) || store.users.get(ticket.userId)?.status !== 'active' ||
+              store.getActiveCompetitiveMatchForUser(ticket.userId)) {
+            list.splice(i, 1);
+            if (list.length === 0) queues.delete(key);
+            continue;
+          }
           ticket.fallbackEmitted = true;
-          if (list.length === 0) queues.delete(key);
 
           const recentAiIds = new Set(
             [...store.matches.values()]
@@ -209,35 +237,14 @@ export function attachSocketServer(
               .map((m) => m.aiIdentityId as string),
           );
           const candidates = [...store.aiIdentities.values()].filter((a) => !recentAiIds.has(a.id));
+          const practiceRating = store.profiles.get(ticket.userId)?.aiPracticeRatings?.[ticket.timeCategory];
           const ai = selectClosestAiOpponent(
             candidates.length > 0 ? candidates : [...store.aiIdentities.values()],
-            ticket.rating,
+            practiceRating && practiceRating.gamesPlayed > 0 ? practiceRating.rating : ticket.rating,
             ticket.timeCategory,
           );
-          const color = Math.random() < 0.5 ? 'white' : 'black';
-          const aiPayload = {
-            autoFallback: true,
-            waitSeconds: Math.round(waitSec),
-            searchRange: Math.round(150 + waitSec * 15),
-            isAi: true,
-            color,
-            timeCategory: ticket.timeCategory,
-            timeControlLabel: ticket.timeControlLabel,
-            initialSeconds: ticket.initialSeconds,
-            incrementSeconds: ticket.incrementSeconds,
-            aiOpponent: {
-              id: ai.id,
-              displayName: ai.displayName,
-              countryCode: ai.countryCode,
-              countryFlag: ai.countryFlag,
-              personality: ai.personality,
-              calibratedStrengthElo: ai.calibratedStrengthElo,
-              rating: ai.ratings[ticket.timeCategory].rating,
-              engineConfig: ai.engineConfig,
-              isAi: true,
-            },
-          };
-          io.to(ticket.socketId).emit('matchmaking:ai_matched', aiPayload);
+          ticket.offer = makeAiOffer(ticket, ai, waitSec);
+          io.to(ticket.socketId).emit('matchmaking:fallback_ready', ticket.offer);
         }
       }
     }
@@ -439,6 +446,9 @@ export function attachSocketServer(
     });
 
     bindSafe(socket, 'matchmaking:join', matchmakingJoinSchema, ({ userId: uid, payload, ack }) => {
+      if (store.users.get(uid)?.status !== 'active') {
+        throw new DomainError(403, 'Account unavailable', 'ACCOUNT_UNAVAILABLE');
+      }
       if (store.getActiveCompetitiveMatchForUser(uid)) {
         throw new DomainError(409, 'Finish your active match before joining matchmaking.', 'ALREADY_IN_MATCH');
       }
@@ -463,12 +473,14 @@ export function attachSocketServer(
       const list = queues.get(key) ?? [];
       const rating = store.ratings.get(uid)?.[derivedCategory]?.rating ?? 1200;
 
-      const filtered = list.filter((t) => t.userId !== uid && io.sockets.sockets.has(t.socketId));
+      const filtered = list.filter((t) => t.userId !== uid && io.sockets.sockets.has(t.socketId) &&
+        store.users.get(t.userId)?.status === 'active' && !store.getActiveCompetitiveMatchForUser(t.userId));
       let matchIdx = -1;
       let bestDiff = Number.POSITIVE_INFINITY;
       const now = Date.now();
       for (let i = 0; i < filtered.length; i++) {
         const candidate = filtered[i];
+        if (store.areUsersBlocked(uid, candidate.userId)) continue;
         const waitSec = (now - candidate.joinedAt) / 1000;
         const tolerance = 150 + waitSec * 15;
         const diff = Math.abs(candidate.rating - rating);
@@ -556,45 +568,37 @@ export function attachSocketServer(
       }
     });
 
-    bindSafe(socket, 'matchmaking:accept_ai', acceptAiSchema, ({ userId: uid, payload, ack }) => {
-      let ticket: QueueTicket | null = null;
+    const findOfferedTicket = (uid: string, payload: z.infer<typeof acceptAiSchema>) => {
+      if (store.users.get(uid)?.status !== 'active' || store.getActiveCompetitiveMatchForUser(uid)) {
+        throw new DomainError(409, 'AI offer no longer available.', 'AI_OFFER_EXPIRED');
+      }
       for (const [key, list] of queues.entries()) {
-        const idx = list.findIndex((t) => t.userId === uid);
-        if (idx >= 0) {
-          ticket = list.splice(idx, 1)[0];
-          if (list.length === 0) queues.delete(key);
-          else queues.set(key, list);
-          break;
+        const index = list.findIndex(t => t.userId === uid && t.socketId === socket.id);
+        const ticket = list[index];
+        if (!ticket) continue;
+        if (!ticket.humanOnly && ticket.offer?.offerId === payload.offerId &&
+            ticket.offer.aiOpponent.id === payload.aiIdentityId && store.aiIdentities.has(payload.aiIdentityId)) {
+          return { key, list, index, ticket, offer: ticket.offer };
         }
+        break;
       }
-      if (!ticket) {
-        throw new DomainError(404, 'No active matchmaking ticket found', 'NO_QUEUE_TICKET');
-      }
-      const ai =
-        (payload.aiIdentityId ? store.aiIdentities.get(payload.aiIdentityId) : null) ??
-        selectClosestAiOpponent([...store.aiIdentities.values()], ticket.rating, ticket.timeCategory);
-      const color = Math.random() < 0.5 ? 'white' : 'black';
-      const resp = {
-        isAi: true,
-        color,
-        timeCategory: ticket.timeCategory,
-        timeControlLabel: ticket.timeControlLabel,
-        initialSeconds: ticket.initialSeconds,
-        incrementSeconds: ticket.incrementSeconds,
-        aiOpponent: {
-          id: ai.id,
-          displayName: ai.displayName,
-          countryCode: ai.countryCode,
-          countryFlag: ai.countryFlag,
-          personality: ai.personality,
-          calibratedStrengthElo: ai.calibratedStrengthElo,
-          rating: ai.ratings[ticket.timeCategory].rating,
-          engineConfig: ai.engineConfig,
-          isAi: true,
-        },
-      };
-      socket.emit('matchmaking:ai_matched', resp);
-      ack?.({ ok: true, ...resp });
+      throw new DomainError(409, 'AI offer no longer available. Continue searching for a human.', 'AI_OFFER_EXPIRED');
+    };
+
+    bindSafe(socket, 'matchmaking:accept_ai', acceptAiSchema, ({ userId: uid, payload, ack }) => {
+      const { key, list, index, offer } = findOfferedTicket(uid, payload);
+      // Socket handlers are synchronous. A human pairing that consumed the ticket
+      // before this handler wins; no invalid retry can remove a waiting ticket.
+      list.splice(index, 1);
+      if (list.length === 0) queues.delete(key);
+      socket.emit('matchmaking:ai_matched', offer);
+      ack?.({ ok: true, ...offer });
+    });
+
+    bindSafe(socket, 'matchmaking:decline_ai', acceptAiSchema, ({ userId: uid, payload, ack }) => {
+      const { ticket } = findOfferedTicket(uid, payload);
+      ticket.offer = undefined;
+      ack?.({ ok: true });
     });
 
     bindSafe(socket, 'matchmaking:leave', emptySchema, ({ userId: uid, ack }) => {
@@ -683,7 +687,7 @@ export function attachSocketServer(
         io.to(`match:${payload.matchId}`).emit('match:ended', enriched);
         deps.onPersist?.(true);
       } else {
-        deps.onPersist?.(false);
+        deps.onPersist?.(false, true);
       }
       ack?.({ ok: true, status: enriched.status, ply: enriched.moves.length });
     });

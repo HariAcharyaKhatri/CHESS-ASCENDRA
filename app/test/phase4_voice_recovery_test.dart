@@ -15,6 +15,9 @@ class _Phase4FakeBridge implements VoicePlatformBridge {
   final _ctrl = StreamController<VoicePlatformEvent>.broadcast();
   List<String> lastBiasingStrings = const [];
   int startListenCalls = 0;
+  final spoken = <String>[];
+  bool deferTtsDone = false;
+  void finishTts() => _ctrl.add(const VoicePlatformEvent(type: 'tts_done'));
 
   @override
   Stream<VoicePlatformEvent> get events => _ctrl.stream;
@@ -56,8 +59,9 @@ class _Phase4FakeBridge implements VoicePlatformBridge {
     required double pitch,
     required double volume,
   }) async {
+    spoken.add(text);
     _ctrl.add(const VoicePlatformEvent(type: 'tts_start'));
-    Future.microtask(() => _ctrl.add(const VoicePlatformEvent(type: 'tts_done')));
+    if (!deferTtsDone) Future.microtask(finishTts);
     return true;
   }
 
@@ -75,6 +79,8 @@ VoiceSessionController _makeCtrl({
   required ChessGameController game,
   required List<String> played,
   VoiceConfirmPolicy policy = VoiceConfirmPolicy.instant,
+  void Function()? onResign,
+  bool Function()? onDeclineDraw,
 }) {
   return VoiceSessionController(
     speech: SpeechRecognitionService(bridge: bridge),
@@ -108,8 +114,8 @@ VoiceSessionController _makeCtrl({
       onFlipBoard: () {},
       onOfferDraw: () {},
       onAcceptDraw: () {},
-      onDeclineDraw: () {},
-      onResign: () {},
+      onDeclineDraw: onDeclineDraw ?? () => false,
+      onResign: onResign ?? () {},
       onUndo: () {},
       onRestart: () {},
     ),
@@ -125,6 +131,162 @@ void main() {
       captureCommandsJson: io.File('assets/voice/capture_commands.json').readAsStringSync(),
       vocabularyJson: io.File('assets/voice/vocabulary.json').readAsStringSync(),
     );
+  });
+
+  testWidgets('unknown-only recognition re-arms mic, damaged move requires confirmation', (tester) async {
+    final bridge = _Phase4FakeBridge();
+    final game = ChessGameController();
+    final ctrl = _makeCtrl(dict: dict, bridge: bridge, game: game, played: []);
+    try {
+      await ctrl.startListeningTurn(userInitiated: true);
+      final initialStarts = bridge.startListenCalls;
+      await ctrl.processTranscript('[unk]');
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump();
+      expect(bridge.startListenCalls, greaterThan(initialStarts));
+      expect(game.moves, isEmpty);
+      await ctrl.processTranscript('[unk] e four');
+      await tester.pump();
+      expect(game.moves, isEmpty);
+      expect(ctrl.pendingConfirmMove?.uci, 'e2e4');
+      await ctrl.confirmPending();
+      expect(game.uciMoves, ['e2e4']);
+    } finally {
+      ctrl.dispose();
+    }
+  });
+
+  test('unknown before a bare square preserves every legal piece choice', () async {
+    final bridge = _Phase4FakeBridge();
+    final game = ChessGameController(initialFen: '4k3/8/8/8/8/4N3/6P1/4K3 w - - 0 1');
+    final ctrl = _makeCtrl(dict: dict, bridge: bridge, game: game, played: []);
+    try {
+      await ctrl.processTranscript('[unk] g four');
+      expect(game.moves, isEmpty);
+      expect(ctrl.pendingClarificationMoves.map((m) => m.uci).toSet(), {'e3g4','g2g4'});
+      await Future<void>.delayed(Duration.zero);
+      await ctrl.processTranscript('option one');
+      expect(game.moves, isEmpty);
+      expect(ctrl.pendingConfirmMove, isNotNull);
+    } finally {
+      ctrl.dispose();
+    }
+  });
+
+  test('clear knight golf four and piecemeal knight + g four never choose pawn', () async {
+    for (final fragments in [['knight golf four'], ['knight', 'g four'], ['knight g', 'four']]) {
+      final bridge = _Phase4FakeBridge();
+      final game = ChessGameController(initialFen: '4k3/8/8/8/8/4N3/6P1/4K3 w - - 0 1');
+      final ctrl = _makeCtrl(dict: dict, bridge: bridge, game: game, played: []);
+      try {
+        for (final fragment in fragments) {
+          await ctrl.processTranscript(fragment);
+          await Future<void>.delayed(Duration.zero);
+        }
+        expect(game.uciMoves, ['e3g4'], reason: fragments.join(' / '));
+      } finally {
+        ctrl.dispose();
+      }
+    }
+  });
+
+  test('conflicting legal n-best alternatives show both and do not play either', () async {
+    final bridge = _Phase4FakeBridge();
+    final game = ChessGameController(initialFen: '4k3/8/8/8/8/4N3/6P1/4K3 w - - 0 1');
+    final ctrl = _makeCtrl(dict: dict, bridge: bridge, game: game, played: []);
+    try {
+      await ctrl.processTranscript('knight golf four', alternatives: ['g four'],
+          alternativeConfidences: [0.8]);
+      expect(game.uciMoves, isEmpty);
+      expect(ctrl.pendingClarificationMoves.map((m) => m.uci).toSet(), {'e3g4','g2g4'});
+    } finally {
+      ctrl.dispose();
+    }
+  });
+
+  testWidgets('fragment expires and untrusted alternate requires confirmation', (tester) async {
+    final bridge = _Phase4FakeBridge();
+    final game = ChessGameController(initialFen: '4k3/8/8/8/8/4N3/6P1/4K3 w - - 0 1');
+    final ctrl = _makeCtrl(dict: dict, bridge: bridge, game: game, played: []);
+    try {
+      await ctrl.processTranscript('knight');
+      await tester.pump(const Duration(seconds: 5));
+      await ctrl.processTranscript('unintelligible', alternatives: ['g four']);
+      await tester.pump();
+      expect(game.uciMoves, isEmpty);
+      expect(ctrl.pendingConfirmMove?.uci, 'g2g4');
+    } finally {
+      ctrl.dispose();
+    }
+  });
+
+  testWidgets('utility confirmation expires after TTS and cannot fire late', (tester) async {
+    final bridge = _Phase4FakeBridge()..deferTtsDone = true;
+    final game = ChessGameController();
+    var resigned = 0;
+    final ctrl = _makeCtrl(dict: dict, bridge: bridge, game: game, played: [], onResign: () => resigned++);
+    try {
+      await ctrl.processTranscript('resign');
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 10));
+      expect(ctrl.pendingConfirmUtility, VoiceUtilityCommand.resign);
+      bridge.finishTts();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 14));
+      expect(ctrl.pendingConfirmUtility, VoiceUtilityCommand.resign);
+      await tester.pump(const Duration(seconds: 2));
+      expect(ctrl.pendingConfirmUtility, isNull);
+      await ctrl.confirmPending();
+      expect(resigned, 0);
+    } finally {
+      ctrl.dispose();
+    }
+  });
+
+  testWidgets('utility confirmation invalidates on pause and position change', (tester) async {
+    final bridge = _Phase4FakeBridge();
+    final game = ChessGameController();
+    var resigned = 0;
+    final ctrl = _makeCtrl(dict: dict, bridge: bridge, game: game, played: [], onResign: () => resigned++);
+    try {
+      await ctrl.processTranscript('resign');
+      await tester.pump();
+      await ctrl.pauseForBackground();
+      await ctrl.confirmPending();
+      expect(resigned, 0);
+      ctrl.resumeFromBackground();
+      await tester.pump();
+      await ctrl.processTranscript('resign');
+      await tester.pump();
+      game.playUci('e2e4');
+      await ctrl.confirmPending();
+      expect(resigned, 0);
+    } finally {
+      ctrl.dispose();
+    }
+  });
+
+  test('decline draw announces success only for an active incoming offer', () async {
+    final bridge = _Phase4FakeBridge();
+    final game = ChessGameController();
+    bool hasOffer = false;
+    final ctrl = _makeCtrl(dict: dict, bridge: bridge, game: game, played: [],
+        onDeclineDraw: () {
+          if (!hasOffer) return false;
+          hasOffer = false;
+          return true;
+        });
+    try {
+      await ctrl.processTranscript('decline draw');
+      await Future<void>.delayed(Duration.zero);
+      expect(bridge.spoken.last, 'No active incoming draw offer.');
+      hasOffer = true;
+      await ctrl.processTranscript('reject draw');
+      await Future<void>.delayed(Duration.zero);
+      expect(bridge.spoken.last, 'Draw declined.');
+    } finally {
+      ctrl.dispose();
+    }
   });
 
   test('Clarification lock fixed: ambiguous bishop accepts Knight F3, Pawn E4, NF3, Rook C1, or castle', () async {

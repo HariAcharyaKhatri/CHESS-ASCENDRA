@@ -233,6 +233,7 @@ export function canSupersedeReview(
   if (existing.analysisLevel === 'full' && candidate.analysisLevel === 'normal') {
     return false;
   }
+  if (candidate.verificationStatus === 'verified' && existing.verificationStatus !== 'verified') return true;
   if (
     existing.analysisLevel === candidate.analysisLevel &&
     existing.actualAvgDepth !== null &&

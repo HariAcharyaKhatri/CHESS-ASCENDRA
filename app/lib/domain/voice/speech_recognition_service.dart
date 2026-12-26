@@ -1,12 +1,31 @@
 import 'dart:async';
 import 'package:flutter/services.dart';
 
+class VoiceModelStatus {
+  final String status;
+  final int? progress;
+  final String? message;
+
+  const VoiceModelStatus(this.status, {this.progress, this.message});
+
+  bool get isReady => status == 'ready';
+
+  factory VoiceModelStatus.fromMap(Map<dynamic, dynamic> map) =>
+      VoiceModelStatus(map['status']?.toString() ?? 'not_downloaded',
+          progress: (map['progress'] as num?)?.toInt(),
+          message: map['message']?.toString());
+}
+
 class VoicePlatformEvent {
   final String type; // 'status' | 'rms' | 'partial' | 'final' | 'error' | 'tts_start' | 'tts_done' | 'tts_error'
   final String? status;
   final String? text;
   final List<String> alternatives;
   final double confidence;
+  final List<double?> alternativeConfidences;
+  final List<double?> alternativeScores;
+  final bool joinedFragment;
+  final VoiceModelStatus? modelStatus;
   final int? errorCode;
   final String? errorMessage;
   final double rms;
@@ -17,6 +36,10 @@ class VoicePlatformEvent {
     this.text,
     this.alternatives = const [],
     this.confidence = 0.0,
+    this.alternativeConfidences = const [],
+    this.alternativeScores = const [],
+    this.joinedFragment = false,
+    this.modelStatus,
     this.errorCode,
     this.errorMessage,
     this.rms = 0.0,
@@ -24,12 +47,20 @@ class VoicePlatformEvent {
 
   factory VoicePlatformEvent.fromMap(Map<dynamic, dynamic> map) {
     final altsRaw = map['alternatives'];
+    List<double?> numericList(Object? values) => values is List
+        ? values.map((v) => v is num && v.isFinite ? v.toDouble() : null).toList()
+        : const [];
+    final rawModelStatus = map['modelStatus'];
     return VoicePlatformEvent(
       type: map['type']?.toString() ?? 'unknown',
       status: map['status']?.toString(),
       text: map['text']?.toString(),
       alternatives: altsRaw is List ? altsRaw.map((e) => e.toString()).toList() : const [],
       confidence: (map['confidence'] as num?)?.toDouble() ?? 0.0,
+      alternativeConfidences: numericList(map['alternativeConfidences']),
+      alternativeScores: numericList(map['alternativeScores']),
+      joinedFragment: map['joinedFragment'] == true,
+      modelStatus: rawModelStatus is Map ? VoiceModelStatus.fromMap(rawModelStatus) : null,
       errorCode: (map['code'] as num?)?.toInt(),
       errorMessage: map['message']?.toString(),
       rms: (map['rms'] as num?)?.toDouble() ?? 0.0,
@@ -146,7 +177,7 @@ class AndroidMethodChannelVoiceBridge implements VoicePlatformBridge {
       _requestId = ++_sequence;
       return (await _method.invokeMethod<bool>('startListening', {
             'requestId': _requestId,
-            'locale': locale,
+            'locale': locale.toLowerCase().startsWith('en-') ? locale : 'en-IN',
             'preferOffline': preferOffline,
             'engine': engine,
             if (biasingStrings.isNotEmpty) 'biasingStrings': biasingStrings,
@@ -156,6 +187,17 @@ class AndroidMethodChannelVoiceBridge implements VoicePlatformBridge {
     } catch (_) {
       return false;
     }
+  }
+
+  Future<VoiceModelStatus> getVoskModelStatus() => _modelStatus('getVoskModelStatus');
+  Future<VoiceModelStatus> prepareVoskModel() => _modelStatus('prepareVoskModel');
+
+  Future<VoiceModelStatus> _modelStatus(String method) async {
+    try {
+      final raw = await _method.invokeMapMethod<dynamic, dynamic>(method);
+      if (raw != null) return VoiceModelStatus.fromMap(raw);
+    } catch (_) {}
+    return const VoiceModelStatus('unavailable', message: 'Offline model is unavailable on this device.');
   }
 
   @override
@@ -247,6 +289,12 @@ class SpeechRecognitionService {
       : bridge = bridge ?? AndroidMethodChannelVoiceBridge();
 
   Stream<VoicePlatformEvent> get events => bridge.events;
+  Future<VoiceModelStatus> getVoskModelStatus() => bridge is AndroidMethodChannelVoiceBridge
+      ? (bridge as AndroidMethodChannelVoiceBridge).getVoskModelStatus()
+      : Future.value(const VoiceModelStatus('unavailable'));
+  Future<VoiceModelStatus> prepareVoskModel() => bridge is AndroidMethodChannelVoiceBridge
+      ? (bridge as AndroidMethodChannelVoiceBridge).prepareVoskModel()
+      : Future.value(const VoiceModelStatus('unavailable'));
   Future<bool> isOnDeviceAvailable() => bridge.isOnDeviceAvailable();
   Future<bool> isSpeechAvailable() => bridge.isSpeechAvailable();
   Future<bool> isHeadsetConnected() => bridge.isHeadsetConnected();

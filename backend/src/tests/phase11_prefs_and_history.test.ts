@@ -123,5 +123,29 @@ describe('Phase 11 — Cross-Platform Preferences, Rating History & Filtered Gam
     const rh = await request(app).get(`/api/v1/profiles/${userId}/rating-history`);
     expect(rh.status).toBe(200);
     expect(rh.body.series.ai_competitive.length).toBeGreaterThanOrEqual(1);
+    expect(rh.body.series.ai_rapid).toEqual(rh.body.series.ai_competitive);
+    expect(rh.body.series.ai_blitz).toEqual([]);
+    const blitz = await request(app)
+      .post('/api/v1/ai/matches/complete')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        aiIdentityId: aiId,
+        matchClassification: 'HUMAN_VS_AI_FALLBACK',
+        timeCategory: 'blitz', timeControlLabel: '5+0',
+        initialSeconds: 300, incrementSeconds: 0,
+        playerColor: 'white',
+        uciMoves: ['f2f3', 'e7e5', 'g2g4', 'd8h4'],
+        terminationReason: 'checkmate', declaredResult: 'loss',
+        idempotencyKey: 'phase11-hist-blitz-002',
+      });
+    expect(blitz.status).toBe(201);
+    const split = await request(app).get(`/api/v1/profiles/${userId}/rating-history`).expect(200);
+    expect(split.body.series.ai_rapid).toHaveLength(1);
+    expect(split.body.series.ai_blitz).toHaveLength(1);
+    expect(split.body.series.ai_competitive).toEqual(split.body.series.ai_rapid);
+    expect(split.body.currentRatings.ai_blitz).toBe(Math.round(blitz.body.humanAiPracticeRating.rating));
+    expect(split.body.currentRatings.ai_rapid).toBe(rh.body.currentRatings.ai_rapid);
+    expect(split.body.currentRatings.blitz).toBe(rh.body.currentRatings.blitz);
+
   });
 });

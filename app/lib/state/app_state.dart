@@ -14,6 +14,7 @@ import '../domain/models/bot_model.dart';
 import '../domain/progression/progression_engine.dart';
 import '../domain/relics/relic_system.dart';
 import '../domain/services/asset_resolver.dart';
+import '../domain/services/ai_result_outbox.dart';
 import '../domain/voice/voice_preferences.dart';
 
 const _uuid = Uuid();
@@ -75,7 +76,9 @@ class AppState {
   final String countryCode;
   final Map<String, dynamic> privacySettings;
   final Map<String, dynamic> appPreferences;
-  final double aiPracticeRating;
+  final Map<String, double> aiPracticeRatings;
+  /// Legacy callers read Rapid; new UI uses all category-specific values.
+  double get aiPracticeRating => aiPracticeRatings['rapid'] ?? 1200;
   final String backendUrl;
   final bool backendOnline;
   final String backendStatusLabel;
@@ -100,6 +103,7 @@ class AppState {
   final List<String> titles;
   final List<String> notifications;
   final Set<String> solvedPuzzleIds;
+  final Set<String> hintedPuzzleIds;
   final DateTime accountCreatedAt;
   final String lastOnlineMode; // 'ranked' | 'casual'
   final String lastOnlineTimeControlLabel;
@@ -166,7 +170,7 @@ class AppState {
       'notifyKingdomRewards': true,
       'notifyAppUpdates': true,
     },
-    this.aiPracticeRating = 1200,
+    this.aiPracticeRatings = const {'bullet': 1200, 'blitz': 1200, 'rapid': 1200, 'classical': 1200},
     required this.backendUrl,
     required this.backendOnline,
     required this.backendStatusLabel,
@@ -190,6 +194,7 @@ class AppState {
     required this.titles,
     required this.notifications,
     required this.solvedPuzzleIds,
+    this.hintedPuzzleIds = const {},
     required this.accountCreatedAt,
     this.lastOnlineMode = 'ranked',
     this.lastOnlineTimeControlLabel = '5+0',
@@ -213,11 +218,15 @@ class AppState {
     for (int i = 0; i < bots.length; i++) {
       final p = botProgress[bots[i].id];
       final unlocked = p?.unlocked ?? (i == 0);
-      final defeated = p?.defeatedOnce ?? false;
+      final defeated = bots[i].isFinalBoss
+          ? (p?.conquestWins ?? 0) >= bots[i].requiredConquestWins
+          : p?.defeatedOnce ?? false;
       if (unlocked && !defeated) return i;
     }
     final allDefeated = bots.isNotEmpty &&
-        bots.every((b) => botProgress[b.id]?.defeatedOnce ?? false);
+        bots.every((b) => b.isFinalBoss
+            ? (botProgress[b.id]?.conquestWins ?? 0) >= b.requiredConquestWins
+            : botProgress[b.id]?.defeatedOnce ?? false);
     return allDefeated ? bots.length : 0;
   }
 
@@ -227,7 +236,9 @@ class AppState {
   }
 
   int clearedCampaignCount(List<BotEntry> bots) =>
-      bots.where((b) => botProgress[b.id]?.defeatedOnce ?? false).length;
+      bots.where((b) => b.isFinalBoss
+          ? (botProgress[b.id]?.conquestWins ?? 0) >= b.requiredConquestWins
+          : botProgress[b.id]?.defeatedOnce ?? false).length;
 
   int get playerLevel => ProgressionEngine.calculatePlayerLevel(totalXp);
 
@@ -284,7 +295,7 @@ class AppState {
     String? countryCode,
     Map<String, dynamic>? privacySettings,
     Map<String, dynamic>? appPreferences,
-    double? aiPracticeRating,
+    Map<String, double>? aiPracticeRatings,
     String? backendUrl,
     bool? backendOnline,
     String? backendStatusLabel,
@@ -308,6 +319,7 @@ class AppState {
     List<String>? titles,
     List<String>? notifications,
     Set<String>? solvedPuzzleIds,
+    Set<String>? hintedPuzzleIds,
     DateTime? accountCreatedAt,
     String? lastOnlineMode,
     String? lastOnlineTimeControlLabel,
@@ -347,7 +359,7 @@ class AppState {
       countryCode: countryCode ?? this.countryCode,
       privacySettings: privacySettings ?? this.privacySettings,
       appPreferences: appPreferences ?? this.appPreferences,
-      aiPracticeRating: aiPracticeRating ?? this.aiPracticeRating,
+      aiPracticeRatings: aiPracticeRatings ?? this.aiPracticeRatings,
       backendUrl: backendUrl ?? this.backendUrl,
       backendOnline: backendOnline ?? this.backendOnline,
       backendStatusLabel: backendStatusLabel ?? this.backendStatusLabel,
@@ -371,6 +383,7 @@ class AppState {
       titles: titles ?? this.titles,
       notifications: notifications ?? this.notifications,
       solvedPuzzleIds: solvedPuzzleIds ?? this.solvedPuzzleIds,
+      hintedPuzzleIds: hintedPuzzleIds ?? this.hintedPuzzleIds,
       accountCreatedAt: accountCreatedAt ?? this.accountCreatedAt,
       lastOnlineMode: lastOnlineMode ?? this.lastOnlineMode,
       lastOnlineTimeControlLabel: lastOnlineTimeControlLabel ?? this.lastOnlineTimeControlLabel,
@@ -396,11 +409,40 @@ class AppState {
 class AppStateNotifier extends Notifier<AppState> {
   late final AppBootstrapData _boot;
   late final AscendraApiClient apiClient;
+  late final AppState _initialState;
+  String _ownerKey = 'guest';
+  String get localOwnerKey => _ownerKey;
+  late final AiResultOutbox _aiOutbox;
+  final Map<String, ({int brilliant, int great})> _reviewCounts = {};
+  String get _stateKey => 'player_state_v2:$_ownerKey';
+
+  Future<void> _switchOwner(String owner, {int? expectedAuthRevision}) async {
+    if (owner == _ownerKey) return;
+    if (expectedAuthRevision != null && apiClient.authRevision != expectedAuthRevision) return;
+    await _persistState();
+    if (!ref.mounted ||
+        (expectedAuthRevision != null && apiClient.authRevision != expectedAuthRevision)) {
+      return;
+    }
+    _ownerKey = owner;
+    _reviewCounts.clear();
+    state = _initialState.copyWith(
+      appThemeId: state.appThemeId,
+      darkMode: state.darkMode,
+      onboarded: state.onboarded,
+    );
+    await _hydrateFromLocalDb();
+  }
+
 
   @override
   AppState build() {
     _boot = ref.read(bootstrapProvider);
     apiClient = AscendraApiClient(baseUrl: _boot.backendUrl);
+    _aiOutbox = AiResultOutbox(_boot.database);
+    apiClient.onRealtimeConnected = () {
+      if (ref.mounted) unawaited(refreshServerProfile());
+    };
 
     final initialBotProgress = <String, BotProgressState>{};
     for (int i = 0; i < _boot.config.bots.length; i++) {
@@ -409,10 +451,16 @@ class AppStateNotifier extends Notifier<AppState> {
       initialBotProgress[b.id] = BotProgressState(botId: b.id, unlocked: i == 0);
     }
 
-    Future.microtask(_hydrateFromLocalDb);
-    Future.microtask(pingBackend);
+    Future.microtask(() async {
+      await apiClient.loadToken();
+      if (!ref.mounted) return;
+      final userId = apiClient.authenticatedUserId;
+      if (userId != null) _ownerKey = 'user:$userId';
+      await _hydrateFromLocalDb();
+      if (ref.mounted) await pingBackend();
+    });
 
-    return AppState(
+    return _initialState = AppState(
       darkMode: _boot.darkMode,
       appThemeId: _boot.appThemeId,
       onboarded: _boot.onboarded,
@@ -452,10 +500,24 @@ class AppStateNotifier extends Notifier<AppState> {
 
   Future<void> _hydrateFromLocalDb() async {
     try {
-      final matches = await _boot.database.loadMatches();
-      final saved = await _boot.database.getJson('player_state_v1');
-      if (!ref.mounted) return;
+      final owner = _ownerKey;
+      final matches = await _boot.database.loadMatches(ownerKey: owner);
+      final saved = await _boot.database.getJson('player_state_v2:$owner');
+      if (!ref.mounted || _ownerKey != owner) return;
       if (saved != null) {
+        _reviewCounts.clear();
+        final reviewRaw = saved['reviewCounts'];
+        if (reviewRaw is Map) {
+          for (final entry in reviewRaw.entries) {
+            final counts = entry.value;
+            if (counts is Map) {
+              _reviewCounts[entry.key.toString()] = (
+                brilliant: (counts['brilliant'] as num?)?.toInt() ?? 0,
+                great: (counts['great'] as num?)?.toInt() ?? 0,
+              );
+            }
+          }
+        }
         final bpRaw = saved['botProgress'] as Map<String, dynamic>? ?? {};
         final bp = Map<String, BotProgressState>.from(state.botProgress);
         for (final entry in bpRaw.entries) {
@@ -511,7 +573,14 @@ class AppStateNotifier extends Notifier<AppState> {
           appPreferences: saved['appPreferences'] is Map
               ? {...state.appPreferences, ...Map<String, dynamic>.from(saved['appPreferences'] as Map)}
               : state.appPreferences,
-          aiPracticeRating: (saved['aiPracticeRating'] as num?)?.toDouble() ?? state.aiPracticeRating,
+          aiPracticeRatings: {
+            ...state.aiPracticeRatings,
+            if (saved['aiPracticeRating'] is num)
+              'rapid': (saved['aiPracticeRating'] as num).toDouble(),
+            if (saved['aiPracticeRatings'] is Map)
+              for (final entry in (saved['aiPracticeRatings'] as Map).entries)
+                if (entry.value is num) entry.key.toString(): (entry.value as num).toDouble(),
+          },
           totalXp: saved['totalXp'] as int? ?? 0,
           apBalance: saved['apBalance'] as int? ?? 0,
           puzzleRating: saved['puzzleRating'] as int? ?? 1200,
@@ -527,6 +596,8 @@ class AppStateNotifier extends Notifier<AppState> {
           claimedMatchIds: ((saved['claimedMatchIds'] as List<dynamic>?) ?? [])
               .map((e) => e.toString())
               .toSet(),
+          hintedPuzzleIds: ((saved['hintedPuzzleIds'] as List<dynamic>?) ?? [])
+              .map((e) => e.toString()).toSet(),
           solvedPuzzleIds: ((saved['solvedPuzzleIds'] as List<dynamic>?) ?? [])
               .map((e) => e.toString())
               .toSet(),
@@ -564,7 +635,8 @@ class AppStateNotifier extends Notifier<AppState> {
 
   Future<void> _persistState() async {
     try {
-      await _boot.database.putJson('player_state_v1', {
+      await _boot.database.putJson(_stateKey, {
+        'reviewCounts': _reviewCounts.map((id, c) => MapEntry(id, {'brilliant': c.brilliant, 'great': c.great})),
         'appThemeId': state.appThemeId.key,
         'sessionActive': state.sessionActive,
         'isGuest': state.isGuest,
@@ -581,6 +653,7 @@ class AppStateNotifier extends Notifier<AppState> {
         'privacySettings': state.privacySettings,
         'appPreferences': state.appPreferences,
         'aiPracticeRating': state.aiPracticeRating,
+        'aiPracticeRatings': state.aiPracticeRatings,
         'totalXp': state.totalXp,
         'apBalance': state.apBalance,
         'puzzleRating': state.puzzleRating,
@@ -593,6 +666,7 @@ class AppStateNotifier extends Notifier<AppState> {
         'botProgress': state.botProgress.map((k, v) => MapEntry(k, v.toJson())),
         'claimedMatchIds': state.claimedMatchIds.toList(),
         'solvedPuzzleIds': state.solvedPuzzleIds.toList(),
+        'hintedPuzzleIds': state.hintedPuzzleIds.toList(),
         'counters': state.counters.toJson(),
         'highContrast': state.highContrast,
         'reducedMotion': state.reducedMotion,
@@ -735,11 +809,19 @@ class AppStateNotifier extends Notifier<AppState> {
     _persistState();
   }
 
-  void recordReviewStats({required int brilliant, required int great}) {
-    if (brilliant <= 0 && great <= 0) return;
+  void recordReviewStats({required String matchId, required int brilliant, required int great}) {
+    // Client temp ID remains the stable key even after a server ID replaces it.
+    for (final match in state.matchHistory) {
+      if (match.id == matchId && match.clientMatchId != null) {
+        matchId = match.clientMatchId!;
+        break;
+      }
+    }
+    final previous = _reviewCounts[matchId];
+    _reviewCounts[matchId] = (brilliant: brilliant, great: great);
     state = state.copyWith(
-      brilliantMovesCount: state.brilliantMovesCount + brilliant,
-      greatMovesCount: state.greatMovesCount + great,
+      brilliantMovesCount: state.brilliantMovesCount + brilliant - (previous?.brilliant ?? 0),
+      greatMovesCount: state.greatMovesCount + great - (previous?.great ?? 0),
     );
     _persistState();
   }
@@ -820,6 +902,7 @@ class AppStateNotifier extends Notifier<AppState> {
   }
 
   Future<bool> pingBackend() async {
+    if (!ref.mounted) return false;
     state = state.copyWith(backendStatusLabel: 'Connecting to server...');
     final ok = await apiClient.checkHealth(
       onStatus: (msg) {
@@ -858,7 +941,8 @@ class AppStateNotifier extends Notifier<AppState> {
         email: email.trim(),
         password: password,
       );
-      _applyServerUser(res['user'] as Map<String, dynamic>);
+      await _applyServerUser(res['user'] as Map<String, dynamic>);
+      unawaited(flushPendingAiResults());
       return null;
     } on TimeoutException {
       return 'Server is waking up (free tier takes ~30–50s). Please tap again in a moment.';
@@ -872,7 +956,8 @@ class AppStateNotifier extends Notifier<AppState> {
   Future<String?> loginWithBackend(String email, String password) async {
     try {
       final res = await apiClient.login(email: email.trim(), password: password);
-      _applyServerUser(res['user'] as Map<String, dynamic>);
+      await _applyServerUser(res['user'] as Map<String, dynamic>);
+      unawaited(flushPendingAiResults());
       return null;
     } on TimeoutException {
       return 'Server is waking up (free tier takes ~30–50s). Please tap again in a moment.';
@@ -902,19 +987,44 @@ class AppStateNotifier extends Notifier<AppState> {
     };
   }
 
-  Future<bool> refreshServerProfile() async {
+  Future<bool> refreshServerProfile({bool syncAiOutbox = true}) async {
+    String? requestToken;
+    int? requestRevision;
     try {
-      final token = await apiClient.loadToken();
-      if (token == null || token.isEmpty) return false;
+      requestToken = await apiClient.loadToken();
+      if (!ref.mounted || requestToken == null || requestToken.isEmpty) return false;
+      requestRevision = apiClient.authRevision;
       final summary = await apiClient.getJson('/auth/me');
-      _applyServerUser(summary);
+      if (!ref.mounted || !apiClient.isCurrentAuth(requestToken, requestRevision)) return false;
+      await _applyServerUser(summary);
+      if (!ref.mounted || !apiClient.isCurrentAuth(requestToken, requestRevision)) return false;
       unawaited(refreshServerBotProgress());
+      if (syncAiOutbox) unawaited(flushPendingAiResults());
       return true;
     } on ApiException catch (e) {
-      if (e.statusCode == 401 || e.statusCode == 403) {
+      if ((e.statusCode == 401 || e.statusCode == 403) &&
+          requestToken != null && requestRevision != null &&
+          ref.mounted && await apiClient.clearTokenIfCurrent(requestToken, requestRevision)) {
+        final invalidatedRevision = requestRevision + 1;
+        if (!ref.mounted || !apiClient.isCurrentAuth(null, invalidatedRevision)) return false;
+        // Preserve expired account's local history in its per-owner store, but expose only guest data.
+        await _switchOwner('guest', expectedAuthRevision: invalidatedRevision);
+        if (!ref.mounted || !apiClient.isCurrentAuth(null, invalidatedRevision)) return false;
         state = state.copyWith(
+          sessionActive: false,
+          isGuest: true,
+          username: 'Challenger',
+          displayName: '',
+          email: '',
+          firstName: '',
+          lastName: '',
+          bio: '',
+          location: '',
+          favoriteOpening: '',
+          countryCode: 'UN',
           backendStatusLabel: 'Session expired — please sign in again',
         );
+        await _persistState();
       }
       return false;
     } catch (_) {
@@ -930,6 +1040,7 @@ class AppStateNotifier extends Notifier<AppState> {
       final token = await apiClient.loadToken();
       if (token == null || token.isEmpty) return false;
       final res = await apiClient.getJson('/bots');
+      if (token != await apiClient.loadToken()) return false;
       final rawBots = res['bots'];
       if (rawBots is! List) return false;
       final bpMap = Map<String, BotProgressState>.from(state.botProgress);
@@ -1011,7 +1122,8 @@ class AppStateNotifier extends Notifier<AppState> {
         'newPassword': newPassword,
       });
       await apiClient.saveToken(res['token'] as String?);
-      _applyServerUser(res['user'] as Map<String, dynamic>);
+      await _applyServerUser(res['user'] as Map<String, dynamic>);
+      unawaited(flushPendingAiResults());
       return null;
     } on ApiException catch (e) {
       return e.message;
@@ -1066,8 +1178,12 @@ class AppStateNotifier extends Notifier<AppState> {
   }
 
   Future<void> logout() async {
+    final revision = apiClient.authRevision + 1;
     await apiClient.saveToken(null);
+    if (!ref.mounted || !apiClient.isCurrentAuth(null, revision)) return;
     apiClient.disconnectRealtime();
+    await _switchOwner('guest', expectedAuthRevision: revision);
+    if (!ref.mounted || !apiClient.isCurrentAuth(null, revision)) return;
     state = state.copyWith(
       sessionActive: false,
       isGuest: true,
@@ -1101,7 +1217,7 @@ class AppStateNotifier extends Notifier<AppState> {
       if (token != null && token.isNotEmpty && !state.isGuest) {
         final res = await apiClient.putJson('/profiles/me', body);
         if (res['user'] is Map<String, dynamic>) {
-          _applyServerUser(res['user'] as Map<String, dynamic>);
+          await _applyServerUser(res['user'] as Map<String, dynamic>);
           return null;
         }
       }
@@ -1124,20 +1240,28 @@ class AppStateNotifier extends Notifier<AppState> {
     }
   }
 
+  bool _privacySaving = false;
   Future<String?> updatePrivacySettings(Map<String, dynamic> patch) async {
-    final next = {...state.privacySettings, ...patch};
-    state = state.copyWith(privacySettings: next);
-    await _persistState();
+    if (_privacySaving) return 'A privacy change is already saving. Please retry.';
+    _privacySaving = true;
+    final owner = _ownerKey;
     try {
       final token = await apiClient.loadToken();
-      if (token != null && token.isNotEmpty && !state.isGuest) {
-        await apiClient.putJson('/profiles/me', {'privacySettings': next});
+      if (token == null || token.isEmpty || state.isGuest) {
+        return 'Sign in and connect to the server to change public privacy settings.';
       }
+      final next = {...state.privacySettings, ...patch};
+      await apiClient.putJson('/profiles/me', {'privacySettings': next});
+      if (_ownerKey != owner) return 'Account changed before settings were saved.';
+      state = state.copyWith(privacySettings: next);
+      await _persistState();
       return null;
     } on ApiException catch (e) {
       return e.message;
     } catch (_) {
-      return 'Saved locally — will sync when online.';
+      return 'Privacy settings were not saved. Reconnect and retry.';
+    } finally {
+      _privacySaving = false;
     }
   }
 
@@ -1172,7 +1296,21 @@ class AppStateNotifier extends Notifier<AppState> {
     }
   }
 
-  void _applyServerUser(Map<String, dynamic> user) {
+  Future<void> _applyServerUser(Map<String, dynamic> user) async {
+    final revision = apiClient.authRevision;
+    final token = await apiClient.loadToken();
+    final id = user['id']?.toString() ?? apiClient.authenticatedUserId;
+    if (id == null) throw StateError('Missing authenticated user ID');
+    if (!ref.mounted || token == null || apiClient.authenticatedUserId != id ||
+        !apiClient.isCurrentAuth(token, revision)) {
+      return;
+    }
+    await _switchOwner('user:$id', expectedAuthRevision: revision);
+    if (!ref.mounted || _ownerKey != 'user:$id' ||
+        !apiClient.isCurrentAuth(token, revision)) {
+      return;
+    }
+
     final profile = user['profile'] as Map<String, dynamic>;
     final ratingsRaw = user['ratings'] as Map<String, dynamic>;
     final onlineRaw = user['onlineProgression'] as Map<String, dynamic>;
@@ -1199,7 +1337,12 @@ class AppStateNotifier extends Notifier<AppState> {
           ? {...state.privacySettings, ...Map<String, dynamic>.from(profile['privacySettings'] as Map)}
           : state.privacySettings,
       appPreferences: {...state.appPreferences, ...serverPrefs},
-      aiPracticeRating: (aiPracRaw?['rapid'] is Map ? ((aiPracRaw!['rapid'] as Map)['rating'] as num?)?.toDouble() : null) ?? state.aiPracticeRating,
+      aiPracticeRatings: {
+        ...state.aiPracticeRatings,
+        for (final category in ['bullet', 'blitz', 'rapid', 'classical'])
+          if (aiPracRaw?[category] is Map && (aiPracRaw![category] as Map)['rating'] is num)
+            category: ((aiPracRaw[category] as Map)['rating'] as num).toDouble(),
+      },
       totalXp: (profile['totalXp'] as num).toInt(),
       apBalance: (profile['apBalance'] as num).toInt(),
       puzzleRating: (profile['puzzleRating'] as num).toInt(),
@@ -1214,6 +1357,60 @@ class AppStateNotifier extends Notifier<AppState> {
       counters: SavedPlayerCounters.fromJson(onlineRaw),
     );
     _persistState();
+  }
+
+  /// Capture owner at game start, persist before contacting the server.
+  Future<StoredMatchSummary> recordOnlineAiResult({
+    required String owner,
+    required StoredMatchSummary summary,
+    required Map<String, dynamic>? payload,
+  }) async {
+    final saved = await _boot.database.enqueueAiResult(owner, summary,
+      owner.startsWith('user:') ? payload : null);
+    if (ref.mounted && _ownerKey == owner) {
+      _replaceAiHistory(saved);
+      unawaited(flushPendingAiResults());
+    }
+    return saved;
+  }
+
+  void _replaceAiHistory(StoredMatchSummary saved) {
+    state = state.copyWith(matchHistory: [
+      saved,
+      for (final entry in state.matchHistory)
+        if (entry.id != saved.id && entry.id != saved.clientMatchId &&
+            !(saved.clientMatchId != null && entry.clientMatchId == saved.clientMatchId)) entry,
+    ]..sort((a, b) => b.playedAt.compareTo(a.playedAt)));
+  }
+
+  Future<void> flushPendingAiResults() async {
+    if (!ref.mounted || !state.sessionActive || state.isGuest) return;
+    final owner = _ownerKey;
+    final token = await apiClient.loadToken();
+    final revision = apiClient.authRevision;
+    bool canSend() => ref.mounted && _ownerKey == owner &&
+      token != null && owner == 'user:${apiClient.authenticatedUserId}' &&
+      apiClient.isCurrentAuth(token, revision);
+    if (!canSend()) return;
+    try {
+      final changed = await _aiOutbox.flush(
+        owner: owner,
+        canSend: canSend,
+        send: (payload) => apiClient.postJson('/ai/matches/complete', payload),
+        onUpdated: (saved) {
+          if (ref.mounted && _ownerKey == owner && state.sessionActive &&
+              owner == 'user:${apiClient.authenticatedUserId}') { _replaceAiHistory(saved); }
+        },
+      );
+      if (changed && ref.mounted && _ownerKey == owner && state.sessionActive &&
+          owner == 'user:${apiClient.authenticatedUserId}') {
+        // Do not apply potentially historical rating from duplicate replay.
+        // Refresh the server's current per-category rating instead.
+        await refreshServerProfile(syncAiOutbox: false);
+      }
+    } catch (_) {
+      // SQLite/network failures leave the durable outbox pending for retry.
+    }
   }
 
   /// Records a completed **server-authoritative** campaign game using exact rewards
@@ -1305,7 +1502,7 @@ class AppStateNotifier extends Notifier<AppState> {
         pendingCampaignJumpFromOrder: jumpFromOrder ?? state.pendingCampaignJumpFromOrder,
         pendingCampaignJumpToOrder: jumpToOrder ?? state.pendingCampaignJumpToOrder,
       );
-      _boot.database.saveMatch(summary).catchError((_) {});
+      _boot.database.saveMatch(summary, ownerKey: _ownerKey).catchError((_) {});
       _persistState();
     }
 
@@ -1410,12 +1607,13 @@ class AppStateNotifier extends Notifier<AppState> {
               jumpFromOrder = bot.order;
               jumpToOrder = nextBot.order;
             }
-          } else if (bot.isFinalBoss) {
-            jumpFromOrder = bot.order;
-            jumpToOrder = bot.order + 1; // 28 = journey complete!
           }
         }
 
+        if (bot.isFinalBoss && nextWins == bot.requiredConquestWins) {
+          jumpFromOrder = bot.order;
+          jumpToOrder = bot.order + 1;
+        }
         if (!alreadyOwns && nextWins >= bot.requiredConquestWins) {
           ownedMap[bot.armyId] = ArmyOwnershipRecord(
             armyId: bot.armyId,
@@ -1475,7 +1673,7 @@ class AppStateNotifier extends Notifier<AppState> {
       pendingCampaignJumpToOrder: jumpToOrder ?? state.pendingCampaignJumpToOrder,
     );
 
-    _boot.database.saveMatch(summary).catchError((_) {});
+    _boot.database.saveMatch(summary, ownerKey: _ownerKey).catchError((_) {});
     _persistState();
 
     return (
@@ -1518,7 +1716,7 @@ class AppStateNotifier extends Notifier<AppState> {
       playedAt: DateTime.now(),
     );
     state = state.copyWith(matchHistory: [summary, ...state.matchHistory]);
-    _boot.database.saveMatch(summary).catchError((_) {});
+    _boot.database.saveMatch(summary, ownerKey: _ownerKey).catchError((_) {});
     _persistState();
   }
 
@@ -1642,7 +1840,23 @@ class AppStateNotifier extends Notifier<AppState> {
     _persistState();
   }
 
-  void recordPuzzleResult({required String puzzleId, required bool solved}) {
+  void recordPuzzleHint(String puzzleId) {
+    if (state.hintedPuzzleIds.contains(puzzleId) || state.solvedPuzzleIds.contains(puzzleId)) return;
+    state = state.copyWith(hintedPuzzleIds: {...state.hintedPuzzleIds, puzzleId});
+    _persistState();
+  }
+
+  void recordPuzzleResult({required String puzzleId, required bool solved, bool assisted = false}) {
+    // Solved positions can be replayed for learning but cannot farm rating or streak.
+    if (state.solvedPuzzleIds.contains(puzzleId)) return;
+    if (assisted || state.hintedPuzzleIds.contains(puzzleId)) {
+      // Hints expose an exact solution; record completion without rating/streak credit.
+      if (solved) {
+        state = state.copyWith(solvedPuzzleIds: {...state.solvedPuzzleIds, puzzleId});
+        _persistState();
+      }
+      return;
+    }
     final nextSolved = Set<String>.from(state.solvedPuzzleIds);
     final nextStreak = solved ? state.puzzleStreak + 1 : 0;
     final nextBest = nextStreak > state.puzzleBestStreak ? nextStreak : state.puzzleBestStreak;

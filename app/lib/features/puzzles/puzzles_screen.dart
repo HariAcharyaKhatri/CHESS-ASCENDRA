@@ -21,6 +21,7 @@ class _PuzzlesScreenState extends ConsumerState<PuzzlesScreen> {
   late ChessGameController _game;
   String _feedback = '';
   bool _solved = false;
+  bool _hintUsed = false;
 
   @override
   void initState() {
@@ -34,24 +35,30 @@ class _PuzzlesScreenState extends ConsumerState<PuzzlesScreen> {
     _game = ChessGameController(initialFen: p.fen, allowUndo: true, allowHints: true);
     _feedback = p.description;
     _solved = false;
+    _hintUsed = ref.read(appStateProvider).hintedPuzzleIds.contains(p.id);
   }
 
   void _onMove(Square from, Square to, Role? promotion) {
     if (_solved) return;
     final p = PuzzleRepository.puzzles[_index];
+    final app = ref.read(appStateProvider);
+    final replay = app.solvedPuzzleIds.contains(p.id);
+    _hintUsed |= app.hintedPuzzleIds.contains(p.id);
     final expectedUci = p.solutionUci.first;
     final attemptedUci = '${from.name}${to.name}${promotion?.letter ?? ''}';
     final ok = _game.playSquares(from, to, promotion: promotion);
     if (!ok) return;
 
     if (attemptedUci == expectedUci || _game.termination == GameTermination.checkmate) {
-      ref.read(appStateProvider.notifier).recordPuzzleResult(puzzleId: p.id, solved: true);
+      ref.read(appStateProvider.notifier).recordPuzzleResult(puzzleId: p.id, solved: true, assisted: _hintUsed);
       setState(() {
         _solved = true;
-        _feedback = 'Solved! Excellent tactical vision.';
+        _feedback = replay || _hintUsed
+            ? 'Solved! Practice only — no rating or streak credit.'
+            : 'Solved! Excellent tactical vision.';
       });
     } else {
-      ref.read(appStateProvider.notifier).recordPuzzleResult(puzzleId: p.id, solved: false);
+      ref.read(appStateProvider.notifier).recordPuzzleResult(puzzleId: p.id, solved: false, assisted: _hintUsed);
       setState(() {
         _game.undoLastMove(plies: 1);
         _feedback = 'Not the best move — try again!';
@@ -125,7 +132,11 @@ class _PuzzlesScreenState extends ConsumerState<PuzzlesScreen> {
                         icon: const Icon(Icons.lightbulb_outline),
                         label: const Text('Hint'),
                         onPressed: () {
-                          setState(() => _feedback = 'Hint: play ${p.solutionUci.first}');
+                          ref.read(appStateProvider.notifier).recordPuzzleHint(p.id);
+                          setState(() {
+                            _hintUsed = true;
+                            _feedback = 'Hint: play ${p.solutionUci.first}. Practice only — no rating credit.';
+                          });
                         },
                       ),
                       ElevatedButton(

@@ -32,6 +32,7 @@ export const HumanProfilePage: React.FC = () => {
   const [data, setData] = useState<any | null>(null);
   const [matches, setMatches] = useState<HistoryMatchRow[]>([]);
   const [friends, setFriends] = useState<Array<{ id: string; username: string; displayName: string; countryCode: string; avatarVersion: number; online: boolean }>>([]);
+  const [friendsPrivate, setFriendsPrivate] = useState(false);
   const [ratingSeries, setRatingSeries] = useState<Record<string, RatingPoint[]>>({});
   const [tab, setTab] = useState<ProfileTab>('overview');
   const [editOpen, setEditOpen] = useState(false);
@@ -58,8 +59,8 @@ export const HumanProfilePage: React.FC = () => {
       apiRequest<{ series?: Record<string, RatingPoint[]> }>(`/api/v1/profiles/${userId}/rating-history`, { auth: false })
         .then((rh) => setRatingSeries(rh.series ?? {}))
         .catch(() => {});
-      apiRequest<{ friends?: any[] }>(`/api/v1/profiles/${userId}/friends`, { auth: false })
-        .then((fl) => setFriends(fl.friends ?? []))
+      apiRequest<{ friends?: any[]; private?: boolean }>(`/api/v1/profiles/${userId}/friends`)
+        .then((fl) => { setFriends(fl.friends ?? []); setFriendsPrivate(Boolean(fl.private)); })
         .catch(() => {});
       if (p.canViewRecentGames) {
         apiRequest<{ matches?: HistoryMatchRow[] }>(`/api/v1/profiles/${userId}/matches?page=1&limit=25`)
@@ -69,7 +70,7 @@ export const HumanProfilePage: React.FC = () => {
     } catch (e: any) { setErr(e.message); }
   };
 
-  useEffect(() => { setErr(null); setNotice(null); setTab('overview'); void load(); }, [userId]);
+  useEffect(() => { setErr(null); setNotice(null); setTab('overview'); setFriends([]); setFriendsPrivate(false); void load(); }, [userId, user?.id]);
 
   if (err) return <div className="notice notice-error">{err}</div>;
   if (!data) return <div className="card"><div className="skeleton" style={{ width: '55%' }} /></div>;
@@ -189,6 +190,16 @@ export const HumanProfilePage: React.FC = () => {
               <UserPlus size={14} /> Add Friend
             </button>
           ) : null}
+          {user && !isMe && (
+            <button className="btn btn-sm" onClick={async () => {
+              try {
+                const blocked = Boolean(data.isBlocked);
+                await apiRequest(`/api/v1/users/${userId}/block`, { method: blocked ? 'DELETE' : 'POST' });
+                setNotice(blocked ? 'Player unblocked.' : 'Player blocked.');
+                void load();
+              } catch (e: any) { setErr(e.message); }
+            }}>{data.isBlocked ? 'Unblock' : 'Block'}</button>
+          )}
         </div>
       </div>
 
@@ -320,7 +331,7 @@ export const HumanProfilePage: React.FC = () => {
       {tab === 'friends' && (
         <div className="card">
           {friends.length === 0 ? (
-            <div className="small muted">No friends listed yet.</div>
+            <div className="small muted">{friendsPrivate ? 'This friends list is private.' : 'No friends listed yet.'}</div>
           ) : (
             <div className="grid grid-3">
               {friends.map((f) => (
@@ -467,6 +478,9 @@ export const AiProfilePage: React.FC = () => {
 export const GameHistoryPage: React.FC = () => {
   const { user } = useAuth();
   const [matches, setMatches] = useState<HistoryMatchRow[]>([]);
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [opponentType, setOpponentType] = useState<'all' | 'human' | 'ai'>('all');
   const [timeCategory, setTimeCategory] = useState<'all' | 'bullet' | 'blitz' | 'rapid' | 'classical'>('all');
@@ -475,15 +489,19 @@ export const GameHistoryPage: React.FC = () => {
 
   useEffect(() => {
     if (!user) return;
-    const qs = new URLSearchParams({ page: '1', limit: '50' });
+    let disposed = false;
+    setLoading(true); setErr(null);
+    const qs = new URLSearchParams({ page: String(page), limit: '50' });
     if (opponentType !== 'all') qs.set('opponentType', opponentType);
     if (timeCategory !== 'all') qs.set('timeCategory', timeCategory);
     if (rated !== 'all') qs.set('rated', rated);
     if (result !== 'all') qs.set('result', result);
-    apiRequest<{ matches: HistoryMatchRow[] }>(`/api/v1/profiles/${user.id}/matches?${qs.toString()}`)
-      .then((d) => setMatches(d.matches ?? []))
-      .catch((e: any) => setErr(e.message));
-  }, [user, opponentType, timeCategory, rated, result]);
+    apiRequest<{ matches: HistoryMatchRow[]; total: number }>(`/api/v1/profiles/${user.id}/matches?${qs.toString()}`)
+      .then((d) => { if (!disposed) { setMatches(d.matches ?? []); setTotal(d.total ?? 0); } })
+      .catch((e: any) => { if (!disposed) { setErr(e.message); setMatches([]); setTotal(0); } })
+      .finally(() => { if (!disposed) setLoading(false); });
+    return () => { disposed = true; };
+  }, [user, opponentType, timeCategory, rated, result, page]);
 
   if (!user) {
     return (
@@ -500,27 +518,27 @@ export const GameHistoryPage: React.FC = () => {
       <div className="page-header">
         <div>
           <h1>Game History</h1>
-          <div className="page-sub">{matches.length} matching games</div>
+          <div className="page-sub">{total} matching games · Page {page} of {Math.max(1, Math.ceil(total / 50))}</div>
         </div>
         <div className="chip-row">
-          <select className="select" style={{ width: 'auto', padding: '6px 10px' }} value={opponentType} onChange={(e) => setOpponentType(e.target.value as any)}>
+          <select className="select" style={{ width: 'auto', padding: '6px 10px' }} value={opponentType} onChange={(e) => { setPage(1); setOpponentType(e.target.value as any); }}>
             <option value="all">All Opponents</option>
             <option value="human">Human Only</option>
             <option value="ai">AI Only</option>
           </select>
-          <select className="select" style={{ width: 'auto', padding: '6px 10px' }} value={timeCategory} onChange={(e) => setTimeCategory(e.target.value as any)}>
+          <select className="select" style={{ width: 'auto', padding: '6px 10px' }} value={timeCategory} onChange={(e) => { setPage(1); setTimeCategory(e.target.value as any); }}>
             <option value="all">All Time Controls</option>
             <option value="bullet">Bullet</option>
             <option value="blitz">Blitz</option>
             <option value="rapid">Rapid</option>
             <option value="classical">Classical</option>
           </select>
-          <select className="select" style={{ width: 'auto', padding: '6px 10px' }} value={rated} onChange={(e) => setRated(e.target.value as any)}>
+          <select className="select" style={{ width: 'auto', padding: '6px 10px' }} value={rated} onChange={(e) => { setPage(1); setRated(e.target.value as any); }}>
             <option value="all">Rated &amp; Casual</option>
             <option value="true">Rated Only</option>
             <option value="false">Casual Only</option>
           </select>
-          <select className="select" style={{ width: 'auto', padding: '6px 10px' }} value={result} onChange={(e) => setResult(e.target.value as any)}>
+          <select className="select" style={{ width: 'auto', padding: '6px 10px' }} value={result} onChange={(e) => { setPage(1); setResult(e.target.value as any); }}>
             <option value="all">All Results</option>
             <option value="win">Wins</option>
             <option value="loss">Losses</option>
@@ -530,7 +548,12 @@ export const GameHistoryPage: React.FC = () => {
       </div>
       {err && <div className="notice notice-error" style={{ marginBottom: 10 }}>{err}</div>}
       <div className="card card-tight">
-        <GameHistoryTable matches={matches} viewerUserId={user.id} emptyText="No games match those filters." />
+        {loading ? <div className="small muted" role="status" style={{ padding: 20 }}>Loading games…</div> : <GameHistoryTable matches={matches} viewerUserId={user.id} emptyText="No games match those filters." />}
+        <div className="chip-row" style={{ justifyContent: 'space-between', padding: 12 }}>
+          <button className="btn btn-sm" disabled={loading || page <= 1} onClick={() => setPage(p => p - 1)}>Previous</button>
+          <span className="small muted" aria-live="polite">{total ? ((page - 1) * 50 + 1) : 0}–{Math.min(page * 50, total)} of {total}</span>
+          <button className="btn btn-primary btn-sm" disabled={loading || page * 50 >= total} onClick={() => setPage(p => p + 1)}>Next</button>
+        </div>
       </div>
     </div>
   );
@@ -593,10 +616,11 @@ export const CampaignPage: React.FC = () => {
   };
 
   const highestDefeated = user?.profile.highestDefeatedBotElo ?? 0;
-  const currentIdx = Math.max(
-    0,
-    bots.findIndex((b) => (b.progress ? b.progress.unlocked && !b.progress.defeatedOnce : b.targetElo > highestDefeated)),
-  );
+  const currentIdx = bots.findIndex((b) => b.progress
+    ? b.progress.unlocked && (b.isFinalBoss
+      ? Number(b.progress.conquestWins ?? 0) < Number(b.requiredConquestWins ?? 3)
+      : !b.progress.defeatedOnce)
+    : b.targetElo > highestDefeated);
   const openBot = openMatch ? bots.find((b) => b.id === openMatch.botId) : null;
 
   return (
@@ -677,7 +701,7 @@ export const CampaignPage: React.FC = () => {
         {bots.map((b, idx) => {
           const owned = Boolean(b.progress?.armyOwned ?? user?.ownedArmyIds.includes(b.armyId));
           const unlocked = Boolean(b.progress?.unlocked ?? idx === 0);
-          const isCurrent = idx === currentIdx && !owned;
+          const isCurrent = idx === currentIdx;
           const gateLocked = b.requiredOnlineGamesGate > 0 && (user?.onlineProgression.verifiedRankedGames ?? 0) < b.requiredOnlineGamesGate;
           const hasActive = activeMatches.some((m) => m.botId === b.id && m.status === 'active');
           return (
@@ -706,13 +730,14 @@ export const CampaignPage: React.FC = () => {
                 ) : gateLocked ? (
                   <><Lock size={11} /> Online gate: {b.requiredOnlineGamesGate} {b.requiredOnlineGamesGate === 1 ? 'game' : 'games'} (practice anytime)</>
                 ) : b.isFinalBoss ? (
-                  <span style={{ color: 'var(--gold)' }}>3 Conquest wins / AP / 10k+4k Veteran</span>
+                  <span style={{ color: 'var(--gold)' }}>{Math.min(Number(b.progress?.conquestWins ?? 0), Number(b.requiredConquestWins ?? 3))}/{b.requiredConquestWins ?? 3} Conquest wins · AP / Veteran also available</span>
                 ) : isCurrent ? (
                   <span style={{ color: 'var(--gold)', fontWeight: 700 }}>★ Current Challenge</span>
                 ) : (
                   'Sequential Conquest'
                 )}
               </div>
+              {b.isFinalBoss && <progress aria-label="Conquest wins" style={{ width: '100%', accentColor: 'var(--gold)' }} max={b.requiredConquestWins ?? 3} value={b.progress?.conquestWins ?? 0} />}
               {user && unlocked && (
                 <div style={{ display: 'flex', gap: 6, marginTop: 10 }}>
                   <button

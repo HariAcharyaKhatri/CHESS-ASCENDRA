@@ -266,10 +266,21 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                   ),
                   const SizedBox(height: 10),
                   Card(
-                    child: ListTile(
-                      leading: const Icon(Icons.smart_toy_outlined, color: AscendraColors.gold),
-                      title: const Text('AI Practice Rating (Separate)'),
-                      trailing: Text('${app.aiPracticeRating.round()}', style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
+                    child: Column(
+                      children: [
+                        const ListTile(
+                          leading: Icon(Icons.smart_toy_outlined, color: AscendraColors.gold),
+                          title: Text('AI Practice Ratings (Separate)'),
+                          subtitle: Text('Only server-confirmed AI games update these ratings.'),
+                        ),
+                        for (final category in ['bullet', 'blitz', 'rapid', 'classical'])
+                          ListTile(
+                            dense: true,
+                            title: Text('${category[0].toUpperCase()}${category.substring(1)}'),
+                            trailing: Text('${(app.aiPracticeRatings[category] ?? 1200).round()}',
+                                style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
+                          ),
+                      ],
                     ),
                   ),
                   const SizedBox(height: 8),
@@ -295,7 +306,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                         return Card(
                           child: ListTile(
                             title: Text('${m.whiteName} vs ${m.blackName}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
-                            subtitle: Text('${m.mode} • ${m.terminationReason}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11.5)),
+                            subtitle: Text('${m.mode} • ${m.aiSyncLabel ?? m.terminationReason}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11.5)),
                             trailing: Text(m.result.toUpperCase(), style: TextStyle(fontWeight: FontWeight.w800, color: c)),
                             onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => GameReviewScreen(match: m))),
                           ),
@@ -1278,7 +1289,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                   const Text('Password Recovery', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
                   const SizedBox(height: 6),
                   Text(
-                    'Recovery uses single-use, 30-minute expiring SHA-256 hashed tokens. Automated email delivery is not configured on free hosting yet (no paid SMTP enabled).',
+                    'Request a single-use recovery token by email, then enter that token and your new password below. The server will tell you if email delivery is unavailable.',
                     style: TextStyle(fontSize: 12, color: Colors.grey.shade400),
                   ),
                   const SizedBox(height: 12),

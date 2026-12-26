@@ -8,7 +8,8 @@ import 'package:socket_io_client/socket_io_client.dart' as io;
 class ApiException implements Exception {
   final int statusCode;
   final String message;
-  const ApiException(this.statusCode, this.message);
+  final String? code;
+  const ApiException(this.statusCode, this.message, {this.code});
   @override
   String toString() => 'ApiException($statusCode): $message';
 }
@@ -28,12 +29,20 @@ class AscendraApiClient {
   final FlutterSecureStorage _secureStorage;
   String _baseUrl;
   String? _cachedToken;
+  bool _tokenLoaded = false;
+  int _authRevision = 0;
+  Future<void> _secureWriteTail = Future<void>.value();
+  int get authRevision => _authRevision;
+  bool isCurrentAuth(String? token, int revision) =>
+      _authRevision == revision && _cachedToken == token;
+
   String? _socketToken;
   String? _socketUrl;
   Future<io.Socket?>? _socketInFlight;
   int cachedAvatarVersion = 0;
   io.Socket? _socket;
   void Function(String? token)? onTokenChanged;
+  void Function()? onRealtimeConnected;
 
   AscendraApiClient({
     String baseUrl = defaultProductionUrl,
@@ -138,27 +147,56 @@ class AscendraApiClient {
   }
 
   Future<String?> loadToken() async {
+    if (_tokenLoaded) return _cachedToken;
+    final before = _authRevision;
     try {
-      _cachedToken ??= await _secureStorage.read(key: _tokenKey);
-    } catch (_) {
-      return _cachedToken;
-    }
+      final stored = await _secureStorage.read(key: _tokenKey);
+      // A concurrent login/logout wins over a delayed initial keystore read.
+      if (_authRevision == before && !_tokenLoaded) {
+        _cachedToken = stored;
+        _tokenLoaded = true;
+      }
+    } catch (_) {}
     return _cachedToken;
   }
 
   Future<void> saveToken(String? token) async {
     final prev = _cachedToken;
+    final revision = ++_authRevision;
+    _tokenLoaded = true;
     _cachedToken = token;
-    if (token == null) {
-      await _secureStorage.delete(key: _tokenKey);
-      disconnectRealtime(emitLogout: true);
-    } else {
-      await _secureStorage.write(key: _tokenKey, value: token);
-      if (prev != token) {
-        disconnectRealtime(emitLogout: false);
-      }
+    if (prev != token || token == null) {
+      disconnectRealtime(emitLogout: token == null);
+      cachedAvatarVersion = 0;
     }
-    onTokenChanged?.call(token);
+    // Serialize keystore writes so a delayed delete cannot erase a newer login.
+    final operation = _secureWriteTail.then((_) async {
+      if (token == null) {
+        await _secureStorage.delete(key: _tokenKey);
+      } else {
+        await _secureStorage.write(key: _tokenKey, value: token);
+      }
+    });
+    _secureWriteTail = operation.then<void>((_) {}, onError: (_, _) {});
+    try {
+      await operation;
+    } finally {
+      if (isCurrentAuth(token, revision)) onTokenChanged?.call(token);
+    }
+  }
+
+  /// Compare-and-clear before the first asynchronous step. A stale 401/403 from
+  /// an older request cannot invalidate a login that has since replaced it.
+  Future<bool> clearTokenIfCurrent(String token, int revision) async {
+    if (!isCurrentAuth(token, revision)) return false;
+    final clearingRevision = revision + 1;
+    // saveToken changes cache+revision synchronously before its first await.
+    try {
+      await saveToken(null);
+    } catch (_) {
+      // In-memory auth is still invalidated; don't restore an expired token.
+    }
+    return isCurrentAuth(null, clearingRevision);
   }
 
   Map<String, String> _headers() {
@@ -232,7 +270,7 @@ class AscendraApiClient {
         ? jsonDecode(res.body) as Map<String, dynamic>
         : <String, dynamic>{};
     if (res.statusCode >= 400) {
-      throw ApiException(res.statusCode, decoded['error']?.toString() ?? 'Request failed');
+      throw ApiException(res.statusCode, decoded['error']?.toString() ?? 'Request failed', code: decoded['code']?.toString());
     }
     return decoded;
   }
@@ -340,6 +378,9 @@ class AscendraApiClient {
       _socketUrl = targetUrl;
       final s = io.io(targetUrl, buildSocketOptions(token));
       _socket = s;
+      s.onConnect((_) {
+        if (_socket == s && _socketToken == token) onRealtimeConnected?.call();
+      });
       debugPrint('[Realtime] created socket url=$targetUrl transports=[websocket] forceNew=true');
       if (connectIfDisconnected) {
         s.connect();

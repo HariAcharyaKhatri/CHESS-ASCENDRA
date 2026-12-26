@@ -78,6 +78,7 @@ class _HumanProfileScreenState extends ConsumerState<HumanProfileScreen> {
     final isSelf = ref.read(appStateProvider.notifier).apiClient.authenticatedUserId == widget.userId;
     final isFriend = p?['isFriend'] == true;
     final isPending = p?['hasPendingRequest'] == true;
+    final isBlocked = p?['isBlocked'] == true;
     final api = ref.read(appStateProvider.notifier).apiClient;
     final avUrl = api.resolveAbsoluteUrl(p?['avatarUrl']?.toString() ?? profileMap?['avatarUrl']?.toString()) ??
         api.avatarUrlForUser(widget.userId, (p?['avatarVersion'] as num?)?.toInt() ?? (profileMap?['avatarVersion'] as num?)?.toInt(), thumb: false);
@@ -170,7 +171,7 @@ class _HumanProfileScreenState extends ConsumerState<HumanProfileScreen> {
                           child: ElevatedButton.icon(
                             icon: Icon(isPending ? Icons.schedule : Icons.person_add_outlined, size: 17),
                             label: Text(isPending ? 'Requested' : 'Add Friend'),
-                            onPressed: isPending
+                            onPressed: isPending || isBlocked
                                 ? null
                                 : () async {
                                     try {
@@ -264,12 +265,16 @@ class _HumanProfileScreenState extends ConsumerState<HumanProfileScreen> {
                       Expanded(
                         child: OutlinedButton.icon(
                           icon: const Icon(Icons.block, size: 16),
-                          label: const Text('Block'),
+                          label: Text(isBlocked ? 'Unblock' : 'Block'),
                           onPressed: () async {
                             try {
-                              await api.postJson('/users/${widget.userId}/block', {});
+                              if (isBlocked) {
+                                await api.deleteJson('/users/${widget.userId}/block');
+                              } else {
+                                await api.postJson('/users/${widget.userId}/block', {});
+                              }
                               if (context.mounted) {
-                                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Player blocked.')));
+                                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(isBlocked ? 'Player unblocked.' : 'Player blocked.')));
                                 await _load();
                               }
                             } catch (e) {

@@ -83,7 +83,7 @@ class VoiceSessionCallbacks {
   final void Function() onFlipBoard;
   final void Function() onOfferDraw;
   final void Function() onAcceptDraw;
-  final void Function() onDeclineDraw;
+  final bool Function() onDeclineDraw;
   final void Function() onResign;
   final void Function() onUndo;
   final void Function() onRestart;
@@ -115,6 +115,7 @@ class VoiceSessionController extends ChangeNotifier {
   static const int maxQuietTurnRetries = 12;
   static const double uncertainConfidenceThreshold = 0.72;
   static const Duration clarificationTimeout = Duration(seconds: 15);
+  static const Duration utilityConfirmationTimeout = Duration(seconds: 15);
 
   final SpeechRecognitionService speech;
   final VoicePermissionManager permissions;
@@ -154,6 +155,104 @@ class VoiceSessionController extends ChangeNotifier {
   bool _reopenMicOnce = false;
   Timer? _listenDeadline;
   Timer? _clarificationTimer;
+  static const Duration fragmentTimeout = Duration(seconds: 4);
+  Timer? _fragmentTimer;
+  String? _fragmentPrefix;
+  VoiceTurnSnapshot? _fragmentSnapshot;
+  DateTime? _fragmentAt;
+  bool _pendingClarificationNeedsConfirmation = false;
+
+  String get activeRecognitionEngineLabel => _usingVosk
+      ? 'Vosk (offline)'
+      : _usingOffline ? 'Android (on-device)' : 'Android (system)';
+
+  static final _unknownToken = RegExp(r'\[unk\]', caseSensitive: false);
+  bool _isFragmentPrefix(String phrase) {
+    final tokens = phrase.trim().toLowerCase().split(RegExp(r'\s+'));
+    if (tokens.length > 2 || tokens.isEmpty) return false;
+    final roles = resolver.dictionary.roleAliases.values.expand((v) => v)
+        .map((v) => v.toLowerCase()).toSet();
+    final files = resolver.dictionary.fileAliases.values.expand((v) => v)
+        .map((v) => v.toLowerCase()).toSet()
+        ..addAll(const ['a','b','c','d','e','f','g','h','alpha','bravo','charlie','delta','echo','foxtrot','golf','hotel']);
+    return tokens.length == 1
+        ? roles.contains(tokens.first) || files.contains(tokens.first)
+        : roles.contains(tokens.first) && files.contains(tokens.last);
+  }
+
+  bool _isFragmentTail(String phrase) {
+    final tokens = phrase.trim().toLowerCase().split(RegExp(r'\s+'));
+    final files = resolver.dictionary.fileAliases.values.expand((v) => v)
+        .map((v) => v.toLowerCase()).toSet()
+        ..addAll(const ['a','b','c','d','e','f','g','h','alpha','bravo','charlie','delta','echo','foxtrot','golf','hotel']);
+    final ranks = resolver.dictionary.rankAliases.values.expand((v) => v)
+        .map((v) => v.toLowerCase()).toSet()
+        ..addAll(const ['1','2','3','4','5','6','7','8','one','two','three','four','five','six','seven','eight']);
+    return (tokens.length == 1 && (ranks.contains(tokens.first) || RegExp(r'^[a-h][1-8]$').hasMatch(tokens.first))) ||
+        (tokens.length == 2 && files.contains(tokens.first) && ranks.contains(tokens.last));
+  }
+
+  void _clearFragment() {
+    _fragmentTimer?.cancel();
+    _fragmentPrefix = null;
+    _fragmentSnapshot = null;
+    _fragmentAt = null;
+  }
+
+  void _rememberFragment(String prefix, VoiceTurnSnapshot snapshot, {DateTime? startedAt}) {
+    _clearFragment();
+    _fragmentPrefix = prefix;
+    _fragmentSnapshot = snapshot;
+    _fragmentAt = startedAt ?? DateTime.now();
+    final remaining = fragmentTimeout - DateTime.now().difference(_fragmentAt!);
+    if (remaining <= Duration.zero) {
+      _clearFragment();
+      return;
+    }
+    _fragmentTimer = Timer(remaining, _clearFragment);
+  }
+
+  void _rearmAfterIncomplete(String message) {
+    _lastError = null;
+    _setState(VoiceSessionState.recovering, message: message);
+    final snapshot = callbacks.currentSnapshot();
+    _retryTimer?.cancel();
+    _retryTimer = Timer(const Duration(milliseconds: 250), () {
+      if (!_disposed && !_paused && !_manuallyStopped && _sessionConsentActive &&
+          callbacks.isMyTurn() && !callbacks.currentGame().isGameOver &&
+          snapshot.matches(callbacks.currentSnapshot())) {
+        unawaited(startListeningTurn());
+      }
+    });
+  }
+
+  Timer? _utilityConfirmationTimer;
+  VoiceTurnSnapshot? _utilityConfirmationSnapshot;
+  DateTime? _utilityConfirmationDeadline;
+
+  void _clearUtilityConfirmation() {
+    _utilityConfirmationTimer?.cancel();
+    _utilityConfirmationTimer = null;
+    _utilityConfirmationSnapshot = null;
+    _utilityConfirmationDeadline = null;
+    _pendingConfirmUtility = null;
+  }
+
+  // Start the response window only when TTS finishes (or its watchdog fires).
+  void _armUtilityConfirmationWindow() {
+    if (_pendingConfirmUtility == null || _utilityConfirmationDeadline != null) return;
+    _utilityConfirmationDeadline = DateTime.now().add(utilityConfirmationTimeout);
+    _utilityConfirmationTimer = Timer(utilityConfirmationTimeout, () {
+      if (_disposed || _pendingConfirmUtility == null) return;
+      _clearUtilityConfirmation();
+      _lastOutcomeStatus = VoiceOutcomeStatus.rejected;
+      _lastOutcomeReason = 'Confirmation expired.';
+      _setState(
+        callbacks.isMyTurn() ? VoiceSessionState.idle : VoiceSessionState.waitingForOpponent,
+        message: 'Confirmation expired. Speak the command again.',
+      );
+    });
+  }
   DateTime? _micTapAt;
   DateTime? _finalHeardAt;
   DateTime? _moveSubmittedAt;
@@ -193,8 +292,9 @@ class VoiceSessionController extends ChangeNotifier {
       if (_pendingClarificationMoves.isEmpty && !_awaitingPromotion && _pendingConfirmMove == null) return;
       _pendingClarificationMoves = const [];
       _awaitingPromotion = false;
+      _pendingClarificationNeedsConfirmation = false;
       _pendingConfirmMove = null;
-      _pendingConfirmUtility = null;
+      _clearUtilityConfirmation();
       _lastError = null;
       _setState(
         callbacks.isMyTurn() ? VoiceSessionState.idle : VoiceSessionState.waitingForOpponent,
@@ -210,8 +310,10 @@ class VoiceSessionController extends ChangeNotifier {
     if (clearTimer) _clarificationTimer?.cancel();
     _pendingClarificationMoves = const [];
     _awaitingPromotion = false;
+    _pendingClarificationNeedsConfirmation = false;
+    _clearFragment();
     _pendingConfirmMove = null;
-    _pendingConfirmUtility = null;
+    _clearUtilityConfirmation();
     _pendingUndoClarificationPrompt = null;
   }
 
@@ -330,6 +432,7 @@ class VoiceSessionController extends ChangeNotifier {
     }
     if (changed || next.mode != _prefs.mode) {
       _manuallyStopped = false;
+      _clearClarificationState();
       _endListen(cancelNative: true);
       _setState(VoiceSessionState.idle);
     }
@@ -397,6 +500,7 @@ class VoiceSessionController extends ChangeNotifier {
       if (_isSpeaking) {
         _ttsWatchdog?.cancel();
         _isSpeaking = false;
+        _armUtilityConfirmationWindow();
         await speech.stopSpeaking();
         if (epoch != _listenEpoch) return;
       }
@@ -474,12 +578,18 @@ class VoiceSessionController extends ChangeNotifier {
     final engineLabel = _usingVosk ? 'vosk' : 'android';
     _endListen(cancelNative: true);
     if (_disposed || _paused || _isSpeaking || _manuallyStopped) return;
+    if (reason == 'incomplete_command') {
+      _clearFragment();
+      _rearmAfterIncomplete('Incomplete move. Please repeat.');
+      return;
+    }
     attemptLog.record(
       engine: engineLabel,
       alternatives: const [],
       result: 'error: $reason',
     );
     final message = switch (reason) {
+      'model_not_ready' => 'Vosk model is not ready. Prepare the offline model in Voice Settings, then tap mic.',
       'permission_denied' => 'Microphone permission denied. Allow it in app settings.',
       'mic_muted' => 'Microphone muted. Turn on Android mic access.',
       'speech_unavailable' => 'Enable an Android speech recognition service.',
@@ -529,6 +639,7 @@ class VoiceSessionController extends ChangeNotifier {
   Future<void> pauseForBackground() async {
     if (_paused || _disposed) return;
     _paused = true;
+    _clearClarificationState();
     _reopenMicOnce = false;
     if (_checkingPermission) {
       // There is no active recorder yet. Do not open another permission dialog.
@@ -654,6 +765,11 @@ class VoiceSessionController extends ChangeNotifier {
 
   void _handlePlatformEvent(VoicePlatformEvent evt) {
     if (_disposed || _paused || !_prefs.isVoiceEnabled) return;
+    if (evt.type == 'model_status') {
+      // A model status update never starts recording without a new mic action.
+      _notify();
+      return;
+    }
     if (!evt.type.startsWith('tts_') && (!_acceptSpeech || _isSpeaking)) return;
     switch (evt.type) {
       case 'status':
@@ -693,6 +809,8 @@ class VoiceSessionController extends ChangeNotifier {
           text,
           alternatives: evt.alternatives,
           confidence: evt.confidence,
+          alternativeConfidences: evt.alternativeConfidences,
+          joinedFragment: evt.joinedFragment,
         );
       case 'tts_start':
         _endListen(cancelNative: true);
@@ -704,6 +822,7 @@ class VoiceSessionController extends ChangeNotifier {
         if (!_isSpeaking) return;
         _ttsWatchdog?.cancel();
         _isSpeaking = false;
+        _armUtilityConfirmationWindow();
         final reopenOnce = _reopenMicOnce;
         _reopenMicOnce = false;
         final nextIdleState = hasPendingConfirmation
@@ -738,6 +857,7 @@ class VoiceSessionController extends ChangeNotifier {
     String transcript, {
     List<String> alternatives = const [],
     double confidence = 0.9,
+    List<double?> alternativeConfidences = const [],
     VoiceTurnSnapshot? snapshotOverride,
   }) async {
     if (_isSpeaking || _paused || _disposed) return; // Echo guard!
@@ -751,6 +871,7 @@ class VoiceSessionController extends ChangeNotifier {
       transcript,
       alternatives: alternatives,
       confidence: confidence,
+      alternativeConfidences: alternativeConfidences,
     );
   }
 
@@ -758,6 +879,8 @@ class VoiceSessionController extends ChangeNotifier {
     String text, {
     List<String> alternatives = const [],
     required double confidence,
+    List<double?> alternativeConfidences = const [],
+    bool joinedFragment = false,
   }) async {
     final activeEngineLabel = _usingVosk ? 'vosk' : 'android';
     final rawAlts = <String>[
@@ -765,36 +888,72 @@ class VoiceSessionController extends ChangeNotifier {
       for (final a in alternatives)
         if (a.trim().isNotEmpty && a.trim().toLowerCase() != text.trim().toLowerCase()) a.trim(),
     ];
-    final allCandidates = <String>[
-      if (text.trim().isNotEmpty && !text.toLowerCase().contains('[unk]')) text.trim(),
-      for (final a in alternatives)
-        if (a.trim().isNotEmpty &&
-            !a.toLowerCase().contains('[unk]') &&
-            a.trim().toLowerCase() != text.trim().toLowerCase())
-          a.trim(),
-    ];
+    // Keep raw transcripts in the diagnostic log while only stripping the
+    // recognizer's explicit unknown marker from a candidate we can safely ask about.
+    final allCandidates = <String>[];
+    final candidateConfidence = <String, double?>{};
+    final tainted = <String>{};
+    void addCandidate(String raw, double? score) {
+      final cleaned = raw.replaceAll(_unknownToken, ' ').trim().replaceAll(RegExp(r'\s+'), ' ');
+      if (cleaned.isEmpty) return;
+      final key = cleaned.toLowerCase();
+      if (!candidateConfidence.containsKey(key)) {
+        allCandidates.add(cleaned);
+        candidateConfidence[key] = score != null && score > 0 && score <= 1 ? score : null;
+      }
+      if (_unknownToken.hasMatch(raw)) tainted.add(key);
+    }
+    addCandidate(text, confidence);
+    for (int i = 0; i < alternatives.length; i++) {
+      addCandidate(alternatives[i], i < alternativeConfidences.length ? alternativeConfidences[i] : null);
+    }
+    final hasUnknownMarker = rawAlts.any(_unknownToken.hasMatch);
     if (allCandidates.isEmpty) {
-      if (text.toLowerCase().contains('[unk]')) {
+      if (hasUnknownMarker) {
         _lastRecognizedText = '[unk]';
-        _lastError = 'Unrecognized speech. Please repeat.';
-        attemptLog.record(
-          engine: activeEngineLabel,
-          alternatives: rawAlts,
-          result: 'unk_rejected',
-        );
-        _setState(VoiceSessionState.idle, message: _lastError);
+        attemptLog.record(engine: activeEngineLabel, alternatives: rawAlts, result: 'unk_rejected');
+        _rearmAfterIncomplete('Unrecognized speech — microphone retrying.');
         return;
       }
-      attemptLog.record(
-        engine: activeEngineLabel,
-        alternatives: rawAlts,
-        result: 'no_match',
-      );
+      attemptLog.record(engine: activeEngineLabel, alternatives: rawAlts, result: 'no_match');
       _scheduleRetryIfHandsFree('no_match');
       return;
     }
+    // A piece/file fragment is scoped to exactly this position and four seconds.
+    // Only join it with a coordinate/rank fragment, never a new command or a utility.
+    final snap = callbacks.currentSnapshot();
+    final prefix = _fragmentPrefix;
+    if (!joinedFragment && !hasUnknownMarker && prefix != null &&
+        _fragmentSnapshot?.matches(snap) == true && _fragmentAt != null &&
+        DateTime.now().difference(_fragmentAt!) < fragmentTimeout) {
+      if (allCandidates.every(_isFragmentTail)) {
+        final tails = allCandidates.toList();
+        final tailScores = Map<String, double?>.from(candidateConfidence);
+        allCandidates.clear();
+        candidateConfidence.clear();
+        for (final tail in tails) {
+          addCandidate('$prefix $tail', tailScores[tail.toLowerCase()]);
+        }
+      } else if (allCandidates.length == 1 && _isFragmentPrefix('$prefix ${allCandidates.first}')) {
+        _rememberFragment('$prefix ${allCandidates.first}', snap, startedAt: _fragmentAt);
+        _rearmAfterIncomplete('Listening for the rest of the move…');
+        return;
+      }
+    }
+    _clearFragment();
+    if (!hasUnknownMarker && !joinedFragment && allCandidates.length == 1 &&
+        _pendingClarificationMoves.isEmpty && !_awaitingPromotion && !hasPendingConfirmation &&
+        _isFragmentPrefix(allCandidates.first) && callbacks.isMyTurn() &&
+        (_listenSnapshot == null || _listenSnapshot!.matches(snap))) {
+      _lastRecognizedText = allCandidates.first;
+      _rememberFragment(allCandidates.first, snap);
+      _rearmAfterIncomplete('Listening for the rest of the move…');
+      return;
+    }
     final primary = allCandidates.first;
-
+    bool uncertain(String candidate) => hasUnknownMarker || tainted.contains(candidate.toLowerCase()) ||
+        candidateConfidence[candidate.toLowerCase()] == null;
+    double scoreOf(String candidate) => candidateConfidence[candidate.toLowerCase()] ?? 0;
     // Duplicate callback suppression within 1.5s on the exact same ply.
     final now = DateTime.now();
     final curSnap = callbacks.currentSnapshot();
@@ -850,91 +1009,35 @@ class VoiceSessionController extends ChangeNotifier {
       bool forceConfirm,
       bool hasUnknownWord,
       bool allowPromoSplit,
+      bool wasClarified,
       double confidence,
     })>[];
 
     final hadPendingClarification = _pendingClarificationMoves.isNotEmpty || _awaitingPromotion;
 
-    // Phase 11 (Critical Fix — Never get trapped in clarification!):
-    // If clarification is active and the user speaks a NEW complete move command
-    // (e.g. "Queen A1", "Knight F3", "Bishop E3", "Queen H8"), process that new command
-    // immediately against the current legal position BEFORE treating any alternative as a
-    // source-square clarification token!
-    if (hadPendingClarification) {
-      for (int i = 0; i < allCandidates.length; i++) {
-        final cand = allCandidates[i];
-        final fresh = parser.parse(cand, awaitingClarification: false, awaitingPromotion: false);
-        if (fresh is ParsedUtilityCommand) {
-          _lastRecognizedText = cand;
-          _lastInterpretedMove = 'Command: ${fresh.command.name}';
-          _lastOutcomeStatus = fresh.command.requiresConfirmation
-              ? VoiceOutcomeStatus.confirmation
-              : VoiceOutcomeStatus.executed;
-          _lastOutcomeReason = 'Command: ${fresh.command.name}';
-          attemptLog.record(
-            engine: activeEngineLabel,
-            alternatives: rawAlts,
-            chosenMove: fresh.command.name,
-            result: fresh.command.requiresConfirmation ? 'confirm_utility' : 'utility',
-          );
-          await _handleUtility(fresh.command);
-          return;
-        }
-        if (fresh is ParsedMoveCommand) {
-          final lowerCand = cand.toLowerCase();
-          final isSourceClarifyPhrase = RegExp(r'\bfrom\b').hasMatch(lowerCand) || lowerCand.contains('से');
-          final isComplete = !isSourceClarifyPhrase &&
-              fresh.interpretations.any(
-                (it) =>
-                    it.isCastleKingside ||
-                    it.isCastleQueenside ||
-                    it.isCastleAny ||
-                    it.isEnPassantOnly ||
-                    (it.hasExplicitPieceWord && it.targetSquare != null),
-              );
-          if (isComplete) {
-            _clearClarificationState();
-            final res = resolver.resolve(pos: callbacks.currentGame().position, command: fresh);
-            final interpLabel = _describeInterpretation(fresh);
-            _lastRecognizedText = cand;
-            _lastInterpretedMove = interpLabel;
-            if (res.status == VoiceMoveResolutionStatus.notFound) {
-              _lastOutcomeStatus = VoiceOutcomeStatus.rejected;
-              _lastOutcomeReason = res.message;
-              _lastError = res.message;
-              attemptLog.record(
-                engine: activeEngineLabel,
-                alternatives: rawAlts,
-                chosenMove: interpLabel,
-                result: 'clarification_escaped_illegal',
-              );
-              _setState(VoiceSessionState.idle, message: res.message);
-              await _speakInternal(res.message, reopenMicOnce: true);
-              return;
-            }
-            await _applyResolution(
-              res,
-              confidence: i == 0 ? confidence : 0.65,
-              wasClarified: false,
-              forceConfirm: fresh.interpretations.any((it) => it.hasUnknownWord || it.usedUncertainAlias),
-              logEngine: activeEngineLabel,
-              logAlternatives: rawAlts,
-            );
-            return;
-          }
-        }
-      }
-    }
-
+    // A fresh complete move escapes an old clarification, but all its legal
+    // n-best alternatives must still be compared before executing anything.
     for (int i = 0; i < allCandidates.length; i++) {
       final candidate = allCandidates[i];
-      ParsedVoiceInput parsed = parser.parse(
-        candidate,
-        awaitingClarification: hadPendingClarification,
-        awaitingPromotion: _awaitingPromotion,
-      );
+      var fresh = parser.parse(candidate, awaitingClarification: false, awaitingPromotion: false);
+      // Unknown audio before a bare target means a piece name may have been
+      // missed. Resolve without the implicit pawn assumption so the possible
+      // knight/pawn/etc. moves can be clarified, not guessed.
+      if (hasUnknownMarker && fresh is ParsedMoveCommand &&
+          fresh.interpretations.every((it) => !it.hasExplicitPieceWord && it.sourceSquare == null)) {
+        final unknown = parser.parse('unknown $candidate');
+        if (unknown is ParsedMoveCommand) fresh = unknown;
+      }
+      final freshComplete = fresh is ParsedMoveCommand &&
+          !RegExp(r'\bfrom\b').hasMatch(candidate.toLowerCase()) &&
+          fresh.interpretations.any((it) => it.isCastleKingside || it.isCastleQueenside ||
+              it.isCastleAny || it.isEnPassantOnly || (it.hasExplicitPieceWord && it.targetSquare != null));
+      ParsedVoiceInput parsed = hadPendingClarification && !freshComplete
+          ? parser.parse(candidate, awaitingClarification: true, awaitingPromotion: _awaitingPromotion)
+          : fresh;
 
       if (parsed is ParsedUtilityCommand) {
+        if (i != 0 || hasUnknownMarker) continue; // Never execute a damaged or secondary utility.
         _lastRecognizedText = candidate;
         _lastInterpretedMove = 'Command: ${parsed.command.name}';
         _lastOutcomeStatus = parsed.command.requiresConfirmation
@@ -964,17 +1067,17 @@ class VoiceSessionController extends ChangeNotifier {
                 clarification: parsed,
               );
         if (res != null && res.status != VoiceMoveResolutionStatus.notFound) {
-          _clarificationTimer?.cancel();
-          _lastRecognizedText = candidate;
-          _lastInterpretedMove = res.singleMove != null ? res.singleMove!.san : candidate;
-          await _applyResolution(
-            res,
-            confidence: i == 0 ? confidence : 0.65,
+          moveMatches.add((
+            candidate: candidate,
+            res: res,
+            tier: 3,
+            forceConfirm: _pendingClarificationNeedsConfirmation || uncertain(candidate),
+            hasUnknownWord: hasUnknownMarker,
+            allowPromoSplit: false,
             wasClarified: true,
-            logEngine: activeEngineLabel,
-            logAlternatives: rawAlts,
-          );
-          return;
+            confidence: scoreOf(candidate),
+          ));
+          continue;
         }
         // Re-parse cleanly as a normal move so nothing stays trapped in clarification.
         parsed = parser.parse(
@@ -983,6 +1086,7 @@ class VoiceSessionController extends ChangeNotifier {
           awaitingPromotion: false,
         );
         if (parsed is ParsedUtilityCommand) {
+          if (i != 0 || hasUnknownMarker) continue;
           _lastRecognizedText = candidate;
           _lastInterpretedMove = 'Command: ${parsed.command.name}';
           await _handleUtility(parsed.command);
@@ -1018,9 +1122,6 @@ class VoiceSessionController extends ChangeNotifier {
         } else {
           tier = 1;
         }
-        if (hadPendingClarification && res.status != VoiceMoveResolutionStatus.notFound) {
-          _clearClarificationState();
-        }
         if (i == 0 && tier == 3 && res.status == VoiceMoveResolutionStatus.notFound) {
           _clearClarificationState();
           _lastRecognizedText = candidate;
@@ -1042,10 +1143,11 @@ class VoiceSessionController extends ChangeNotifier {
             candidate: candidate,
             res: res,
             tier: tier,
-            forceConfirm: hasUnknown || usedUncertain,
+            forceConfirm: hasUnknown || usedUncertain || uncertain(candidate),
             hasUnknownWord: hasUnknown,
             allowPromoSplit: parsed.interpretations.any((it) => it.promotion == null),
-            confidence: i == 0 ? confidence : 0.65,
+            wasClarified: false,
+            confidence: scoreOf(candidate),
           ));
         }
       }
@@ -1071,17 +1173,9 @@ class VoiceSessionController extends ChangeNotifier {
     }
 
     final maxTier = moveMatches.map((m) => m.tier).reduce((a, b) => a > b ? a : b);
-    final hasUnknownAlt = moveMatches.any((m) => m.hasUnknownWord);
-    // Clear piece word (tier 3) beats bare square (tier 1) and unknown+square (tier 0).
-    // Never let a bare square silently override an unknown-word phrase ("it g4" + "g4").
-    // Conflicting equal-tier legal alternatives (e.g. ["e4", "d4"]) ask instead of guessing.
-    final selected = maxTier == 3
-        ? moveMatches.where((m) => m.tier == 3).toList()
-        : (maxTier == 2
-            ? moveMatches.where((m) => m.tier == 2).toList()
-            : (hasUnknownAlt
-                ? moveMatches.where((m) => m.tier == 0 || m.tier == 1).toList()
-                : moveMatches.where((m) => m.tier == maxTier).toList()));
+    // All different legal hypotheses are evidence of ambiguity. Do not let a
+    // more specific alternate silently override a different legal move.
+    final selected = moveMatches;
 
     final merged = <ResolvedVoiceMove>[];
     final seenIds = <String>{};
@@ -1094,13 +1188,14 @@ class VoiceSessionController extends ChangeNotifier {
       merged,
       allowMissingPromotionSplit: selected.any((m) => m.allowPromoSplit),
     );
-    final forceConfirm = selected.any((m) => m.forceConfirm);
+    final forceConfirm = hasUnknownMarker || selected.first.forceConfirm || selected.any((m) => m.hasUnknownWord);
     final unknownPromptOnly = selected.any((m) => m.hasUnknownWord) && maxTier < 3;
+    _clearClarificationState();
     _lastRecognizedText = selected.first.candidate;
     await _applyResolution(
       combinedRes,
       confidence: selected.first.confidence,
-      wasClarified: false,
+      wasClarified: selected.any((m) => m.wasClarified),
       forceConfirm: forceConfirm,
       shortQuestionPrompt: unknownPromptOnly,
       logEngine: activeEngineLabel,
@@ -1133,6 +1228,7 @@ class VoiceSessionController extends ChangeNotifier {
         await _speakInternal('Illegal move or not understood. Please repeat.');
       case VoiceMoveResolutionStatus.needsPromotionChoice:
         _pendingClarificationMoves = res.candidates;
+        _pendingClarificationNeedsConfirmation = forceConfirm;
         _awaitingPromotion = true;
         _lastInterpretedMove = res.candidates.isNotEmpty
             ? 'Promotion → ${res.candidates.first.to.name.toUpperCase()}'
@@ -1152,6 +1248,7 @@ class VoiceSessionController extends ChangeNotifier {
         await _speakInternal(res.message, reopenMicOnce: true);
       case VoiceMoveResolutionStatus.ambiguous:
         _pendingClarificationMoves = res.candidates;
+        _pendingClarificationNeedsConfirmation = forceConfirm;
         _awaitingPromotion = false;
         _lastInterpretedMove = res.candidates.isNotEmpty
             ? '${_capitalizedRoleName(res.candidates.first.movedRole)} (${res.candidates.length} options)'
@@ -1188,7 +1285,7 @@ class VoiceSessionController extends ChangeNotifier {
             result: 'confirm_prompt',
           );
           _pendingConfirmMove = mv;
-          _pendingConfirmUtility = null;
+          _clearUtilityConfirmation();
           _armClarificationTimer();
           if (shortQuestionPrompt) {
             final shortName = '${_capitalizedRoleName(mv.movedRole)} ${mv.to.name}?';
@@ -1274,7 +1371,21 @@ class VoiceSessionController extends ChangeNotifier {
     _endListen(cancelNative: true);
     if (_pendingConfirmUtility != null) {
       final cmd = _pendingConfirmUtility!;
-      _pendingConfirmUtility = null;
+      final snapshot = _utilityConfirmationSnapshot;
+      final deadline = _utilityConfirmationDeadline;
+      _clearUtilityConfirmation();
+      if (_disposed || _paused || !_sessionConsentActive ||
+          callbacks.currentGame().isGameOver ||
+          snapshot == null || !snapshot.matches(callbacks.currentSnapshot()) ||
+          (deadline != null && !DateTime.now().isBefore(deadline)) ||
+          (cmd == VoiceUtilityCommand.restart && !callbacks.canRestart())) {
+        if (!_disposed) {
+          _lastOutcomeStatus = VoiceOutcomeStatus.rejected;
+          _lastOutcomeReason = 'Confirmation expired or game changed.';
+          _setState(VoiceSessionState.idle, message: 'Confirmation expired or game changed. Speak the command again.');
+        }
+        return;
+      }
       _setState(VoiceSessionState.idle);
       switch (cmd) {
         case VoiceUtilityCommand.resign:
@@ -1293,7 +1404,11 @@ class VoiceSessionController extends ChangeNotifier {
       final mv = _pendingConfirmMove!;
       _pendingConfirmMove = null;
       await _submitResolvedMove(mv);
+      return;
     }
+    _lastOutcomeStatus = VoiceOutcomeStatus.rejected;
+    _lastOutcomeReason = 'No pending confirmation.';
+    _setState(VoiceSessionState.idle, message: 'No pending confirmation. Speak the command again.');
   }
 
   void cancelPending() {
@@ -1346,6 +1461,10 @@ class VoiceSessionController extends ChangeNotifier {
   Future<void> _handleUtility(VoiceUtilityCommand cmd) async {
     final game = callbacks.currentGame();
     final style = _prefs.announcementStyle;
+    if (cmd != VoiceUtilityCommand.confirm && cmd != VoiceUtilityCommand.cancel &&
+        cmd != VoiceUtilityCommand.repeat) {
+      _clearClarificationState();
+    }
     switch (cmd) {
       case VoiceUtilityCommand.confirm:
         await confirmPending();
@@ -1394,8 +1513,10 @@ class VoiceSessionController extends ChangeNotifier {
         callbacks.onOfferDraw();
         await _speakInternal('Draw offered.');
       case VoiceUtilityCommand.declineDraw:
-        callbacks.onDeclineDraw();
-        await _speakInternal('Draw declined.');
+        final declined = callbacks.onDeclineDraw();
+        _lastOutcomeStatus = declined ? VoiceOutcomeStatus.executed : VoiceOutcomeStatus.rejected;
+        _lastOutcomeReason = declined ? 'Draw declined.' : 'No active incoming draw offer.';
+        await _speakInternal(_lastOutcomeReason);
       case VoiceUtilityCommand.undo:
         if (!callbacks.canUndo()) {
           await _speakInternal('Undo is disabled in this mode.');
@@ -1411,8 +1532,9 @@ class VoiceSessionController extends ChangeNotifier {
           await _speakInternal('Restart is disabled in this mode.');
           return;
         }
+        _clearClarificationState();
         _pendingConfirmUtility = cmd;
-        _pendingConfirmMove = null;
+        _utilityConfirmationSnapshot = callbacks.currentSnapshot();
         final label = switch (cmd) {
           VoiceUtilityCommand.resign => 'resign this game',
           VoiceUtilityCommand.acceptDraw => 'accept the draw',
@@ -1428,6 +1550,7 @@ class VoiceSessionController extends ChangeNotifier {
     _ttsWatchdog = Timer(const Duration(seconds: 12), () {
       if (_disposed || !_isSpeaking) return;
       _isSpeaking = false;
+      _armUtilityConfirmationWindow();
       final reopenOnce = _reopenMicOnce;
       _reopenMicOnce = false;
       final shouldReopen =
@@ -1450,7 +1573,7 @@ class VoiceSessionController extends ChangeNotifier {
     _setState(VoiceSessionState.speaking, message: text);
     final ok = await speech.speak(
       text: text,
-      locale: _prefs.announcementStyle == VoiceAnnouncementStyle.hindi ? 'hi-IN' : _prefs.language,
+      locale: _prefs.language,
       voiceName: _prefs.voiceName,
       rate: _prefs.speakingSpeed,
       pitch: _prefs.pitch,
@@ -1521,6 +1644,8 @@ class VoiceSessionController extends ChangeNotifier {
     _reopenMicOnce = false;
     _endListen();
     _clarificationTimer?.cancel();
+    _clearFragment();
+    _clearUtilityConfirmation();
     _ttsWatchdog?.cancel();
     _eventSub?.cancel();
     speech.release();

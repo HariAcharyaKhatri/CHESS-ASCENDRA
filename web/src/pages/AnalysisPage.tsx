@@ -3,13 +3,15 @@ import { Chess } from 'chess.js';
 import { Copy, Cpu, Download, RotateCw, Upload } from 'lucide-react';
 import { ChessBoard } from '../components/ChessBoard';
 import { MoveList } from '../components/MoveList';
+import { EngineLinesPanel, VariationControls, type ExploredVariation } from '../components/EngineLinesPanel';
 import { StockfishWorkerClient, type AnalysisMode, type EngineLine } from '../engine/stockfishWorker';
 import { detectOpeningFromSan, formatWhiteScore, loadOpenings } from '../chess/classifier';
 import { estimateWdlFromCp } from '../chess/wdlUtils';
 import { scoreToCentipawns } from '../chess/accuracyCore.mjs';
+import { beginForegroundReview } from '../services/reviewSync';
 
 const ENGINE_CFG: Record<AnalysisMode, { label: string; variant: 'lite' | 'full'; depth: number; multipv: number; hashMb: number }> = {
-  quick: { label: 'Quick (Lite)', variant: 'lite', depth: 12, multipv: 2, hashMb: 16 },
+  quick: { label: 'Quick (Lite)', variant: 'lite', depth: 10, multipv: 2, hashMb: 16 },
   full: { label: 'Full (NNUE)', variant: 'full', depth: 22, multipv: 3, hashMb: 64 },
   maximum: { label: 'Maximum (d30+)', variant: 'full', depth: 30, multipv: 3, hashMb: 96 },
 };
@@ -23,26 +25,31 @@ export const AnalysisPage: React.FC = () => {
   const [flipped, setFlipped] = useState(false);
   const [mode, setMode] = useState<AnalysisMode>('quick');
   const [multipv, setMultipv] = useState(2);
-  const [depth, setDepth] = useState(12);
+  const [depth, setDepth] = useState(10);
   const [engineOn, setEngineOn] = useState(false);
   const [engineStatus, setEngineStatus] = useState('');
   const [engineErr, setEngineErr] = useState<string | null>(null);
+  const [variation, setVariation] = useState<ExploredVariation | null>(null);
   const [lines, setLines] = useState<EngineLine[]>([]);
   const [openings, setOpenings] = useState<Array<{ eco: string; name: string; norm: string }>>([]);
   const sfRef = useRef<StockfishWorkerClient | null>(null);
   const sfVariantRef = useRef<'lite' | 'full' | null>(null);
 
   const curFen = historyFens[plyIdx] ?? new Chess().fen();
+  const displayedFen = variation?.plies[variation.index]?.fen ?? curFen;
+  useEffect(() => setVariation(null), [curFen]);
 
   useEffect(() => {
     void loadOpenings().then(setOpenings);
-    return () => sfRef.current?.dispose();
+    return () => { sfRef.current?.dispose(); sfRef.current = null; };
   }, []);
 
   useEffect(() => {
-    if (!engineOn) { sfRef.current?.stop(); return; }
+    if (!engineOn) { sfRef.current?.stop(); setLines([]); return; }
     let cancelled = false;
+    const endForeground = beginForegroundReview();
     setEngineErr(null);
+    setLines([]);
     const cfg = ENGINE_CFG[mode];
     if (!sfRef.current || sfVariantRef.current !== cfg.variant) {
       sfRef.current?.dispose();
@@ -55,8 +62,9 @@ export const AnalysisPage: React.FC = () => {
     sfRef.current
       .analyze({ fen: curFen, depth, multipv, onLine: (next) => { if (!cancelled) setLines(next); } })
       .then((res) => { if (!cancelled) setLines(res.lines); })
-      .catch((e: any) => { if (!cancelled) setEngineErr(e.message); });
-    return () => { cancelled = true; };
+      .catch((e: any) => { if (!cancelled) setEngineErr(e.message); })
+      .finally(endForeground);
+    return () => { cancelled = true; endForeground(); };
   }, [engineOn, curFen, depth, multipv, mode]);
 
   const opening = useMemo(() => detectOpeningFromSan(historySans.slice(0, plyIdx), openings), [historySans, plyIdx, openings]);
@@ -130,17 +138,18 @@ export const AnalysisPage: React.FC = () => {
               <div className="eval-bar-label" style={{ bottom: 4, color: '#13171D' }}>{formatWhiteScore(topLine?.score ?? null)}</div>
             </div>
             <div style={{ flex: 1 }}>
-              <ChessBoard fen={curFen} flipped={flipped} onMove={onMove} bestMoveArrow={engineOn ? bestArrow : null} />
+              <ChessBoard fen={displayedFen} flipped={flipped} interactive={!variation} onMove={onMove} bestMoveArrow={engineOn && !variation ? bestArrow : null} />
             </div>
           </div>
 
+          {variation && <VariationControls variation={variation} onChange={setVariation} onBack={() => setVariation(null)} />}
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
             <button className="btn btn-sm" onClick={() => setPlyIdx(0)}>|&lt;</button>
             <button className="btn btn-sm" onClick={() => setPlyIdx(Math.max(0, plyIdx - 1))}>&lt;</button>
             <button className="btn btn-sm" onClick={() => setPlyIdx(Math.min(historyFens.length - 1, plyIdx + 1))}>&gt;</button>
             <button className="btn btn-sm" onClick={() => setPlyIdx(historyFens.length - 1)}>&gt;|</button>
             <button className="btn btn-sm btn-ghost" onClick={() => setFlipped(!flipped)}><RotateCw size={14} /></button>
-            <button className="btn btn-sm" onClick={() => navigator.clipboard?.writeText(curFen)}><Copy size={13} /> Copy FEN</button>
+            <button className="btn btn-sm" onClick={() => navigator.clipboard?.writeText(displayedFen)}><Copy size={13} /> Copy FEN</button>
             <button className="btn btn-sm" onClick={() => {
               const b = new Blob([buildPgn()], { type: 'text/plain' });
               const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = 'analysis.pgn'; a.click(); URL.revokeObjectURL(a.href);
@@ -176,13 +185,7 @@ export const AnalysisPage: React.FC = () => {
             </div>
             {lines.length === 0 ? (
               <div className="muted tiny">{engineOn ? 'Calculating…' : 'Press Start Stockfish for live evaluation & best-move arrows.'}</div>
-            ) : lines.map((ln) => (
-              <div key={ln.multipv} className="card-elevated tiny" style={{ marginBottom: 5, padding: '7px 10px' }}>
-                <strong style={{ color: 'var(--accent)' }}>{formatWhiteScore(ln.score)}</strong>{' '}
-                <span className="muted">d{ln.depth}{ln.nodes ? ` · ${ln.nodes.toLocaleString()}n` : ''}</span>{' '}
-                <code>{ln.pv.slice(0, 8).join(' ')}</code>
-              </div>
-            ))}
+            ) : <EngineLinesPanel fen={curFen} lines={lines} onExplore={setVariation} />}
           </div>
 
           <div className="card card-tight">

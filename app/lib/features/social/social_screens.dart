@@ -46,6 +46,8 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
   String? _socialStatusNote;
   List<Map<String, dynamic>> _searchResults = [];
   List<Map<String, dynamic>> _friends = [];
+  List<Map<String, dynamic>> _blocked = [];
+  String? _blockedError;
   List<Map<String, dynamic>> _incomingRequests = [];
   final Set<String> _openedChallengeMatchIds = {};
   List<Map<String, dynamic>> _incomingChallenges = [];
@@ -179,6 +181,20 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
     }
   }
 
+  Future<void> _loadBlocked() async {
+    try {
+      final result = await ref.read(appStateProvider.notifier).apiClient.getJson('/users/me/blocked');
+      if (!mounted) return;
+      setState(() {
+        _blocked = (result['users'] as List<dynamic>? ?? const []).cast<Map<String, dynamic>>();
+        _blockedError = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _blockedError = 'Could not load blocked players: $e');
+    }
+  }
+
   Future<void> _loadSocialData({bool silent = false}) async {
     final api = ref.read(appStateProvider.notifier).apiClient;
     try {
@@ -210,6 +226,7 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
       });
       _syncChallengePoll();
       _syncChallengeTicker();
+      if (!silent) unawaited(_loadBlocked());
     } catch (_) {
       if (!silent && mounted) setState(() => _loadingSocial = false);
     }
@@ -235,6 +252,10 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
   }
 
   Future<void> _openChallengeSheet(Map<String, dynamic> friend, List<TimeControlPreset> presets) async {
+    if (_outgoingChallenges.any((c) => c['opponentId']?.toString() == friend['id']?.toString())) {
+      setState(() => _socialStatusNote = 'A challenge is already pending for this friend.');
+      return;
+    }
     var chosen = presets.where((p) => p.label == '5+0').firstOrNull ?? presets.first;
     final confirmed = await showModalBottomSheet<TimeControlPreset>(
       context: context,
@@ -261,7 +282,7 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    'Casual 1v1 match — no ranked rating, AP, or Veteran progress.',
+                    'Casual 1v1 match — expires in 30 seconds. No ranked rewards.',
                     style: TextStyle(fontSize: 12, color: Colors.grey.shade400),
                   ),
                   const SizedBox(height: 12),
@@ -302,7 +323,7 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
     );
     if (confirmed == null || !mounted) return;
     try {
-      await ref.read(appStateProvider.notifier).apiClient.postJson(
+      final pending = await ref.read(appStateProvider.notifier).apiClient.postJson(
         '/friends/${friend['id']}/challenge',
         {
           'timeControlLabel': confirmed.label,
@@ -312,7 +333,7 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
       );
       if (!mounted) return;
       setState(() {
-        _socialStatusNote = 'Challenge sent to ${friend['username']} (${confirmed.label}). Waiting for reply...';
+        _socialStatusNote = 'Challenge sent to ${friend['username']} (${pending['timeControlLabel'] ?? confirmed.label}). Waiting for reply (up to 30 seconds)...';
       });
       await _loadSocialData(silent: true);
     } catch (e) {
@@ -664,6 +685,33 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
                         ],
                       ],
                     ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Card(
+                  child: ExpansionTile(
+                    leading: const Icon(Icons.block),
+                    title: const Text('Blocked players'),
+                    subtitle: const Text('Unblocking does not restore friendship'),
+                    onExpansionChanged: (open) { if (open) unawaited(_loadBlocked()); },
+                    children: [
+                      if (_blockedError != null) Padding(padding: const EdgeInsets.all(12), child: Text(_blockedError!)),
+                      if (_blockedError == null && _blocked.isEmpty) const ListTile(title: Text('No blocked players')),
+                      ..._blocked.map((player) => ListTile(
+                        title: Text(player['displayName']?.toString() ?? player['username'].toString()),
+                        trailing: TextButton(
+                          child: const Text('Unblock'),
+                          onPressed: () async {
+                            try {
+                              await ref.read(appStateProvider.notifier).apiClient.deleteJson('/users/${player['id']}/block');
+                              await _loadBlocked();
+                            } catch (e) {
+                              if (mounted) setState(() => _blockedError = '$e');
+                            }
+                          },
+                        ),
+                      )),
+                    ],
                   ),
                 ),
                 const SizedBox(height: 12),

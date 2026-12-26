@@ -23,6 +23,7 @@ export function formatTerminationReason(
     if (lost) return 'You lost by checkmate';
     return 'Ended by checkmate';
   }
+  if (r === 'timeout_insufficient_material') return 'Draw on time — insufficient mating material';
   if (r.includes('timeout') || r.includes('time')) {
     if (won) return 'You won on time';
     if (lost) return 'You lost on time';

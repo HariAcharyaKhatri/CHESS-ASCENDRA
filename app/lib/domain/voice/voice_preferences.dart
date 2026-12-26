@@ -17,7 +17,6 @@ enum VoiceAnnouncementStyle {
   shortNotation,
   standard,
   detailed,
-  hindi,
 }
 
 enum BlindfoldHideMode {
@@ -48,7 +47,7 @@ bool isVoiceEligibleInitialSeconds(int initialBaseTimeSeconds) =>
 class VoicePreferences {
   final VoiceMode mode;
   final VoiceRecognitionEngine recognitionEngine;
-  final String language; // e.g., 'en-IN', 'en-US', 'hi-IN'
+  final String language; // English locale: en-IN or en-US
   final String? voiceName;
   final double speakingSpeed; // 0.5 .. 1.8 (1.0 normal)
   final double pitch; // 0.6 .. 1.5
@@ -80,7 +79,7 @@ class VoicePreferences {
     this.announceTime = false,
     this.announcementStyle = VoiceAnnouncementStyle.standard,
     this.autoListenOnMyTurn = false,
-    this.confirmPolicy = VoiceConfirmPolicy.instant,
+    this.confirmPolicy = VoiceConfirmPolicy.uncertainOnly,
     this.preferOnDeviceRecognition = true,
     this.blindfoldHideMode = BlindfoldHideMode.hidePieces,
     this.boardRevealedTemporarily = false,
@@ -89,9 +88,9 @@ class VoicePreferences {
   bool get isVoiceEnabled => mode != VoiceMode.off;
   bool get isBlindfold => mode == VoiceMode.blindfold && !boardRevealedTemporarily;
   bool get isHandsFree => mode == VoiceMode.handsFree || mode == VoiceMode.blindfold;
-  bool get usesVosk =>
-      recognitionEngine == VoiceRecognitionEngine.vosk &&
-      !language.toLowerCase().startsWith('hi');
+  bool get usesVosk => recognitionEngine == VoiceRecognitionEngine.vosk;
+
+  static String _englishLocale(Object? requested) => requested == 'en-US' ? 'en-US' : 'en-IN';
 
   VoicePreferences copyWith({
     VoiceMode? mode,
@@ -117,8 +116,8 @@ class VoicePreferences {
     return VoicePreferences(
       mode: mode ?? this.mode,
       recognitionEngine: recognitionEngine ?? this.recognitionEngine,
-      language: language ?? this.language,
-      voiceName: clearVoiceName ? null : (voiceName ?? this.voiceName),
+      language: _englishLocale(language ?? this.language),
+      voiceName: clearVoiceName || (language != null && language != this.language) ? null : (voiceName ?? this.voiceName),
       speakingSpeed: (speakingSpeed ?? this.speakingSpeed).clamp(0.5, 1.8),
       pitch: (pitch ?? this.pitch).clamp(0.6, 1.5),
       volume: (volume ?? this.volume).clamp(0.0, 1.0),
@@ -139,7 +138,7 @@ class VoicePreferences {
   Map<String, dynamic> toJson() => {
         'mode': mode.name,
         'recognitionEngine': recognitionEngine.name,
-        'language': language,
+        'language': _englishLocale(language),
         'voiceName': voiceName,
         'speakingSpeed': speakingSpeed,
         'pitch': pitch,
@@ -152,7 +151,7 @@ class VoicePreferences {
         'announcementStyle': announcementStyle.name,
         'autoListenVersion': 3,
         'autoListenOnMyTurn': autoListenOnMyTurn,
-        'confirmPolicyVersion': 2,
+        'confirmPolicyVersion': 3,
         'confirmPolicy': confirmPolicy.name,
         'voiceSpeechDefaultsVersion': 3,
         'preferOnDeviceRecognition': preferOnDeviceRecognition,
@@ -175,13 +174,9 @@ class VoicePreferences {
 
   static VoiceConfirmPolicy _readConfirmPolicy(Map<String, dynamic> json) {
     final saved = json['confirmPolicy'];
-    if (json['confirmPolicyVersion'] == null &&
-        saved == VoiceConfirmPolicy.uncertainOnly.name) {
-      return VoiceConfirmPolicy.instant;
-    }
     return VoiceConfirmPolicy.values.firstWhere(
       (policy) => policy.name == saved,
-      orElse: () => VoiceConfirmPolicy.instant,
+      orElse: () => VoiceConfirmPolicy.uncertainOnly,
     );
   }
 
@@ -194,8 +189,8 @@ class VoicePreferences {
           (e) => e.name == j['recognitionEngine'],
           orElse: () => VoiceRecognitionEngine.vosk,
         ),
-        language: j['language'] as String? ?? 'en-IN',
-        voiceName: j['voiceName'] as String?,
+        language: _englishLocale(j['language']),
+        voiceName: j['language'] == 'en-IN' || j['language'] == 'en-US' ? j['voiceName'] as String? : null,
         speakingSpeed: (j['speakingSpeed'] as num?)?.toDouble() ?? 1.0,
         pitch: (j['pitch'] as num?)?.toDouble() ?? 1.0,
         volume: (j['volume'] as num?)?.toDouble() ?? 0.9,

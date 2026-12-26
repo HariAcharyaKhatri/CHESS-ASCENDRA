@@ -8,6 +8,7 @@ import { soundService } from '../services/soundService';
 import { ChessBoard, computeCapturedMaterial, pieceUrl } from '../components/ChessBoard';
 import { PostGameResultModal } from '../components/PostGameResultModal';
 import { StockfishWorkerClient } from '../engine/stockfishWorker';
+import { replayOnlineAiMoves, boardTermination } from '../chess/onlineAiGame';
 import { scoreToCentipawns } from '../chess/accuracyCore.mjs';
 
 interface AiOpp {
@@ -59,6 +60,15 @@ export const PlayComputerPage: React.FC = () => {
   const [resultOpen, setResultOpen] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const sfRef = useRef<StockfishWorkerClient | null>(null);
+  type Session = { key: string; color: 'w' | 'b'; opponent: AiOpp; ply: number; finished: boolean };
+  const sessionRef = useRef<Session | null>(null);
+  const invalidateSession = () => {
+    sessionRef.current = null;
+    sfRef.current?.dispose();
+    sfRef.current = null;
+  };
+  const isCurrent = (session: Session, ply: number) =>
+    sessionRef.current === session && !session.finished && session.ply === ply;
 
   const fetchOpponents = () => {
     setLoadingOpps(true);
@@ -96,7 +106,7 @@ export const PlayComputerPage: React.FC = () => {
     fetchOpponents();
   }, [scope, params]);
 
-  useEffect(() => () => sfRef.current?.dispose(), []);
+  useEffect(() => () => { invalidateSession(); }, []);
 
   const filtered = useMemo(() => {
     const b = BANDS.find((x) => x.id === band) ?? BANDS[0];
@@ -113,45 +123,43 @@ export const PlayComputerPage: React.FC = () => {
   const pageItems = filtered.slice((page - 1) * pageSize, page * pageSize);
   const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
 
-  const persistCompletion = async (finalUcis: string[], declaredResult: 'win' | 'loss' | 'draw', reason: string) => {
-    if (!user || !selected || finalUcis.length < 4) return;
+  const persistCompletion = async (session: Session, finalUcis: string[], declaredResult: 'win' | 'loss' | 'draw', reason: string) => {
+    if (!user || finalUcis.length < 4) return;
     try {
       await apiRequest('/api/v1/ai/matches/complete', {
         method: 'POST',
         body: {
-          aiIdentityId: selected.id,
+          aiIdentityId: session.opponent.id,
           matchClassification: 'HUMAN_VS_AI_PRACTICE',
           timeCategory: 'rapid',
           timeControlLabel: '10+0',
           initialSeconds: 600,
           incrementSeconds: 0,
-          playerColor: playerColor === 'w' ? 'white' : 'black',
+          playerColor: session.color === 'w' ? 'white' : 'black',
           uciMoves: finalUcis,
           terminationReason: reason,
           declaredResult,
-          idempotencyKey: `web-ai-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+          idempotencyKey: session.key,
         },
       });
-      setSavedNotice('AI match saved & dynamic AI rating updated. Human competitive ratings unaffected.');
+      if (sessionRef.current === session) setSavedNotice('AI match saved & dynamic AI rating updated. Human competitive ratings unaffected.');
     } catch (e: any) {
-      setSavedNotice(`Match could not be saved: ${e.message}`);
+      if (sessionRef.current === session) setSavedNotice(`Match could not be saved: ${e.message}`);
     }
   };
 
-  const finalizeIfOver = (g: Chess, ucis: string[]) => {
-    if (!g.isGameOver()) return false;
+  const finalizeIfOver = (session: Session, g: Chess, ucis: string[]) => {
+    const terminal = boardTermination(g);
+    if (!terminal || !isCurrent(session, ucis.length)) return false;
+    session.finished = true;
+    const result = terminal.outcome === 'draw' ? 'draw' : ((terminal.outcome === 'white_win') === (session.color === 'w') ? 'win' : 'loss');
+    const score = terminal.outcome === 'draw' ? '1/2-1/2' : terminal.outcome === 'white_win' ? '1-0' : '0-1';
+    g.setHeader('Result', score);
     soundService.playGameEnd();
-    if (g.isCheckmate()) {
-      const winner = g.turn() === 'w' ? 'b' : 'w';
-      const won = winner === playerColor;
-      setResultMeta({ title: won ? 'Victory!' : 'Defeat', subtitle: 'Checkmate', score: winner === 'w' ? '1 – 0' : '0 – 1' });
-      void persistCompletion(ucis, won ? 'win' : 'loss', 'checkmate');
-    } else {
-      const reason = g.isStalemate() ? 'Stalemate' : g.isThreefoldRepetition() ? 'Repetition' : g.isInsufficientMaterial() ? 'Insufficient material' : 'Draw';
-      setResultMeta({ title: 'Draw', subtitle: reason, score: '½ – ½' });
-      void persistCompletion(ucis, 'draw', reason.toLowerCase());
-    }
-    setPlaying(false);
+    const subtitles: Record<string, string> = { checkmate: 'Checkmate', stalemate: 'Stalemate', threefold_repetition: 'Threefold repetition', insufficient_material: 'Insufficient material', fifty_move_rule: 'Fifty-move rule' };
+    setResultMeta({ title: result === 'draw' ? 'Draw' : result === 'win' ? 'Victory!' : 'Defeat', subtitle: subtitles[terminal.reason] ?? terminal.reason, score: score === '1/2-1/2' ? '½ – ½' : score.replace('-', ' – ') });
+    void persistCompletion(session, ucis, result, terminal.reason);
+    setPlaying(false); setThinking(false);
     setResultOpen(true);
     return true;
   };
@@ -161,20 +169,24 @@ export const PlayComputerPage: React.FC = () => {
    * (uses each AI's calibratedStrengthElo, inaccuracyRate, and blunderRate — NOT random play!).
    * Honest note: optional Maia-3 ONNX weights (MIT, 22.6 MB) are evaluated for future opt-in download.
    */
-  const makeAiMove = async (curFen: string, curUcis: string[], curSans: string[], opp: AiOpp) => {
+  const makeAiMove = async (session: Session, curFen: string, curUcis: string[], curSans: string[]) => {
+    const opp = session.opponent;
+    if (!isCurrent(session, curUcis.length)) return;
     setThinking(true);
     try {
       if (!sfRef.current) sfRef.current = new StockfishWorkerClient();
       const elo = opp.calibratedStrengthElo;
       const multipv = elo < 1900 ? 3 : 1;
       const skill = Math.max(0, Math.min(20, Math.round((elo - 400) / 110)));
-      const res = await sfRef.current.analyze({
+      const worker = sfRef.current;
+      const res = await worker.analyze({
         fen: curFen,
         skillLevel: skill,
         multipv,
         movetimeMs: Math.min(650, opp.engineConfig?.movetimeMs ?? 320),
       });
-      setEngineNote(`${sfRef.current.engineVersion} · human-like MultiPV sampling`);
+      if (!isCurrent(session, curUcis.length)) return;
+      setEngineNote(`${worker.engineVersion} · human-like MultiPV sampling`);
       let chosenUci = res.bestMove;
       if (res.lines.length > 1 && elo < 1900) {
         const temp = opp.engineConfig?.topMoveTemperature ?? 0.6;
@@ -199,7 +211,7 @@ export const PlayComputerPage: React.FC = () => {
         }
       }
 
-      const next = new Chess(curFen);
+      const next = replayOnlineAiMoves(curUcis);
       const mv = next.move({ from: chosenUci.slice(0, 2), to: chosenUci.slice(2, 4), promotion: chosenUci[4] || undefined });
       if (mv) {
         if (mv.san.includes('+')) soundService.playCheck();
@@ -208,40 +220,49 @@ export const PlayComputerPage: React.FC = () => {
         else soundService.playMove();
         const nu = [...curUcis, `${mv.from}${mv.to}${mv.promotion ?? ''}`];
         const ns = [...curSans, mv.san];
+        session.ply = nu.length;
         setGame(next); setUciHistory(nu); setSanHistory(ns);
-        finalizeIfOver(next, nu);
+        finalizeIfOver(session, next, nu);
       }
     } catch {
-      const next = new Chess(curFen);
+      if (!isCurrent(session, curUcis.length)) return;
+      const next = replayOnlineAiMoves(curUcis);
       const legal = next.moves({ verbose: true });
       if (legal.length > 0) {
         const pick = legal[Math.floor(Math.random() * legal.length)];
         next.move(pick);
         const nu = [...curUcis, `${pick.from}${pick.to}${pick.promotion ?? ''}`];
         const ns = [...curSans, pick.san];
+        session.ply = nu.length;
         setGame(next); setUciHistory(nu); setSanHistory(ns);
-        finalizeIfOver(next, nu);
+        finalizeIfOver(session, next, nu);
       }
       setEngineNote('Fallback legal mover (Stockfish WASM unavailable)');
     } finally {
-      setThinking(false);
+      if (sessionRef.current === session && !session.finished) setThinking(false);
     }
   };
 
   const startGame = (color: 'w' | 'b') => {
     if (!selected) return;
+    invalidateSession();
+    const session: Session = { key: `web-ai-${Date.now()}-${Math.random().toString(36).slice(2)}`, color, opponent: selected, ply: 0, finished: false };
+    sessionRef.current = session;
     const g = new Chess();
+    setThinking(false);
     setPlayerColor(color); setFlipped(color === 'b');
     setGame(g); setUciHistory([]); setSanHistory([]);
     setResultMeta(null); setResultOpen(false); setSavedNotice(null);
     setPlaying(true);
-    if (color === 'b') void makeAiMove(g.fen(), [], [], selected);
+    if (color === 'b') void makeAiMove(session, g.fen(), [], []);
   };
 
   const onPlayerMove = (from: string, to: string, promotion?: string) => {
-    if (!playing || thinking || game.turn() !== playerColor || !selected) return;
-    const next = new Chess(game.fen());
-    const mv = next.move({ from, to, promotion: promotion ?? 'q' });
+    const session = sessionRef.current;
+    if (!session || !isCurrent(session, uciHistory.length) || !playing || thinking || game.turn() !== session.color) return;
+    const next = replayOnlineAiMoves(uciHistory);
+    let mv;
+    try { mv = next.move({ from, to, promotion: promotion ?? 'q' }); } catch { return; }
     if (!mv) return;
     if (mv.san.includes('+')) soundService.playCheck();
     else if (mv.san.includes('O-O')) soundService.playCastle();
@@ -249,8 +270,9 @@ export const PlayComputerPage: React.FC = () => {
     else soundService.playMove();
     const nu = [...uciHistory, `${mv.from}${mv.to}${mv.promotion ?? ''}`];
     const ns = [...sanHistory, mv.san];
+    session.ply = nu.length;
     setGame(next); setUciHistory(nu); setSanHistory(ns);
-    if (!finalizeIfOver(next, nu)) void makeAiMove(next.fen(), nu, ns, selected);
+    if (!finalizeIfOver(session, next, nu)) void makeAiMove(session, next.fen(), nu, ns);
   };
 
   const mat = useMemo(() => computeCapturedMaterial(game.fen()), [game]);
@@ -323,10 +345,15 @@ export const PlayComputerPage: React.FC = () => {
             </div>
             {playing && (
               <button className="btn btn-danger btn-sm" onClick={() => {
-                setPlaying(false);
+                const session = sessionRef.current;
+                if (!session || !isCurrent(session, uciHistory.length)) return;
+                session.finished = true;
+                sfRef.current?.dispose(); sfRef.current = null;
+                game.setHeader('Result', session.color === 'w' ? '0-1' : '1-0');
+                setPlaying(false); setThinking(false); soundService.playGameEnd();
                 setResultMeta({ title: 'Defeat', subtitle: 'Resignation', score: playerColor === 'w' ? '0 – 1' : '1 – 0' });
                 setResultOpen(true);
-                void persistCompletion(uciHistory, 'loss', 'resignation');
+                void persistCompletion(session, uciHistory, 'loss', 'resignation');
               }}><Flag size={14} /> Resign</button>
             )}
             {resultMeta && <button className="btn btn-sm" onClick={() => setResultOpen(true)}>View Result ({resultMeta.score})</button>}
@@ -370,7 +397,7 @@ export const PlayComputerPage: React.FC = () => {
               {!loadingOpps && !loadError && pageItems.map((ai) => (
                 <div
                   key={ai.id}
-                  onClick={() => setSelected(ai)}
+                  onClick={() => { if (!playing) setSelected(ai); }}
                   style={{
                     display: 'flex', justifyContent: 'space-between', alignItems: 'center',
                     padding: '7px 8px', borderRadius: 7, cursor: 'pointer',
@@ -413,7 +440,7 @@ export const PlayComputerPage: React.FC = () => {
         analysisHref="/analysis"
         opponentProfileHref={selected ? `/ai/${selected.id}` : undefined}
         onRematch={() => startGame(playerColor)}
-        onNewGame={() => { setPlaying(false); setResultOpen(false); }}
+        onNewGame={() => { invalidateSession(); setPlaying(false); setThinking(false); setResultOpen(false); }}
       />
     </div>
   );

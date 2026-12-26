@@ -5,16 +5,20 @@ import { ChevronFirst, ChevronLast, ChevronLeft, ChevronRight, Play, RotateCw, S
 import { ChessBoard } from '../components/ChessBoard';
 import { CountryFlag } from '../components/CountryFlag';
 import { MoveList } from '../components/MoveList';
+import { EngineLinesPanel, VariationControls, type ExploredVariation } from '../components/EngineLinesPanel';
 import { PlayerAvatar } from '../components/PlayerAvatar';
-import { StockfishWorkerClient } from '../engine/stockfishWorker';
+import { StockfishWorkerClient, type EngineLine } from '../engine/stockfishWorker';
 import { formatWhiteScore, LABEL_META, type MoveLabel } from '../chess/classifier';
-import { estimatePerformanceRatingDetails, scoreToCentipawns } from '../chess/accuracyCore.mjs';
+import { estimatePerformanceRatingDetails, scoreToCentipawns, formatAccuracy } from '../chess/accuracyCore.mjs';
 import { apiRequest } from '../services/api';
 import { useAuth } from '../services/authContext';
 import {
   runPositionByPositionAnalysis,
   submitReviewToServer,
   type FullReviewedPly,
+  reconstructCachedReview,
+  REVIEW_PROFILES,
+  beginForegroundReview,
 } from '../services/reviewSync';
 
 const CLASS_ORDER: MoveLabel[] = ['brilliant', 'great', 'best', 'excellent', 'good', 'book', 'forced', 'inaccuracy', 'mistake', 'missed_win', 'blunder'];
@@ -39,15 +43,25 @@ export const GameReviewPage: React.FC = () => {
   const [totalCount, setTotalCount] = useState(0);
   const [engineLabel, setEngineLabel] = useState('');
   const [actualDepthLabel, setActualDepthLabel] = useState('');
+  const [fullMatchId, setFullMatchId] = useState<string | null>(null);
+  const requestedReview = matchId && fullMatchId === matchId ? 'full' : 'normal';
+  const [reviewAttempt, retryReview] = useState(0);
+  const [completedLevel, setCompletedLevel] = useState<'normal' | 'full'>('normal');
   const [err, setErr] = useState<string | null>(null);
 
   const [rows, setRows] = useState<FullReviewedPly[]>([]);
   const [whiteAcc, setWhiteAcc] = useState<number | null>(null);
   const [blackAcc, setBlackAcc] = useState<number | null>(null);
+  const [accuracyModel, setAccuracyModel] = useState('chess-review-v3.2-standard');
   const [whitePerf, setWhitePerf] = useState<number | null>(null);
   const [blackPerf, setBlackPerf] = useState<number | null>(null);
   const [openingInfo, setOpeningInfo] = useState<{ eco: string; name: string } | null>(null);
   const [selPly, setSelPly] = useState(0);
+  const [variation, setVariation] = useState<ExploredVariation | null>(null);
+  const [positionLines, setPositionLines] = useState<EngineLine[]>([]);
+  const [wantLines, setWantLines] = useState(false);
+  const [lineStatus, setLineStatus] = useState('');
+  const [showBest, setShowBest] = useState(false);
   const [flipped, setFlipped] = useState(false);
   const [guidedOpen, setGuidedOpen] = useState(false);
 
@@ -73,52 +87,40 @@ export const GameReviewPage: React.FC = () => {
     if (!user) { setStage('error'); setErr('Sign in to view your game review.'); return; }
 
     cancelRef.current = false;
+    let cancelled = false;
+    const endForeground = beginForegroundReview();
     setErr(null);
     setStage('loading');
     setStageMsg('Loading game…');
     setRows([]);
+    setWhitePerf(null);
+    setBlackPerf(null);
     setGuidedOpen(false);
     setSelPly(0);
 
     const hydrateAndAnalyze = async () => {
       try {
         const m = await apiRequest<any>(`/api/v1/matches/${encodeURIComponent(matchId)}`);
-        if (cancelRef.current) return;
+        if (cancelled) return;
         setMatch(m);
         setFlipped(m.blackUserId === user.id);
 
         // Check existing persisted review first
         const revData = await apiRequest<any>(`/api/v1/matches/${encodeURIComponent(matchId)}/review`).catch(() => null);
-        if (cancelRef.current) return;
-        const pref = revData?.preferred;
+        if (cancelled) return;
+        const profile = REVIEW_PROFILES[requestedReview];
+        const pref = requestedReview === 'full' ? revData?.full : (revData?.preferred ?? revData?.normal);
         const hasStrongCached =
           pref &&
           Array.isArray(pref.positions) &&
           pref.positions.length > 0 &&
-          (pref.analysisLevel === 'full' || Number(pref.actualAvgDepth ?? 0) >= 18);
+          (pref.analysisLevel === 'full' || (requestedReview === 'normal' && Number(pref.actualAvgDepth ?? 0) >= profile.depth));
 
-        if (hasStrongCached) {
-          const cachedRows: FullReviewedPly[] = pref.positions.map((p: any) => ({
-            ply: p.ply,
-            moveNumber: p.moveNumber ?? Math.ceil(p.ply / 2),
-            side: p.side ?? (p.ply % 2 === 1 ? 'w' : 'b'),
-            uci: p.playedUci ?? p.uci ?? '',
-            san: p.playedSan ?? p.san ?? '',
-            fenBefore: p.fenBefore ?? new Chess().fen(),
-            fenAfter: p.fenAfter ?? new Chess().fen(),
-            bestMoveUci: p.bestMoveUci ?? '',
-            bestMoveSan: p.bestMoveSan ?? '',
-            label: (p.classification ?? p.label ?? 'good') as MoveLabel,
-            evalBefore: p.evalBeforeCp != null ? { type: 'cp', value: p.evalBeforeCp } : { type: 'cp', value: 0 },
-            evalAfter: p.evalAfterCp != null ? { type: 'cp', value: p.evalAfterCp } : { type: 'cp', value: 0 },
-            cpl: p.cpl ?? 0,
-            depth: p.depth ?? pref.actualAvgDepth ?? 0,
-            wdl: p.wdl ?? { white: 33.3, draw: 33.4, black: 33.3 },
-            pvSan: p.pvSan ?? [],
-            commentary: p.commentary ?? '',
-            isCritical: ['blunder', 'mistake', 'miss', 'brilliant', 'great'].includes(p.classification ?? p.label),
-          }));
+        const cachedRows = hasStrongCached ? reconstructCachedReview(m, pref) : null;
+        if (cachedRows) {
           setRows(cachedRows);
+          setCompletedLevel(pref.analysisLevel === 'full' ? 'full' : 'normal');
+          setAccuracyModel(pref.accuracyFormulaVersion ?? 'unknown');
           setWhiteAcc(pref.whiteAccuracy ?? null);
           setBlackAcc(pref.blackAccuracy ?? null);
           setOpeningInfo(pref.openingName ? { eco: pref.ecoCode ?? '', name: pref.openingName } : null);
@@ -128,7 +130,7 @@ export const GameReviewPage: React.FC = () => {
           return;
         }
 
-        // Automatically run strongest practical Stockfish Full NNUE review (graceful Lite fallback!)
+        // Normal reviews use bundled Lite; the large Full NNUE download is opt-in.
         const pgnText = String(m.pgn || '');
         if (!pgnText && (!Array.isArray(m.moves) || m.moves.length === 0)) {
           setStage('error');
@@ -138,26 +140,27 @@ export const GameReviewPage: React.FC = () => {
         setTotalCount(Array.isArray(m.moves) ? m.moves.length : 0);
         setDoneCount(0);
         setStage('preparing');
-        setStageMsg('Preparing your Game Review — initializing Stockfish Full NNUE…');
+        setStageMsg(`Initializing Stockfish ${profile.variant === 'full' ? 'Full NNUE' : 'Lite'}…`);
 
         sfRef.current?.dispose();
-        const client = new StockfishWorkerClient('full', {
-          hashMb: 64,
+        const client = new StockfishWorkerClient(profile.variant, {
+          hashMb: profile.hashMb,
           onLoadProgress: (msg) => {
-            if (!cancelRef.current) setStageMsg(msg);
+            if (!cancelled) setStageMsg(msg);
           },
         });
         sfRef.current = client;
 
-        const targetDepth = 20;
+        const targetDepth = profile.depth;
         const result = await runPositionByPositionAnalysis({
-          uciOrPgnMoves: pgnText ? { pgn: pgnText } : { uciMoves: m.moves.map((x: any) => x.uci) },
+          initialFen: m.initialFen,
+          uciOrPgnMoves: Array.isArray(m.moves) && m.moves.length ? { uciMoves: m.moves.map((x: any) => x.uci) } : { pgn: pgnText },
           targetDepth,
-          multipv: 2,
+          multipv: profile.multipv,
           mode: 'standard',
           worker: client,
           onProgress: (msg, pct) => {
-            if (cancelRef.current) return;
+            if (cancelled) return;
             setStageMsg(msg);
             const hit = msg.match(/(\d+)\s*\/\s*(\d+)/);
             if (hit) {
@@ -167,11 +170,13 @@ export const GameReviewPage: React.FC = () => {
               setDoneCount(Math.round((pct / 100) * m.moves.length));
             }
           },
-          isCancelled: () => cancelRef.current,
+          isCancelled: () => cancelled,
         });
-        if (cancelRef.current) return;
+        if (cancelled) return;
 
         setRows(result.rows);
+        setCompletedLevel(client.engineVariant === 'full' ? 'full' : 'normal');
+        setAccuracyModel('chess-review-v3.2-standard');
         setWhiteAcc(result.whiteAccuracy);
         setBlackAcc(result.blackAccuracy);
         setOpeningInfo(result.opening);
@@ -181,31 +186,33 @@ export const GameReviewPage: React.FC = () => {
         const bAcpl = bCpl.length ? bCpl.reduce((a, b) => a + b, 0) / bCpl.length : null;
         setWhitePerf(estimatePerformanceRatingDetails({ accuracy: result.whiteAccuracy, acpl: wAcpl, evaluatedMoveCount: wCpl.length, accuracyMode: 'standard' }).rating);
         setBlackPerf(estimatePerformanceRatingDetails({ accuracy: result.blackAccuracy, acpl: bAcpl, evaluatedMoveCount: bCpl.length, accuracyMode: 'standard' }).rating);
-        setEngineLabel(`${result.engineVersion} (${client.engineVariant === 'full' ? 'Full NNUE' : 'Lite Fallback'})`);
+        setEngineLabel(`${result.engineVersion} (${client.engineVariant === 'full' ? 'Full NNUE' : requestedReview === 'full' ? 'Lite fallback' : 'Lite'})`);
         setActualDepthLabel(`avg depth ${result.avgDepth}`);
         setStage('ready');
 
-        void submitReviewToServer({
+        await submitReviewToServer({
           matchId,
           analysisLevel: client.engineVariant === 'full' ? 'full' : 'normal',
           targetDepth,
-          multipv: 2,
+          multipv: profile.multipv,
           mode: 'standard',
           result,
         }).catch(() => {});
       } catch (e: any) {
-        if (cancelRef.current || e?.message === 'CANCELLED') return;
+        if (cancelled || e?.message === 'CANCELLED') return;
         setStage('error');
         setErr(e?.status === 409 ? 'Game Review is locked while this match is still active.' : (e?.message || 'Unable to prepare Game Review.'));
       }
     };
 
-    void hydrateAndAnalyze();
+    void hydrateAndAnalyze().finally(endForeground);
     return () => {
+      endForeground();
       cancelRef.current = true;
+      cancelled = true;
       sfRef.current?.dispose();
     };
-  }, [matchId, user]);
+  }, [matchId, user?.id, requestedReview, reviewAttempt]);
 
   // Keyboard navigation during guided move-by-move review
   useEffect(() => {
@@ -221,9 +228,24 @@ export const GameReviewPage: React.FC = () => {
   }, [stage, rows.length]);
 
   const activeRow = selPly > 0 ? rows[selPly - 1] : null;
-  const activeFen = activeRow ? activeRow.fenAfter : (rows[0]?.fenBefore ?? new Chess().fen());
+  useEffect(() => setShowBest(false), [selPly]);
+  const lineFen = activeRow?.fenBefore ?? rows[0]?.fenBefore ?? new Chess().fen();
+  useEffect(() => { setVariation(null); setPositionLines([]); setWantLines(false); }, [lineFen, matchId]);
+  useEffect(() => {
+    if (!wantLines || stage !== 'ready') return;
+    let cancelled = false;
+    const endForeground = beginForegroundReview();
+    const worker = new StockfishWorkerClient('lite');
+    setLineStatus('Calculating three variations…');
+    void worker.analyze({fen: lineFen, depth: 10, multipv: 3})
+      .then(res => { if (!cancelled) { setPositionLines(res.lines); setLineStatus(''); } })
+      .catch(() => { if (!cancelled) setLineStatus('Unable to calculate lines. Turn off and retry.'); })
+      .finally(() => { worker.dispose(); endForeground(); });
+    return () => { cancelled = true; worker.dispose(); endForeground(); };
+  }, [wantLines, stage, lineFen]);
+  const activeFen = activeRow ? (showBest ? activeRow.fenBefore : activeRow.fenAfter) : (rows[0]?.fenBefore ?? new Chess().fen());
   const activeArrow =
-    activeRow && activeRow.bestMoveUci.length >= 4 && activeRow.label !== 'best' && activeRow.label !== 'brilliant'
+    showBest && activeRow && activeRow.bestMoveUci.length >= 4 && activeRow.label !== 'best' && activeRow.label !== 'brilliant'
       ? { from: activeRow.bestMoveUci.slice(0, 2), to: activeRow.bestMoveUci.slice(2, 4) }
       : null;
   const criticalMoments = useMemo(() => rows.filter((r) => r.isCritical), [rows]);
@@ -354,11 +376,12 @@ export const GameReviewPage: React.FC = () => {
           <h1>Game Review</h1>
           <div className="page-sub">
             {openingInfo ? `${openingInfo.eco} · ${openingInfo.name} · ` : ''}
-            {match?.timeControlLabel} · {rows.length} plies · {engineLabel} ({actualDepthLabel})
+            {match?.timeControlLabel} · {rows.length} plies · {completedLevel === 'full' ? 'Full' : 'Normal'} · {engineLabel} ({actualDepthLabel})
           </div>
         </div>
         <div style={{ display: 'flex', gap: 6 }}>
           <Link to="/review" className="btn btn-sm">All Games</Link>
+          {completedLevel === 'normal' && <button className="btn btn-sm" title="Optional first-time download: 108 MiB; deeper analysis" onClick={() => { setFullMatchId(matchId); retryReview(n => n+1); }}>Full Review</button>}
           <button className="btn btn-primary btn-sm" onClick={() => { setGuidedOpen(true); if (selPly === 0 && rows.length) setSelPly(1); }}>
             <Play size={14} /> Start Review
           </button>
@@ -400,12 +423,13 @@ export const GameReviewPage: React.FC = () => {
       <div className="play-layout play-layout-wide">
         <div className="board-col">
           <ChessBoard
-            fen={activeFen}
+            fen={variation ? variation.plies[variation.index]?.fen ?? lineFen : activeFen}
             flipped={flipped}
             interactive={false}
-            lastMove={activeRow && activeRow.uci.length >= 4 ? { from: activeRow.uci.slice(0, 2), to: activeRow.uci.slice(2, 4) } : null}
-            bestMoveArrow={activeArrow}
+            lastMove={!variation && !showBest && activeRow && activeRow.uci.length >= 4 ? { from: activeRow.uci.slice(0, 2), to: activeRow.uci.slice(2, 4) } : null}
+            bestMoveArrow={variation ? null : activeArrow}
           />
+          {variation && <VariationControls variation={variation} onChange={setVariation} onBack={() => setVariation(null)} />}
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
             <div style={{ display: 'flex', gap: 4 }}>
               <button className="btn btn-sm btn-icon" title="First move" onClick={() => setSelPly(0)}><ChevronFirst size={16} /></button>
@@ -415,6 +439,7 @@ export const GameReviewPage: React.FC = () => {
               <button className="btn btn-sm btn-icon" title="Next critical" onClick={() => jumpCritical(1)}><SkipForward size={15} /></button>
               <button className="btn btn-sm btn-icon" title="Last move" onClick={() => setSelPly(rows.length)}><ChevronLast size={16} /></button>
             </div>
+            {activeRow && activeRow.bestMoveUci && <button className="btn btn-sm" aria-pressed={showBest} onClick={() => setShowBest((v) => !v)}>{showBest ? 'Played move' : 'Show best move'}</button>}
             <button className="btn btn-sm btn-ghost" onClick={() => setFlipped(!flipped)} title="Flip board"><RotateCw size={15} /></button>
           </div>
         </div>
@@ -424,15 +449,16 @@ export const GameReviewPage: React.FC = () => {
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 10 }}>
               <div className="card-elevated" style={{ padding: 10, textAlign: 'center' }}>
                 <div className="tiny muted">White Accuracy</div>
-                <div style={{ fontSize: '1.55rem', fontWeight: 900 }}>{whiteAcc ?? '—'}%</div>
+                <div style={{ fontSize: '1.55rem', fontWeight: 900 }}>{formatAccuracy(whiteAcc, '—')}</div>
                 {whitePerf && <div className="tiny muted">Est. Perf: ~{whitePerf}</div>}
               </div>
               <div className="card-elevated" style={{ padding: 10, textAlign: 'center' }}>
                 <div className="tiny muted">Black Accuracy</div>
-                <div style={{ fontSize: '1.55rem', fontWeight: 900 }}>{blackAcc ?? '—'}%</div>
+                <div style={{ fontSize: '1.55rem', fontWeight: 900 }}>{formatAccuracy(blackAcc, '—')}</div>
                 {blackPerf && <div className="tiny muted">Est. Perf: ~{blackPerf}</div>}
               </div>
             </div>
+            <div className="tiny muted" style={{ marginBottom: 8 }} title="Accuracy is Ascendra's engine-based estimate, not Chess.com CAPS2; engine depth and evaluations may differ.">Ascendra accuracy · {accuracyModel === 'unknown' ? 'saved model unknown' : accuracyModel}</div>
             <div className="wdl-bar" title={`W ${wdl.white}% / D ${wdl.draw}% / B ${wdl.black}%`}>
               <div style={{ width: `${wdl.white}%`, background: '#E2E8F0' }} />
               <div style={{ width: `${wdl.draw}%`, background: '#7D8998' }} />
@@ -466,6 +492,13 @@ export const GameReviewPage: React.FC = () => {
             <div className="card-elevated small muted">Starting position — press Next Move (→) to step through the game.</div>
           ) : null}
 
+          <div className="card card-tight">
+            <div className="chip-row" style={{justifyContent:'space-between'}}>
+              <strong className="small">Engine variations</strong>
+              <button className="btn btn-sm" aria-pressed={wantLines} onClick={() => { setVariation(null); setPositionLines([]); setWantLines(v=>!v); }}>{wantLines ? 'Close lines' : 'Analyze position (3 lines)'}</button>
+            </div>
+            {wantLines && <><p className="tiny muted">{lineStatus || 'Explore any legal move in a line; main game is preserved.'}</p><EngineLinesPanel fen={lineFen} lines={positionLines} onExplore={setVariation} /></>}
+          </div>
           <div className="card card-tight">
             <div className="tiny muted" style={{ fontWeight: 700, marginBottom: 6 }}>CLASSIFICATIONS</div>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr auto auto', gap: '3px 12px', fontSize: '0.8rem' }}>

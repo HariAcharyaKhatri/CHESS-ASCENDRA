@@ -282,7 +282,7 @@ class RealtimeCoordinator extends ChangeNotifier {
     final cur = activePopup;
     if (cur == null) return;
     final leftMs = cur.expiresAt.difference(DateTime.now()).inMilliseconds;
-    final waitMs = leftMs.clamp(1500, 8000);
+    final waitMs = leftMs.clamp(0, 8000);
     _popupTimer = Timer(Duration(milliseconds: waitMs), () {
       dismissPopup(cur.id);
     });
@@ -499,11 +499,12 @@ class RealtimeCoordinator extends ChangeNotifier {
   void _enqueueChallenge(dynamic raw) {
     final item = IncomingChallenge.tryParse(raw);
     if (item == null) return;
+    if (_incoming.any((c) => c.expiresAt.isAfter(DateTime.now()) &&
+        (c.id == item.id || (item.challengerId.isNotEmpty && c.challengerId == item.challengerId)))) {
+      return;
+    }
     if (!_incoming.any((c) => c.id == item.id)) {
-      // Phase 10: enforce at most 1 active pending challenge per sender on Android as well.
-      if (item.challengerId.isNotEmpty) {
-        _incoming.removeWhere((c) => c.challengerId == item.challengerId);
-      }
+      _incoming.removeWhere((c) => !c.expiresAt.isAfter(DateTime.now()));
       _incoming.insert(0, item);
       if (_incoming.length > 10) _incoming.removeLast();
     }

@@ -10,6 +10,28 @@ export const FULL_ENGINE_URLS = {
   cacheName: 'ascendra-stockfish-full-v18',
 };
 
+// Share concurrent full-engine downloads in this tab. CacheStorage persists across
+// visits; no permanent JS ArrayBuffers retain the 108 MiB binary after boot.
+const fullAssetLoads = new Map<string, Promise<Blob>>();
+export function loadFullEngineAsset(url: string): Promise<Blob> {
+  const existing = fullAssetLoads.get(url);
+  if (existing) return existing;
+  const promise = (async () => {
+    const cache = typeof caches !== 'undefined' ? await caches.open(FULL_ENGINE_URLS.cacheName).catch(() => null) : null;
+    const hit = await cache?.match(url).catch(() => undefined);
+    if (hit) return hit.blob();
+    const res = await fetch(url, { mode: 'cors', signal: AbortSignal.timeout(120_000) });
+    if (!res.ok) throw new Error(`Engine asset HTTP ${res.status}`);
+    // Stream to the persistent cache instead of manually copying every WASM byte.
+    const save = cache ? cache.put(url, res.clone()).catch(() => {}) : Promise.resolve();
+    const blob = await res.blob();
+    await save;
+    return blob;
+  })().finally(() => fullAssetLoads.delete(url));
+  fullAssetLoads.set(url, promise);
+  return promise;
+}
+
 export interface EngineLine {
   multipv: number;
   depth: number;
@@ -38,7 +60,14 @@ export interface SearchResult {
 export class StockfishWorkerClient {
   private worker: Worker | null = null;
   private blobUrl: string | null = null;
+  private wasmBlobUrl: string | null = null;
+  private disposed = false;
   private readyPromise: Promise<void> | null = null;
+  private initReject: ((err: Error) => void) | null = null;
+  private pendingReject: ((err: Error) => void) | null = null;
+  private stopPromise: Promise<void> | null = null;
+  private stopped: (() => void) | null = null;
+  private searchGeneration = 0;
   private variant: EngineVariant;
   private activeVariant: EngineVariant = 'lite';
   private version = 'Stockfish 18 Lite WASM';
@@ -68,110 +97,56 @@ export class StockfishWorkerClient {
       return new Worker('./engines/stockfish.js');
     }
 
-    this.onLoadProgress?.('Downloading Stockfish 18 Full NNUE (cached after first load)…', 5);
-    const cache = typeof caches !== 'undefined' ? await caches.open(FULL_ENGINE_URLS.cacheName).catch(() => null) : null;
-
-    const loadBytes = async (url: string, label: string): Promise<ArrayBuffer> => {
-      if (cache) {
-        const hit = await cache.match(url);
-        if (hit) {
-          this.onLoadProgress?.(`Loaded cached ${label}`, 50);
-          return hit.arrayBuffer();
-        }
-      }
-      const res = await fetch(url, { mode: 'cors' });
-      if (!res.ok) throw new Error(`${label} HTTP ${res.status}`);
-      const total = Number(res.headers.get('content-length') || 0);
-      if (!res.body || total <= 0) {
-        const reader = res.body?.getReader();
-        if (!reader) {
-          const buf = await res.arrayBuffer();
-          if (cache) await cache.put(url, new Response(buf.slice(0), { headers: { 'Content-Type': res.headers.get('content-type') || 'application/octet-stream' } })).catch(() => {});
-          return buf;
-        }
-        const chunks: Uint8Array[] = [];
-        let received = 0;
-        let lastEmit = 0;
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (value) {
-            chunks.push(value);
-            received += value.byteLength;
-            if (Date.now() - lastEmit > 600) {
-              lastEmit = Date.now();
-              this.onLoadProgress?.(`Downloading ${label}: ${(received / 1048576).toFixed(1)} MB downloaded…`, null);
-            }
-          }
-        }
-        const out = new Uint8Array(received);
-        let offset = 0;
-        for (const c of chunks) { out.set(c, offset); offset += c.byteLength; }
-        const buf = out.buffer;
-        if (cache) await cache.put(url, new Response(buf.slice(0), { headers: { 'Content-Type': res.headers.get('content-type') || 'application/octet-stream' } })).catch(() => {});
-        return buf;
-      }
-      const reader = res.body.getReader();
-      const chunks: Uint8Array[] = [];
-      let received = 0;
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (value) {
-          chunks.push(value);
-          received += value.byteLength;
-          this.onLoadProgress?.(`Downloading ${label}: ${(received / 1048576).toFixed(1)} MB`, Math.min(95, Math.round((received / total) * 90)));
-        }
-      }
-      const merged = new Uint8Array(received);
-      let off = 0;
-      for (const c of chunks) { merged.set(c, off); off += c.byteLength; }
-      if (cache) {
-        await cache.put(url, new Response(merged.buffer.slice(0), { headers: { 'Content-Type': res.headers.get('content-type') || 'application/octet-stream' } })).catch(() => {});
-      }
-      return merged.buffer;
-    };
-
-    const [jsBuf, wasmBuf] = await Promise.all([
-      loadBytes(FULL_ENGINE_URLS.js, 'engine script'),
-      loadBytes(FULL_ENGINE_URLS.wasm, 'Full NNUE WASM'),
+    this.onLoadProgress?.('Loading Full NNUE (108 MiB on first download; cached afterward)…', null);
+    const [jsBlob, wasmBlob] = await Promise.all([
+      loadFullEngineAsset(FULL_ENGINE_URLS.js),
+      loadFullEngineAsset(FULL_ENGINE_URLS.wasm),
     ]);
-    const jsText = new TextDecoder().decode(jsBuf);
-    const wasmBlobUrl = URL.createObjectURL(new Blob([wasmBuf], { type: 'application/wasm' }));
-    // Override locateFile cleanly inside a same-origin Blob worker so cross-origin unpkg WASM boots offline from memory.
-    const bootstrap = `self.Module = Object.assign(self.Module || {}, { locateFile: function(p){ if (p.endsWith('.wasm')) return '${wasmBlobUrl}'; return p; } });\n${jsText}`;
-    const workerBlobUrl = URL.createObjectURL(new Blob([bootstrap], { type: 'application/javascript' }));
-    this.blobUrl = workerBlobUrl;
+    if (this.disposed) throw new Error('CANCELLED');
+    this.blobUrl = URL.createObjectURL(jsBlob);
+    this.wasmBlobUrl = URL.createObjectURL(new Blob([wasmBlob], { type: 'application/wasm' }));
     this.activeVariant = 'full';
     this.nnueId = 'stockfish-18-full-nnue-single';
     this.onLoadProgress?.('Initializing Stockfish 18 Full NNUE…', 98);
-    return new Worker(workerBlobUrl);
+    // The packaged Stockfish.js 18 worker resolves WASM via location.hash.
+    // A Module.locateFile override is ignored by its private bootstrap.
+    return new Worker(`${this.blobUrl}#${encodeURIComponent(this.wasmBlobUrl)}`);
+  }
+
+  private releaseBlobUrls(): void {
+    if (this.blobUrl) { URL.revokeObjectURL(this.blobUrl); this.blobUrl = null; }
+    if (this.wasmBlobUrl) { URL.revokeObjectURL(this.wasmBlobUrl); this.wasmBlobUrl = null; }
   }
 
   async init(): Promise<void> {
+    if (this.disposed) throw new Error('CANCELLED');
     if (this.readyPromise) return this.readyPromise;
     this.readyPromise = new Promise<void>((resolve, reject) => {
+      this.initReject = reject;
       const boot = async (tryFull: boolean) => {
         let w: Worker;
         try {
           w = await this.spawnWorker(tryFull);
         } catch (err) {
-          if (tryFull) {
+          if (tryFull && !this.disposed) {
+            this.releaseBlobUrls();
             this.onLoadProgress?.('Full NNUE unavailable — falling back to Stockfish 18 Lite.', null);
             return boot(false);
           }
           return reject(err);
         }
+        if (this.disposed) { w.terminate(); this.releaseBlobUrls(); return reject(new Error('CANCELLED')); }
         this.worker = w;
         let readySeen = false;
         const timeout = setTimeout(() => {
-          if (!readySeen) {
-            if (tryFull) { w.terminate(); this.onLoadProgress?.('Full NNUE timed out — falling back to Lite.', null); void boot(false); }
+          if (!readySeen && !this.disposed && this.worker === w) {
+            if (tryFull) { this.worker = null; w.terminate(); this.releaseBlobUrls(); this.onLoadProgress?.('Full NNUE timed out — falling back to Lite.', null); void boot(false); }
             else reject(new Error('Stockfish WASM initialization timed out.'));
           }
         }, tryFull ? 35000 : 18000);
 
         w.onmessage = (ev: MessageEvent) => {
+          if (this.disposed || this.worker !== w) return;
           const line = typeof ev.data === 'string' ? ev.data : String(ev.data ?? '');
           if (line.startsWith('id name ')) {
             this.version = line.slice(8).trim();
@@ -184,14 +159,17 @@ export class StockfishWorkerClient {
             readySeen = true;
             clearTimeout(timeout);
             this.onLoadProgress?.(`${this.version} ready (${this.activeVariant === 'full' ? 'Full NNUE' : 'Lite'})`, 100);
+            this.initReject = null;
             resolve();
           } else if (line.startsWith('info ')) {
-            this.handleInfo(line);
+            if (this.pendingResolve) this.handleInfo(line);
           } else if (line.startsWith('bestmove ')) {
+            if (this.stopped) { this.stopped(); return; }
             const parts = line.split(/\s+/);
             const bestMove = parts[1] ?? '';
             const res = this.pendingResolve;
             this.pendingResolve = null;
+            this.pendingReject = null;
             if (res) {
               const sorted = [...this.linesByPv.values()].sort((a, b) => a.multipv - b.multipv);
               res({
@@ -206,9 +184,14 @@ export class StockfishWorkerClient {
         };
         w.onerror = (e) => {
           clearTimeout(timeout);
-          if (!readySeen) {
-            if (tryFull) { w.terminate(); this.onLoadProgress?.('Full NNUE worker error — falling back to Lite.', null); void boot(false); }
+          if (!readySeen && !this.disposed && this.worker === w) {
+            if (tryFull) { this.worker = null; w.terminate(); this.releaseBlobUrls(); this.onLoadProgress?.('Full NNUE worker error — falling back to Lite.', null); void boot(false); }
             else reject(new Error(e.message || 'Stockfish worker error'));
+          } else if (!this.disposed && this.worker === w) {
+            this.pendingReject?.(new Error(e.message || 'Stockfish worker error'));
+            this.pendingReject = null;
+            this.pendingResolve = null;
+            this.stopped?.();
           }
         };
         w.postMessage('uci');
@@ -274,16 +257,20 @@ export class StockfishWorkerClient {
     skillLevel?: number;
     onLine?: (lines: EngineLine[]) => void;
   }): Promise<SearchResult> {
+    const generation = ++this.searchGeneration;
     await this.init();
-    this.stop();
+    if (generation !== this.searchGeneration || this.disposed) throw new Error('CANCELLED');
+    await this.cancelSearch();
+    if (generation !== this.searchGeneration || this.disposed) throw new Error('CANCELLED');
     const w = this.worker!;
     this.currentTurn = params.fen.split(' ')[1] === 'b' ? 'b' : 'w';
     this.linesByPv.clear();
     this.onLineCallback = params.onLine;
     this.searchStart = Date.now();
 
-    return new Promise<SearchResult>((resolve) => {
+    return new Promise<SearchResult>((resolve, reject) => {
       this.pendingResolve = resolve;
+      this.pendingReject = reject;
       w.postMessage(`setoption name MultiPV value ${params.multipv ?? 1}`);
       if (params.skillLevel !== undefined) {
         w.postMessage(`setoption name Skill Level value ${Math.max(0, Math.min(20, params.skillLevel))}`);
@@ -296,18 +283,42 @@ export class StockfishWorkerClient {
     });
   }
 
+  private cancelSearch(): Promise<void> {
+    if (this.stopPromise) return this.stopPromise;
+    if (!this.worker || !this.pendingResolve) return Promise.resolve();
+    const worker = this.worker;
+    this.pendingResolve = null;
+    this.pendingReject?.(new Error('CANCELLED'));
+    this.pendingReject = null;
+    // UCI emits bestmove after stop. Wait for that message so an older search
+    // cannot satisfy the next promise or put obsolete PVs on the board.
+    this.stopPromise = new Promise<void>(resolve => {
+      this.stopped = () => {
+        this.stopped = null;
+        this.stopPromise = null;
+        resolve();
+      };
+      worker.postMessage('stop');
+    });
+    return this.stopPromise;
+  }
+
   stop(): void {
-    if (this.worker && this.pendingResolve) {
-      this.worker.postMessage('stop');
-      this.pendingResolve = null;
-    }
+    this.searchGeneration++;
+    void this.cancelSearch();
   }
 
   dispose(): void {
+    this.disposed = true;
+    this.initReject?.(new Error('CANCELLED'));
+    this.initReject = null;
+    this.pendingReject?.(new Error('CANCELLED'));
+    this.pendingReject = null;
     this.stop();
+    this.stopped?.();
     this.worker?.terminate();
     this.worker = null;
-    if (this.blobUrl) { URL.revokeObjectURL(this.blobUrl); this.blobUrl = null; }
+    this.releaseBlobUrls();
     this.readyPromise = null;
   }
 }

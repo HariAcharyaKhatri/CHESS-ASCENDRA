@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:chess_ascendra/domain/updates/app_update_service.dart';
 import 'package:chess_ascendra/features/updates/update_dialog.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -65,6 +68,32 @@ void main() {
     );
     expect(AppUpdateService.evaluateHasUpdate(installed: currentUniv, latest: m), false);
     expect(m.pickBestAsset(currentUniv.supportedAbis).filename, 'CHESS-ASCENDRA.apk');
+  });
+
+  test('GitHub release fallback uses validated SHA-256 digests', () async {
+    final valid = List.filled(64, 'a').join();
+    final client = MockClient((request) async {
+      if (request.url.toString() == AppUpdateService.latestVersionJsonUrl) {
+        return http.Response('', 404);
+      }
+      return http.Response(jsonEncode({
+        'tag_name': 'v1.2.3',
+        'assets': [
+          {'name': 'CHESS-ASCENDRA.apk', 'size': 100,
+            'browser_download_url': AppUpdateService.permanentApkUrl,
+            'digest': 'sha256:$valid'},
+          {'name': 'CHESS-ASCENDRA-arm64.apk', 'size': 50,
+            'browser_download_url': AppUpdateService.permanentApkUrl.replaceAll('.apk', '-arm64.apk'),
+            'digest': 'sha256:${List.filled(64, 'z').join()}'},
+        ],
+      }), 200);
+    });
+    final result = await AppUpdateService().fetchLatestManifest(client: client);
+    expect(result!.universal.sha256, valid);
+    expect(result.universal.hasVerifiedChecksum, isTrue);
+    expect(result.arm64!.hasVerifiedChecksum, isFalse);
+    expect(ReleaseAssetInfo.githubDigest('md5:$valid'), isEmpty);
+    expect(ReleaseAssetInfo.githubDigest('sha256:abc'), isEmpty);
   });
 
   test('isVersionNameNewer compares semantic versions properly', () {

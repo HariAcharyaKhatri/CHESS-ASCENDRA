@@ -212,7 +212,7 @@ void main() {
           onFlipBoard: () {},
           onOfferDraw: () {},
           onAcceptDraw: () {},
-          onDeclineDraw: () {},
+          onDeclineDraw: () => false,
           onResign: () {},
           onUndo: () {},
           onRestart: () {},
@@ -273,7 +273,7 @@ void main() {
     }
   });
 
-  test('150+ automated parser test cases (English, Hindi, Hinglish, NATO, Devanagari, SAN, captures, utilities)', () {
+  test('English parser cases (NATO, SAN, captures, utilities)', () {
     final moveCases = <(String input, Role? role, String? target, {bool capture, Role? promo, bool ks, bool qs})>[
       // 1..64: All 64 squares compact & spoken (pawn default)
       for (final f in ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'])
@@ -312,20 +312,11 @@ void main() {
       ('Nbd2', Role.knight, 'd2', capture: false, promo: null, ks: false, qs: false),
       ('N1d2', Role.knight, 'd2', capture: false, promo: null, ks: false, qs: false),
       ('knight from b1 to d2', Role.knight, 'd2', capture: false, promo: null, ks: false, qs: false),
-      // 95..106: Hindi & Hinglish moves + Devanagari digits
-      ('ई फोर', Role.pawn, 'e4', capture: false, promo: null, ks: false, qs: false),
-      ('डी फोर', Role.pawn, 'd4', capture: false, promo: null, ks: false, qs: false),
-      ('घोड़ा एफ थ्री', Role.knight, 'f3', capture: false, promo: null, ks: false, qs: false),
-      ('ऊँट एफ फोर', Role.bishop, 'f4', capture: false, promo: null, ks: false, qs: false),
-      ('हाथी डी वन', Role.rook, 'd1', capture: false, promo: null, ks: false, qs: false),
-      ('रानी एच फाइव', Role.queen, 'h5', capture: false, promo: null, ks: false, qs: false),
-      ('वज़ीर एच फाइव', Role.queen, 'h5', capture: false, promo: null, ks: false, qs: false),
-      ('राजा ई टू', Role.king, 'e2', capture: false, promo: null, ks: false, qs: false),
-      ('प्यादा ई फोर', Role.pawn, 'e4', capture: false, promo: null, ks: false, qs: false),
-      ('सिपाही सी चार', Role.pawn, 'c4', capture: false, promo: null, ks: false, qs: false),
-      ('ई ४', Role.pawn, 'e4', capture: false, promo: null, ks: false, qs: false),
-      ('घोड़ा एफ ३', Role.knight, 'f3', capture: false, promo: null, ks: false, qs: false),
-      // 107..118: Captures (English + Hindi)
+      // NATO phonetic piece commands
+      ('knight golf four', Role.knight, 'g4', capture: false, promo: null, ks: false, qs: false),
+      ('rook delta one', Role.rook, 'd1', capture: false, promo: null, ks: false, qs: false),
+      ('bishop takes charlie six', Role.bishop, 'c6', capture: true, promo: null, ks: false, qs: false),
+      // 107..118: Captures (English)
       ('exd5', Role.pawn, 'd5', capture: true, promo: null, ks: false, qs: false),
       ('Bxc4', Role.bishop, 'c4', capture: true, promo: null, ks: false, qs: false),
       ('bxc4', Role.pawn, 'c4', capture: true, promo: null, ks: false, qs: false),
@@ -336,19 +327,15 @@ void main() {
       ('king takes e2', Role.king, 'e2', capture: true, promo: null, ks: false, qs: false),
       ('pawn takes f4', Role.pawn, 'f4', capture: true, promo: null, ks: false, qs: false),
       ('e takes d5', Role.pawn, 'd5', capture: true, promo: null, ks: false, qs: false),
-      ('ऊँट मारो सी सिक्स', Role.bishop, 'c6', capture: true, promo: null, ks: false, qs: false),
-      ('घोड़ा ले लो ई फाइव', Role.knight, 'e5', capture: true, promo: null, ks: false, qs: false),
       // 119..128: Castling
       ('O-O', Role.king, null, capture: false, promo: null, ks: true, qs: false),
       ('0-0', Role.king, null, capture: false, promo: null, ks: true, qs: false),
       ('short castle', Role.king, null, capture: false, promo: null, ks: true, qs: false),
       ('castle kingside', Role.king, null, capture: false, promo: null, ks: true, qs: false),
-      ('छोटी कैसलिंग', Role.king, null, capture: false, promo: null, ks: true, qs: false),
       ('O-O-O', Role.king, null, capture: false, promo: null, ks: false, qs: true),
       ('0-0-0', Role.king, null, capture: false, promo: null, ks: false, qs: true),
       ('long castle', Role.king, null, capture: false, promo: null, ks: false, qs: true),
       ('castle queenside', Role.king, null, capture: false, promo: null, ks: false, qs: true),
-      ('बड़ी कैसलिंग', Role.king, null, capture: false, promo: null, ks: false, qs: true),
       // 129..136: Promotions & coordinate UCI
       ('e8=Q', Role.pawn, 'e8', capture: false, promo: Role.queen, ks: false, qs: false),
       ('e8=N', Role.pawn, 'e8', capture: false, promo: Role.knight, ks: false, qs: false),
@@ -378,26 +365,20 @@ void main() {
       count++;
     }
 
-    // 141..164: Utility commands in English & Hindi/Hinglish (24 cases!)
+    // 141..164: Utility commands in English
     final utilCases = <(String, VoiceUtilityCommand)>[
       ('repeat', VoiceUtilityCommand.repeat),
-      ('दोहराओ', VoiceUtilityCommand.repeat),
       ('last move', VoiceUtilityCommand.lastMove),
-      ('पिछली चाल', VoiceUtilityCommand.lastMove),
       ('my time', VoiceUtilityCommand.myTime),
-      ('मेरा समय', VoiceUtilityCommand.myTime),
       ('opponent time', VoiceUtilityCommand.opponentTime),
       ('whose turn', VoiceUtilityCommand.whoseTurn),
-      ('किसकी बारी', VoiceUtilityCommand.whoseTurn),
       ('read board', VoiceUtilityCommand.readBoard),
       ('read white pieces', VoiceUtilityCommand.readWhitePieces),
       ('read black pieces', VoiceUtilityCommand.readBlackPieces),
       ('where is my king', VoiceUtilityCommand.whereIsMyKing),
       ('flip board', VoiceUtilityCommand.flipBoard),
       ('cancel', VoiceUtilityCommand.cancel),
-      ('रद्द', VoiceUtilityCommand.cancel),
       ('confirm', VoiceUtilityCommand.confirm),
-      ('हाँ', VoiceUtilityCommand.confirm),
       ('stop listening', VoiceUtilityCommand.stopListening),
       ('offer draw', VoiceUtilityCommand.offerDraw),
       ('accept draw', VoiceUtilityCommand.acceptDraw),
@@ -462,7 +443,7 @@ void main() {
     expect(chosenN.singleMove?.uci, 'e7e8n');
   });
 
-  test('VoiceAnnouncementService outputs pronounceable English & Hindi without raw SAN', () {
+  test('VoiceAnnouncementService outputs pronounceable English without raw SAN', () {
     final shortB = VoiceAnnouncementService.formatMove(
       style: VoiceAnnouncementStyle.shortNotation,
       movedBy: Side.white,
@@ -482,14 +463,6 @@ void main() {
     );
     expect(detailed, 'Black Bishop from C Eight to F Five');
 
-    final hindi = VoiceAnnouncementService.formatMove(
-      style: VoiceAnnouncementStyle.hindi,
-      movedBy: Side.black,
-      movedRole: Role.bishop,
-      from: Square.c8,
-      to: Square.f5,
-    );
-    expect(hindi, 'काले का ऊँट एफ पाँच पर');
 
     final castle = VoiceAnnouncementService.formatMove(
       style: VoiceAnnouncementStyle.standard,
@@ -503,10 +476,16 @@ void main() {
     expect(castle.contains('O-O'), isFalse);
   });
 
-  test('Instant is the default and saved confirmation choices round-trip', () {
-    expect(const VoicePreferences().confirmPolicy, VoiceConfirmPolicy.instant);
+  test('Non-English and mixed-language speech is rejected safely', () {
+    for (final phrase in ['ई फोर', 'घोड़ा एफ थ्री', 'हाँ', 'e4 चलो', 'राजा e2']) {
+      expect(parser.parse(phrase), isA<ParsedUnrecognized>());
+    }
+  });
+
+  test('Uncertain-only is the default and saved confirmation choices round-trip', () {
+    expect(const VoicePreferences().confirmPolicy, VoiceConfirmPolicy.uncertainOnly);
     expect(const VoicePreferences().autoListenOnMyTurn, isFalse);
-    expect(VoicePreferences.fromJson({}).confirmPolicy, VoiceConfirmPolicy.instant);
+    expect(VoicePreferences.fromJson({}).confirmPolicy, VoiceConfirmPolicy.uncertainOnly);
     expect(VoicePreferences.fromJson({}).autoListenOnMyTurn, isFalse);
     final legacy = VoicePreferences.fromJson({
       'mode': 'handsFree',
@@ -514,10 +493,13 @@ void main() {
       'autoListenOnMyTurn': true,
       'confirmPolicy': 'uncertainOnly',
     });
-    expect(legacy.confirmPolicy, VoiceConfirmPolicy.instant);
+    expect(legacy.confirmPolicy, VoiceConfirmPolicy.uncertainOnly);
     expect(legacy.autoListenOnMyTurn, isFalse);
     expect(legacy.mode, VoiceMode.handsFree);
-    expect(legacy.language, 'hi-IN');
+    expect(legacy.language, 'en-IN');
+    expect(legacy.announcementStyle, VoiceAnnouncementStyle.standard);
+    expect(VoicePreferences.fromJson({'language': 'hi-IN', 'voiceName': 'hindi', 'announcementStyle': 'hindi'}).voiceName, isNull);
+    expect(VoicePreferences.fromJson({'language': 'hi-IN', 'announcementStyle': 'hindi'}).announcementStyle, VoiceAnnouncementStyle.standard);
     final savedV2Auto = legacy.copyWith(autoListenOnMyTurn: true).toJson();
     expect(savedV2Auto['autoListenVersion'], 3);
     expect(VoicePreferences.fromJson(savedV2Auto).autoListenOnMyTurn, isTrue);
@@ -567,7 +549,7 @@ void main() {
         onFlipBoard: () {},
         onOfferDraw: () {},
         onAcceptDraw: () {},
-        onDeclineDraw: () {},
+        onDeclineDraw: () => false,
         onResign: () => resigned = true,
         onUndo: () => game.undoLastMove(),
         onRestart: () {},
@@ -601,9 +583,11 @@ void main() {
     bridge.emit(const VoicePlatformEvent(type: 'tts_done'));
     await Future<void>.delayed(Duration.zero);
     final freshSnap = VoiceTurnSnapshot(gameId: 'g1', fen: game.fen, ply: 0, turn: Side.white);
-    // Even below the Uncertain Only threshold, a unique final move plays once.
+    // Low-confidence unique moves require confirmation, then execute once.
     await ctrl.processTranscript('e4', confidence: 0.45, snapshotOverride: freshSnap);
-    expect(ctrl.hasPendingConfirmation, isFalse);
+    expect(ctrl.hasPendingConfirmation, isTrue);
+    expect(playedMoves, isEmpty);
+    await ctrl.confirmPending();
     expect(playedMoves, ['e2e4']);
     await ctrl.processTranscript('e4', snapshotOverride: freshSnap);
     expect(playedMoves, ['e2e4']);
@@ -662,7 +646,7 @@ void main() {
         onFlipBoard: () {},
         onOfferDraw: () {},
         onAcceptDraw: () {},
-        onDeclineDraw: () {},
+        onDeclineDraw: () => false,
         onResign: () {},
         onUndo: () {},
         onRestart: () {},
@@ -693,7 +677,7 @@ void main() {
     bridge.emit(const VoicePlatformEvent(type: 'status', status: 'processing'));
     await tester.pump();
     expect(ctrl.state, VoiceSessionState.resolving);
-    bridge.emit(const VoicePlatformEvent(type: 'final', text: 'e four'));
+    bridge.emit(const VoicePlatformEvent(type: 'final', text: 'e four', confidence: 0.95));
     await tester.pump();
     expect(game.uciMoves, ['e2e4']);
     expect(ctrl.micActive, isFalse);
@@ -751,7 +735,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
     expect(bridge.startListenCalls, 3);
-    bridge.emit(const VoicePlatformEvent(type: 'final', text: 'e4'));
+    bridge.emit(const VoicePlatformEvent(type: 'final', text: 'e4', confidence: 0.95));
     await tester.pump();
     expect(game.uciMoves, ['e2e4']);
     ctrl.dispose();
@@ -795,7 +779,7 @@ void main() {
     await tester.pump();
     await ctrl.stopSession();
     bridge.emit(const VoicePlatformEvent(type: 'status', status: 'listening'));
-    bridge.emit(const VoicePlatformEvent(type: 'final', text: 'e4'));
+    bridge.emit(const VoicePlatformEvent(type: 'final', text: 'e4', confidence: 0.95));
     await tester.pump(const Duration(seconds: 20));
     expect(game.moves, isEmpty);
     expect(ctrl.state, VoiceSessionState.stopped);
@@ -896,7 +880,7 @@ void main() {
         onFlipBoard: () {},
         onOfferDraw: () {},
         onAcceptDraw: () {},
-        onDeclineDraw: () {},
+        onDeclineDraw: () => false,
         onResign: () {},
         onUndo: () {},
         onRestart: () {},
@@ -924,6 +908,7 @@ void main() {
     await ctrl.processTranscript(
       'if I',
       alternatives: const ['if I', 'e four', 'a five'],
+      alternativeConfidences: const [0.2, 0.95, 0.1],
       snapshotOverride: snap,
     );
     expect(playedMoves, ['e2e4']);
@@ -1118,12 +1103,13 @@ void main() {
       expect(interp.usedUncertainAlias, isTrue, reason: phrase);
     }
 
-    // 6. Clear piece word beats bare square across alternatives
+    // 6. Distinct legal piece and pawn alternatives require clarification.
     final altBridge = _FakeVoiceBridge();
     final altGame = ChessGameController(initialFen: '4k3/8/8/8/8/4N3/6P1/4K3 w - - 0 1');
     final altCtrl = session(altBridge, altGame, mode: VoiceMode.tapToSpeak);
     await altCtrl.processTranscript('g4', alternatives: const ['g4', 'knight g4']);
-    expect(altGame.uciMoves, ['e3g4']);
+    expect(altGame.uciMoves, isEmpty);
+    expect(altCtrl.pendingClarificationMoves.map((m) => m.uci).toSet(), {'e3g4','g2g4'});
     altCtrl.dispose();
 
     // 7. Conflicting legal bare-square alternatives ask which one instead of guessing
@@ -1260,11 +1246,13 @@ void main() {
     ctrl.dispose();
   });
 
-  testWidgets('Vosk grammar includes legal moves, controls, [unk], updates every move, never moves on [unk], and routes Hindi to Android', (tester) async {
+  testWidgets('Vosk grammar includes legal moves, controls, [unk], updates every move, never moves on [unk], and uses English-only NATO grammar', (tester) async {
     final pos = Chess.fromSetup(Setup.parseFen('4k3/8/8/8/8/4N3/4K3/R6R w - - 0 1'));
     final grammar = VoiceMoveResolver.buildVoskGrammar(pos);
     for (final expected in [
       'knight g four',
+      'knight golf four',
+      'rook alpha delta one',
       'rook a d one',
       'king',
       'queen',
@@ -1310,14 +1298,15 @@ void main() {
     expect(bridge.updatedGrammars.last, contains('e five'));
     expect(bridge.updatedGrammars.last, contains('[unk]'));
 
-    // Hindi always routes to Android SpeechRecognizer.
+    // Saved non-English preferences migrate to English and retain the selected engine.
     ctrl.updatePreferences(
       ctrl.preferences.copyWith(language: 'hi-IN', recognitionEngine: VoiceRecognitionEngine.vosk),
       autoStart: false,
     );
     game.playSan('e5');
     await ctrl.startListeningTurn(userInitiated: true);
-    expect(bridge.lastEngine, 'android');
+    expect(ctrl.preferences.language, 'en-IN');
+    expect(bridge.lastEngine, 'vosk');
 
     // Vosk unavailability falls back cleanly to Android SpeechRecognizer.
     ctrl.updatePreferences(
@@ -1375,7 +1364,7 @@ void main() {
         onFlipBoard: () {},
         onOfferDraw: () {},
         onAcceptDraw: () {},
-        onDeclineDraw: () {},
+        onDeclineDraw: () => false,
         onResign: () {},
         onUndo: () {},
         onRestart: () {},

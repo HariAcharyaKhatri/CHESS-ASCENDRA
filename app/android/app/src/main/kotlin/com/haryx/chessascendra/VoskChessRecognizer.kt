@@ -52,6 +52,45 @@ class VoskChessRecognizer(
     private var speechService: SpeechService? = null
     private var lastGrammarJson: String? = null
 
+    @Volatile private var modelStatus: Map<String, Any?> = mapOf(
+        "status" to if (isValidModelDir(modelDir)) "installed" else "not_downloaded"
+    )
+    private var preparing = false
+    @Volatile private var released = false
+
+    fun getModelStatus(): Map<String, Any?> = modelStatus
+
+    private fun publishModel(status: String, message: String? = null, progress: Int? = null) {
+        val update = mapOf("status" to status, "message" to message, "progress" to progress)
+        modelStatus = update
+        mainHandler.post { if (!released) modelStatusListener?.invoke(update) }
+    }
+
+    var modelStatusListener: ((Map<String, Any?>) -> Unit)? = null
+
+    @Synchronized
+    fun prepareModel(): Map<String, Any?> {
+        if (released || model != null || preparing) return modelStatus
+        preparing = true
+        publishModel("loading", "Preparing offline chess model…")
+        executor.execute {
+            try {
+                model = ensureModel()
+                synchronized(this) {
+                    preparing = false
+                    publishModel("ready", "Offline voice model ready", 100)
+                }
+            } catch (_: Exception) {
+                synchronized(this) {
+                    preparing = false
+                    publishModel("failed", "Could not prepare model. Retry in Voice Settings.")
+                }
+            }
+        }
+        return modelStatus
+    }
+
+
     fun updateGrammar(phrases: List<String>) {
         val cleaned = normalizeGrammar(phrases)
         currentGrammar = cleaned
@@ -65,10 +104,9 @@ class VoskChessRecognizer(
     fun startListening(
         id: Long,
         grammarPhrases: List<String>,
-        onStatus: (String, String?) -> Unit,
         onReady: () -> Unit,
         onPartial: (String) -> Unit,
-        onFinal: (String, List<String>, Double) -> Unit,
+        onFinal: (String, List<String>, List<Double?>, Boolean) -> Unit,
         onError: (String) -> Unit,
     ) {
         cancel()
@@ -77,19 +115,23 @@ class VoskChessRecognizer(
         currentGrammar = normalized
         val grammarJson = JSONArray(normalized).toString()
 
+        if (model == null) {
+            prepareModel()
+            activeId = null
+            onError("model_not_ready")
+            return
+        }
         executor.execute {
             if (activeId != id) return@execute
             try {
-                val loadedModel = model ?: run {
-                    mainHandler.post {
-                        if (activeId == id) onStatus("downloading", "Preparing offline chess model…")
-                    }
-                    ensureModel(id, onStatus).also { model = it }
-                }
+                val loadedModel = model ?: return@execute
                 if (activeId != id) return@execute
 
                 // Always wait for any previous SpeechService thread to stop before resetting/closing Recognizer.
-                stopServiceInternal()
+                synchronized(this) {
+                    if (activeId != id) return@execute
+                    stopServiceInternal()
+                }
                 val rec = recognizer
                 val activeRec = if (rec != null && !grammarDirty && lastGrammarJson == grammarJson) {
                     try {
@@ -119,6 +161,44 @@ class VoskChessRecognizer(
                 }
                 if (activeId != id) return@execute
 
+                val fragments = VoskFragmentBuffer()
+                var fragmentTimer: Runnable? = null
+                fun clearFragmentTimer() {
+                    fragmentTimer?.let { mainHandler.removeCallbacks(it) }
+                    fragmentTimer = null
+                }
+                fun finishError(reason: String) {
+                    if (activeId != id) return
+                    clearFragmentTimer()
+                    activeId = null
+                    stopServiceInternal()
+                    onError(reason)
+                }
+                fun handleResult(hypothesis: String?, isFinal: Boolean) {
+                    if (activeId != id) return
+                    val parsed = parseHypothesis(hypothesis.orEmpty())
+                    val outcome = fragments.accept(parsed, android.os.SystemClock.elapsedRealtime(), isFinal)
+                    when (outcome) {
+                        is VoskFragmentOutcome.Wait -> {
+                            if (outcome.text != null) {
+                                onPartial(outcome.text)
+                                clearFragmentTimer()
+                                val timer = Runnable { finishError("incomplete_command") }
+                                fragmentTimer = timer
+                                mainHandler.postDelayed(timer, outcome.remainingMs)
+                            }
+                        }
+                        is VoskFragmentOutcome.Reject -> finishError(outcome.reason)
+                        is VoskFragmentOutcome.Complete -> {
+                            clearFragmentTimer()
+                            activeId = null
+                            stopServiceInternal()
+                            val candidates = outcome.candidates
+                            onFinal(candidates.first().text, candidates.map { it.text },
+                                candidates.map { it.rawScore }, outcome.joined)
+                        }
+                    }
+                }
                 val listener = object : RecognitionListener {
                     override fun onPartialResult(hypothesis: String?) {
                         if (activeId != id || hypothesis.isNullOrBlank()) return
@@ -127,7 +207,7 @@ class VoskChessRecognizer(
                         } catch (_: Exception) {
                             ""
                         }
-                        if (partial.isNotEmpty() && partial != "[unk]") {
+                        if (VoskFragmentBuffer.knownText(partial) != null) {
                             mainHandler.post {
                                 if (activeId == id) onPartial(partial)
                             }
@@ -135,88 +215,70 @@ class VoskChessRecognizer(
                     }
 
                     override fun onResult(hypothesis: String?) {
-                        handleResult(id, hypothesis, isFinal = false, onFinal = onFinal)
+                        handleResult(hypothesis, isFinal = false)
                     }
 
                     override fun onFinalResult(hypothesis: String?) {
-                        handleResult(id, hypothesis, isFinal = true, onFinal = onFinal)
+                        handleResult(hypothesis, isFinal = true)
                     }
 
                     override fun onError(exception: Exception?) {
                         if (activeId != id) return
-                        stopServiceInternal()
-                        activeId = null
-                        val msg = exception?.message ?: "vosk_error"
-                        mainHandler.post { onError(msg) }
+                        finishError(exception?.message ?: "vosk_error")
                     }
 
                     override fun onTimeout() {
                         if (activeId != id) return
-                        stopServiceInternal()
-                        activeId = null
-                        mainHandler.post { onError("speech_timeout") }
+                        finishError("speech_timeout")
                     }
                 }
 
                 val service = SpeechService(activeRec, SAMPLE_RATE)
-                speechService = service
-                service.startListening(listener, 12000)
+                synchronized(this) {
+                    if (activeId != id) {
+                        service.shutdown()
+                        return@execute
+                    }
+                    speechService = service
+                    if (!service.startListening(listener, 16000)) {
+                        throw IllegalStateException("Vosk speech service did not start")
+                    }
+                }
                 mainHandler.post {
                     if (activeId == id) onReady()
                 }
             } catch (e: Exception) {
                 if (activeId != id) return@execute
-                stopServiceInternal()
-                activeId = null
-                val reason = if (e is java.io.IOException) "model_download_failed" else "vosk_unavailable"
-                mainHandler.post { onError(reason) }
+                mainHandler.post {
+                    if (activeId == id) {
+                        activeId = null
+                        stopServiceInternal()
+                        onError("vosk_unavailable")
+                    }
+                }
             }
         }
     }
 
-    private fun handleResult(
-        id: Long,
-        hypothesis: String?,
-        isFinal: Boolean,
-        onFinal: (String, List<String>, Double) -> Unit,
-    ) {
-        if (activeId != id || hypothesis.isNullOrBlank()) return
-        val parsed = parseHypothesis(hypothesis)
-        if (parsed.first.isEmpty() && parsed.second.isEmpty() && !isFinal) {
-            // Empty silence chunk inside continuous AudioRecord — wait for real speech or timeout.
-            return
-        }
-        stopServiceInternal()
-        activeId = null
-        mainHandler.post {
-            onFinal(parsed.first, parsed.second, parsed.third)
-        }
-    }
-
-    private fun parseHypothesis(raw: String): Triple<String, List<String>, Double> {
+    private fun parseHypothesis(raw: String): List<VoskCandidate> {
         return try {
             val obj = JSONObject(raw)
             val altsArray = obj.optJSONArray("alternatives")
-            if (altsArray != null && altsArray.length() > 0) {
-                val alts = mutableListOf<String>()
-                var bestConf = 0.8
+            val out = mutableListOf<VoskCandidate>()
+            if (altsArray != null) {
                 for (i in 0 until altsArray.length()) {
                     val item = altsArray.optJSONObject(i) ?: continue
-                    val txt = item.optString("text").trim()
-                    if (txt.isEmpty()) continue
-                    if (i == 0 && item.has("confidence")) {
-                        bestConf = item.optDouble("confidence", 0.8).coerceIn(0.0, 1.0)
-                    }
-                    if (!alts.contains(txt)) alts.add(txt)
+                    val txt = VoskFragmentBuffer.knownText(item.optString("text")) ?: continue
+                    val score = item.optDouble("confidence", Double.NaN).takeIf { it.isFinite() }
+                    if (out.none { it.text == txt }) out.add(VoskCandidate(txt, score))
                 }
-                Triple(alts.firstOrNull().orEmpty(), alts, bestConf)
             } else {
-                val text = obj.optString("text").trim()
-                val alts = if (text.isNotEmpty()) listOf(text) else emptyList()
-                Triple(text, alts, 0.8)
+                val txt = VoskFragmentBuffer.knownText(obj.optString("text"))
+                if (txt != null) out.add(VoskCandidate(txt, null))
             }
+            out
         } catch (_: Exception) {
-            Triple("", emptyList(), 0.0)
+            emptyList()
         }
     }
 
@@ -251,6 +313,7 @@ class VoskChessRecognizer(
     }
 
     fun release() {
+        released = true
         cancel()
         executor.execute {
             try {
@@ -282,9 +345,9 @@ class VoskChessRecognizer(
 
     private fun isValidModelDir(dir: File): Boolean =
         dir.isDirectory &&
-            (File(dir, "conf/model.conf").isFile || File(dir, "am/final.mdl").isFile)
+            File(dir, "conf/model.conf").isFile && File(dir, "am/final.mdl").isFile
 
-    private fun ensureModel(id: Long, onStatus: (String, String?) -> Unit): Model {
+    private fun ensureModel(): Model {
         if (isValidModelDir(modelDir)) {
             return Model(modelDir.absolutePath)
         }
@@ -322,6 +385,7 @@ class VoskChessRecognizer(
             readTimeout = 30000
             instanceFollowRedirects = true
         }
+        publishModel("downloading", "Downloading chess voice model…")
         try {
             if (conn.responseCode != HttpURLConnection.HTTP_OK) {
                 throw java.io.IOException("HTTP ${conn.responseCode}")
@@ -333,20 +397,16 @@ class VoskChessRecognizer(
                 FileOutputStream(zipFile).use { output ->
                     val buf = ByteArray(16 * 1024)
                     while (true) {
-                        if (activeId != id) throw InterruptedException("Cancelled")
+                        if (released) throw InterruptedException("Released")
                         val read = input.read(buf)
                         if (read <= 0) break
                         output.write(buf, 0, read)
                         downloaded += read
                         if (totalBytes > 0) {
                             val pct = ((downloaded * 100) / totalBytes).toInt().coerceIn(0, 100)
-                            if (pct != lastPct && pct % 10 == 0) {
+                            if (pct / 5 != lastPct / 5 || lastPct < 0 || pct == 100) {
                                 lastPct = pct
-                                mainHandler.post {
-                                    if (activeId == id) {
-                                        onStatus("downloading", "Downloading chess voice model… $pct%")
-                                    }
-                                }
+                                publishModel("downloading", "Downloading chess voice model… $pct%", pct)
                             }
                         }
                     }
@@ -356,16 +416,14 @@ class VoskChessRecognizer(
             conn.disconnect()
         }
 
-        mainHandler.post {
-            if (activeId == id) onStatus("downloading", "Extracting chess voice model…")
-        }
+        publishModel("extracting", "Extracting chess voice model…")
         tmpDir.mkdirs()
         val canonicalRoot = tmpDir.canonicalPath + File.separator
         ZipInputStream(BufferedInputStream(zipFile.inputStream())).use { zis ->
             var entry = zis.nextEntry
             val buf = ByteArray(16 * 1024)
             while (entry != null) {
-                if (activeId != id) throw InterruptedException("Cancelled")
+                if (released) throw InterruptedException("Released")
                 val outFile = File(tmpDir, entry.name)
                 if (!outFile.canonicalPath.startsWith(canonicalRoot)) {
                     throw SecurityException("Invalid zip entry path: ${entry.name}")

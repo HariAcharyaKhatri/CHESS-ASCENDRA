@@ -10,6 +10,12 @@ class ReleaseAssetInfo {
   final int sizeBytes;
   final String sha256;
 
+  bool get hasVerifiedChecksum => RegExp(r'^[0-9a-fA-F]{64}$').hasMatch(sha256);
+  static String githubDigest(Object? raw) {
+    final match = RegExp(r'^sha256:([0-9a-fA-F]{64})$').firstMatch(raw?.toString() ?? '');
+    return match?.group(1)?.toLowerCase() ?? '';
+  }
+
   const ReleaseAssetInfo({
     required this.filename,
     required this.url,
@@ -218,12 +224,16 @@ class AppUpdateService {
     final httpClient = client ?? http.Client();
     final shouldClose = client == null;
     try {
-      final res = await httpClient
-          .get(Uri.parse(latestVersionJsonUrl), headers: const {'Accept': 'application/json'})
-          .timeout(const Duration(seconds: 12));
-      if (res.statusCode == 200 && res.body.isNotEmpty) {
-        final decoded = jsonDecode(res.body) as Map<String, dynamic>;
-        return ReleaseManifest.fromJson(decoded);
+      try {
+        final res = await httpClient
+            .get(Uri.parse(latestVersionJsonUrl), headers: const {'Accept': 'application/json'})
+            .timeout(const Duration(seconds: 12));
+        if (res.statusCode == 200 && res.body.isNotEmpty) {
+          final decoded = jsonDecode(res.body) as Map<String, dynamic>;
+          return ReleaseManifest.fromJson(decoded);
+        }
+      } catch (_) {
+        // Mirror unavailable; continue with the official GitHub Releases API.
       }
 
       // Fallback: inspect GitHub Releases latest API if version.json mirror is unavailable.
@@ -240,10 +250,14 @@ class AppUpdateService {
             .cast<Map<String, dynamic>>();
         final versionAsset = assets.where((a) => a['name'] == 'version.json').firstOrNull;
         final vUrl = versionAsset?['browser_download_url']?.toString();
-        if (vUrl != null) {
-          final vRes = await httpClient.get(Uri.parse(vUrl)).timeout(const Duration(seconds: 12));
-          if (vRes.statusCode == 200) {
-            return ReleaseManifest.fromJson(jsonDecode(vRes.body) as Map<String, dynamic>);
+        if (vUrl != null && isTrustedDownloadUrl(vUrl)) {
+          try {
+            final vRes = await httpClient.get(Uri.parse(vUrl)).timeout(const Duration(seconds: 12));
+            if (vRes.statusCode == 200) {
+              return ReleaseManifest.fromJson(jsonDecode(vRes.body) as Map<String, dynamic>);
+            }
+          } catch (_) {
+            // The APK asset's GitHub-provided digest is the next verification source.
           }
         }
         final apkAsset = assets.where((a) => a['name'] == 'CHESS-ASCENDRA.apk').firstOrNull;
@@ -256,7 +270,7 @@ class AppUpdateService {
             arm64VersionCode: 0,
             tag: tag,
             releaseDate: data['published_at']?.toString() ?? '',
-            productionSigned: true,
+            productionSigned: false,
             changelog: (data['body']?.toString() ?? '')
                 .split('\n')
                 .map((l) => l.trim())
@@ -267,14 +281,14 @@ class AppUpdateService {
               filename: 'CHESS-ASCENDRA.apk',
               url: apkAsset['browser_download_url']?.toString() ?? permanentApkUrl,
               sizeBytes: (apkAsset['size'] as num?)?.toInt() ?? 0,
-              sha256: '',
+              sha256: ReleaseAssetInfo.githubDigest(apkAsset['digest']),
             ),
             arm64: armAsset != null
                 ? ReleaseAssetInfo(
                     filename: 'CHESS-ASCENDRA-arm64.apk',
                     url: armAsset['browser_download_url']?.toString() ?? '',
                     sizeBytes: (armAsset['size'] as num?)?.toInt() ?? 0,
-                    sha256: '',
+                    sha256: ReleaseAssetInfo.githubDigest(armAsset['digest']),
                   )
                 : null,
           );
@@ -317,7 +331,7 @@ class AppUpdateService {
 
   Future<String> computeFileSha256(String path) async {
     final digest = await _channel.invokeMethod<String>('sha256File', {'path': path});
-    if (digest == null || digest.isEmpty) {
+    if (digest == null || !RegExp(r'^[0-9a-fA-F]{64}$').hasMatch(digest)) {
       throw StateError('Failed to verify APK checksum');
     }
     return digest.toLowerCase();
@@ -331,7 +345,7 @@ class AppUpdateService {
     if (!isTrustedDownloadUrl(asset.url)) {
       throw StateError('Untrusted update download URL rejected.');
     }
-    if (asset.sha256.trim().length != 64) {
+    if (!asset.hasVerifiedChecksum) {
       throw StateError('Missing verified SHA-256 checksum in release manifest.');
     }
     if (installed.updatesDir.isEmpty) {
@@ -362,12 +376,10 @@ class AppUpdateService {
       await sink.close();
       sink = null;
 
-      if (asset.sha256.isNotEmpty) {
-        final actual = await computeFileSha256(dest.path);
-        if (actual != asset.sha256.toLowerCase()) {
-          if (dest.existsSync()) dest.deleteSync();
-          throw StateError('SHA-256 verification failed. The download was deleted for safety.');
-        }
+      final actual = await computeFileSha256(dest.path);
+      if (actual != asset.sha256.toLowerCase()) {
+        if (dest.existsSync()) dest.deleteSync();
+        throw StateError('SHA-256 verification failed. The download was deleted for safety.');
       }
       return dest;
     } catch (_) {
@@ -377,6 +389,11 @@ class AppUpdateService {
     } finally {
       client.close();
     }
+  }
+
+  /// Manual release-page fallback, never an unsigned or unchecked in-app install.
+  Future<void> openReleasePage() async {
+    await _channel.invokeMethod<void>('openReleasePage');
   }
 
   Future<void> installApk(String filePath) async {

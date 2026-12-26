@@ -63,7 +63,12 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-        voskRecognizer = VoskChessRecognizer(applicationContext, mainHandler)
+        voskRecognizer = VoskChessRecognizer(applicationContext, mainHandler).also { vosk ->
+            vosk.modelStatusListener = { status ->
+                emit(mapOf("type" to "model_status", "modelStatus" to status))
+            }
+            if (vosk.getModelStatus()["status"] == "installed") vosk.prepareModel()
+        }
         tts = TextToSpeech(this, this)
 
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, eventChannelName)
@@ -92,8 +97,11 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
                         result.success(available)
                     }
                     "isHeadsetConnected" -> result.success(checkHeadsetConnected())
+                    "getVoskModelStatus" -> result.success(voskRecognizer?.getModelStatus())
+                    "prepareVoskModel" -> result.success(voskRecognizer?.prepareModel())
                     "startListening" -> {
-                        val locale = call.argument<String>("locale") ?: "en-IN"
+                        val requestedLocale = call.argument<String>("locale") ?: "en-IN"
+                        val locale = if (requestedLocale.startsWith("en-", ignoreCase = true)) requestedLocale else "en-IN"
                         val preferOffline = call.argument<Boolean>("preferOffline") ?: true
                         val engine = call.argument<String>("engine") ?: "android"
                         val id = call.argument<Number>("requestId")?.toLong()
@@ -184,6 +192,18 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
                                     mainHandler.post { result.error("HASH_ERROR", e.message, null) }
                                 }
                             }.start()
+                        }
+                    }
+                    "openReleasePage" -> {
+                        try {
+                            // Fixed official repository page; no arbitrary URL passed from Dart.
+                            val intent = Intent(Intent.ACTION_VIEW,
+                                Uri.parse("https://github.com/HariAcharyaKhatri/CHESS-ASCENDRA/releases/latest"))
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            startActivity(intent)
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.error("RELEASE_PAGE_ERROR", e.message, null)
                         }
                     }
                     "installApk" -> {
@@ -425,8 +445,12 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
         override fun onResults(results: Bundle?) {
             val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
             val scores = results?.getFloatArray(SpeechRecognizer.CONFIDENCE_SCORES)
+            val confidences = matches.indices.map { i ->
+                scores?.getOrNull(i)?.toDouble()?.takeIf { it.isFinite() && it in 0.0..1.0 }
+            }
             send("final", "text" to matches.firstOrNull().orEmpty(), "alternatives" to matches,
-                "confidence" to (scores?.firstOrNull()?.toDouble() ?: 0.8))
+                "confidence" to confidences.firstOrNull(),
+                "alternativeConfidences" to confidences)
         }
 
         override fun onPartialResults(partialResults: Bundle?) {
@@ -465,7 +489,7 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
         if (activeRequest != null) cancelListening()
         stopSpeaking()
         activeRequest = id
-        val useVosk = engineType == "vosk" && !localeTag.lowercase(Locale.ROOT).startsWith("hi")
+        val useVosk = engineType == "vosk"
         activeUsingVosk = useVosk
         val runnable = Runnable {
             if (id != activeRequest) return@Runnable
@@ -487,10 +511,6 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
                             vosk.startListening(
                                 id = id,
                                 grammarPhrases = grammar,
-                                onStatus = { st, msg ->
-                                    if (id != activeRequest) return@startListening
-                                    emit(mapOf("type" to "status", "requestId" to id, "status" to st, "message" to msg))
-                                },
                                 onReady = {
                                     if (id != activeRequest) return@startListening
                                     vibrateReadyCue()
@@ -500,7 +520,7 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
                                     if (id != activeRequest) return@startListening
                                     emit(mapOf("type" to "partial", "requestId" to id, "text" to partial))
                                 },
-                                onFinal = { text, alts, conf ->
+                                onFinal = { text, alts, rawScores, joinedFragment ->
                                     if (id != activeRequest) return@startListening
                                     activeRequest = null
                                     activeUsingVosk = false
@@ -510,7 +530,11 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
                                             "requestId" to id,
                                             "text" to text,
                                             "alternatives" to alts,
-                                            "confidence" to conf,
+                                            // Vosk N-best scores are not calibrated probabilities.
+                                            "confidence" to null,
+                                            "alternativeConfidences" to List<Double?>(alts.size) { null },
+                                            "alternativeScores" to rawScores,
+                                            "joinedFragment" to joinedFragment,
                                         ),
                                     )
                                 },

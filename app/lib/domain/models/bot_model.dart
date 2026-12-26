@@ -1,3 +1,7 @@
+/// Apply elapsed monotonic milliseconds to a countdown without granting time on delayed ticks.
+int consumeClockMs(int remainingMs, int elapsedMs) =>
+    (remainingMs - (elapsedMs < 0 ? 0 : elapsedMs)).clamp(0, 999999999);
+
 enum GameModeType {
   botCampaign,
   botPractice,
@@ -119,6 +123,35 @@ class BotEntry {
     this.armyArtworkPath,
     this.soundPackPath,
   });
+
+  /// Builds an online AI's local-engine configuration from the actual matched identity.
+  /// A campaign entry is only a fallback engine template, never the opponent identity.
+  factory BotEntry.forOnlineAi(Map<String, dynamic> ai, BotEntry template) {
+    final raw = (ai['engineConfig'] as Map?) ?? const {};
+    final base = template.engineProfile;
+    final elo = (ai['calibratedStrengthElo'] as num?)?.round() ?? template.targetElo;
+    return BotEntry(
+      order: 0, id: ai['id'].toString(), kingName: ai['displayName'].toString(),
+      armyId: 'standard', armyName: 'Online AI', targetElo: elo,
+      difficultyTier: template.difficultyTier,
+      personality: ai['personality']?.toString() ?? 'Balanced',
+      playingStyle: ai['personality']?.toString() ?? 'Balanced',
+      description: 'Online AI practice opponent',
+      requiredConquestWins: 0, requiredOnlineGamesGate: 0, pointsPrice: 0,
+      veteranGamesRequired: 0, veteranWinsRequired: 0, isFinalBoss: false,
+      titles: const {}, pieceDirectory: template.pieceDirectory,
+      engineProfile: BotEngineProfile(
+        searchDepth: (raw['searchDepth'] as num?)?.toInt() ?? base.searchDepth,
+        skillLevel: base.skillLevel,
+        movetimeMs: (raw['movetimeMs'] as num?)?.toInt() ?? base.movetimeMs,
+        blunderRate: (raw['blunderRate'] as num?)?.toDouble() ?? base.blunderRate,
+        inaccuracyRate: (raw['inaccuracyRate'] as num?)?.toDouble() ?? base.inaccuracyRate,
+        topMoveTemperature: (raw['topMoveTemperature'] as num?)?.toDouble() ?? base.topMoveTemperature,
+        thinkTimeMinMs: base.thinkTimeMinMs, thinkTimeMaxMs: base.thinkTimeMaxMs,
+        openingBookDepth: base.openingBookDepth, maiaTargetRating: base.maiaTargetRating,
+      ),
+    );
+  }
 
   factory BotEntry.fromJson(Map<String, dynamic> json) {
     final assets = json['assets'] as Map<String, dynamic>;
@@ -265,6 +298,24 @@ class StoredMatchSummary {
   final bool isVerifiedServer;
   final bool isPracticeOnly;
   final DateTime playedAt;
+  final String? aiSyncStatus;
+  final String? clientMatchId;
+  final double? aiRatingDelta;
+
+  String? get aiSyncLabel => mode != 'Online AI Practice' ? null : switch (aiSyncStatus) {
+    'pending' => 'Pending AI rating sync',
+    'confirmed' => aiRatingDelta == null ? 'AI rating confirmed' :
+        'AI rating confirmed (${aiRatingDelta! >= 0 ? '+' : ''}${aiRatingDelta!.toStringAsFixed(1)})',
+    'rejected' => 'Unrated • server rejected',
+    'unrated' => clientMatchId != null && clientMatchId != id ? 'Unrated • server saved' : 'Unrated • local only',
+    _ => isVerifiedServer ? 'AI rating confirmed' : 'Unrated • local only',
+  };
+
+  StoredMatchSummary withAiSync(String status, {String? serverId, double? ratingDelta}) =>
+      StoredMatchSummary.fromJson({...toJson(), 'id': serverId ?? id,
+        'clientMatchId': clientMatchId ?? id, 'aiSyncStatus': status,
+        'aiRatingDelta': status == 'confirmed' ? ratingDelta : null,
+        'isVerifiedServer': status == 'confirmed'});
 
   const StoredMatchSummary({
     required this.id,
@@ -285,6 +336,9 @@ class StoredMatchSummary {
     this.isVerifiedServer = false,
     this.isPracticeOnly = false,
     required this.playedAt,
+    this.aiSyncStatus,
+    this.clientMatchId,
+    this.aiRatingDelta,
   });
 
   Map<String, dynamic> toJson() => {
@@ -306,6 +360,9 @@ class StoredMatchSummary {
         'isVerifiedServer': isVerifiedServer,
         'isPracticeOnly': isPracticeOnly,
         'playedAt': playedAt.toIso8601String(),
+        'aiSyncStatus': aiSyncStatus,
+        'clientMatchId': clientMatchId,
+        'aiRatingDelta': aiRatingDelta,
       };
 
   factory StoredMatchSummary.fromJson(Map<String, dynamic> j) => StoredMatchSummary(
@@ -326,6 +383,9 @@ class StoredMatchSummary {
         apDelta: j['apDelta'] as int? ?? 0,
         isVerifiedServer: j['isVerifiedServer'] as bool? ?? false,
         isPracticeOnly: j['isPracticeOnly'] as bool? ?? false,
+        aiSyncStatus: j['aiSyncStatus'] as String?,
+        clientMatchId: j['clientMatchId'] as String?,
+        aiRatingDelta: (j['aiRatingDelta'] as num?)?.toDouble(),
         playedAt: DateTime.tryParse(j['playedAt'] as String? ?? '') ?? DateTime.now(),
       );
 }

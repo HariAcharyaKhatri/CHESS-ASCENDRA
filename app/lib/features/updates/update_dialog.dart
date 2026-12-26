@@ -43,7 +43,23 @@ class _UpdateAvailableDialogState extends State<UpdateAvailableDialog> {
   String? _downloadedPath;
   String? _error;
 
+  Future<void> _openReleasePage() async {
+    try {
+      await widget.service.openReleasePage();
+      if (!mounted) return;
+      AppUpdateService.dismissForSession(widget.update.latest.tag);
+      Navigator.of(context).pop();
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _phase = _UpdatePhase.error;
+        _error = 'Could not open the official GitHub release page.';
+      });
+    }
+  }
+
   Future<void> _startUpdate() async {
+    if (!widget.update.recommendedAsset.hasVerifiedChecksum) return;
     setState(() {
       _phase = _UpdatePhase.downloading;
       _progress = 0.0;
@@ -151,6 +167,13 @@ class _UpdateAvailableDialogState extends State<UpdateAvailableDialog> {
                 'Your account, ratings, game history, unlocked kingdoms, and settings are preserved.',
                 style: TextStyle(fontSize: 11.5, color: Colors.grey.shade400),
               ),
+              if (!asset.hasVerifiedChecksum) ...[
+                const SizedBox(height: 10),
+                const Text(
+                  'No verified checksum is available for this APK. In-app download and install are disabled. Open the official release page to check the release details.',
+                  style: TextStyle(fontSize: 12, color: AscendraColors.gold),
+                ),
+              ],
               if (_phase == _UpdatePhase.downloading || _phase == _UpdatePhase.verifying) ...[
                 const SizedBox(height: 14),
                 LinearProgressIndicator(
@@ -199,7 +222,12 @@ class _UpdateAvailableDialogState extends State<UpdateAvailableDialog> {
             },
             child: const Text('Later'),
           ),
-        if (_phase == _UpdatePhase.needsPermission)
+        if (!asset.hasVerifiedChecksum)
+          ElevatedButton(
+            onPressed: _openReleasePage,
+            child: const Text('Open Release Page'),
+          )
+        else if (_phase == _UpdatePhase.needsPermission)
           ElevatedButton(
             onPressed: _proceedAfterPermission,
             child: const Text('Allow & Install'),

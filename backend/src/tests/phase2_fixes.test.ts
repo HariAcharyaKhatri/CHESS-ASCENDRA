@@ -178,12 +178,12 @@ describe('Phase 2 Production Fixes: Online Stability, Names, Resignation, Rooms,
       expect(submitRes.body.accepted).toBe(true);
       expect(submitRes.body.review.verificationStatus).toBe('unverified');
 
-      // Second player sees cached review immediately!
+      // Other participant cannot see unverified client cache.
       const cachedB = await request(app)
         .get(`/api/v1/matches/${matchId}/review`)
         .set('Authorization', `Bearer ${regB.body.token}`);
       expect(cachedB.status).toBe(200);
-      expect(cachedB.body.normal).toBeTruthy();
+      expect(cachedB.body.normal).toBeNull();
 
       sockA.disconnect();
       sockB.disconnect();

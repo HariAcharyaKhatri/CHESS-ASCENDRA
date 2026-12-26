@@ -212,7 +212,7 @@ class VoiceMoveResolver {
 
   /// Builds the restricted English chess-only grammar for Vosk
   /// (`vosk-model-small-en-in-0.4`): current legal move phrases, piece names,
-  /// files a-h, spoken numbers 1-8, yes, no, cancel, existing commands, and `[unk]`.
+  /// files a-h and NATO phonetics, spoken numbers 1-8, yes, no, cancel, existing commands, and `[unk]`.
   static List<String> buildVoskGrammar(Position pos) {
     const rankWords = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight'];
     const files = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
@@ -316,6 +316,24 @@ class VoiceMoveResolver {
       }
     }
 
+    const nato = {'a': 'alpha', 'b': 'bravo', 'c': 'charlie', 'd': 'delta',
+      'e': 'echo', 'f': 'foxtrot', 'g': 'golf', 'h': 'hotel'};
+    // Add NATO variants only from already legal phrases; generate mixed spellings too.
+    // A phrase contains at most two file words, so this remains tightly bounded.
+    for (final phrase in phrases.toList(growable: false)) {
+      final words = phrase.split(' ');
+      void addVariants(int i, List<String> variant) {
+        if (i == words.length) {
+          phrases.add(variant.join(' '));
+          return;
+        }
+        final word = words[i];
+        addVariants(i + 1, [...variant, word]);
+        final phonetic = nato[word];
+        if (phonetic != null) addVariants(i + 1, [...variant, phonetic]);
+      }
+      addVariants(0, const []);
+    }
     phrases.add('[unk]');
     return phrases.toList(growable: false);
   }
@@ -539,7 +557,7 @@ class VoiceMoveResolver {
     return _finalize(filtered, allowMissingPromotionSplit: clarification.promotion == null);
   }
 
-  /// Resolves a spoken promotion choice (`"queen"`, `"knight"`, `"रानी"`, `"घोड़ा"`).
+  /// Resolves a spoken promotion choice (`"queen"`, `"knight"`).
   VoiceMoveResolution resolvePromotionChoice({
     required List<ResolvedVoiceMove> pending,
     required Role promotion,

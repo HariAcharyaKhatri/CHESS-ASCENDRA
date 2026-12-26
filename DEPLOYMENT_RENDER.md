@@ -37,8 +37,13 @@ You can deploy directly via the committed Blueprint [render.yaml](render.yaml) o
 | `JWT_SECRET` | Yes | Strong random secret (`>= 32 chars`; generated automatically by `render.yaml`) |
 | `CORS_ORIGIN` | Recommended | `*` (for mobile clients) or comma-separated allowed origins |
 | `FIREBASE_PROJECT_ID` | Optional | Leave empty if Firebase Auth/FCM is not enabled |
+| `RESEND_API_KEY` | Optional | Sending-only API key for password recovery (never commit this) |
+| `PASSWORD_RESET_FROM` | Optional | Verified sender, e.g. `Chess Ascendra <recovery@your-domain.example>` |
 
 > **Fail-Fast Guarantee:** In `NODE_ENV=production`, `backend/src/server.ts` exits non-zero if `DATABASE_URL` or `REDIS_URL` is missing or fails to connect. It will **never** silently fall back to in-memory storage in production.
+
+### Password recovery setup
+Password recovery email remains disabled until both optional variables are configured. Verify a sending domain with the provider, create a sending-only key, and add the two values in Render's environment settings. The server persists a hashed, single-use token before emailing the raw token; the web sign-in recovery form and Android recovery dialog accept the token. Requests return the same message for known and unknown addresses. See https://resend.com/docs/api-reference/emails/send-email . Verify delivery using an account you own after deployment; no provider credentials are included here.
 
 ### Migrations
 - Schema migration (`001_initial_schema.sql`) and seeding of all 27 official Kings/Armies run **automatically and idempotently** on server startup inside `PostgresPersistence.initializeAndHydrate()`.
@@ -67,6 +72,7 @@ Store local credentials in git-ignored `backend/.env` (copy from `backend/.env.e
 - **Zero health-probe Redis PINGs:** `/api/v1/health` checks cached `ioredis` readiness (`redis.status === 'ready'`) instead of issuing `PING`.
 - **Presence only on connect/disconnect:** Socket.IO issues `SADD` on connect and `SREM` on disconnect (**2 Redis commands per user session**).
 - **Zero idle Postgres writes:** `PostgresPersistence` only writes when state is dirty (`markDirty()`), with debounced 2s writes for in-progress moves and a fast 150ms flush on completed matches, resignations, draws, auth registration, and army unlocks — allowing Neon Free compute to scale to zero when idle.
+- **Incremental active moves:** An ordinary online or bot move writes only changed active match rows and new move/idempotency rows; it does not rewrite the entire runtime JSON snapshot. Match starts, results and other account/social mutations still request a full snapshot. At restart the newer normalized move history, FEN/PGN and clocks overlay the last snapshot; timed online clocks resume from the last durable checkpoint rather than charging downtime. The existing 2-second debounce remains, so a sudden process crash before the write may lose an unflushed move. This is not a guarantee of 1,000-game production capacity.
 - **What is persisted (transactional):**
   - `runtime_state_sync` (atomic snapshot for fast restart hydration, incl. private rooms & friend challenges)
   - Normalized tables: `users`, `profiles`, `equipped_armies`, `online_progression` (authoritative source of Relic tiers), `ratings` (Glicko-2 per time category), `bot_progression` (27-King campaign progress), `user_army_ownership`, `user_titles`, `matches` (full PGN, FEN, outcome, termination reason), `match_results`, and `match_moves`.

@@ -72,7 +72,7 @@ const DrawerSecondaryNav: React.FC<{ onNavigate?: () => void }> = ({ onNavigate 
 };
 
 const AppShellInner: React.FC = () => {
-  const { user, logout } = useAuth();
+  const { user, token, loading, sessionError, refreshUser, logout } = useAuth();
   const { incomingChallenges } = useRealtime();
   const loc = useLocation();
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -190,7 +190,20 @@ const AppShellInner: React.FC = () => {
         </aside>
 
         <main className="main-content">
-          <Routes>
+          {sessionError && (
+            <div className="notice" role="alert" style={{ marginBottom: 12, display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+              <span style={{ flex: 1 }}>{sessionError}</span>
+              <button className="btn btn-primary btn-sm" disabled={loading} onClick={() => void refreshUser()}>{loading ? 'Retrying…' : 'Retry connection'}</button>
+              {!user && <button className="btn btn-sm" onClick={logout}>Sign out</button>}
+            </div>
+          )}
+          {token && !user ? (
+            <div className="card" role="status" style={{ maxWidth: 460, margin: '24px auto', padding: 24, textAlign: 'center' }}>
+              <h2 style={{ marginTop: 0 }}>{loading ? 'Restoring your session…' : 'Session awaiting connection'}</h2>
+              <p className="muted small">Your session has not been signed out. Account pages will be available after verification.</p>
+              {loading && <button className="btn btn-sm" onClick={logout}>Sign out</button>}
+            </div>
+          ) : <Routes>
             <Route path="/" element={<HomePage />} />
             <Route path="/play" element={<PlayOnlinePage />} />
             <Route path="/local" element={<LocalPlayPage initialMode="local" />} />
@@ -218,7 +231,7 @@ const AppShellInner: React.FC = () => {
                 <Link to="/" className="btn btn-primary">Return Home</Link>
               </div>
             } />
-          </Routes>
+          </Routes>}
         </main>
       </div>
 

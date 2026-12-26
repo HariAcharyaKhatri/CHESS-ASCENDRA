@@ -24,6 +24,17 @@ export const LoginPage: React.FC = () => {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [forgotMsg, setForgotMsg] = useState<string | null>(null);
+  const [resetOpen, setResetOpen] = useState(false);
+  const [resetToken, setResetToken] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const submitReset = async (e: React.FormEvent) => {
+    e.preventDefault(); setErr(null); setBusy(true);
+    try {
+      const result = await apiRequest('/api/v1/auth/reset-password', { method: 'POST', auth: false, body: { token: resetToken.trim(), newPassword } });
+      setForgotMsg(result.message); setResetOpen(false); setResetToken(''); setNewPassword('');
+    } catch (error: any) { setErr(error.message || 'Password reset failed.'); }
+    finally { setBusy(false); }
+  };
   const registerHref = params.toString() ? `/register?${params.toString()}` : '/register';
 
   const submit = async (e: React.FormEvent) => {
@@ -37,11 +48,13 @@ export const LoginPage: React.FC = () => {
 
   const handleForgot = async () => {
     if (!email.trim()) { setErr('Enter your email above first.'); return; }
-    setErr(null);
+    setErr(null); setBusy(true);
     try {
       const res = await apiRequest('/api/v1/auth/forgot-password', { method: 'POST', auth: false, body: { email: email.trim() } });
       setForgotMsg(res.message);
+      if (res.emailDeliveryConfigured) setResetOpen(true);
     } catch (e: any) { setErr(e.message); }
+    finally { setBusy(false); }
   };
 
   return (
@@ -67,16 +80,22 @@ export const LoginPage: React.FC = () => {
           <button className="btn btn-primary btn-lg" type="submit" disabled={busy}>{busy ? 'Signing in…' : 'Sign In'}</button>
         </form>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 14 }} className="small">
-          <button type="button" className="btn btn-ghost btn-sm" onClick={handleForgot} title="Automated email delivery is not configured yet">Password recovery unavailable</button>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={handleForgot} disabled={busy}>Forgot password?</button>
           <Link to={registerHref}>Create account</Link>
         </div>
+        <button type="button" className="btn btn-ghost btn-sm" onClick={() => setResetOpen(v => !v)}>I have a recovery token</button>
+        {resetOpen && <form onSubmit={submitReset} className="grid">
+          <label className="label">Recovery token<input className="input" value={resetToken} onChange={e => setResetToken(e.target.value)} required minLength={20} autoComplete="off" /></label>
+          <label className="label">New password<input className="input" type="password" value={newPassword} onChange={e => setNewPassword(e.target.value)} required minLength={8} maxLength={128} autoComplete="new-password" /></label>
+          <button type="submit" className="btn btn-primary" disabled={busy}>Reset password</button>
+        </form>}
       </div>
     </div>
   );
 };
 
 export const RegisterPage: React.FC = () => {
-  const { setSession } = useAuth();
+  const { setSession, user, token } = useAuth();
   const nav = useNavigate();
   const [params] = useSearchParams();
   const [username, setUsername] = useState('');
@@ -109,9 +128,10 @@ export const RegisterPage: React.FC = () => {
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!acceptedTerms) { setErr('Please check the agreement box first.'); return; }
+    if (token && !user) { setErr('Wait for the existing session to be verified before registering, so guest progress is not lost.'); return; }
     setErr(null); setBusy(true);
     try {
-      const data = await apiRequest('/api/v1/auth/register', { method: 'POST', auth: false, body: { username: username.trim(), email: email.trim(), password } });
+      const data = await apiRequest('/api/v1/auth/register', { method: 'POST', auth: user?.isGuest === true, body: { username: username.trim(), email: email.trim(), password } });
       setSession(data.token, data.user);
       for (const dt of ['terms_of_service', 'privacy_policy']) {
         const doc = legalDocs.find((d) => d.docType === dt);
@@ -132,7 +152,7 @@ export const RegisterPage: React.FC = () => {
         <div style={{ textAlign: 'center', marginBottom: 10 }}>
           <img src="./brand/logo-dark.png" alt="" style={{ width: 62, height: 62, borderRadius: 14, margin: '0 auto 8px', display: 'block', border: '1px solid rgba(24, 180, 212, 0.28)', boxShadow: '0 6px 16px rgba(0,0,0,0.28)' }} />
           <div style={{ fontSize: '0.7rem', fontWeight: 800, letterSpacing: '0.14em', color: 'var(--accent)', marginBottom: 2 }}>CHESS ASCENDRA</div>
-          <h1 style={{ margin: 0, fontSize: '1.35rem' }}>Create Account</h1>
+          <h1 style={{ margin: 0, fontSize: '1.35rem' }}>{user?.isGuest ? 'Keep your guest progress' : 'Create Account'}</h1>
         </div>
         <p className="secondary small" style={{ textAlign: 'center', marginTop: 0 }}>3–24 characters: letters (A–Z, a–z), numbers (0–9), and underscores (_). No spaces.</p>
         {hasDraft && (
