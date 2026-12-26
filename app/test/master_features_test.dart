@@ -118,7 +118,8 @@ void main() {
                 whiteFlag: '🇮🇳',
                 blackFlag: '🇮🇳',
                 opponentIsAi: true,
-                ratingLabel: 'AI Practice: 1218 (+18)',
+                ratingBefore: 1200,
+                ratingAfter: 1218,
                 openingName: 'Italian Game',
                 totalMoves: 24,
                 durationText: '2m 10s',
@@ -137,11 +138,13 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Victory!'), findsOneWidget);
-    expect(find.text('AI · Fixed'), findsOneWidget);
+    expect(find.text('AI'), findsOneWidget);
     expect(find.text('Italian Game'), findsOneWidget);
     expect(find.text('Game Review'), findsOneWidget);
     expect(find.text('Copy PGN'), findsOneWidget);
 
+    expect(find.text('1200 → 1218'), findsOneWidget);
+    await tester.ensureVisible(find.text('Game Review'));
     await tester.tap(find.text('Game Review'));
     await tester.pumpAndSettle();
     expect(reviewed, true);

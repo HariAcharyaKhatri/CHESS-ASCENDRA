@@ -50,7 +50,7 @@ void main() {
     expect(history.single.clientMatchId, 'temp-1');
     expect(history.single.aiSyncStatus, 'confirmed');
     expect(history.single.aiRatingDelta, -12.5);
-    expect(history.single.aiSyncLabel, 'AI rating confirmed (-12.5)');
+    expect(history.single.aiSyncLabel, 'Archived result');
     expect(await db.loadMatches(ownerKey: 'user:b'), isEmpty);
   });
 
@@ -108,7 +108,7 @@ void main() {
     final row = (await db.loadMatches(ownerKey: 'user:a')).single;
     expect(row.id, 'server-u');
     expect(row.aiSyncStatus, 'unrated');
-    expect(row.aiSyncLabel, 'Unrated • server saved');
+    expect(row.aiSyncLabel, 'Unrated');
   });
 
   test('unsupported result never enters the outbox and guest cannot submit authenticated replay', () async {

@@ -254,16 +254,16 @@ export function generateAiPopulation(count = 220): AiIdentityRecord[] {
 export function selectClosestAiOpponent(
   population: AiIdentityRecord[],
   targetRating: number,
-  timeCategory: TimeCategory,
-): AiIdentityRecord {
+  _timeCategory: TimeCategory,
+): AiIdentityRecord | undefined {
   const active = population.filter((a) => a.active);
   const scored = active
     .map((ai) => ({
       ai,
-      diff: Math.abs((ai.ratings[timeCategory]?.rating ?? ai.calibratedStrengthElo) - targetRating),
+      diff: Math.abs(ai.calibratedStrengthElo - targetRating),
     }))
     .sort((a, b) => a.diff - b.diff);
   const pool = scored.slice(0, Math.min(5, scored.length));
   const pick = pool[Math.floor(Math.random() * pool.length)];
-  return pick.ai;
+  return pick?.ai;
 }

@@ -59,12 +59,17 @@ async function bootstrap() {
   });
 
   const server = http.createServer(app);
-  attachSocketServer(server, store, config, { redis, onPersist });
+  const realtimeShutdown = new AbortController();
+  attachSocketServer(server, store, config, {
+    redis, onPersist, botEnginePool, shutdownSignal: realtimeShutdown.signal,
+    ensurePersisted: postgres ? () => postgres.flushNow(store) : undefined,
+  });
 
   let shuttingDown = false;
   const shutdown = async () => {
     if (shuttingDown) return;
     shuttingDown = true;
+    realtimeShutdown.abort();
     server.close();
     try {
       await botEnginePool.close();

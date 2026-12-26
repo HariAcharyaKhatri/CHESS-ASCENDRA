@@ -171,6 +171,7 @@ class GameHistoryEntry {
         'reviewStatus',
         'durationSeconds',
         'ratingScope',
+        'ratingSystem',
         'whiteRatingBefore',
         'whiteRatingAfter',
         'blackRatingBefore',

@@ -24,9 +24,6 @@ interface LeaderboardRow {
 
 export const LeaderboardsPage: React.FC = () => {
   const { user } = useAuth();
-  const [category, setCategory] = useState<'humans' | 'ai_competitive' | 'ai'>('humans');
-  const [timeCategory, setTimeCategory] = useState<'bullet' | 'blitz' | 'rapid' | 'classical'>('blitz');
-  const [scope, setScope] = useState<'all' | 'pilot'>('all');
   const [search, setSearch] = useState('');
   const [country, setCountry] = useState('');
   const [page, setPage] = useState(1);
@@ -43,26 +40,26 @@ export const LeaderboardsPage: React.FC = () => {
     setLoading(true);
     setErr(null);
     const qs = new URLSearchParams({
-      category,
-      scope: category === 'ai' ? scope : 'all',
+      category: 'humans',
+      scope: 'all',
       page: String(page),
       limit: '50',
     });
     if (search.trim()) qs.set('q', search.trim());
     if (country.trim()) qs.set('country', country.trim().toUpperCase());
 
-    apiRequest(`/api/v1/leaderboards/${timeCategory}?${qs.toString()}`)
+    apiRequest(`/api/v1/leaderboards/overall?${qs.toString()}`)
       .then((d) => setData(d))
       .catch((e: any) => { setData(null); setErr(e?.message || 'Failed to load leaderboard.'); })
       .finally(() => setLoading(false));
-  }, [category, timeCategory, scope, search, country, page]);
+  }, [search, country, page]);
 
   return (
     <div>
       <div className="page-header">
         <div>
           <h1>Leaderboard</h1>
-          <div className="page-sub">Human Competitive (official) · Human vs AI Competitive · Fixed-Rating AI Opponents.</div>
+          <div className="page-sub">Overall Elo across all ranked time controls</div>
         </div>
         {data?.currentUserRank && (
           <span className="badge badge-gold">Your Rank #{data.currentUserRank.rank} · {data.currentUserRank.rating}</span>
@@ -70,19 +67,8 @@ export const LeaderboardsPage: React.FC = () => {
       </div>
 
       <div className="card" style={{ marginBottom: 14 }}>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-          <div className="tabs">
-            <button className={`tab ${category === 'humans' ? 'active' : ''}`} onClick={() => { setCategory('humans'); setPage(1); }}>Human Competitive</button>
-            <button className={`tab ${category === 'ai_competitive' ? 'active' : ''}`} onClick={() => { setCategory('ai_competitive'); setPage(1); }}>AI Competitive</button>
-            <button className={`tab ${category === 'ai' ? 'active' : ''}`} onClick={() => { setCategory('ai'); setPage(1); }}>AI Opponents</button>
-          </div>
-          <div className="chip-row">
-            {(['bullet', 'blitz', 'rapid', 'classical'] as const).map((tc) => (
-              <button key={tc} className={`chip ${timeCategory === tc ? 'active' : ''}`} onClick={() => { setTimeCategory(tc); setPage(1); }}>
-                {tc[0].toUpperCase() + tc.slice(1)}
-              </button>
-            ))}
-          </div>
+        <div className="leader-summary"><span className="rating-eyebrow">GLOBAL RANKING</span>
+          <strong>Overall Elo</strong><span className="tiny muted">All ranked time controls</span>
         </div>
 
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
@@ -91,11 +77,6 @@ export const LeaderboardsPage: React.FC = () => {
             <input className="input" style={{ paddingLeft: 30 }} placeholder="Search player or handle…" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} />
           </div>
           <input className="input" style={{ width: 120 }} placeholder="Country (IN)" maxLength={2} value={country} onChange={(e) => { setCountry(e.target.value); setPage(1); }} />
-          {category === 'ai' && (
-            <button className={`chip ${scope === 'pilot' ? 'active' : ''}`} onClick={() => { setScope(scope === 'pilot' ? 'all' : 'pilot'); setPage(1); }}>
-              {scope === 'pilot' ? '5-Bot Pilot: ON' : 'Filter: 5-Bot Pilot'}
-            </button>
-          )}
           <span className="tiny muted">{data ? `${data.total} entries` : ''}</span>
         </div>
       </div>
@@ -103,16 +84,16 @@ export const LeaderboardsPage: React.FC = () => {
       {err && <div className="notice notice-error" style={{ marginBottom: 12 }}>{err}</div>}
       {data?.disclaimer && <div className="notice" style={{ marginBottom: 12 }}>{data.disclaimer}</div>}
 
-      <div className="card table-wrap" style={{ padding: 0 }}>
+      <div className="card table-wrap overall-leaderboard" style={{ padding: 0 }}>
         <table className="data-table">
           <thead>
             <tr>
               <th>Rank</th>
               <th>Player</th>
-              <th>Rating</th>
-              <th>Games</th>
-              <th>W / L / D</th>
-              <th>Action</th>
+              <th>Overall Elo</th>
+              <th className="leader-extra">Games</th>
+              <th className="leader-extra">W / L / D</th>
+              <th className="leader-extra">Action</th>
             </tr>
           </thead>
           <tbody>
@@ -130,15 +111,15 @@ export const LeaderboardsPage: React.FC = () => {
                       {r.displayName}
                     </Link>
                     {r.isAi && <span className="badge badge-ai">AI</span>}
-                    {r.fixedRating && <span className="tiny muted" title="AI rating is fixed">Fixed</span>}
+
                     {!r.fixedRating && r.provisional && <span className="muted tiny" title="Provisional rating">?</span>}
                   </div>
                   <div className="tiny muted" style={{ paddingLeft: 27 }}>{r.handle}</div>
                 </td>
                 <td style={{ fontWeight: 800, fontVariantNumeric: 'tabular-nums' }}>{r.rating}</td>
-                <td>{r.gamesPlayed}</td>
-                <td className="secondary">{r.wins} / {r.losses} / {r.draws}</td>
-                <td>
+                <td className="leader-extra">{r.gamesPlayed}</td>
+                <td className="secondary leader-extra">{r.wins} / {r.losses} / {r.draws}</td>
+                <td className="leader-extra">
                   <Link to={r.isAi ? `/ai/${r.id}` : `/profile/${r.id}`} className="btn btn-sm">Profile</Link>
                 </td>
               </tr>

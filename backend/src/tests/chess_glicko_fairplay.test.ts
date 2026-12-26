@@ -104,7 +104,7 @@ describe('Chess Rules, Glicko-2, Fair Play & REST API Integration', () => {
     store.applyOnlineMove(m.id, cheater.id, 'h5f7');
 
     expect(store.getLeaderboard('blitz').some((e) => e.userId === cheater.id)).toBe(true);
-    const victimAfterLoss = store.ratings.get(victim.id)!.blitz.rating;
+    const victimAfterLoss = store.getOverallRating(victim.id).rating;
     expect(victimAfterLoss).toBeLessThan(1200);
 
     // Manually open & sanction investigation after multi-game evidence review
@@ -130,7 +130,7 @@ describe('Chess Rules, Glicko-2, Fair Play & REST API Integration', () => {
     expect(store.profiles.get(cheater.id)!.totalXp).toBe(0);
     expect(store.getUserSummary(cheater.id).ownedArmyIds).toHaveLength(0);
     expect(store.getLeaderboard('blitz').some((e) => e.userId === cheater.id)).toBe(false);
-    expect(store.ratings.get(victim.id)!.blitz.rating).toBeCloseTo(1200, 1);
+    expect(store.getOverallRating(victim.id).rating).toBeCloseTo(1200, 1);
     expect(store.onlineProgression.get(cheater.id)!.invalidatedGames).toBe(1);
   });
 

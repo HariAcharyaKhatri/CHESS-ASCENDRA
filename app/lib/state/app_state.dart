@@ -19,6 +19,12 @@ import '../domain/voice/voice_preferences.dart';
 
 const _uuid = Uuid();
 
+Map<String, int> _readCompetitiveStats(dynamic raw) => {
+  if (raw is Map)
+    for (final key in ['games', 'wins', 'losses', 'draws'])
+      if (raw[key] is num) key: (raw[key] as num).toInt(),
+};
+
 class AppBootstrapData {
   final AppRegistryConfig config;
   final PieceAssetResolver resolver;
@@ -76,9 +82,6 @@ class AppState {
   final String countryCode;
   final Map<String, dynamic> privacySettings;
   final Map<String, dynamic> appPreferences;
-  final Map<String, double> aiPracticeRatings;
-  /// Legacy callers read Rapid; new UI uses all category-specific values.
-  double get aiPracticeRating => aiPracticeRatings['rapid'] ?? 1200;
   final String backendUrl;
   final bool backendOnline;
   final String backendStatusLabel;
@@ -99,6 +102,9 @@ class AppState {
   final Set<String> claimedMatchIds;
   final SavedPlayerCounters counters;
   final Map<String, double> ratings;
+  /// Only the authoritative unified rating; legacy category values never feed this.
+  double? get overallRating => ratings['overall'];
+  final Map<String, int> competitiveStats;
   final List<StoredMatchSummary> matchHistory;
   final List<String> titles;
   final List<String> notifications;
@@ -119,7 +125,7 @@ class AppState {
 
   const AppState({
     required this.darkMode,
-    this.appThemeId = AscendraThemeId.midnightBlue,
+    this.appThemeId = AscendraThemeId.obsidianEmerald,
     this.highContrast = false,
     this.reducedMotion = false,
     this.animationSpeed = 1.0,
@@ -170,7 +176,6 @@ class AppState {
       'notifyKingdomRewards': true,
       'notifyAppUpdates': true,
     },
-    this.aiPracticeRatings = const {'bullet': 1200, 'blitz': 1200, 'rapid': 1200, 'classical': 1200},
     required this.backendUrl,
     required this.backendOnline,
     required this.backendStatusLabel,
@@ -190,6 +195,7 @@ class AppState {
     required this.claimedMatchIds,
     required this.counters,
     required this.ratings,
+    this.competitiveStats = const {},
     required this.matchHistory,
     required this.titles,
     required this.notifications,
@@ -295,7 +301,6 @@ class AppState {
     String? countryCode,
     Map<String, dynamic>? privacySettings,
     Map<String, dynamic>? appPreferences,
-    Map<String, double>? aiPracticeRatings,
     String? backendUrl,
     bool? backendOnline,
     String? backendStatusLabel,
@@ -315,6 +320,7 @@ class AppState {
     Set<String>? claimedMatchIds,
     SavedPlayerCounters? counters,
     Map<String, double>? ratings,
+    Map<String, int>? competitiveStats,
     List<StoredMatchSummary>? matchHistory,
     List<String>? titles,
     List<String>? notifications,
@@ -359,7 +365,6 @@ class AppState {
       countryCode: countryCode ?? this.countryCode,
       privacySettings: privacySettings ?? this.privacySettings,
       appPreferences: appPreferences ?? this.appPreferences,
-      aiPracticeRatings: aiPracticeRatings ?? this.aiPracticeRatings,
       backendUrl: backendUrl ?? this.backendUrl,
       backendOnline: backendOnline ?? this.backendOnline,
       backendStatusLabel: backendStatusLabel ?? this.backendStatusLabel,
@@ -379,6 +384,7 @@ class AppState {
       claimedMatchIds: claimedMatchIds ?? this.claimedMatchIds,
       counters: counters ?? this.counters,
       ratings: ratings ?? this.ratings,
+      competitiveStats: competitiveStats ?? this.competitiveStats,
       matchHistory: matchHistory ?? this.matchHistory,
       titles: titles ?? this.titles,
       notifications: notifications ?? this.notifications,
@@ -486,7 +492,7 @@ class AppStateNotifier extends Notifier<AppState> {
       botProgress: initialBotProgress,
       claimedMatchIds: const {},
       counters: const SavedPlayerCounters(),
-      ratings: const {'bullet': 1200, 'blitz': 1200, 'rapid': 1200, 'classical': 1200},
+      ratings: const {},
       matchHistory: const [],
       titles: const [],
       notifications: const [
@@ -573,14 +579,11 @@ class AppStateNotifier extends Notifier<AppState> {
           appPreferences: saved['appPreferences'] is Map
               ? {...state.appPreferences, ...Map<String, dynamic>.from(saved['appPreferences'] as Map)}
               : state.appPreferences,
-          aiPracticeRatings: {
-            ...state.aiPracticeRatings,
-            if (saved['aiPracticeRating'] is num)
-              'rapid': (saved['aiPracticeRating'] as num).toDouble(),
-            if (saved['aiPracticeRatings'] is Map)
-              for (final entry in (saved['aiPracticeRatings'] as Map).entries)
-                if (entry.value is num) entry.key.toString(): (entry.value as num).toDouble(),
+          ratings: {
+            if (saved['overallRating'] is num)
+              'overall': (saved['overallRating'] as num).toDouble(),
           },
+          competitiveStats: _readCompetitiveStats(saved['competitiveStats']),
           totalXp: saved['totalXp'] as int? ?? 0,
           apBalance: saved['apBalance'] as int? ?? 0,
           puzzleRating: saved['puzzleRating'] as int? ?? 1200,
@@ -652,8 +655,8 @@ class AppStateNotifier extends Notifier<AppState> {
         'countryCode': state.countryCode,
         'privacySettings': state.privacySettings,
         'appPreferences': state.appPreferences,
-        'aiPracticeRating': state.aiPracticeRating,
-        'aiPracticeRatings': state.aiPracticeRatings,
+        'overallRating': state.overallRating,
+        'competitiveStats': state.competitiveStats,
         'totalXp': state.totalXp,
         'apBalance': state.apBalance,
         'puzzleRating': state.puzzleRating,
@@ -690,7 +693,7 @@ class AppStateNotifier extends Notifier<AppState> {
   }
 
   Future<void> setDarkMode(bool value) async {
-    final nextTheme = value ? AscendraThemeId.midnightBlue : AscendraThemeId.ivoryLight;
+    final nextTheme = value ? AscendraThemeId.obsidianEmerald : AscendraThemeId.ivoryLight;
     state = state.copyWith(darkMode: value, appThemeId: nextTheme);
     await _boot.prefs.setDarkMode(value);
     await _boot.prefs.setAppThemeId(nextTheme.key);
@@ -1314,7 +1317,6 @@ class AppStateNotifier extends Notifier<AppState> {
     final profile = user['profile'] as Map<String, dynamic>;
     final ratingsRaw = user['ratings'] as Map<String, dynamic>;
     final onlineRaw = user['onlineProgression'] as Map<String, dynamic>;
-    final aiPracRaw = profile['aiPracticeRatings'] as Map<String, dynamic>?;
     final serverPrefs = profile['preferences'] is Map ? Map<String, dynamic>.from(profile['preferences'] as Map) : const <String, dynamic>{};
     apiClient.cachedAvatarVersion = (profile['avatarVersion'] as num?)?.toInt() ?? 0;
     state = state.copyWith(
@@ -1337,26 +1339,26 @@ class AppStateNotifier extends Notifier<AppState> {
           ? {...state.privacySettings, ...Map<String, dynamic>.from(profile['privacySettings'] as Map)}
           : state.privacySettings,
       appPreferences: {...state.appPreferences, ...serverPrefs},
-      aiPracticeRatings: {
-        ...state.aiPracticeRatings,
-        for (final category in ['bullet', 'blitz', 'rapid', 'classical'])
-          if (aiPracRaw?[category] is Map && (aiPracRaw![category] as Map)['rating'] is num)
-            category: ((aiPracRaw[category] as Map)['rating'] as num).toDouble(),
-      },
       totalXp: (profile['totalXp'] as num).toInt(),
       apBalance: (profile['apBalance'] as num).toInt(),
       puzzleRating: (profile['puzzleRating'] as num).toInt(),
       equippedArmyId: profile['equippedArmyId'] as String? ?? state.equippedArmyId,
       onlineVisualMode: profile['onlineVisualMode'] as String? ?? 'classic',
       ratings: {
-        'bullet': ((ratingsRaw['bullet'] as Map<String, dynamic>)['rating'] as num).toDouble(),
-        'blitz': ((ratingsRaw['blitz'] as Map<String, dynamic>)['rating'] as num).toDouble(),
-        'rapid': ((ratingsRaw['rapid'] as Map<String, dynamic>)['rating'] as num).toDouble(),
-        'classical': ((ratingsRaw['classical'] as Map<String, dynamic>)['rating'] as num).toDouble(),
+        if (ratingsRaw['overall'] is Map && (ratingsRaw['overall'] as Map)['rating'] is num)
+          'overall': ((ratingsRaw['overall'] as Map)['rating'] as num).toDouble(),
       },
+      competitiveStats: _readCompetitiveStats(user['competitiveStats']),
       counters: SavedPlayerCounters.fromJson(onlineRaw),
     );
     _persistState();
+  }
+
+  /// Apply only a backend-settled unified result belonging to this account.
+  void applyConfirmedOverallRating(String owner, int rating) {
+    if (_ownerKey != owner || !owner.startsWith('user:')) return;
+    state = state.copyWith(ratings: {'overall': rating.toDouble()});
+    unawaited(_persistState());
   }
 
   Future<void> recordCompletedOnlineHistory(String owner, StoredMatchSummary summary) async {
@@ -1411,7 +1413,7 @@ class AppStateNotifier extends Notifier<AppState> {
       if (changed && ref.mounted && _ownerKey == owner && state.sessionActive &&
           owner == 'user:${apiClient.authenticatedUserId}') {
         // Do not apply potentially historical rating from duplicate replay.
-        // Refresh the server's current per-category rating instead.
+        // Refresh the server's current unified rating instead.
         await refreshServerProfile(syncAiOutbox: false);
       }
     } catch (_) {
@@ -1456,7 +1458,7 @@ class AppStateNotifier extends Notifier<AppState> {
     if (!state.claimedMatchIds.contains(matchId)) {
       if (nextBotId != null) {
         final nextBot = _boot.config.bots.where((b) => b.id == nextBotId).firstOrNull;
-        if (nextBot != null) {
+        if (nextBot != null && bpMap[nextBot.id]?.unlocked != true) {
           unlockedBotName = '${nextBot.kingName} (${nextBot.targetElo} ELO)';
           final prevNext = bpMap[nextBot.id] ?? BotProgressState(botId: nextBot.id);
           bpMap[nextBot.id] = prevNext.copyWith(unlocked: true);
@@ -1465,7 +1467,7 @@ class AppStateNotifier extends Notifier<AppState> {
           jumpToOrder = nextBot.order;
         }
       }
-      if (armyUnlocked) {
+      if (armyUnlocked && !ownedMap.containsKey(bot.armyId)) {
         ownedMap[bot.armyId] = ArmyOwnershipRecord(
           armyId: bot.armyId,
           unlockPath: 'conquest',

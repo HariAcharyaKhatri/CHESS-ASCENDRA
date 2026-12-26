@@ -739,7 +739,16 @@ class VoiceSessionController extends ChangeNotifier {
   }
 
   Future<void> announceGameOutcome(String label, {String? winnerName}) async {
-    if (_disposed || !_sessionConsentActive || !_prefs.isVoiceEnabled) return;
+    if (_disposed) return;
+    _manuallyStopped = true;
+    _reopenMicOnce = false;
+    _endListen(cancelNative: true);
+    _clearClarificationState();
+    _retryTimer?.cancel();
+    if (!_sessionConsentActive || !_prefs.isVoiceEnabled) {
+      _setState(VoiceSessionState.stopped);
+      return;
+    }
     final phrase = VoiceAnnouncementService.formatGameOutcome(
       style: _prefs.announcementStyle,
       outcomeLabel: label,

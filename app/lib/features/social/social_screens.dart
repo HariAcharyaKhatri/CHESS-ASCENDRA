@@ -793,8 +793,8 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
                               style: ElevatedButton.styleFrom(
                                 visualDensity: VisualDensity.compact,
                                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                                backgroundColor: AscendraColors.sageButton,
-                                foregroundColor: Colors.white,
+                                backgroundColor: Theme.of(context).colorScheme.primary,
+                                foregroundColor: Theme.of(context).colorScheme.onPrimary,
                               ),
                               onPressed: () => _respondChallenge(ch, true, presets),
                               child: const Text('Accept', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),

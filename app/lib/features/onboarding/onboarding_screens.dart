@@ -28,7 +28,7 @@ class _SplashIntroScreenState extends ConsumerState<SplashIntroScreen> {
     ),
     (
       'Relics & Fair Competitive Play',
-      'Earn permanent achievement Relics for verified Ranked wins on a server-authoritative Glicko-2 ladder.',
+      'Earn Relics through verified ranked wins and climb the Overall Elo leaderboard.',
     ),
   ];
 

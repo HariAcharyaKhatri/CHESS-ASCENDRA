@@ -68,7 +68,7 @@ describe('Master Production Features: AI Population, Dynamic Ratings, Profiles, 
     expect(store.aiIdentities.size).toBe(beforeCount);
   });
 
-  it('updates dynamic AI ratings + separate human AI practice ratings without touching ranked ratings/counters, and prevents duplicate updates', async () => {
+  it('records legacy AI replays for review without allowing forged competitive rating or statistics', async () => {
     const human = store.createUser({ username: 'AiTesterOne', email: 'ait1@test.com', password: 'Password123!' });
     const tok = signAccessToken({ sub: human.id, username: human.username, role: 'player', isGuest: false }, jwtSecret);
     const ai = [...store.aiIdentities.values()][0];
@@ -96,7 +96,7 @@ describe('Master Production Features: AI Population, Dynamic Ratings, Profiles, 
 
     expect(res1.body.duplicate).toBe(false);
     // Phase 10 policy: Human AI competitive rating updates; AI opponent rating stays strictly FIXED!
-    expect(res1.body.humanAiPracticeRating.rating).toBeGreaterThan(1200);
+    expect(res1.body.humanAiPracticeRating.rating).toBe(1200);
     expect(res1.body.aiOpponent.rating.rating).toBe(aiInitialBlitz);
     expect(res1.body.aiOpponent.ratingDelta).toBe(0);
     expect(res1.body.aiOpponent.fixedRating).toBe(true);
@@ -127,9 +127,9 @@ describe('Master Production Features: AI Population, Dynamic Ratings, Profiles, 
 
     // AI profile reflects actual recorded match (1 loss)
     const aiProfile = await request(app).get(`/api/v1/ai/opponents/${ai.id}`).expect(200);
-    expect(aiProfile.body.totalGames).toBe(1);
-    expect(aiProfile.body.losses).toBe(1);
-    expect(aiProfile.body.ratingHistory).toHaveLength(1);
+    expect(aiProfile.body.totalGames).toBe(0);
+    expect(aiProfile.body.losses).toBe(0);
+    expect(aiProfile.body.ratingHistory).toHaveLength(0);
   });
 
   it('supports country catalog, profile editing, privacy guard, and review cache integrity (Full > Normal, hash validation, ads OFF)', async () => {

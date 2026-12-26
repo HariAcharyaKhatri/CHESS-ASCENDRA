@@ -16,6 +16,7 @@ import '../online/private_room_screen.dart';
 import '../play/play_setup_screens.dart';
 import '../profile/human_profile_screen.dart';
 import '../profile/ratings_stats_screen.dart';
+import '../../shared/widgets/overall_rating_card.dart';
 import '../review/review_screen.dart';
 
 /// Home Screen — redesigned around the Chess.com mobile reference structure with
@@ -304,59 +305,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     ),
 
                     const SizedBox(height: 18),
-                    // Ratings section (Bullet, Blitz, Rapid, Classical — AI Practice kept separate in Stats!)
-                    _SectionHeader(
-                      title: 'Ratings',
-                      actionText: 'View All',
-                      onAction: () => Navigator.push(
-                        context,
-                        MaterialPageRoute(builder: (_) => const RatingsStatsScreen()),
-                      ),
-                    ),
+                    _SectionHeader(title: 'Overall Elo', actionText: 'View history',
+                      onAction: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const RatingsStatsScreen()))),
                     const SizedBox(height: 8),
-                    Row(
-                      children: [
-                        for (final item in [
-                          ('Bullet', Icons.flash_on_rounded, const Color(0xFFE0B35F), app.ratings['bullet']?.round() ?? 1200),
-                          ('Blitz', Icons.bolt_rounded, AscendraColors.gold, app.ratings['blitz']?.round() ?? 1200),
-                          ('Rapid', Icons.timer_outlined, AscendraColors.success, app.ratings['rapid']?.round() ?? 1200),
-                          ('Classical', Icons.hourglass_bottom_rounded, AscendraColors.mint, app.ratings['classical']?.round() ?? 1200),
-                        ]) ...[
-                          Expanded(
-                            child: InkWell(
-                              borderRadius: BorderRadius.circular(AscendraRadii.md),
-                              onTap: () => Navigator.push(
-                                context,
-                                MaterialPageRoute(builder: (_) => const RatingsStatsScreen()),
-                              ),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
-                                decoration: BoxDecoration(
-                                  color: Theme.of(context).cardTheme.color,
-                                  borderRadius: BorderRadius.circular(AscendraRadii.md),
-                                  border: Border.all(color: scheme.outline),
-                                ),
-                                child: Column(
-                                  children: [
-                                    Icon(item.$2, size: 17, color: item.$3),
-                                    const SizedBox(height: 3),
-                                    Text('${item.$4}', style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
-                                    Text(
-                                      item.$1,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(fontSize: 10, color: scheme.onSurfaceVariant),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ),
-                          if (item.$1 != 'Classical') const SizedBox(width: 6),
-                        ],
-                      ],
-                    ),
-
+                    OverallRatingCard(rating: app.overallRating,
+                      onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const RatingsStatsScreen()))),
                     const SizedBox(height: 18),
                     // Friends row with live presence
                     _SectionHeader(
@@ -625,7 +578,7 @@ class _PlayModeScreenState extends ConsumerState<PlayModeScreen> {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Match options'),
-        content: const Text('Automatic matching can include an AI opponent if no human is available. AI ratings are separate.'),
+        content: const Text('Choose human opponents only, or allow automatic matchmaking.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
           TextButton(onPressed: () => Navigator.pop(context, true),

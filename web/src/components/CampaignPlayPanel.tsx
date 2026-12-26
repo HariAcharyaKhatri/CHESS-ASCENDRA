@@ -3,10 +3,11 @@ import { Chess } from 'chess.js';
 import { Flag, Handshake, RefreshCw, X } from 'lucide-react';
 import { ChessBoard, computeCapturedMaterial, pieceUrl } from './ChessBoard';
 import { PostGameResultModal } from './PostGameResultModal';
+import { kingdomAvatar, kingdomSheet } from '../utils/kingdomArt';
+import { PlayerAvatar } from './PlayerAvatar';
 import { soundService } from '../services/soundService';
 import {
   buildCampaignMoveKey,
-  formatCampaignRewardLabel,
   getCampaignMatchSnapshot,
   offerCampaignDraw,
   resignCampaignMatch,
@@ -18,6 +19,10 @@ interface Props {
   match: CampaignMoveResponse['match'];
   botName: string;
   botElo: number;
+  armyId?: string;
+  armyName?: string;
+  bots?: Array<{ id: string; kingName: string; targetElo: number; armyId: string }>;
+  onNextOpponent?: (botId: string) => void;
   playerName: string;
   onClose: () => void;
   onMatchUpdated: (m: CampaignMoveResponse['match']) => void;
@@ -28,6 +33,10 @@ export const CampaignPlayPanel: React.FC<Props> = ({
   match: initialMatch,
   botName,
   botElo,
+  armyId,
+  armyName,
+  bots = [],
+  onNextOpponent,
   playerName,
   onClose,
   onMatchUpdated,
@@ -165,13 +174,11 @@ export const CampaignPlayPanel: React.FC<Props> = ({
   const playerWon =
     (match.outcome === 'white_win' && playerColor === 'w') ||
     (match.outcome === 'black_win' && playerColor === 'b');
-  const rewardLine = formatCampaignRewardLabel({
-    isCustomPosition: match.isCustomPosition,
-    isPracticeOnly: completion?.isPracticeOnly ?? !match.isRewardEligible,
-    verificationLevel: completion?.verificationLevel ?? match.verificationLevel,
-    xp: completion?.xp,
-    ap: completion?.ap,
-  });
+  const rewardEligible = match.isRewardEligible && !completion?.isPracticeOnly && !match.isCustomPosition && completion?.verificationLevel === 'server_authoritative';
+  const nextBot = completion?.nextBotUnlocked ? bots.find(bot => bot.id === completion.nextBotUnlocked) : null;
+  const botAvatar = kingdomAvatar(armyId);
+  const player = { displayName: playerName };
+  const opponent = { displayName: botName, isAi: true, rating: botElo, avatarSrc: botAvatar };
 
   return (
     <div className="card" style={{ marginBottom: 18 }}>
@@ -208,7 +215,7 @@ export const CampaignPlayPanel: React.FC<Props> = ({
         <div className="board-col">
           <div className="player-bar">
             <div className="player-meta">
-              <div className="player-avatar">👑</div>
+              {botAvatar ? <img className="campaign-bot-avatar" src={botAvatar} alt="" /> : <PlayerAvatar displayName={botName} isAi size={42} />}
               <div>
                 <div className="player-name">{botName} <span className="tiny muted">· {botElo}</span></div>
                 <div className="captured-row">
@@ -218,7 +225,7 @@ export const CampaignPlayPanel: React.FC<Props> = ({
                 </div>
               </div>
             </div>
-            <span className="tiny muted">{busy ? 'Server thinking…' : `Ply ${match.moves.length}`}</span>
+            <span className="tiny muted">{busy ? 'Server thinking…' : `${Math.ceil(match.moves.length / 2)} moves`}</span>
           </div>
 
           <ChessBoard
@@ -231,7 +238,7 @@ export const CampaignPlayPanel: React.FC<Props> = ({
 
           <div className="player-bar">
             <div className="player-meta">
-              <div className="player-avatar me">♟</div>
+              <PlayerAvatar displayName={playerName} size={42} isMe />
               <div>
                 <div className="player-name">{playerName}</div>
                 <div className="captured-row">
@@ -247,9 +254,7 @@ export const CampaignPlayPanel: React.FC<Props> = ({
 
         <div className="side-panel">
           <div className="tiny muted">
-            {match.isRewardEligible
-              ? 'Server-authoritative campaign match: every bot reply, result, XP, AP, and unlock is decided strictly by the backend.'
-              : 'Practice-only match: zero server XP, AP, or Kingdom unlocks.'}
+            {match.isRewardEligible ? 'Kingdom campaign · Unrated' : 'Practice · Unrated'}
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <button className="btn btn-sm" disabled={busy || match.status !== 'active'} onClick={() => void handleOfferDraw()}>
@@ -271,8 +276,27 @@ export const CampaignPlayPanel: React.FC<Props> = ({
       <PostGameResultModal
         open={resultOpen && match.status !== 'active'}
         onClose={() => setResultOpen(false)}
-        title={match.outcome === 'draw' ? 'Draw' : playerWon ? 'Victory!' : 'Defeat'}
-        subtitle={`${match.terminationReason ?? 'Completed'} · ${rewardLine}`}
+        title={match.outcome === 'draw' ? 'Draw' : match.outcome === 'aborted' ? 'Game Aborted' : playerWon ? 'Victory!' : 'Defeat'}
+        outcome={match.outcome}
+        outcomeKind={match.outcome === 'draw' ? 'draw' : match.outcome === 'aborted' ? 'abort' : playerWon ? 'victory' : 'defeat'}
+        myColor={match.playerColor}
+        terminationReason={match.terminationReason}
+        whiteMeta={match.playerColor === 'white' ? player : opponent}
+        blackMeta={match.playerColor === 'black' ? player : opponent}
+        xpAwarded={rewardEligible ? completion?.xp : undefined}
+        apAwarded={rewardEligible ? completion?.ap : undefined}
+        ratingScopeLabel={match.isRewardEligible ? 'Kingdom campaign · Unrated' : 'Practice · Unrated'}
+        onKingdomMap={onClose}
+        kingdomUnlock={rewardEligible && completion?.armyUnlocked ? {
+          armyName: armyName ?? botName,
+          avatarSrc: botAvatar,
+          artSrc: kingdomSheet(armyId),
+          nextBotName: nextBot?.kingName,
+          nextBotElo: nextBot?.targetElo,
+          nextBotAvatarSrc: kingdomAvatar(nextBot?.armyId),
+          onNextOpponent: nextBot && onNextOpponent ? () => onNextOpponent(nextBot.id) : undefined,
+          onKingdomMap: onClose,
+        } : undefined}
         scoreLabel={scoreLabel}
         whiteName={match.playerColor === 'white' ? playerName : botName}
         blackName={match.playerColor === 'black' ? playerName : botName}

@@ -107,6 +107,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
   PostGameResultData? _lastResultData;
   StoredMatchSummary? _lastCompletedSummary;
   bool _lastHasNewJump = false;
+  bool _resultAnimationPlayed = false;
   String? _hintText;
   Timer? _clockTimer;
   final Stopwatch _clockElapsed = Stopwatch();
@@ -278,6 +279,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     _lastResultData = null;
     _lastCompletedSummary = null;
     _lastHasNewJump = false;
+    _resultAnimationPlayed = false;
     _hintText = null;
     _aiThinking = false;
     _game = ChessGameController(
@@ -353,7 +355,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     setState(() {
       _serverStarting = true;
       _aiThinking = true;
-      _serverStatusNote = 'Connecting verified campaign match...';
+      _serverStatusNote = 'Preparing match…';
     });
     try {
       final active = await _campaignClient.listActiveMatches(botId: bot.id);
@@ -383,7 +385,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
           _aiThinking = false;
           _clockElapsed..reset()..start();
           _serverStatusNote = rawMoves.isNotEmpty
-              ? 'Resumed verified campaign match (ply ${rawMoves.length})'
+              ? 'Game resumed'
               : null;
         });
         _voice?.onTurnChanged();
@@ -407,7 +409,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
         _aiThinking = false;
         _clockElapsed..reset()..start();
         _serverStatusNote = started.forcedPracticeOnly
-            ? 'Practice only — no server rewards for this match.'
+            ? 'Practice game'
             : null;
       });
       _voice?.onTurnChanged();
@@ -419,7 +421,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
         _serverStarting = false;
         _aiThinking = false;
         _clockElapsed..reset()..start();
-        _serverStatusNote = 'Offline practice — local provisional only (no server XP/AP/unlocks).';
+        _serverStatusNote = 'Offline practice';
       });
       if (_game.turn != _playerSide && !_game.isGameOver) {
         unawaited(_triggerBotMove());
@@ -619,19 +621,19 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       } else if (e.statusCode == 503 || e.statusCode >= 500) {
         setState(() {
           _aiThinking = false;
-          _serverStatusNote = 'Server busy — tap Retry to resend move safely.';
+          _serverStatusNote = 'Connection busy · Retry';
         });
       } else {
         await _resyncServerBoard(bot.id, matchId);
         if (mounted) {
-          setState(() => _serverStatusNote = e.message);
+          setState(() => _serverStatusNote = 'Could not complete the move. Try again.');
         }
       }
     } catch (_) {
       if (!mounted) return;
       setState(() {
         _aiThinking = false;
-        _serverStatusNote = 'Connection lost — tap Retry when back online (no victory awarded offline).';
+        _serverStatusNote = 'Connection interrupted · Retry';
       });
     }
   }
@@ -653,14 +655,14 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       setState(() {
         _pendingRetryMove = null;
         _aiThinking = false;
-        _serverStatusNote = 'Synchronized with latest server move.';
+        _serverStatusNote = 'Game resumed';
       });
       _voice?.onTurnChanged();
     } catch (_) {
       if (!mounted) return;
       setState(() {
         _aiThinking = false;
-        _serverStatusNote = 'Could not sync board — tap Retry.';
+        _serverStatusNote = 'Could not reconnect · Retry';
       });
     }
   }
@@ -779,14 +781,14 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
           );
         } else {
           ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(res['reason']?.toString() ?? 'Draw offer declined.')),
+            SnackBar(content: const Text('Draw offer declined.')),
           );
         }
       } catch (_) {
         if (!mounted) return;
         setState(() => _checkingDrawOffer = false);
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Could not reach server for draw decision.')),
+          const SnackBar(content: Text('Could not send draw offer. Try again.')),
         );
       }
       return;
@@ -796,7 +798,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            formatBotDrawDeclineReason(fullmoves: _game.position.fullmoves, whiteEvalCp: 0),
+            'Draw offer declined. Try again later.',
           ),
         ),
       );
@@ -810,7 +812,6 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     if (!mounted || _game.isGameOver) return;
     final botSide = _playerSide.opposite;
     final botEvalCp = _game.turn == botSide ? sideToMoveEval : -sideToMoveEval;
-    final whiteEvalCp = _game.turn == Side.white ? sideToMoveEval : -sideToMoveEval;
     setState(() => _checkingDrawOffer = false);
 
     if (botEvalCp.abs() <= 60) {
@@ -823,7 +824,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            formatBotDrawDeclineReason(fullmoves: _game.position.fullmoves, whiteEvalCp: whiteEvalCp),
+            'Draw offer declined.',
           ),
         ),
       );
@@ -884,20 +885,6 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     _handleGameFinished();
   }
 
-  String? _onlineAiTermination() => switch (_game.termination) {
-    GameTermination.checkmate => 'checkmate',
-    GameTermination.stalemate => 'stalemate',
-    GameTermination.insufficientMaterial => 'insufficient_material',
-    GameTermination.threefoldRepetitionClaim => 'threefold_repetition',
-    GameTermination.fivefoldRepetition => 'fivefold_repetition',
-    GameTermination.fiftyMoveRuleClaim => 'fifty_move_rule',
-    GameTermination.seventyFiveMoveRule => 'seventy_five_move_rule',
-    GameTermination.resignation => 'resignation',
-    GameTermination.drawAgreement => 'agreement',
-    GameTermination.timeout => 'timeout',
-    _ => null,
-  };
-
   Future<void> _handleGameFinished({Map<String, dynamic>? serverCompletion}) async {
     if (_resultShown) return;
     _resultShown = true;
@@ -914,7 +901,8 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
 
     final app = ref.read(appStateProvider);
     final notifier = ref.read(appStateProvider.notifier);
-    String rewardSummary = '';
+    int xpAwarded = 0;
+    int apAwarded = 0;
     String? unlockedArmyBanner;
     String? unlockedBotBanner;
     bool hasNewJump = false;
@@ -940,30 +928,9 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     };
 
     if (widget.config.isOnlineAi) {
-      final opponent = widget.config.onlineAiOpponent!;
-      final tc = widget.config.timeControl;
       final result = _game.winner == null ? 'draw' : _game.winner == _playerSide ? 'win' : 'loss';
-      final reason = _onlineAiTermination();
-      Map<String, dynamic>? payload;
-      // Client-claimed timeout wins/resignation wins cannot be verified.
-      if (_game.uciMoves.length >= 4 && reason != null &&
-          !(reason == 'timeout' && result != 'loss') &&
-          !(reason == 'resignation' && result != 'loss')) {
-        payload = {
-          'aiIdentityId': opponent['id'],
-          'matchClassification': 'HUMAN_VS_AI_FALLBACK',
-          'timeCategory': tc.category.name,
-          'timeControlLabel': tc.label,
-          'initialSeconds': tc.initialSeconds,
-          'incrementSeconds': tc.incrementSeconds,
-          'playerColor': _playerSide == Side.white ? 'white' : 'black',
-          'uciMoves': List<String>.of(_game.uciMoves),
-          'terminationReason': reason,
-          'declaredResult': result,
-          'idempotencyKey': finishedId,
-          'openingName': GameReviewService.identifyOpening(_game.uciMoves),
-        };
-      }
+      // Legacy/local AI sessions can only preserve a local, unrated record.
+      const Map<String, dynamic>? payload = null;
       final armies = _resolveArmies(app);
       final localSummary = StoredMatchSummary(
         id: finishedId, mode: 'Online AI Practice', whiteName: whiteName, blackName: blackName,
@@ -979,11 +946,9 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
           owner: _matchOwner, summary: localSummary, payload: payload,
         );
         reviewId = _onlineAiSummary!.id;
-        rewardSummary = 'AI competitive rating is separate. No human rating, XP or AP change.';
       } catch (_) {
         // Do not claim a durable save when SQLite failed.
         _onlineAiSummary = localSummary.withAiSync('unrated');
-        rewardSummary = 'Local save failed. Export the PGN to keep this game.';
       }
       if (!mounted || _matchId != finishedId || notifier.localOwnerKey != _matchOwner) return;
       notifier.playSound(result == 'win' ? AscendraSoundEvent.victory
@@ -1038,17 +1003,15 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
               whiteName: whiteName,
               blackName: blackName,
             );
-      rewardSummary = CampaignMatchClient.formatRewardSummary(
-        isPracticeOnly: outcome.isPracticeOnly,
-        isCustomPosition: isCustomFen,
-        isServerAuthoritative: serverCompletion != null && !outcome.isPracticeOnly,
-        xp: outcome.xp,
-        ap: outcome.ap,
-      );
+      if (!outcome.isPracticeOnly && serverCompletion != null) {
+        xpAwarded = outcome.xp;
+        apAwarded = outcome.ap;
+      }
       if (!outcome.isPracticeOnly && serverCompletion != null) {
         unlockedBotBanner = outcome.unlockedBotName;
         unlockedArmyBanner = outcome.unlockedArmyName;
-        hasNewJump = outcome.unlockedBotName != null || ref.read(appStateProvider).hasPendingCampaignJump;
+        hasNewJump = outcome.unlockedBotName != null;
+        if (outcome.unlockedArmyName != null) notifier.playSound(AscendraSoundEvent.armyUnlock, dedupeKey: "$finishedId:unlock");
       }
     } else if (widget.config.isPassAndPlay) {
       final resStr = _game.winner == null
@@ -1068,13 +1031,12 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
         whiteArmyId: armies.whiteArmyId,
         blackArmyId: armies.blackArmyId,
       );
-      rewardSummary = 'Pass & Play — Offline local game (no rating, XP, AP, or Relic credit).';
     }
 
     final title = _game.winner == null
         ? 'Draw'
         : widget.config.bot != null
-            ? (_game.winner == _playerSide ? 'Victory!' : 'Defeat')
+            ? (_game.winner == _playerSide ? 'Victory' : 'Defeat')
             : (_game.winner == Side.white ? 'White Wins!' : 'Black Wins!');
 
     final reviewArmies = _resolveArmies(app);
@@ -1125,6 +1087,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       _game.terminationLabel(),
       isDraw: isDrawRes,
       isWin: isWinRes,
+      neutral: widget.config.isPassAndPlay,
     );
     final api = ref.read(appStateProvider.notifier).apiClient;
     final myAvatarUrl = app.isGuest
@@ -1134,7 +1097,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       title: title,
       score: _game.resultString(),
       terminationReason: friendlyReason,
-      matchClassification: widget.config.isOnlineAi ? 'Online AI Competitive' : widget.config.isPassAndPlay
+      matchClassification: widget.config.isOnlineAi ? 'Online practice' : widget.config.isPassAndPlay
           ? 'Pass & Play'
           : (widget.config.isPractice || localUnverifiedCampaign)
               ? 'Practice (Unrated)'
@@ -1153,20 +1116,28 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       blackRatingText: widget.config.bot != null
           ? (_playerSide == Side.black ? null : '$_opponentDisplayRating Elo')
           : null,
-      opponentIsAi: widget.config.bot != null,
+      whiteIsAi: widget.config.bot != null && _playerSide == Side.black,
+      blackIsAi: widget.config.bot != null && _playerSide == Side.white,
+      whiteAvatar: widget.config.bot != null && _playerSide == Side.black && !widget.config.isOnlineAi
+          ? KingAvatarWidget(resolver: ref.read(bootstrapProvider).resolver, armyId: widget.config.bot!.armyId) : null,
+      blackAvatar: widget.config.bot != null && _playerSide == Side.white && !widget.config.isOnlineAi
+          ? KingAvatarWidget(resolver: ref.read(bootstrapProvider).resolver, armyId: widget.config.bot!.armyId) : null,
       isVictory: isWinRes,
       isDraw: isDrawRes,
-      ratingLabel: widget.config.isOnlineAi
-          ? (_onlineAiSummary?.aiSyncLabel ?? 'AI game — unrated')
-          : widget.config.bot != null ? 'Campaign · Fixed ${widget.config.bot!.targetElo}' : null,
-      rewardSummary: rewardSummary,
+      neutral: widget.config.isPassAndPlay,
+      isCampaign: widget.config.isRewardEligibleConquest,
+      reducedMotion: app.reducedMotion,
+      xpAwarded: xpAwarded,
+      apAwarded: apAwarded,
       openingName: GameReviewService.identifyOpening(_game.uciMoves),
       totalMoves: (_game.moves.length / 2).ceil(),
       pgn: pgn,
-      extraUnlockedBanner: [
-        if (unlockedBotBanner != null) 'Next King reached: $unlockedBotBanner',
-        if (unlockedArmyBanner != null) 'Collection reward: $unlockedArmyBanner unlocked!',
-      ].join('\n'),
+      unlockedArmyName: unlockedArmyBanner,
+      unlockedOpponentName: unlockedBotBanner,
+      unlockArtwork: unlockedArmyBanner == null ? null : KingAvatarWidget(
+        resolver: ref.read(bootstrapProvider).resolver, armyId: widget.config.bot!.armyId, size: 62),
+      progression: unlockedArmyBanner != null ? 1.0 : null,
+      progressionLabel: widget.config.isRewardEligibleConquest ? 'Conquest progress' : null,
     );
 
     AppUpdateService.setActiveGame(false);
@@ -1191,20 +1162,12 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     final resultData = _lastResultData;
     final matchForReview = _lastCompletedSummary;
     if (resultData == null || matchForReview == null) return;
+    final skipAnimation = _resultAnimationPlayed;
+    _resultAnimationPlayed = true;
     showPostGameResultModal(
       context,
       data: resultData,
-      ratingLabelWidget: widget.config.isOnlineAi ? Consumer(builder: (ctx, ref, _) {
-        final app = ref.watch(appStateProvider);
-        final owner = ref.read(appStateProvider.notifier).localOwnerKey;
-        if (owner != _matchOwner) return const Text('Account changed');
-        final current = _currentAiSummary(app, matchForReview);
-        return Text(
-          current.aiSyncLabel ?? 'AI competitive',
-          textAlign: TextAlign.center,
-          style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
-        );
-      }) : null,
+      skipAnimation: skipAnimation,
       onGameReview: () {
         if (widget.config.isOnlineAi && ref.read(appStateProvider.notifier).localOwnerKey != _matchOwner) return;
         final review = widget.config.isOnlineAi
@@ -1215,6 +1178,11 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
         );
       },
       onRematch: () => setState(_initMatch),
+      rematchLabel: resultData.isCampaign && resultData.isVictory != true ? 'Retry' : 'Rematch',
+      continueLabel: _lastHasNewJump ? 'Next Opponent' : 'Kingdom Map',
+      onContinue: resultData.isCampaign ? () => Navigator.pushReplacement(context,
+        MaterialPageRoute(builder: (_) => const KingdomsScreen(initialView: 1))) : null,
+
       onNewGame: () {
         final builder = widget.config.onlineNewGameBuilder;
         if (builder != null) {
@@ -1223,16 +1191,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
           setState(_initMatch);
         }
       },
-      onReturnHome: () {
-        if (_lastHasNewJump) {
-          Navigator.pushReplacement(
-            context,
-            MaterialPageRoute(builder: (_) => const KingdomsScreen(initialView: 1)),
-          );
-        } else {
-          Navigator.of(context).popUntil((r) => r.isFirst);
-        }
-      },
+      onReturnHome: () => Navigator.of(context).popUntil((r) => r.isFirst),
     );
   }
 
@@ -1716,7 +1675,7 @@ class _PlayerBar extends StatelessWidget {
                     if (isAiOpponent) ...[
                       const SizedBox(width: 5),
                       const Tooltip(
-                        message: 'AI opponent · separate AI rating',
+                        message: 'AI opponent',
                         child: _ModeBadge('AI', AscendraColors.warning),
                       ),
                     ],

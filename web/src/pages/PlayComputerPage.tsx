@@ -113,7 +113,7 @@ export const PlayComputerPage: React.FC = () => {
     const b = BANDS.find((x) => x.id === band) ?? BANDS[0];
     const q = query.trim().toLowerCase();
     return opponents.filter((ai) => {
-      const r = Math.round(ai.ratings.blitz?.rating ?? ai.calibratedStrengthElo);
+      const r = Math.round(ai.calibratedStrengthElo);
       if (r < b.min || r > b.max) return false;
       if (!q) return true;
       return ai.displayName.toLowerCase().includes(q) || ai.personality.toLowerCase().includes(q) || ai.handle.toLowerCase().includes(q) || ai.countryCode.toLowerCase() === q;
@@ -145,7 +145,7 @@ export const PlayComputerPage: React.FC = () => {
       });
       if (sessionRef.current === session) {
         if (saved?.match?.id) setSavedMatchId(saved.match.id);
-        setSavedNotice('AI match saved & dynamic AI rating updated. Human competitive ratings unaffected.');
+        setSavedNotice('Practice game saved. Overall Elo unchanged.');
       }
     } catch (e: any) {
       if (sessionRef.current === session) setSavedNotice(`Match could not be saved: ${e.message}`);
@@ -299,7 +299,7 @@ export const PlayComputerPage: React.FC = () => {
               <div>
                 <div className="player-name">
                   {selected?.displayName ?? 'Select AI'} <span className="badge badge-ai">AI</span>{' '}
-                  {selected && <span className="muted small">· {Math.round(selected.ratings.blitz?.rating ?? selected.calibratedStrengthElo)}</span>}
+                  {selected && <span className="muted small">· {Math.round(selected.calibratedStrengthElo)}</span>}
                 </div>
                 <div className="captured-row">
                   {(topSide === 'w' ? mat.whiteCaptured : mat.blackCaptured).map((p, i) => <img key={i} src={pieceUrl(topSide === 'w' ? 'b' : 'w', p)} alt={p} />)}
@@ -415,7 +415,7 @@ export const PlayComputerPage: React.FC = () => {
                     </div>
                     <div className="tiny muted">{ai.personality}</div>
                   </div>
-                  <strong className="small">{Math.round(ai.ratings.blitz?.rating ?? ai.calibratedStrengthElo)}</strong>
+                  <strong className="small">{Math.round(ai.calibratedStrengthElo)}</strong>
                 </div>
               ))}
             </div>
@@ -438,6 +438,10 @@ export const PlayComputerPage: React.FC = () => {
         scoreLabel={resultMeta?.score ?? ''}
         whiteName={playerColor === 'w' ? (user?.profile.displayName ?? 'You') : (selected?.displayName ?? 'AI')}
         blackName={playerColor === 'b' ? (user?.profile.displayName ?? 'You') : (selected?.displayName ?? 'AI')}
+        myColor={playerColor === 'w' ? 'white' : 'black'}
+        whiteMeta={playerColor === 'w' ? { id: user?.id, displayName: user?.profile.displayName ?? 'You' } : { displayName: selected?.displayName ?? 'AI', isAi: true, rating: selected?.calibratedStrengthElo }}
+        blackMeta={playerColor === 'b' ? { id: user?.id, displayName: user?.profile.displayName ?? 'You' } : { displayName: selected?.displayName ?? 'AI', isAi: true, rating: selected?.calibratedStrengthElo }}
+        ratingScopeLabel="Practice · Unrated"
         moveCount={uciHistory.length}
         pgn={game.pgn()}
         reviewHref={savedMatchId ? `/review?matchId=${encodeURIComponent(savedMatchId)}` : '/review'}

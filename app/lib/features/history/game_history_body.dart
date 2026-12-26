@@ -302,6 +302,7 @@ class GameHistoryCard extends StatelessWidget {
     final stamp =
         '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')} ${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}';
     final delta = entry.ratingDelta;
+    final ratingLabel = match.historyMetadata['ratingSystem'] == 'overall_v1' ? 'Elo' : 'Historical rating';
     return Card(
       margin: const EdgeInsets.only(bottom: 8),
       child: InkWell(
@@ -345,7 +346,7 @@ class GameHistoryCard extends StatelessWidget {
               ),
               const SizedBox(height: 5),
               Text(
-                '${match.terminationReason} · ${entry.fullMoves} moves${delta == null ? "" : " · Rating ${delta >= 0 ? '+' : ''}${delta.toStringAsFixed(1)}"}',
+                '${match.terminationReason} · ${entry.fullMoves} moves${delta == null ? "" : " · $ratingLabel ${delta >= 0 ? '+' : ''}${delta.toStringAsFixed(1)}"}',
               ),
               if (entry.status == 'invalidated') const Text('Invalidated game · rating may not count'),
               if (entry.durationSeconds != null)

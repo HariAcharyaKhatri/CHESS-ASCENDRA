@@ -5,7 +5,7 @@ import { createApp } from '../app.js';
 import { AscendraStore } from '../store/inMemoryStore.js';
 
 describe('Phase 10 — Fixed AI Ratings, Separate Leaderboards, Duplicate Challenge Cleanup & Durable Register', () => {
-  it('freezes AI ratings on win/loss/draw while updating human AI competitive rating and keeping official human rating isolated', async () => {
+  it('keeps legacy client-submitted AI wins and draws unrated while preserving fixed AI strength', async () => {
     const cfg = loadConfig();
     const store = new AscendraStore(cfg);
     const app = createApp(store, cfg);
@@ -36,14 +36,14 @@ describe('Phase 10 — Fixed AI Ratings, Separate Leaderboards, Duplicate Challe
       })
       .expect(201);
 
-    expect(resWin.body.humanRatingDelta).toBeGreaterThan(0);
+    expect(resWin.body.humanRatingDelta).toBe(0);
     expect(resWin.body.aiOpponent.rating.rating).toBe(startAiBlitz);
     expect(resWin.body.aiOpponent.ratingDelta).toBe(0);
     expect(resWin.body.aiOpponent.fixedRating).toBe(true);
-    expect(resWin.body.match.ratingScope).toBe('ai_competitive');
+    expect(resWin.body.match.ratingScope).toBe('unrated');
     expect(resWin.body.match.opponentFixedRating).toBe(true);
     expect(ai.calibratedStrengthElo).toBe(startAiStrength);
-    expect(ai.wins + ai.losses + ai.draws).toBe(1);
+    expect(ai.wins + ai.losses + ai.draws).toBe(0);
     expect(store.ratings.get(human.id)!.blitz.rating).toBe(startHumanRanked);
 
     // Draw also keeps AI rating fixed
@@ -66,16 +66,14 @@ describe('Phase 10 — Fixed AI Ratings, Separate Leaderboards, Duplicate Challe
       .expect(201);
     expect(resDraw.body.aiOpponent.rating.rating).toBe(startAiBlitz);
     expect(resDraw.body.aiOpponent.ratingDelta).toBe(0);
-    expect(ai.draws).toBe(1);
+    expect(ai.draws).toBe(0);
 
     // Separate leaderboard categories
     const lbHumans = await request(app).get('/api/v1/leaderboards/blitz?category=humans').expect(200);
     const lbAiComp = await request(app).get('/api/v1/leaderboards/blitz?category=ai_competitive').expect(200);
     const lbAiOpps = await request(app).get('/api/v1/leaderboards/blitz?category=ai').expect(200);
     expect(lbHumans.body.entries.length).toBe(0); // Human vs Human untouched!
-    expect(lbAiComp.body.entries.length).toBe(1);
-    expect(lbAiComp.body.entries[0].username).toBe('P10Human');
-    expect(lbAiComp.body.entries[0].ratingScope).toBe('ai_competitive');
+    expect(lbAiComp.body.entries).toEqual(lbHumans.body.entries);
     expect(lbAiOpps.body.entries.length).toBeGreaterThan(0);
     expect(lbAiOpps.body.entries[0].fixedRating).toBe(true);
   });

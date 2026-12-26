@@ -1,3 +1,4 @@
+import '../../shared/widgets/overall_rating_card.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import '../../core/theme/app_theme.dart';
@@ -37,11 +38,11 @@ class _AiProfileScreenState extends ConsumerState<AiProfileScreen> {
         _data = res;
         _loading = false;
       });
-    } catch (e) {
+    } catch (_) {
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _error = 'Could not load AI profile: $e';
+        _error = 'Could not load profile. Please retry.';
       });
     }
   }
@@ -50,8 +51,6 @@ class _AiProfileScreenState extends ConsumerState<AiProfileScreen> {
   Widget build(BuildContext context) {
     final d = _data;
     final country = CountryInfo.byCode(d?['countryCode']?.toString());
-    final ratings = d?['ratings'] as Map<String, dynamic>?;
-    final peaks = d?['peakRatings'] as Map<String, dynamic>?;
     final openings = (d?['openingPreferences'] as List<dynamic>? ?? const []).map((e) => e.toString()).toList();
     final totalGames = (d?['totalGames'] as num?)?.toInt() ?? 0;
     final wins = (d?['wins'] as num?)?.toInt() ?? 0;
@@ -122,37 +121,7 @@ class _AiProfileScreenState extends ConsumerState<AiProfileScreen> {
                   ),
                 ),
                 const SizedBox(height: 12),
-                const Text('Dynamic AI Ratings (Separate from Human Leaderboards)',
-                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
-                const SizedBox(height: 8),
-                GridView.count(
-                  shrinkWrap: true,
-                  physics: const NeverScrollableScrollPhysics(),
-                  crossAxisCount: 2,
-                  mainAxisSpacing: 8,
-                  crossAxisSpacing: 8,
-                  childAspectRatio: 2.15,
-                  children: ['bullet', 'blitz', 'rapid', 'classical'].map((cat) {
-                    final rMap = ratings?[cat] as Map<String, dynamic>?;
-                    final cur = (rMap?['rating'] as num?)?.round() ?? (d?['calibratedStrengthElo'] as num?)?.round() ?? 1200;
-                    final peak = (peaks?[cat] as num?)?.round() ?? cur;
-                    return Card(
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(cat[0].toUpperCase() + cat.substring(1),
-                                style: TextStyle(fontSize: 11, color: Colors.grey.shade400)),
-                            Text('$cur  (Peak $peak)',
-                                style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: AscendraColors.gold)),
-                          ],
-                        ),
-                      ),
-                    );
-                  }).toList(),
-                ),
+                OverallRatingCard(rating: d?['rating'] as num? ?? d?['calibratedStrengthElo'] as num?, isAi: true),
                 const SizedBox(height: 12),
                 Card(
                   child: Padding(
@@ -160,7 +129,7 @@ class _AiProfileScreenState extends ConsumerState<AiProfileScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text('Recorded Matches (Real Data Only)', style: TextStyle(fontWeight: FontWeight.w700)),
+                        const Text('Match record', style: TextStyle(fontWeight: FontWeight.w700)),
                         const SizedBox(height: 6),
                         Text('Total Games: $totalGames'),
                         Text('Wins: $wins • Losses: $losses • Draws: $draws'),

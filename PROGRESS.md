@@ -1,5 +1,17 @@
 # Chess Ascendra — Progress Tracker
 
+## 2026-12-26 — Phase 11 premium Emerald UI & Overall Elo
+
+**Baseline:** `f81157e80317a7f678c9d23747842d05d8c75d6def4d5983d88b5ff11488069e`. Owner approved a single Overall Elo and the revised visual direction.
+
+- [x] Single official Glicko-2 rating across all timed ranked human/authoritative AI games; archived category and practice ratings preserved. Friends/direct challenges, casual, Kingdom/campaign, practice and aborted remain unrated.
+- [x] Server-issued AI matches use the ordinary online protocol, server bot turns, legal validation, fixed calibrated strength, exact offered opponent, no client replay rating, no weak repeated opponent farming, fair-play holds, and idempotent durable settlement.
+- [x] Additive migration 013 and transaction-consistent canonical rating, settlement and snapshots; active AI incremental move recovery.
+- [x] Premium Emerald palettes, mode-aware result dialogs and reward/Kingdom artwork, neutral draws/aborts, one rating shown in profiles/ranks/history, real confirmed reward and rating transitions, no technical fixed rating labels; Android voice/clock cleanup and verified history.
+- [x] Android Theme → Pieces: real King thumbnails for all 29 sets (Standard + Starlight + 27 kingdoms), locked indicators, actual selected board pieces and compact footer without overflow.
+- [x] Local verification: backend lint, build and 99/99 tests; web lint, build and 75/75 tests; Flutter 3.50.4 analyze and 231/231 tests including optional real Stockfish WASM; isolated PostgreSQL (PGlite) all 13 migrations with seeded legacy data, idempotent rerun, actual PG-wire runtime settlement and incremental active AI restart/retry. Chromium mobile 390×844 and desktop 1440×900 actual app source with mocked test services; Flutter widget tests at 360×640 and 390×844, piece assets visually inspected.
+- [ ] Production deployment, actual Neon data migration, physical Android device testing / APK size and AOT frame metrics not yet verified. All sample screenshots use fixtures, not real player data. Historical suspicious rows were not examined against production; no data deleted. Existing old client compatibility is provided without competitive replay credit; rollout requires coordinated backend and client deployment.
+
 **Last Updated:** 2026-12-23  
 **Current Milestone:** Phase 1 (Standard Classic Defaults & 9 Independent Cosmetics), Phase 2 (Brilliant Move `!!` Deep Verification), and Phase 3 (Hands-Free Voice Chess & Blindfold Mode) implemented & verified with automated tests (**LOCAL ONLY** — NOT pushed to public GitHub)
 

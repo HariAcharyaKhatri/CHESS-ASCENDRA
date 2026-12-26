@@ -92,5 +92,5 @@ CHESS ASCENDRA/
    - `StockfishUciAdapter` (modular native Stockfish binary / FFI adapter; note GPLv3 compliance in `LICENSES.md`)
    - `HybridLocalChessEngine` (pure-Dart alpha-beta + quiescence + personality weights + opening book + controlled blunder/temperature model executing in a background Dart `Isolate` so the Android app works fully offline on every device/emulator immediately).
 5. **Cosmetic Fairness:** Equipped armies affect rendering only. Legal moves, physics, hitboxes, and outcomes are strictly identical for every army.
-6. **Three Independent Progressions:** Online Competitive Ratings (Glicko-2 per time category), XP/Level (unbounded, non-spendable), and AP (integer spendable ledger).
+6. **Three Independent Progressions:** One Online Competitive Overall Elo (Glicko-2 shared across timed ranked human and authoritative AI games), XP/Level (unbounded, non-spendable), and AP (integer spendable ledger).
 7. **Zero Active-Game Coaching:** Hints, undo, and engine evaluation are structurally blocked in ranked online games and reward-eligible conquest sessions.

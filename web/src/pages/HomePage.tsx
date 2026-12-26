@@ -21,13 +21,14 @@ import { ChessBoard } from '../components/ChessBoard';
 import { CountryFlag } from '../components/CountryFlag';
 import { PlayerAvatar } from '../components/PlayerAvatar';
 import { GameHistoryTable, type HistoryMatchRow } from '../components/GameHistoryTable';
+import { kingdomAvatar } from '../utils/kingdomArt';
 
 const START_FEN = new Chess().fen();
 const QUICK_PRESETS = [
   { label: '1+0', name: '1+0', cat: 'bullet' },
-  { label: '2+1', name: '2+1', cat: 'bullet' },
-  { label: '5+0', name: '5+0', cat: 'blitz' },
+  { label: '3+2', name: '3+2', cat: 'blitz' },
   { label: '10+0', name: '10+0', cat: 'rapid' },
+  { label: '15+10', name: '15+10', cat: 'rapid' },
 ];
 
 function fmtClock(ms: number): string {
@@ -48,14 +49,14 @@ export const HomePage: React.FC = () => {
   const { user } = useAuth();
   const { connected, incomingChallenges } = useRealtime();
   const nav = useNavigate();
-  const [selectedTc, setSelectedTc] = useState('5+0');
+  const [selectedTc, setSelectedTc] = useState('10+0');
   const [recentMatches, setRecentMatches] = useState<HistoryMatchRow[]>([]);
   const [recoverableMatch, setRecoverableMatch] = useState<any | null>(null);
   const [friends, setFriends] = useState<Array<{ id: string; username: string; online: boolean }>>([]);
-  const [nextBot, setNextBot] = useState<{ kingName: string; armyName: string; targetElo: number } | null>(null);
+  const [nextBot, setNextBot] = useState<{ kingName: string; armyName: string; armyId?: string; targetElo: number } | null>(null);
 
   useEffect(() => {
-    apiRequest<{ bots?: Array<{ kingName: string; armyName: string; targetElo: number }> }>('/api/v1/config/registry', { auth: false })
+    apiRequest<{ bots?: Array<{ kingName: string; armyName: string; armyId?: string; targetElo: number }> }>('/api/v1/config/registry', { auth: false })
       .then((d) => {
         const list = d.bots ?? [];
         const highest = user?.profile.highestDefeatedBotElo ?? 0;
@@ -111,6 +112,10 @@ export const HomePage: React.FC = () => {
 
   return (
     <div className="dash-root">
+      <div className="home-heading">
+        <div className="rating-eyebrow">YOUR ARENA</div>
+        <h1>Ready to play?</h1>
+      </div>
       {/* Compact Identity Strip (No Oversized Hero!) */}
       <div className="dash-identity-bar">
         {user ? (
@@ -118,6 +123,7 @@ export const HomePage: React.FC = () => {
             <PlayerAvatar userId={user.id} avatarVersion={user.profile.avatarVersion} displayName={user.profile.displayName} size={34} isMe />
             <CountryFlag code={user.profile.countryCode} width={18} height={13} />
             <span className="dash-username">{user.profile.displayName}</span>
+            {user.ratings.overall && <span className="tiny secondary">Elo {Math.round(user.ratings.overall.rating)}</span>}
             <span className="badge badge-gold"><Award size={11} /> {relic.name}</span>
           </Link>
         ) : (
@@ -173,7 +179,7 @@ export const HomePage: React.FC = () => {
             {/* Quick Online Matchmaking Launcher */}
             <div className="dash-launcher">
               <div className="tiny muted" style={{ fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.06em' }}>
-                Play Online
+                Quick Match
               </div>
               <div className="dash-tc-row">
                 {QUICK_PRESETS.map((p) => (
@@ -192,7 +198,7 @@ export const HomePage: React.FC = () => {
                 className="btn btn-primary btn-lg btn-block"
                 onClick={() => nav(`/play?tc=${encodeURIComponent(selectedTc)}`)}
               >
-                <Swords size={18} /> Start Game
+                <Swords size={18} /> Play online
               </button>
               <div className="dash-quick-links">
                 <Link to="/bots" className="btn btn-block dash-mode-btn">
@@ -211,9 +217,9 @@ export const HomePage: React.FC = () => {
             </div>
 
             {/* Featured Card 1: Kingdom Conquest Progress */}
-            <div className="dash-feature-card">
-              <div className="dash-mini-board">
-                <ChessBoard fen={START_FEN} interactive={false} animateMoves={false} />
+            <div className="dash-feature-card home-kingdom-card">
+              <div className="home-feature-art">
+                {kingdomAvatar(nextBot?.armyId) ? <img src={kingdomAvatar(nextBot?.armyId)} alt="" /> : <Crown size={58} />}
               </div>
               <div className="dash-feature-meta">
                 <div className="dash-feature-title">
@@ -229,9 +235,9 @@ export const HomePage: React.FC = () => {
 
             {/* Featured Card 2: Latest Completed Game & Review */}
             <div className="dash-feature-card">
-              <div className="dash-mini-board">
+              {latestCompleted ? <div className="dash-mini-board">
                 <ChessBoard fen={latestFen} interactive={false} animateMoves={false} />
-              </div>
+              </div> : <div className="home-feature-art"><BarChart3 size={52} /></div>}
               <div className="dash-feature-meta">
                 <div className="dash-feature-title">
                   <BarChart3 size={15} style={{ color: 'var(--accent)' }} />
@@ -275,27 +281,11 @@ export const HomePage: React.FC = () => {
               <span>Stats</span>
               <Link to={user ? `/profile/${user.id}` : '/login'} className="tiny">Profile →</Link>
             </div>
-            <div className="dash-stat-list">
-              <div className="dash-stat-row">
-                <span className="dash-stat-label"><Zap size={14} style={{ color: '#E0B35F' }} /> Bullet</span>
-                <strong>{user ? Math.round(user.ratings.bullet.rating) : '—'}</strong>
-              </div>
-              <div className="dash-stat-row">
-                <span className="dash-stat-label"><Flame size={14} style={{ color: '#E07A5F' }} /> Blitz</span>
-                <strong>{user ? Math.round(user.ratings.blitz.rating) : '—'}</strong>
-              </div>
-              <div className="dash-stat-row">
-                <span className="dash-stat-label"><Clock size={14} style={{ color: 'var(--accent)' }} /> Rapid</span>
-                <strong>{user ? Math.round(user.ratings.rapid.rating) : '—'}</strong>
-              </div>
-              <div className="dash-stat-row">
-                <span className="dash-stat-label"><Hourglass size={14} style={{ color: '#7AB2FF' }} /> Classical</span>
-                <strong>{user ? Math.round(user.ratings.classical.rating) : '—'}</strong>
-              </div>
-              <div className="dash-stat-row">
-                <span className="dash-stat-label"><Cpu size={14} style={{ color: 'var(--muted)' }} /> AI Practice</span>
-                <strong>{user?.profile.aiPracticeRatings?.rapid ? Math.round(user.profile.aiPracticeRatings.rapid.rating) : '—'}</strong>
-              </div>
+            <div className="overall-rating home-overall-rating">
+              <span className="rating-eyebrow">OVERALL ELO</span>
+              <strong>{user?.ratings?.overall ? Math.round(user.ratings.overall.rating).toLocaleString() : '—'}</strong>
+              <span className="tiny muted">All ranked time controls</span>
+              <Link to="/ranks" className="btn btn-sm btn-block">Leaderboard</Link>
             </div>
           </div>
 

@@ -219,8 +219,6 @@ class LeaderboardScreen extends ConsumerStatefulWidget {
 }
 
 class _LeaderboardScreenState extends ConsumerState<LeaderboardScreen> {
-  String _category = 'humans'; // 'humans' | 'ai_competitive' | 'ai'
-  String _timeCat = 'blitz'; // 'bullet' | 'blitz' | 'rapid' | 'classical'
   List<Map<String, dynamic>> _entries = [];
   bool _loading = true;
   String? _error;
@@ -240,7 +238,7 @@ class _LeaderboardScreenState extends ConsumerState<LeaderboardScreen> {
       final res = await ref
           .read(appStateProvider.notifier)
           .apiClient
-          .getJson('/leaderboards/$_timeCat?category=$_category');
+          .getJson('/leaderboards/overall?category=humans');
       if (!mounted) return;
       setState(() {
         _entries = (res['entries'] as List<dynamic>? ?? const []).cast<Map<String, dynamic>>();
@@ -267,47 +265,16 @@ class _LeaderboardScreenState extends ConsumerState<LeaderboardScreen> {
       ),
       body: Column(
         children: [
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.fromLTRB(14, 10, 14, 4),
-            child: Row(
-              children: [
-                for (final item in const [
-                  ('humans', 'Human Competitive'),
-                  ('ai_competitive', 'AI Competitive'),
-                  ('ai', 'AI Opponents (Fixed)'),
-                ]) ...[
-                  ChoiceChip(
-                    label: Text(item.$2),
-                    selected: _category == item.$1,
-                    onSelected: (_) {
-                      setState(() => _category = item.$1);
-                      _load();
-                    },
-                  ),
-                  const SizedBox(width: 8),
-                ],
-              ],
-            ),
-          ),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.fromLTRB(14, 2, 14, 10),
-            child: Row(
-              children: [
-                for (final tc in const ['bullet', 'blitz', 'rapid', 'classical']) ...[
-                  ChoiceChip(
-                    label: Text(tc[0].toUpperCase() + tc.substring(1)),
-                    selected: _timeCat == tc,
-                    onSelected: (_) {
-                      setState(() => _timeCat = tc);
-                      _load();
-                    },
-                  ),
-                  const SizedBox(width: 8),
-                ],
-              ],
-            ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+            child: Row(children: [
+              Icon(Icons.leaderboard_outlined, size: 28, color: scheme.primary),
+              const SizedBox(width: 12),
+              Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text('Overall Elo', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800, color: scheme.onSurface)),
+                Text('Global ranking · All ranked time controls', style: TextStyle(color: scheme.onSurfaceVariant)),
+              ])),
+            ]),
           ),
           Expanded(
             child: _loading
@@ -323,11 +290,10 @@ class _LeaderboardScreenState extends ConsumerState<LeaderboardScreen> {
                             itemBuilder: (_, idx) {
                               final e = _entries[idx];
                               final rank = e['rank'] ?? (idx + 1);
-                              final isAi = e['isAi'] == true || _category == 'ai';
+                              final isAi = e['isAi'] == true;
                               final name = e['displayName']?.toString() ?? e['username']?.toString() ?? 'Player';
                               final rating = (e['rating'] as num?)?.round() ?? 1200;
                               final cc = e['countryCode']?.toString() ?? 'UN';
-                              final fixed = e['fixedRating'] == true || _category == 'ai';
                               return Card(
                                 child: ListTile(
                                   leading: SizedBox(
@@ -348,14 +314,14 @@ class _LeaderboardScreenState extends ConsumerState<LeaderboardScreen> {
                                       Expanded(
                                         child: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700)),
                                       ),
-                                      if (fixed)
+                                      if (isAi)
                                         Container(
                                           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                                           decoration: BoxDecoration(
                                             color: AscendraColors.gold.withValues(alpha: 0.16),
                                             borderRadius: BorderRadius.circular(5),
                                           ),
-                                          child: const Text('AI · Fixed', style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w800, color: AscendraColors.gold)),
+                                          child: const Text('AI', style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w800, color: AscendraColors.gold)),
                                         ),
                                     ],
                                   ),
@@ -394,7 +360,7 @@ class HelpSupportScreen extends StatelessWidget {
             child: ListTile(
               leading: Icon(Icons.sports_esports_outlined, color: AscendraColors.mint),
               title: Text('Match options'),
-              subtitle: Text('Choose Human only from the New Game options to exclude AI opponents. AI and human ratings remain separate.'),
+              subtitle: Text('Choose Human only in New Game options to play only other people.'),
             ),
           ),
           SizedBox(height: 8),

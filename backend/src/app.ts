@@ -17,6 +17,7 @@ import {
 import type { RedisCoordinator } from './database/redisCoordinator.js';
 import { createExpressRateLimiter } from './security/rateLimiter.js';
 import { AscendraStore, DomainError } from './store/inMemoryStore.js';
+import type { MatchRecord } from './store/types.js';
 import { BotEnginePool, type BotEnginePoolMetrics } from './modules/chess/botEnginePool.js';
 import { SUPPORTED_COUNTRIES } from './modules/ai/countryCatalog.js';
 import {
@@ -55,6 +56,8 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
   const app = express();
   const isProd = config.nodeEnv === 'production';
   const botEnginePool = deps.botEnginePool ?? new BotEnginePool({ forceInProcess: config.nodeEnv === 'test' });
+  const isAuthoritativeAi = (m: MatchRecord) => Boolean(m.aiIdentityId && m.verificationLevel === 'server_authoritative' &&
+    (m.mode === 'ranked_online' || m.mode === 'casual_online'));
   const botMatchLocks = new Set<string>();
   const withBotMatchLock = async <T>(matchId: string, fn: () => Promise<T>): Promise<T> => {
     if (botMatchLocks.has(matchId)) {
@@ -470,7 +473,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
             countryCode: p?.privacySettings?.showCountry === false ? 'UN' : (p?.countryCode ?? 'UN'),
             avatarVersion: av,
             avatarUrl: av > 0 ? `/api/v1/profiles/${u.id}/avatar?size=thumb&v=${av}` : null,
-            rating: Math.round(store.ratings.get(u.id)?.rapid?.rating ?? 1200),
+            rating: Math.round(store.getOverallRating(u.id).rating),
             online: presence.online,
             presenceStatus: presence.status,
             lastSeenAt: presence.lastSeenAt,
@@ -801,8 +804,9 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
   app.post(
     '/api/v1/matches/:matchId/ready',
     requireAuth,
-    asyncWrap((req, res) => {
+    asyncWrap(async (req, res) => {
       const out = store.markMatchPlayerReady(String(req.params.matchId), req.auth!.sub);
+      if (out.startedNow && isAuthoritativeAi(out.match)) await deps.ensurePersisted?.();
       const enriched = store.enrichMatchPayload(out.match);
       if (out.startedNow) {
         if (out.match.whiteUserId) store.emitToUser?.(out.match.whiteUserId, 'match:started', enriched);
@@ -815,7 +819,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
   app.post(
     '/api/v1/matches/:matchId/move',
     requireAuth,
-    asyncWrap((req, res) => {
+    asyncWrap(async (req, res) => {
       const schema = z.object({ uci: z.string().min(4).max(5) });
       const body = schema.parse(req.body);
       const result = store.applyOnlineMove(String(req.params.matchId), req.auth!.sub, body.uci);
@@ -833,6 +837,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         if (result.abortInfo.blackUserId) store.emitToUser?.(result.abortInfo.blackUserId, 'match:aborted', payload);
         return res.json(payload);
       }
+      if (result.match.status !== 'active') await deps.ensurePersisted?.();
       const enriched = store.enrichMatchPayload(result.match);
       const movePayload = { ...result, match: enriched, participants: enriched.participants };
       if (result.match.whiteUserId) store.emitToUser?.(result.match.whiteUserId, 'match:moved', movePayload);
@@ -848,8 +853,9 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
   app.post(
     '/api/v1/matches/:matchId/resign',
     requireAuth,
-    asyncWrap((req, res) => {
+    asyncWrap(async (req, res) => {
       const match = store.resignOnlineMatch(String(req.params.matchId), req.auth!.sub);
+      await deps.ensurePersisted?.();
       const enriched = store.enrichMatchPayload(match);
       const ev = match.status === 'aborted' ? 'match:aborted' : 'match:ended';
       if (match.whiteUserId) store.emitToUser?.(match.whiteUserId, ev, enriched);
@@ -861,7 +867,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
   app.post(
     '/api/v1/matches/:matchId/draw',
     requireAuth,
-    asyncWrap((req, res) => {
+    asyncWrap(async (req, res) => {
       const schema = z.object({ action: z.enum(['offer', 'accept', 'decline', 'claim_timeout']) });
       const body = schema.parse(req.body);
       const match = store.matches.get(String(req.params.matchId));
@@ -872,12 +878,16 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         throw new DomainError(403, 'Not a participant');
       }
       if (body.action === 'offer') {
+        if (isAuthoritativeAi(match)) {
+          store.emitToUser?.(userId, 'match:draw_declined', { matchId: match.id, by: match.aiIdentityId });
+          return res.json({ status: 'draw_declined' });
+        }
         match.drawOfferedBy = userId;
         const otherId = match.whiteUserId === userId ? match.blackUserId : match.whiteUserId;
         if (otherId) store.emitToUser?.(otherId, 'match:draw_offered', { matchId: match.id, by: userId });
         return res.json({ status: 'draw_offered', by: userId });
       }
-      if (body.action === 'accept' && match.drawOfferedBy && match.drawOfferedBy !== userId) {
+      if (body.action === 'accept' && !isAuthoritativeAi(match) && match.drawOfferedBy && match.drawOfferedBy !== userId) {
         if (match.moves.length < 2) {
           const aborted = store.abortOnlineMatch(match.id, 'aborted_agreement', userId);
           if (aborted) {
@@ -895,6 +905,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
           }
         }
         store.finalizeOnlineMatch(match, 'draw', 'agreement');
+        await deps.ensurePersisted?.();
         const enriched = store.enrichMatchPayload(match);
         if (match.whiteUserId) store.emitToUser?.(match.whiteUserId, 'match:ended', enriched);
         if (match.blackUserId) store.emitToUser?.(match.blackUserId, 'match:ended', enriched);
@@ -927,7 +938,8 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
           if (check.abortInfo.blackUserId) store.emitToUser?.(check.abortInfo.blackUserId, 'match:aborted', payload);
           return res.json({ status: 'aborted', match: payload });
         }
-        const enriched = { ...check.match, participants: store.getMatchParticipantsMeta(check.match) };
+        await deps.ensurePersisted?.();
+        const enriched = store.enrichMatchPayload(check.match);
         if (check.match.whiteUserId) store.emitToUser?.(check.match.whiteUserId, 'match:ended', enriched);
         if (check.match.blackUserId) store.emitToUser?.(check.match.blackUserId, 'match:ended', enriched);
         return res.json({ match: enriched });
@@ -974,7 +986,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
             countryCode: p?.privacySettings?.showCountry === false ? 'UN' : (p?.countryCode ?? 'UN'),
             avatarVersion: av,
             avatarUrl: av > 0 ? `/api/v1/profiles/${u.id}/avatar?size=thumb&v=${av}` : null,
-            rating: Math.round(store.ratings.get(u.id)?.rapid?.rating ?? 1200),
+            rating: Math.round(store.getOverallRating(u.id).rating),
             online: presence.online,
             presenceStatus: presence.status,
             lastSeenAt: presence.lastSeenAt,
@@ -1249,8 +1261,8 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
   app.get(
     '/api/v1/leaderboards/:timeCategory',
     asyncWrap((req, res) => {
-      const cat = String(req.params.timeCategory) as TimeCategory;
-      if (!['bullet', 'blitz', 'rapid', 'classical'].includes(cat)) {
+      const cat = String(req.params.timeCategory) as TimeCategory | 'overall';
+      if (!['overall', 'bullet', 'blitz', 'rapid', 'classical'].includes(cat)) {
         throw new DomainError(400, 'Invalid time category');
       }
       const rawType = String(req.query.category ?? 'humans').toLowerCase();
@@ -1541,7 +1553,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
             countryCode: p.privacySettings?.showCountry === false ? 'UN' : (p.countryCode ?? 'UN'),
             avatarVersion: av,
             avatarUrl: av > 0 ? `/api/v1/profiles/${u.id}/avatar?size=thumb&v=${av}` : null,
-            rating: Math.round(store.ratings.get(u.id)?.rapid?.rating ?? 1200),
+            rating: Math.round(store.getOverallRating(u.id).rating),
             online: presence.online,
             presenceStatus: presence.status,
             lastSeenAt: presence.lastSeenAt,
@@ -1584,7 +1596,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     }),
   );
 
-  // ---- Persistent AI Opponent Population & Separate Dynamic AI Ratings ----
+  // ---- Persistent AI Opponent Population & Legacy Unrated AI Replays ----
   app.get(
     '/api/v1/ai/opponents',
     asyncWrap((req, res) => {
@@ -1614,7 +1626,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
   app.post(
     '/api/v1/ai/matches/complete',
     requireAuth,
-    asyncWrap((req, res) => {
+    asyncWrap(async (req, res) => {
       const schema = z.object({
         aiIdentityId: z.string().uuid(),
         matchClassification: z.enum(['HUMAN_VS_AI_FALLBACK', 'HUMAN_VS_AI_PRACTICE']).default('HUMAN_VS_AI_FALLBACK'),
@@ -1633,7 +1645,11 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         initialFen: z.string().optional(),
       });
       const body = schema.parse(req.body);
-      res.status(201).json(store.completeAiFallbackMatch(req.auth!.sub, body));
+      // Legacy offline replay is archival/practice only. Ranked AI results
+      // are created by the authenticated server matchmaking/clock protocol.
+      const result = store.completeAiFallbackMatch(req.auth!.sub, body);
+      await deps.ensurePersisted?.();
+      res.status(201).json(result);
     }),
   );
 

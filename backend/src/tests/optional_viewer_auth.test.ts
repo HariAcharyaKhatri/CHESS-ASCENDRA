@@ -17,7 +17,7 @@ describe('public viewer authentication', () => {
     store.updateUserProfile(owner.id,{firstName:'Private Owner',location:'Private Location',countryCode:'IN',privacySettings:{showCountry:false,showRecentGames:false,showOnlineStatus:false,friendsListVisibility:'nobody',allowChallenges:true}});
     store.onlinePresence.add(owner.id);
     store.lastSeenAtMs.set(owner.id,Date.now());
-    store.ratings.get(owner.id)!.rapid.gamesPlayed = 1;
+    store.getOverallRating(owner.id).gamesPlayed = 1;
     const token = signAccessToken({sub:owner.id,username:owner.username,role:'player',isGuest:false,tv:1},cfg.jwtSecret);
     const auth = (value: string) => 'Bearer '+value;
     const prof = '/api/v1/profiles/'+owner.id;

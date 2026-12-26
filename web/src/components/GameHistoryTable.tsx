@@ -12,6 +12,7 @@ export interface HistoryMatchRow {
   status?: string;
   outcome?: string | null;
   ratingScope?: string;
+  ratingSystem?: string;
   whiteUserId?: string | null;
   blackUserId?: string | null;
   whiteRatingBefore?: number | null;
@@ -124,11 +125,11 @@ export const GameHistoryTable: React.FC<GameHistoryTableProps> = ({
                 <span>{wScore}</span>
                 <span>{bScore}</span>
               </div>
-              <span className={`gh-outcome-box ${badgeCls}`} title={myDelta != null ? `${myDelta >= 0 ? '+' : ''}${Math.round(myDelta)}` : undefined}>
+              <span className={`gh-outcome-box ${badgeCls}`} title={myDelta != null ? `${m.ratingSystem === 'overall_v1' ? 'Overall Elo' : 'Historical rating'}: ${myDelta >= 0 ? '+' : ''}${Math.round(myDelta)}` : undefined}>
                 {badgeSym}
               </span>
               {!compact && myDelta != null && myDelta !== 0 && (
-                <span className={`tiny ${myDelta > 0 ? 'gh-delta-pos' : 'gh-delta-neg'}`}>
+                <span title={m.ratingSystem === 'overall_v1' ? 'Overall Elo change' : 'Historical rating change'} className={`tiny ${myDelta > 0 ? 'gh-delta-pos' : 'gh-delta-neg'}`}>
                   {myDelta > 0 ? `+${Math.round(myDelta)}` : Math.round(myDelta)}
                 </span>
               )}

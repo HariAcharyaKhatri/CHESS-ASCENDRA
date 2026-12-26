@@ -16,7 +16,7 @@ function makeServer() {
 }
 
 describe('Phase 4 — Shared Leaderboards, 5-Bot Pilot, Legal Versioning & Account Deletion', () => {
-  it('serves all 220 AI opponents and exact 5-bot pilot handles using stored time-control ratings', async () => {
+  it('serves all 220 AI opponents and exact 5-bot pilot handles using calibrated fixed strengths', async () => {
     const { app, store } = makeServer();
 
     const pilotRes = await request(app).get('/api/v1/leaderboards/blitz?category=ai&scope=pilot');
@@ -33,7 +33,7 @@ describe('Phase 4 — Shared Leaderboards, 5-Bot Pilot, Legal Versioning & Accou
 
     // Mutate stored blitz rating on one AI and ensure leaderboard ranks by stored rating (NOT calibratedStrengthElo!)
     const targetAi = [...store.aiIdentities.values()].find((a) => a.handle === 'ai_0048')!;
-    targetAi.ratings.blitz.rating = 2999;
+    targetAi.calibratedStrengthElo = 2999;
     const afterRes = await request(app).get('/api/v1/leaderboards/blitz?category=ai&scope=pilot');
     expect(afterRes.body.entries[0].handle).toBe('ai_0048');
     expect(afterRes.body.entries[0].rating).toBe(2999);
@@ -43,10 +43,10 @@ describe('Phase 4 — Shared Leaderboards, 5-Bot Pilot, Legal Versioning & Accou
   it('assigns equal competition ranks to tied ratings (1, 2, 2, 4) across humans, AI, and all', async () => {
     const { app, store } = makeServer();
     const ais = [...store.aiIdentities.values()].slice(0, 4);
-    ais[0].ratings.rapid.rating = 1800;
-    ais[1].ratings.rapid.rating = 1600;
-    ais[2].ratings.rapid.rating = 1600;
-    ais[3].ratings.rapid.rating = 1400;
+    ais[0].calibratedStrengthElo = 1800;
+    ais[1].calibratedStrengthElo = 1600;
+    ais[2].calibratedStrengthElo = 1600;
+    ais[3].calibratedStrengthElo = 1400;
 
     // Limit to those 4 via pilot temporarily not needed — verify directly using queryLeaderboard + tie invariant
     const all = store.queryLeaderboard({ timeCategory: 'rapid', category: 'ai', limit: 220 });

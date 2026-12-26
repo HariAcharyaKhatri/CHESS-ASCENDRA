@@ -89,10 +89,11 @@ extension AscendraThemeIdMeta on AscendraThemeId {
   static AscendraThemeId fromKey(String? raw) => switch (raw?.trim().toLowerCase()) {
         'classic_olive' || 'classic' => AscendraThemeId.classicOlive,
         'obsidian_emerald' => AscendraThemeId.obsidianEmerald,
+        'midnight_blue' => AscendraThemeId.midnightBlue,
         'royal_gold' => AscendraThemeId.royalGold,
         'graphite' => AscendraThemeId.graphite,
         'ivory_light' || 'light' => AscendraThemeId.ivoryLight,
-        _ => AscendraThemeId.midnightBlue,
+        _ => AscendraThemeId.obsidianEmerald,
       };
 }
 
@@ -130,17 +131,17 @@ class AscendraThemePalette {
   static const AscendraThemePalette obsidianEmerald = AscendraThemePalette(
     id: AscendraThemeId.obsidianEmerald,
     brightness: Brightness.dark,
-    bg: Color(0xFF171B22),
-    nav: Color(0xFF12161C),
-    surface: Color(0xFF222A34),
-    elevated: Color(0xFF303B48),
-    border: Color(0xFF394655),
-    primary: Color(0xFF3C936B),
-    onPrimary: Color(0xFFF1F4F8),
-    accent: Color(0xFF6FAD83),
-    gold: Color(0xFFE7BD76),
-    textPrimary: Color(0xFFF1F4F8),
-    textSecondary: Color(0xFFA5B1C0),
+    bg: Color(0xFF081419),
+    nav: Color(0xFF051015),
+    surface: Color(0xFF112329),
+    elevated: Color(0xFF193139),
+    border: Color(0xFF2A4147),
+    primary: Color(0xFF18B981),
+    onPrimary: Color(0xFF081419),
+    accent: Color(0xFF62E5AD),
+    gold: Color(0xFFD9B76C),
+    textPrimary: Color(0xFFF2F7F5),
+    textSecondary: Color(0xFF9BAFB3),
   );
 
   static const AscendraThemePalette classicOlive = AscendraThemePalette(
@@ -224,8 +225,8 @@ class AscendraThemePalette {
   );
 
   static const List<AscendraThemePalette> all = [
-    midnightBlue,
     obsidianEmerald,
+    midnightBlue,
     classicOlive,
     royalGold,
     graphite,
@@ -244,28 +245,28 @@ class AscendraThemePalette {
 
 class AscendraColors {
   // Ascendra Blue-Dark Identity (Default across Android)
-  static const Color bgDark = Color(0xFF101722);
-  static const Color navDark = Color(0xFF151F2D);
-  static const Color surfaceDark = Color(0xFF202D3F);
-  static const Color panelDark = Color(0xFF151F2D);
-  static const Color cardDark = Color(0xFF202D3F);
-  static const Color cardElevatedDark = Color(0xFF29394E);
-  static const Color borderDark = Color(0xFF2E3E54);
+  static const Color bgDark = Color(0xFF081419);
+  static const Color navDark = Color(0xFF051015);
+  static const Color surfaceDark = Color(0xFF112329);
+  static const Color panelDark = Color(0xFF051015);
+  static const Color cardDark = Color(0xFF112329);
+  static const Color cardElevatedDark = Color(0xFF193139);
+  static const Color borderDark = Color(0xFF2A4147);
 
   // Primary interactive accent (Ascendra Blue) & pressed state
-  static const Color primaryBlue = Color(0xFF3978DC);
-  static const Color primaryBluePressed = Color(0xFF2C60B4);
-  static const Color sage = Color(0xFF62B779);
-  static const Color sageButton = Color(0xFF3978DC);
-  static const Color mint = Color(0xFF6BA0F0);
-  static const Color mintBright = Color(0xFF8AB5F5);
-  static const Color onMint = Color(0xFF0B1422);
+  static const Color primaryBlue = Color(0xFF18B981);
+  static const Color primaryBluePressed = Color(0xFF149466);
+  static const Color sage = Color(0xFF62E5AD);
+  static const Color sageButton = Color(0xFF18B981);
+  static const Color mint = Color(0xFF62E5AD);
+  static const Color mintBright = Color(0xFF84F0BD);
+  static const Color onMint = Color(0xFF081419);
 
   // Kingdom & Relic gold accent
-  static const Color amber = Color(0xFFD4B36A);
+  static const Color amber = Color(0xFFD9B76C);
   static const Color onAmber = Color(0xFF1B160B);
-  static const Color ivory = Color(0xFFF2F5FA);
-  static const Color slate = Color(0xFF9BAABD);
+  static const Color ivory = Color(0xFFF2F7F5);
+  static const Color slate = Color(0xFF9BAFB3);
 
   // Compatibility aliases
   static const Color gold = amber;
@@ -277,13 +278,13 @@ class AscendraColors {
   static const Color boardDarkDefault = Color(0xFF5D816B);
   static const Color boardLightHighlight = Color(0xFFE6D58E);
   static const Color boardDarkHighlight = Color(0xFFB3A95D);
-  static const Color checkRed = Color(0xFFE06565);
+  static const Color checkRed = Color(0xFFE56873);
 
   // Semantic colors
-  static const Color success = Color(0xFF62B779);
-  static const Color warning = Color(0xFFD4B36A);
-  static const Color danger = Color(0xFFE06565);
-  static const Color info = Color(0xFF3978DC);
+  static const Color success = Color(0xFF62E5AD);
+  static const Color warning = Color(0xFFD9B76C);
+  static const Color danger = Color(0xFFE56873);
+  static const Color info = Color(0xFF18B981);
 
   // Text (Dark)
   static const Color textPrimaryDark = ivory;

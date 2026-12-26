@@ -1,6 +1,7 @@
 import React from 'react';
+import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
-import { Ban, Check, Copy, Download, Handshake, ShieldAlert, Share2, Trophy, X } from 'lucide-react';
+import { ArrowRight, Ban, Check, Copy, Download, Handshake, ShieldAlert, Share2, Crown, X } from 'lucide-react';
 import { CountryFlag } from './CountryFlag';
 import { PlayerAvatar } from './PlayerAvatar';
 
@@ -57,7 +58,19 @@ export interface ResultPlayerMeta {
   ratingAfter?: number | null;
   ratingDelta?: number | null;
   isAi?: boolean;
+  avatarSrc?: string;
   fixedRating?: boolean;
+}
+
+export interface KingdomUnlock {
+  armyName: string;
+  avatarSrc?: string;
+  artSrc?: string;
+  nextBotName?: string;
+  nextBotElo?: number;
+  nextBotAvatarSrc?: string;
+  onNextOpponent?: () => void;
+  onKingdomMap: () => void;
 }
 
 export interface PostGameResultProps {
@@ -92,6 +105,8 @@ export interface PostGameResultProps {
   opponentProfileHref?: string;
   onRematch?: () => void;
   onNewGame?: () => void;
+  kingdomUnlock?: KingdomUnlock;
+  onKingdomMap?: () => void;
 }
 
 export const PostGameResultModal: React.FC<PostGameResultProps> = ({
@@ -126,8 +141,35 @@ export const PostGameResultModal: React.FC<PostGameResultProps> = ({
   opponentProfileHref,
   onRematch,
   onNewGame,
+  kingdomUnlock,
+  onKingdomMap,
 }) => {
   const [copied, setCopied] = React.useState(false);
+  const [showUnlock, setShowUnlock] = React.useState(false);
+  const cardRef = React.useRef<HTMLDivElement | null>(null);
+  const closeRef = React.useRef(onClose);
+  closeRef.current = onClose;
+
+  React.useEffect(() => {
+    if (!open) { setShowUnlock(false); setCopied(false); return; }
+    const previous = document.activeElement as HTMLElement | null;
+    const card = cardRef.current;
+    card?.focus();
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { e.preventDefault(); closeRef.current(); return; }
+      if (e.key !== 'Tab' || !card) return;
+      const focusables = Array.from(card.querySelectorAll<HTMLElement>('button:not([disabled]), a[href], [tabindex="0"]'));
+      const first = focusables[0], last = focusables[focusables.length - 1];
+      if (!first || !last) { e.preventDefault(); return; }
+      if (!card.contains(document.activeElement) || (e.shiftKey && (document.activeElement === first || document.activeElement === card))) {
+        e.preventDefault(); last.focus();
+      } else if (!e.shiftKey && (document.activeElement === last || document.activeElement === card)) {
+        e.preventDefault(); first.focus();
+      }
+    };
+    document.addEventListener('keydown', handleKey);
+    return () => { document.removeEventListener('keydown', handleKey); if (previous?.isConnected) previous.focus(); };
+  }, [open]);
 
   if (!open) return null;
 
@@ -136,7 +178,7 @@ export const PostGameResultModal: React.FC<PostGameResultProps> = ({
     (/abort/i.test(title) ? 'abort' : /draw/i.test(title) ? 'draw' : /defeat|lost|loss/i.test(title) ? 'defeat' : 'victory');
 
   const Icon =
-    inferredKind === 'victory' ? Trophy : inferredKind === 'defeat' ? ShieldAlert : inferredKind === 'draw' ? Handshake : Ban;
+    inferredKind === 'victory' ? Crown : inferredKind === 'defeat' ? ShieldAlert : inferredKind === 'draw' ? Handshake : Ban;
 
   const fullMoves = Math.max(0, Math.ceil(moveCount / 2));
   const moveLabel = fullMoves === 1 ? '1 move' : `${fullMoves} moves`;
@@ -161,9 +203,7 @@ export const PostGameResultModal: React.FC<PostGameResultProps> = ({
   };
 
   const copyPgn = () => {
-    void navigator.clipboard?.writeText(pgn || '');
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1800);
+    void navigator.clipboard?.writeText(pgn || '').then(() => { setCopied(true); setTimeout(() => setCopied(false), 1800); }).catch(() => {});
   };
 
   const downloadPgn = () => {
@@ -184,159 +224,109 @@ export const PostGameResultModal: React.FC<PostGameResultProps> = ({
     }
   };
 
-  return (
-    <div className="modal-backdrop" onClick={onClose} role="dialog" aria-modal="true" aria-label={title}>
-      <div className="modal-card" style={{ maxWidth: 460 }} onClick={(e) => e.stopPropagation()}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <div
-              style={{
-                width: 38,
-                height: 38,
-                borderRadius: 10,
-                display: 'grid',
-                placeItems: 'center',
-                background:
-                  inferredKind === 'victory'
-                    ? 'rgba(111, 173, 131, 0.18)'
-                    : inferredKind === 'defeat'
-                      ? 'rgba(215, 107, 112, 0.18)'
-                      : 'rgba(165, 177, 192, 0.14)',
-                color:
-                  inferredKind === 'victory'
-                    ? 'var(--success)'
-                    : inferredKind === 'defeat'
-                      ? 'var(--danger)'
-                      : 'var(--text-secondary)',
-              }}
-            >
-              <Icon size={20} />
-            </div>
-            <div>
-              <div style={{ fontSize: '1.35rem', fontWeight: 900, lineHeight: 1.15 }}>{title}</div>
-              <div className="secondary small">{reasonText}</div>
-            </div>
-          </div>
-          <button type="button" className="btn btn-ghost btn-icon" onClick={onClose} aria-label="Close result modal">
-            <X size={18} />
-          </button>
-        </div>
-
-        <div className={`result-banner ${inferredKind}`}>
-          <div className="result-players-grid">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-              <PlayerAvatar userId={w.id} avatarVersion={w.avatarVersion} displayName={w.displayName} isAi={w.isAi} size={36} />
-              <div style={{ minWidth: 0 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 4, fontWeight: 800, fontSize: '0.86rem' }}>
-                  <CountryFlag code={w.countryCode} width={15} height={11} />
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{w.displayName}</span>
-                </div>
-                <div className="tiny muted" style={{ fontVariantNumeric: 'tabular-nums' }}>
-                  {w.rating != null ? Math.round(w.rating) : '—'}
-                  {w.isAi ? ' · AI' : ''}
-                  {w.fixedRating ? ' (Fixed)' : ''}
-                </div>
-              </div>
-            </div>
-
-            <div style={{ textAlign: 'center', padding: '0 4px' }}>
-              <div
-                className={`result-score-${inferredKind}`}
-                style={{ fontSize: '1.5rem', fontWeight: 900, letterSpacing: '0.05em', fontVariantNumeric: 'tabular-nums' }}
-              >
-                {scoreLabel}
-              </div>
-            </div>
-
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8, minWidth: 0, textAlign: 'right' }}>
-              <div style={{ minWidth: 0 }}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 4, fontWeight: 800, fontSize: '0.86rem' }}>
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{b.displayName}</span>
-                  <CountryFlag code={b.countryCode} width={15} height={11} />
-                </div>
-                <div className="tiny muted" style={{ fontVariantNumeric: 'tabular-nums' }}>
-                  {b.rating != null ? Math.round(b.rating) : '—'}
-                  {b.isAi ? ' · AI' : ''}
-                  {b.fixedRating ? ' (Fixed)' : ''}
-                </div>
-              </div>
-              <PlayerAvatar userId={b.id} avatarVersion={b.avatarVersion} displayName={b.displayName} isAi={b.isAi} size={36} />
-            </div>
-          </div>
-
-          <div className="result-meta-chips">
-            <span className="result-chip">{moveLabel}</span>
-            {timeControlLabel && <span className="result-chip">{timeControlLabel}</span>}
-            {ratingScopeLabel && <span className="result-chip">{ratingScopeLabel}</span>}
-            {durationLabel && <span className="result-chip">{durationLabel}</span>}
-            {opening && <span className="result-chip">{opening}</span>}
-          </div>
-        </div>
-
-        {(ratingDelta !== undefined && ratingDelta !== null) || xpAwarded || apAwarded ? (
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(110px, 1fr))', gap: 8, marginBottom: 12 }}>
-            {ratingDelta !== undefined && ratingDelta !== null && (
-              <div className="card-elevated" style={{ textAlign: 'center', padding: '9px 10px' }}>
-                <div className="tiny muted">Rating</div>
-                <div
-                  style={{
-                    fontWeight: 800,
-                    fontVariantNumeric: 'tabular-nums',
-                    color: ratingDelta > 0 ? 'var(--success)' : ratingDelta < 0 ? 'var(--danger)' : 'var(--text)',
-                  }}
-                >
-                  {ratingBefore != null && ratingAfter != null
-                    ? `${Math.round(ratingBefore)} → ${Math.round(ratingAfter)} (${fmtDelta(ratingDelta)})`
-                    : fmtDelta(ratingDelta)}
-                </div>
-              </div>
-            )}
-            {xpAwarded ? (
-              <div className="card-elevated" style={{ textAlign: 'center', padding: '9px 10px' }}>
-                <div className="tiny muted">XP Earned</div>
-                <div style={{ fontWeight: 800, color: 'var(--accent)' }}>+{xpAwarded}</div>
-              </div>
-            ) : null}
-            {apAwarded ? (
-              <div className="card-elevated" style={{ textAlign: 'center', padding: '9px 10px' }}>
-                <div className="tiny muted">AP Earned</div>
-                <div style={{ fontWeight: 800, color: 'var(--gold)' }}>+{apAwarded}</div>
-              </div>
-            ) : null}
-          </div>
-        ) : null}
-
-        <div className="grid" style={{ gap: 8 }}>
-          {reviewHref && (
-            <Link to={reviewHref} className="btn btn-primary btn-block" onClick={onClose}>
-              Game Review
-            </Link>
-          )}
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-            {onRematch && <button type="button" className="btn" onClick={() => { onClose(); onRematch(); }}>Rematch</button>}
-            {onNewGame && <button type="button" className="btn" onClick={() => { onClose(); onNewGame(); }}>New Game</button>}
-            {analysisHref && <Link to={analysisHref} className="btn" onClick={onClose}>Analysis Board</Link>}
-            {opponentProfileHref && (
-              <Link
-                to={opponentProfileHref}
-                className="btn"
-                style={{ gridColumn: !onRematch && onNewGame && analysisHref ? '1 / -1' : undefined }}
-                onClick={onClose}
-              >
-                View Opponent
-              </Link>
-            )}
-          </div>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0,1fr))', gap: 6, marginTop: 2 }}>
-            <button type="button" className="btn btn-sm" onClick={copyPgn}>
-              {copied ? <Check size={13} /> : <Copy size={13} />} {copied ? 'Copied' : 'Copy'}
-            </button>
-            <button type="button" className="btn btn-sm" onClick={downloadPgn}><Download size={13} /> PGN</button>
-            <button type="button" className="btn btn-sm" onClick={sharePgn}><Share2 size={13} /> Share</button>
-            <Link to="/" className="btn btn-sm" onClick={onClose}>Home</Link>
-          </div>
-        </div>
+  const showRating = typeof ratingDelta === 'number' && Number.isFinite(ratingDelta) && (
+    ratingDelta !== 0 || (ratingBefore != null && ratingAfter != null)
+  ) && !/unrated|practice|casual|friend|pending/i.test(ratingScopeLabel ?? '');
+  const rewards = [
+    typeof xpAwarded === 'number' && xpAwarded > 0 ? { value: xpAwarded, label: 'XP' } : null,
+    typeof apAwarded === 'number' && apAwarded > 0 ? { value: apAwarded, label: 'AP' } : null,
+  ].filter((reward): reward is { value: number; label: string } => reward !== null);
+  const playerCard = (p: ResultPlayerMeta, side: 'white' | 'black') => (
+    <div className="result-player-identity">
+      {p.avatarSrc ? <img className="result-player-art" src={p.avatarSrc} alt="" /> :
+        <PlayerAvatar userId={p.id} avatarVersion={p.avatarVersion} displayName={p.displayName} isAi={p.isAi} size={48} />}
+      <div className="result-player-name">
+        <CountryFlag code={p.countryCode} width={15} height={11} />
+        <span>{side === myColor ? 'You' : p.displayName}</span>
+        {p.isAi && <span className="badge badge-ai">AI</span>}
       </div>
+      {p.rating != null && Number.isFinite(p.rating) && <span className="tiny muted">{Math.round(p.rating)}</span>}
     </div>
+  );
+
+  return createPortal(
+    <div className="modal-backdrop phase11-result-backdrop" onClick={onClose}>
+      <div ref={cardRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label={showUnlock ? 'Kingdom unlocked' : title} className={`modal-card phase11-result-card ${inferredKind}`} onClick={(e) => e.stopPropagation()}>
+        <button type="button" className="btn btn-ghost btn-icon result-close" onClick={onClose} aria-label="Close result modal"><X size={18} /></button>
+        {showUnlock && kingdomUnlock ? (
+          <div className="kingdom-unlock-stage">
+            <div className="rating-eyebrow">KINGDOM UNLOCKED</div>
+            <h2>{kingdomUnlock.armyName}</h2>
+            <p className="small secondary">Your army is ready.</p>
+            {kingdomUnlock.artSrc ? <img className="kingdom-unlock-art" src={kingdomUnlock.artSrc} alt={`${kingdomUnlock.armyName} chess pieces`} /> : <Crown size={72} />}
+            {rewards.length > 0 && <div className="result-rewards">{rewards.map(r => <div key={r.label}><strong>+{r.value}</strong><span>{r.label}</span></div>)}</div>}
+            {kingdomUnlock.nextBotName && (
+              <div className="result-unlock-row">
+                {kingdomUnlock.nextBotAvatarSrc ? <img src={kingdomUnlock.nextBotAvatarSrc} alt="" /> : <Crown size={32} />}
+                <span><strong>Next: {kingdomUnlock.nextBotName}</strong>{kingdomUnlock.nextBotElo != null && <small>{kingdomUnlock.nextBotElo} Elo</small>}</span>
+              </div>
+            )}
+            {kingdomUnlock.onNextOpponent && <button className="btn btn-primary btn-block" onClick={() => { onClose(); kingdomUnlock.onNextOpponent?.(); }}>Next opponent</button>}
+            <button className={`btn btn-block ${!kingdomUnlock.onNextOpponent ? 'btn-primary' : ''}`} onClick={() => { onClose(); kingdomUnlock.onKingdomMap(); }}>Kingdom map</button>
+          </div>
+        ) : (
+          <>
+            <div className="result-hero">
+              <div className="result-emblem" aria-hidden="true"><Icon size={37} strokeWidth={1.65} /></div>
+              <h2>{title.replace(/!$/, '')}</h2>
+              {reasonText && <p>{reasonText}</p>}
+            </div>
+            <div className="phase11-result-players">
+              {playerCard(w, 'white')}
+              <strong className="phase11-result-score">{scoreLabel}</strong>
+              {playerCard(b, 'black')}
+            </div>
+            <div className="result-meta-chips">
+              <span>{moveLabel}</span>
+              {timeControlLabel && <span>{timeControlLabel}</span>}
+              {ratingScopeLabel && <span>{ratingScopeLabel}</span>}
+              {durationLabel && <span>{durationLabel}</span>}
+              {opening && <span>{opening}</span>}
+            </div>
+
+            {showRating && (
+              <div className="phase11-rating-change">
+                <span className="rating-eyebrow">OVERALL ELO</span>
+                {ratingBefore != null && ratingAfter != null ? (
+                  <div className="result-rating-transition"><span>{Math.round(ratingBefore).toLocaleString()}</span><ArrowRight size={19}/><strong>{Math.round(ratingAfter).toLocaleString()}</strong></div>
+                ) : ratingAfter != null ? <div className="result-rating-transition"><strong>{Math.round(ratingAfter).toLocaleString()}</strong></div> : null}
+                <span className={ratingDelta! > 0 ? 'gh-delta-pos' : ratingDelta! < 0 ? 'gh-delta-neg' : 'secondary'}>{fmtDelta(ratingDelta)}</span>
+              </div>
+            )}
+            {rewards.length > 0 && <div className="result-rewards">{rewards.map(r => <div key={r.label}><strong>+{r.value}</strong><span>{r.label}</span></div>)}</div>}
+            {kingdomUnlock && (
+              <div className="result-unlock-row">
+                {kingdomUnlock.avatarSrc ? <img src={kingdomUnlock.avatarSrc} alt="" /> : <Crown size={32} />}
+                <span><strong>{kingdomUnlock.armyName} unlocked</strong><small>Your next challenge awaits.</small></span>
+                <ArrowRight size={18} />
+              </div>
+            )}
+
+            <div className="phase11-result-actions">
+              {kingdomUnlock && <button type="button" className="btn btn-primary btn-block" onClick={() => setShowUnlock(true)}>Continue</button>}
+              {reviewHref && <Link to={reviewHref} className={`btn btn-block ${kingdomUnlock ? '' : 'btn-primary'}`} onClick={onClose}>Game Review</Link>}
+              <div className="result-secondary-actions">
+                {onRematch && <button type="button" className="btn" onClick={() => { onClose(); onRematch(); }}>Rematch</button>}
+                {onNewGame && <button type="button" className="btn" onClick={() => { onClose(); onNewGame(); }}>New Game</button>}
+                {onKingdomMap && <button type="button" className="btn" onClick={() => { onClose(); onKingdomMap(); }}>Kingdom map</button>}
+                <Link to="/" className="btn" onClick={onClose}>Home</Link>
+              </div>
+              <details className="phase11-result-details">
+                <summary>More options</summary>
+                <div className="result-secondary-actions">
+                  {analysisHref && <Link to={analysisHref} className="btn" onClick={onClose}>Analysis Board</Link>}
+                  {opponentProfileHref && <Link to={opponentProfileHref} className="btn" onClick={onClose}>View Opponent</Link>}
+                  {pgn && <>
+                    <button type="button" className="btn btn-sm" onClick={copyPgn}>{copied ? <Check size={13} /> : <Copy size={13} />} {copied ? 'Copied' : 'Copy'}</button>
+                    <button type="button" className="btn btn-sm" onClick={downloadPgn}><Download size={13} /> PGN</button>
+                    <button type="button" className="btn btn-sm" onClick={sharePgn}><Share2 size={13} /> Share</button>
+                  </>}
+                </div>
+              </details>
+            </div>
+          </>
+        )}
+      </div>
+    </div>, document.body
   );
 };

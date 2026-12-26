@@ -127,7 +127,7 @@ class AscendraTheme {
       ),
       cardTheme: CardThemeData(
         color: card,
-        elevation: brightness == Brightness.dark ? 1.5 : 1.0,
+        elevation: 0,
         shadowColor: Colors.black.withValues(alpha: 0.34),
         margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(
@@ -236,9 +236,9 @@ class AscendraTheme {
         ),
       ),
       bottomSheetTheme: BottomSheetThemeData(
-        backgroundColor: brightness == Brightness.dark ? AscendraColors.panelDark : surface,
+        backgroundColor: surface,
         surfaceTintColor: Colors.transparent,
-        modalBackgroundColor: brightness == Brightness.dark ? AscendraColors.panelDark : surface,
+        modalBackgroundColor: surface,
         shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(AscendraRadii.sheet)),
         ),
@@ -319,7 +319,7 @@ class AscendraTheme {
       elevated: AscendraColors.cardElevatedDark,
       border: AscendraColors.borderDark,
       primary: AscendraColors.sageButton,
-      onPrimary: AscendraColors.ivory,
+      onPrimary: AscendraColors.onMint,
       secondary: AscendraColors.amber,
       onSecondary: AscendraColors.onAmber,
       textPrimary: AscendraColors.textPrimaryDark,

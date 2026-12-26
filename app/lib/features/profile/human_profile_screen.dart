@@ -1,3 +1,4 @@
+import '../../shared/widgets/overall_rating_card.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import '../../core/theme/app_theme.dart';
@@ -301,33 +302,12 @@ class _HumanProfileScreenState extends ConsumerState<HumanProfileScreen> {
                   ),
                   const SizedBox(height: 12),
                 ],
-                GridView.count(
-                  shrinkWrap: true,
-                  physics: const NeverScrollableScrollPhysics(),
-                  crossAxisCount: 2,
-                  mainAxisSpacing: 8,
-                  crossAxisSpacing: 8,
-                  childAspectRatio: 2.3,
-                  children: ['bullet', 'blitz', 'rapid', 'classical'].map((cat) {
-                    final rMap = ratings?[cat] as Map<String, dynamic>?;
-                    final val = (rMap?['rating'] as num?)?.round() ?? 1200;
-                    return Card(
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(cat[0].toUpperCase() + cat.substring(1),
-                                style: TextStyle(fontSize: 11, color: Colors.grey.shade400)),
-                            Text('$val',
-                                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: AscendraColors.gold)),
-                          ],
-                        ),
-                      ),
-                    );
-                  }).toList(),
-                ),
+                OverallRatingCard(rating: (ratings?['overall'] as Map?)?['rating'] as num?),
+                if (p?['competitiveStats'] is Map) OverallCompetitiveRecord(stats: {
+                  for (final e in (p!['competitiveStats'] as Map).entries)
+                    if (e.value is num) e.key.toString(): (e.value as num).toInt(),
+                }),
+
                 if (prog != null) ...[
                   const SizedBox(height: 10),
                   Card(

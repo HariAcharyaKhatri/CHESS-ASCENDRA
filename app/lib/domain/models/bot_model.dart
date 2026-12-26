@@ -305,12 +305,11 @@ class StoredMatchSummary {
   String? get playerColor => historyMetadata['playerColor']?.toString();
 
   String? get aiSyncLabel => mode != 'Online AI Practice' ? null : switch (aiSyncStatus) {
-    'pending' => 'Pending AI rating sync',
-    'confirmed' => aiRatingDelta == null ? 'AI rating confirmed' :
-        'AI rating confirmed (${aiRatingDelta! >= 0 ? '+' : ''}${aiRatingDelta!.toStringAsFixed(1)})',
-    'rejected' => 'Unrated • server rejected',
-    'unrated' => clientMatchId != null && clientMatchId != id ? 'Unrated • server saved' : 'Unrated • local only',
-    _ => isVerifiedServer ? 'AI rating confirmed' : 'Unrated • local only',
+    'pending' => 'Saving game',
+    'confirmed' => 'Archived result',
+    'rejected' => 'Unrated',
+    'unrated' => 'Unrated',
+    _ => 'Unrated',
   };
 
   StoredMatchSummary withAiSync(String status, {String? serverId, double? ratingDelta}) =>

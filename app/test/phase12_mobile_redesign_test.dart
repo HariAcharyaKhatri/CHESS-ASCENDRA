@@ -125,10 +125,12 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    expect(find.text('Overall Elo · All ranked time controls'), findsOneWidget);
+    expect(find.text('Overall Elo History'), findsOneWidget);
     for (final tc in ['Bullet', 'Blitz', 'Rapid', 'Classical']) {
-      expect(find.text('AI $tc'), findsWidgets);
+      expect(find.text('AI $tc'), findsNothing);
     }
-    expect(find.textContaining('Provisional'), findsOneWidget);
+    expect(find.text('1200'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 }

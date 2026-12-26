@@ -24,7 +24,6 @@ import '../../shared/widgets/move_strip_widget.dart';
 import '../../shared/widgets/piece_asset_widget.dart';
 import '../../shared/widgets/post_game_result_modal.dart';
 import '../../state/app_state.dart';
-import '../gameplay/gameplay_screen.dart';
 import '../profile/ai_profile_screen.dart';
 import '../profile/human_profile_screen.dart';
 import '../profile/profile_and_settings_screens.dart';
@@ -39,7 +38,7 @@ class MatchParticipant {
   final String displayName;
   final String countryCode;
   final String countryFlag;
-  final int rating;
+  final int? rating;
   final int avatarVersion;
   final String? avatarUrl;
   final bool isAi;
@@ -51,7 +50,7 @@ class MatchParticipant {
     required this.displayName,
     this.countryCode = 'UN',
     this.countryFlag = '🏳️',
-    this.rating = 1200,
+    this.rating,
     this.avatarVersion = 0,
     this.avatarUrl,
     this.isAi = false,
@@ -72,7 +71,7 @@ class MatchParticipant {
       displayName: safeName,
       countryCode: info.code,
       countryFlag: raw['countryFlag']?.toString() ?? info.flag,
-      rating: (raw['rating'] as num?)?.round() ?? 1200,
+      rating: (raw['rating'] as num?)?.round(),
       avatarVersion: (raw['avatarVersion'] as num?)?.toInt() ?? 0,
       avatarUrl: raw['avatarUrl']?.toString(),
       isAi: raw['isAi'] == true,
@@ -460,6 +459,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
         'initialSeconds': widget.timeControl.initialSeconds,
         'incrementSeconds': widget.timeControl.incrementSeconds,
         'humanOnly': _humanOnly,
+        'serverAi': true,
       });
     }
   }
@@ -588,49 +588,17 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       }
     });
 
+    // An older server cannot authorize a rated AI match. Never trust a
+    // local result from the obsolete protocol.
     _bind(sock, 'matchmaking:ai_matched', (data) {
-      if (!mounted || _matchId != null || _humanOnly || _pendingAiOfferId == null) return;
-      final ai = parseAiFallbackOffer(data, widget.mode, widget.timeControl);
-      if (ai == null || ai['offerId'] != _pendingAiOfferId ||
-          ai['id'] != _aiFallbackOffer?['id']) { return; }
-      _searchTimer?.cancel();
+      if (!mounted || _matchId != null) return;
       _aiAcceptanceTimeout?.cancel();
       setState(() {
         _searching = false;
         _pendingAiOfferId = null;
         _aiFallbackOffer = null;
+        _status = 'Match unavailable. Please try again later.';
       });
-      final botCatalog = ref.read(bootstrapProvider).config.bots;
-      final targetElo = (ai['calibratedStrengthElo'] as num?)?.round() ?? 1200;
-      BotEntry closest = botCatalog.first;
-      int bestDiff = 999999;
-      for (final b in botCatalog) {
-        final d = (b.targetElo - targetElo).abs();
-        if (d < bestDiff) {
-          bestDiff = d;
-          closest = b;
-        }
-      }
-      final playerColor = data['color'] == 'black' ? Side.black : Side.white;
-      final matchedTime = widget.timeControl; // Offer parser verified exact server mode/time.
-      final onlineMode = widget.mode;
-      AppUpdateService.setActiveGame(false);
-      Navigator.pushReplacement(
-        context,
-        MaterialPageRoute(
-          builder: (_) => GameplayScreen(
-            config: GameplayConfig(
-              mode: GameModeType.botPractice,
-              bot: BotEntry.forOnlineAi(ai, closest),
-              onlineAiOpponent: ai,
-              onlineNewGameBuilder: (_) => OnlineGameplayScreen(mode: onlineMode, timeControl: matchedTime),
-              timeControl: matchedTime,
-              playerSide: playerColor,
-              forcePracticeOnly: true,
-            ),
-          ),
-        ),
-      );
     });
 
     _bind(sock, 'matchmaking:matched', (data) {
@@ -673,10 +641,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       _resignFallbackTimer?.cancel();
       _roomPollTimer?.cancel();
       _searchTimer?.cancel();
-      final msg = data['abortWarning']?.toString() ??
-          'Game aborted before both players moved. No ratings or history saved.';
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
-      Navigator.of(context).maybePop();
+      _handleMatchEnded({...data, 'id': aid, 'status': 'aborted', 'outcome': 'aborted', 'terminationReason': 'aborted'});
     });
 
     _bind(sock, 'match:opponent_disconnected', (data) {
@@ -969,6 +934,9 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
 
     _resignFallbackTimer?.cancel();
     _clockTimer?.cancel();
+    _clockElapsed.stop();
+    _whiteMs = (data['whiteTimeMs'] as num?)?.toInt() ?? _whiteMs;
+    _blackMs = (data['blackTimeMs'] as num?)?.toInt() ?? _blackMs;
     _discTimer?.cancel();
     _roomPollTimer?.cancel();
     _searchTimer?.cancel();
@@ -987,17 +955,19 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
 
     final outcome = data['outcome']?.toString() ?? 'draw';
     final reason = data['terminationReason']?.toString() ?? 'completed';
-    final isDraw = outcome.contains('draw') || outcome == '1/2-1/2';
+    final isAbort = data['status'] == 'aborted' || outcome == 'aborted';
+    final isDraw = !isAbort && (outcome.contains('draw') || outcome == '1/2-1/2');
     final whiteWon = outcome == 'white_win' || outcome == '1-0';
-    final myWin = (_mySide == Side.white && whiteWon) || (_mySide == Side.black && outcome == 'black_win');
-    final score = isDraw ? '1/2-1/2' : (whiteWon ? '1-0' : '0-1');
+    final myWin = (_mySide == Side.white && whiteWon) || (_mySide == Side.black && (outcome == 'black_win' || outcome == '0-1'));
+    final score = isAbort ? '*' : isDraw ? '1/2-1/2' : (whiteWon ? '1-0' : '0-1');
 
-    _ratingDeltaWhite = (data['ratingDeltaWhite'] as num?)?.toDouble();
-    _ratingDeltaBlack = (data['ratingDeltaBlack'] as num?)?.toDouble();
+    final settledRating = !isAbort && data['ratingScope'] == 'human_competitive' && data['ratingSystem'] == 'overall_v1';
+    _ratingDeltaWhite = settledRating ? (data['ratingDeltaWhite'] as num?)?.toDouble() : null;
+    _ratingDeltaBlack = settledRating ? (data['ratingDeltaBlack'] as num?)?.toDouble() : null;
     _xpAwardedMe = ((_mySide == Side.white ? data['xpAwardedWhite'] : data['xpAwardedBlack']) as num?)?.toInt() ?? 0;
     _apAwardedMe = ((_mySide == Side.white ? data['apAwardedWhite'] : data['apAwardedBlack']) as num?)?.toInt() ?? 0;
 
-    if (_matchId != null) {
+    if (_matchId != null && !isAbort) {
       ref.read(appStateProvider.notifier).playSound(
             isDraw
                 ? AscendraSoundEvent.draw
@@ -1032,14 +1002,8 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     final myBefore = _mySide == Side.white ? wBefore : bBefore;
     final myAfter = _mySide == Side.white ? wAfter : bAfter;
     final myDelta = _mySide == Side.white ? _ratingDeltaWhite : _ratingDeltaBlack;
-    final ratingLabel = myDelta != null
-        ? (myBefore != null && myAfter != null
-            ? '$myBefore → $myAfter (${myDelta.round() == 0 ? "Unchanged" : (myDelta > 0 ? "+${myDelta.round()}" : "−${myDelta.round().abs()}")})'
-            : '${myDelta >= 0 ? "+" : "−"}${myDelta.round().abs()}')
-        : (widget.mode == 'casual' ? 'Casual (Unrated)' : null);
-    final rewardSummary = (_xpAwardedMe > 0 || _apAwardedMe > 0)
-        ? '+$_xpAwardedMe XP • +$_apAwardedMe AP'
-        : null;
+    final ratingBefore = myDelta != null && settledRating ? myBefore : null;
+    final ratingAfter = myDelta != null && settledRating ? myAfter : null;
     final durationSec = (data['durationSeconds'] as num?)?.toInt() ??
         (_matchStartedAt != null ? DateTime.now().difference(_matchStartedAt!).inSeconds : 0);
     final durationText = durationSec > 0 ? '${durationSec ~/ 60}m ${durationSec % 60}s' : null;
@@ -1049,13 +1013,13 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     final opening = _matchOpeningName ??
         data['openingName']?.toString() ??
         GameReviewService.identifyOpening(_game.uciMoves);
-    final friendlyReason = formatTerminationReason(reason, isDraw: isDraw, isWin: myWin);
+    final friendlyReason = formatTerminationReason(reason, isDraw: isDraw, isWin: myWin, isAbort: isAbort);
 
     final resultData = PostGameResultData(
-      title: isDraw ? 'Draw' : (myWin ? 'Victory!' : 'Defeat'),
+      title: isAbort ? 'Aborted' : isDraw ? 'Draw' : (myWin ? 'Victory' : 'Defeat'),
       score: score,
       terminationReason: friendlyReason,
-      matchClassification: widget.mode == 'ranked' ? 'Rated • ${_activeTc.label}' : 'Casual • ${_activeTc.label}',
+      matchClassification: data['mode'] == 'ranked_online' ? 'Ranked · ${_activeTc.label}' : 'Casual · ${_activeTc.label}',
       whiteName: whiteName,
       blackName: blackName,
       whiteFlag: whiteFlag,
@@ -1070,11 +1034,17 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       blackRatingText: bAfter != null
           ? '$bAfter'
           : (_blackParticipant?.rating != null ? '${_blackParticipant!.rating}' : null),
-      opponentIsAi: (_mySide == Side.white ? _blackParticipant?.isAi : _whiteParticipant?.isAi) ?? false,
+      whiteIsAi: _whiteParticipant?.isAi == true,
+      blackIsAi: _blackParticipant?.isAi == true,
+      reducedMotion: app.reducedMotion,
+      isAbort: isAbort,
       isVictory: myWin,
       isDraw: isDraw,
-      ratingLabel: ratingLabel,
-      rewardSummary: rewardSummary,
+      ratingBefore: ratingBefore,
+      ratingAfter: ratingAfter,
+      ratingPending: !isAbort && data['fairPlayStatus'] == 'pending_verification',
+      xpAwarded: isAbort ? 0 : _xpAwardedMe,
+      apAwarded: isAbort ? 0 : _apAwardedMe,
       openingName: opening,
       totalMoves: (_game.moves.length / 2).ceil(),
       durationText: durationText,
@@ -1083,7 +1053,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
 
     final summary = StoredMatchSummary(
       id: _matchId ?? endedMatchId ?? DateTime.now().millisecondsSinceEpoch.toString(),
-      mode: widget.mode == 'ranked' ? 'Ranked Online' : 'Casual Online',
+      mode: data['mode'] == 'ranked_online' ? 'Ranked Online' : data['mode'] == 'friend_online' ? 'Friend Online' : 'Casual Online',
       whiteName: whiteName,
       blackName: blackName,
       result: score,
@@ -1096,11 +1066,13 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       blackArmyId: _mySide == Side.black ? app.cosmetics.equippedPieceSetId : app.cosmetics.opponentPieceSetId,
       xpDelta: _xpAwardedMe,
       apDelta: _apAwardedMe,
-      isVerifiedServer: data['verificationLevel'] == 'human_online_authoritative',
+      isVerifiedServer: data['verificationLevel'] == 'human_online_authoritative' || data['verificationLevel'] == 'server_authoritative' || data['ratingSystem'] == 'overall_v1',
       historyMetadata: {
         'playerColor': _mySide == Side.white ? 'white' : 'black',
         'timeControlLabel': _activeTc.label,
         'timeCategory': _activeTc.category.name,
+        if (data['ratingSystem'] != null) 'ratingSystem': data['ratingSystem'],
+        if (data['ratingScope'] != null) 'ratingScope': data['ratingScope'],
         'openingName': opening,
         if (durationSec > 0) 'durationSeconds': durationSec,
         if (data['ecoCode'] != null) 'ecoCode': data['ecoCode'],
@@ -1121,13 +1093,14 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       _premoveFrom = null;
       _premoveTo = null;
       _premovePromo = null;
-      _endedBanner = '$friendlyReason ($score)';
+      _endedBanner = isAbort ? friendlyReason : '$friendlyReason ($score)';
       _status = _endedBanner!;
       _lastResultData = resultData;
       _lastCompletedSummary = summary;
     });
 
-    unawaited(ref.read(appStateProvider.notifier).recordCompletedOnlineHistory(_historyOwner, summary).catchError((_) {}));
+    if (!isAbort) unawaited(ref.read(appStateProvider.notifier).recordCompletedOnlineHistory(_historyOwner, summary).catchError((_) {}));
+    if (ratingAfter != null) ref.read(appStateProvider.notifier).applyConfirmedOverallRating(_historyOwner, ratingAfter);
     unawaited(ref.read(appStateProvider.notifier).refreshServerProfile());
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _openResultModal();
@@ -1379,16 +1352,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       try {
         final res = await ref.read(appStateProvider.notifier).apiClient.postJson('/matches/$id/resign', {});
         if (!mounted) return;
-        if (res['status'] == 'aborted') {
-          _clockTimer?.cancel();
-          _discTimer?.cancel();
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Game aborted before both players moved. No ratings or history saved.')),
-          );
-          Navigator.of(context).maybePop();
-        } else if (_endedBanner == null) {
-          _handleMatchEnded(res);
-        }
+        if (_endedBanner == null) _handleMatchEnded(res);
       } catch (_) {
         // Re-fetch match in case the server already ended it on the socket call.
         await _fetchMatchParticipantsIfNeeded(id);
@@ -1449,8 +1413,8 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     final name = participant?.displayName ??
         (isCurrentPlayer ? app.username : 'Loading player...');
     final flagCode = participant?.countryCode ?? (isCurrentPlayer ? app.countryCode : 'UN');
-    final rating = participant?.rating ??
-        (isCurrentPlayer ? (app.ratings[widget.timeControl.category.name]?.round() ?? 1200) : null);
+    final rating = (_endedBanner != null && isCurrentPlayer ? app.overallRating?.round() : null) ?? participant?.rating ??
+        (isCurrentPlayer ? app.overallRating?.round() : null);
     final isTurn = _game.turn == side && _endedBanner == null;
     final matDiff = _materialScore(side) - _materialScore(side.opposite);
     final captured = _game.capturedPiecesBy(side);

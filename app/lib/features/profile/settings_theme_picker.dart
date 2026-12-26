@@ -1,7 +1,13 @@
+import 'dart:math' as math;
+
+import 'package:dartchess/dartchess.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+
 import '../../core/theme/app_theme.dart';
 import '../../state/app_state.dart';
+import '../../domain/services/asset_resolver.dart';
+import '../../shared/widgets/piece_asset_widget.dart';
 import 'profile_and_settings_screens.dart';
 
 /// Theme customization screen with large live chessboard preview and tabs:
@@ -33,55 +39,49 @@ class _ThemePickerScreenState extends ConsumerState<ThemePickerScreen> {
     _draftSoundId = app.cosmetics.soundPackId;
   }
 
-  Widget _miniBoard(BuildContext context, Color light, Color dark, String pieceSetId) {
+  Widget _miniBoard(
+    PieceAssetResolver resolver,
+    Color light,
+    Color dark,
+    String pieceSetId,
+  ) {
     return AspectRatio(
       aspectRatio: 1,
       child: ClipRRect(
         borderRadius: BorderRadius.circular(10),
         child: GridView.builder(
           physics: const NeverScrollableScrollPhysics(),
-          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 4),
+          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: 4,
+          ),
           itemCount: 16,
           itemBuilder: (_, idx) {
             final r = idx ~/ 4;
             final c = idx % 4;
             final isLight = (r + c).isEven;
             final role = switch (idx) {
-              0 => 'r',
-              1 => 'n',
-              2 => 'b',
-              3 => 'q',
-              12 => 'R',
-              13 => 'N',
-              14 => 'B',
-              15 => 'K',
+              0 || 12 => Role.rook,
+              1 || 13 => Role.knight,
+              2 || 14 => Role.bishop,
+              3 => Role.queen,
+              15 => Role.king,
               _ => null,
             };
-            return Container(
+            return ColoredBox(
               color: isLight ? light : dark,
-              alignment: Alignment.center,
               child: role == null
-                  ? null
-                  : Text(
-                      switch (role) {
-                        'r' => '♜',
-                        'n' => '♞',
-                        'b' => '♝',
-                        'q' => '♛',
-                        'R' => '♖',
-                        'N' => '♘',
-                        'B' => '♗',
-                        _ => '♔',
-                      },
-                      style: TextStyle(
-                        fontSize: 28,
-                        color: role == role.toUpperCase() ? Colors.white : const Color(0xFF14181F),
-                        shadows: [
-                          Shadow(
-                            color: Colors.black.withValues(alpha: pieceSetId == 'standard' ? 0.35 : 0.55),
-                            blurRadius: 2,
-                          ),
-                        ],
+                  ? const SizedBox.expand()
+                  : LayoutBuilder(
+                      builder: (context, limits) => Center(
+                        child: PieceAssetWidget(
+                          key: ValueKey('theme-board-piece-$idx'),
+                          resolver: resolver,
+                          armyId: pieceSetId,
+                          color: r == 0 ? Side.black : Side.white,
+                          role: role,
+                          size:
+                              math.min(limits.maxWidth, limits.maxHeight) * .9,
+                        ),
                       ),
                     ),
             );
@@ -96,14 +96,22 @@ class _ThemePickerScreenState extends ConsumerState<ThemePickerScreen> {
     final boot = ref.watch(bootstrapProvider);
     final app = ref.watch(appStateProvider);
     final previewPalette = AscendraThemePalette.byId(_draftAppTheme);
-    final boardTheme = boot.config.themeFor(_draftBoardId, highContrast: app.highContrast);
-    final changed = _draftAppTheme != _originalAppTheme ||
+    final boardTheme = boot.config.themeFor(
+      _draftBoardId,
+      highContrast: app.highContrast,
+    );
+    final changed =
+        _draftAppTheme != _originalAppTheme ||
         _draftBoardId != app.cosmetics.equippedBoardThemeId ||
         _draftPieceId != app.cosmetics.equippedPieceSetId ||
         _draftBgId != app.cosmetics.profileBackgroundId ||
         _draftSoundId != app.cosmetics.soundPackId;
 
-    final eligibleArmies = <String>{'standard', 'starlight', ...app.ownedArmies.keys};
+    final eligibleArmies = <String>{
+      'standard',
+      'starlight',
+      ...app.ownedArmies.keys,
+    };
     final allThemes = boot.config.armyThemes.values.toList();
     final allArmies = [
       (id: 'standard', name: 'Standard'),
@@ -125,7 +133,9 @@ class _ThemePickerScreenState extends ConsumerState<ThemePickerScreen> {
               icon: const Icon(Icons.tune_rounded),
               onPressed: () => Navigator.push(
                 context,
-                MaterialPageRoute(builder: (_) => const ProfileCustomizationScreen()),
+                MaterialPageRoute(
+                  builder: (_) => const ProfileCustomizationScreen(),
+                ),
               ),
             ),
           ],
@@ -153,7 +163,7 @@ class _ThemePickerScreenState extends ConsumerState<ThemePickerScreen> {
                   height: 196,
                   child: Center(
                     child: _miniBoard(
-                      context,
+                      boot.resolver,
                       boardTheme.lightSquare,
                       boardTheme.darkSquare,
                       _draftPieceId,
@@ -167,23 +177,31 @@ class _ThemePickerScreenState extends ConsumerState<ThemePickerScreen> {
                     // Board
                     GridView.builder(
                       padding: const EdgeInsets.all(14),
-                      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                        crossAxisCount: 3,
-                        mainAxisSpacing: 8,
-                        crossAxisSpacing: 8,
-                        childAspectRatio: 0.92,
-                      ),
+                      gridDelegate:
+                          const SliverGridDelegateWithFixedCrossAxisCount(
+                            crossAxisCount: 3,
+                            mainAxisSpacing: 8,
+                            crossAxisSpacing: 8,
+                            childAspectRatio: 0.92,
+                          ),
                       itemCount: allThemes.length,
                       itemBuilder: (_, i) {
                         final t = allThemes[i];
-                        final unlocked = t.armyId == 'standard' || t.armyId == 'starlight' || eligibleArmies.contains(t.armyId);
+                        final unlocked =
+                            t.armyId == 'standard' ||
+                            t.armyId == 'starlight' ||
+                            eligibleArmies.contains(t.armyId);
                         final selected = _draftBoardId == t.armyId;
                         return InkWell(
                           borderRadius: BorderRadius.circular(10),
                           onTap: () {
                             if (!unlocked) {
                               ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(content: Text('Unlock ${t.armyName} in Kingdoms to equip.')),
+                                SnackBar(
+                                  content: Text(
+                                    'Unlock ${t.armyName} in Kingdoms to equip.',
+                                  ),
+                                ),
                               );
                               return;
                             }
@@ -195,7 +213,9 @@ class _ThemePickerScreenState extends ConsumerState<ThemePickerScreen> {
                               color: previewPalette.surface,
                               borderRadius: BorderRadius.circular(10),
                               border: Border.all(
-                                color: selected ? previewPalette.primary : previewPalette.border,
+                                color: selected
+                                    ? previewPalette.primary
+                                    : previewPalette.border,
                                 width: selected ? 2.2 : 1,
                               ),
                             ),
@@ -204,8 +224,12 @@ class _ThemePickerScreenState extends ConsumerState<ThemePickerScreen> {
                                 Expanded(
                                   child: Row(
                                     children: [
-                                      Expanded(child: Container(color: t.lightSquare)),
-                                      Expanded(child: Container(color: t.darkSquare)),
+                                      Expanded(
+                                        child: Container(color: t.lightSquare),
+                                      ),
+                                      Expanded(
+                                        child: Container(color: t.darkSquare),
+                                      ),
                                     ],
                                   ),
                                 ),
@@ -217,10 +241,19 @@ class _ThemePickerScreenState extends ConsumerState<ThemePickerScreen> {
                                         t.armyName,
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: previewPalette.textPrimary),
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w700,
+                                          color: previewPalette.textPrimary,
+                                        ),
                                       ),
                                     ),
-                                    if (!unlocked) Icon(Icons.lock_outline, size: 12, color: previewPalette.textSecondary),
+                                    if (!unlocked)
+                                      Icon(
+                                        Icons.lock_outline,
+                                        size: 12,
+                                        color: previewPalette.textSecondary,
+                                      ),
                                   ],
                                 ),
                               ],
@@ -232,12 +265,13 @@ class _ThemePickerScreenState extends ConsumerState<ThemePickerScreen> {
                     // Pieces
                     GridView.builder(
                       padding: const EdgeInsets.all(14),
-                      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                        crossAxisCount: 3,
-                        mainAxisSpacing: 8,
-                        crossAxisSpacing: 8,
-                        childAspectRatio: 1.05,
-                      ),
+                      gridDelegate:
+                          const SliverGridDelegateWithFixedCrossAxisCount(
+                            crossAxisCount: 3,
+                            mainAxisSpacing: 8,
+                            crossAxisSpacing: 8,
+                            childAspectRatio: .91,
+                          ),
                       itemCount: allArmies.length,
                       itemBuilder: (_, i) {
                         final a = allArmies[i];
@@ -248,7 +282,11 @@ class _ThemePickerScreenState extends ConsumerState<ThemePickerScreen> {
                           onTap: () {
                             if (!unlocked) {
                               ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(content: Text('Unlock ${a.name} in Kingdoms to equip.')),
+                                SnackBar(
+                                  content: Text(
+                                    'Unlock ${a.name} in Kingdoms to equip.',
+                                  ),
+                                ),
                               );
                               return;
                             }
@@ -260,25 +298,70 @@ class _ThemePickerScreenState extends ConsumerState<ThemePickerScreen> {
                               color: previewPalette.surface,
                               borderRadius: BorderRadius.circular(10),
                               border: Border.all(
-                                color: selected ? previewPalette.primary : previewPalette.border,
+                                color: selected
+                                    ? previewPalette.primary
+                                    : previewPalette.border,
                                 width: selected ? 2.2 : 1,
                               ),
                             ),
                             child: Column(
                               mainAxisAlignment: MainAxisAlignment.center,
                               children: [
-                                Icon(
-                                  unlocked ? Icons.shield_outlined : Icons.lock_outline,
-                                  size: 22,
-                                  color: selected ? previewPalette.primary : previewPalette.textSecondary,
+                                Expanded(
+                                  child: LayoutBuilder(
+                                    builder: (context, limits) {
+                                      final size = math.min(
+                                        limits.maxWidth,
+                                        limits.maxHeight,
+                                      );
+                                      return Stack(
+                                        alignment: Alignment.center,
+                                        children: [
+                                          Semantics(
+                                            label: '${a.name} king preview',
+                                            image: true,
+                                            child: PieceAssetWidget(
+                                              key: ValueKey(
+                                                'theme-piece-preview-${a.id}',
+                                              ),
+                                              resolver: boot.resolver,
+                                              armyId: a.id,
+                                              color: Side.white,
+                                              role: Role.king,
+                                              size: size * .95,
+                                            ),
+                                          ),
+                                          if (!unlocked || selected)
+                                            Positioned(
+                                              top: 0,
+                                              right: 0,
+                                              child: Icon(
+                                                unlocked
+                                                    ? Icons.check_circle
+                                                    : Icons.lock_outline,
+                                                size: 14,
+                                                color: selected
+                                                    ? previewPalette.primary
+                                                    : previewPalette
+                                                          .textSecondary,
+                                              ),
+                                            ),
+                                        ],
+                                      );
+                                    },
+                                  ),
                                 ),
-                                const SizedBox(height: 6),
+                                const SizedBox(height: 4),
                                 Text(
                                   a.name,
                                   maxLines: 2,
                                   textAlign: TextAlign.center,
                                   overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: previewPalette.textPrimary),
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    color: previewPalette.textPrimary,
+                                  ),
                                 ),
                               ],
                             ),
@@ -289,23 +372,31 @@ class _ThemePickerScreenState extends ConsumerState<ThemePickerScreen> {
                     // Background
                     GridView.builder(
                       padding: const EdgeInsets.all(14),
-                      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                        crossAxisCount: 2,
-                        mainAxisSpacing: 8,
-                        crossAxisSpacing: 8,
-                        childAspectRatio: 1.8,
-                      ),
+                      gridDelegate:
+                          const SliverGridDelegateWithFixedCrossAxisCount(
+                            crossAxisCount: 2,
+                            mainAxisSpacing: 8,
+                            crossAxisSpacing: 8,
+                            childAspectRatio: 1.8,
+                          ),
                       itemCount: allThemes.length,
                       itemBuilder: (_, i) {
                         final t = allThemes[i];
-                        final unlocked = t.armyId == 'standard' || t.armyId == 'starlight' || eligibleArmies.contains(t.armyId);
+                        final unlocked =
+                            t.armyId == 'standard' ||
+                            t.armyId == 'starlight' ||
+                            eligibleArmies.contains(t.armyId);
                         final selected = _draftBgId == t.armyId;
                         return InkWell(
                           borderRadius: BorderRadius.circular(10),
                           onTap: () {
                             if (!unlocked) {
                               ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(content: Text('Unlock ${t.armyName} in Kingdoms to equip.')),
+                                SnackBar(
+                                  content: Text(
+                                    'Unlock ${t.armyName} in Kingdoms to equip.',
+                                  ),
+                                ),
                               );
                               return;
                             }
@@ -313,10 +404,14 @@ class _ThemePickerScreenState extends ConsumerState<ThemePickerScreen> {
                           },
                           child: Container(
                             decoration: BoxDecoration(
-                              gradient: LinearGradient(colors: [t.primaryColor, t.secondaryColor]),
+                              gradient: LinearGradient(
+                                colors: [t.primaryColor, t.secondaryColor],
+                              ),
                               borderRadius: BorderRadius.circular(10),
                               border: Border.all(
-                                color: selected ? previewPalette.primary : previewPalette.border,
+                                color: selected
+                                    ? previewPalette.primary
+                                    : previewPalette.border,
                                 width: selected ? 2.4 : 1,
                               ),
                             ),
@@ -329,10 +424,19 @@ class _ThemePickerScreenState extends ConsumerState<ThemePickerScreen> {
                                     t.armyName,
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 12),
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontWeight: FontWeight.w700,
+                                      fontSize: 12,
+                                    ),
                                   ),
                                 ),
-                                if (!unlocked) const Icon(Icons.lock_outline, size: 13, color: Colors.white70),
+                                if (!unlocked)
+                                  const Icon(
+                                    Icons.lock_outline,
+                                    size: 13,
+                                    color: Colors.white70,
+                                  ),
                               ],
                             ),
                           ),
@@ -353,20 +457,41 @@ class _ThemePickerScreenState extends ConsumerState<ThemePickerScreen> {
                           shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(10),
                             side: BorderSide(
-                              color: selected ? previewPalette.primary : previewPalette.border,
+                              color: selected
+                                  ? previewPalette.primary
+                                  : previewPalette.border,
                               width: selected ? 2 : 1,
                             ),
                           ),
                           leading: Icon(
-                            unlocked ? Icons.volume_up_outlined : Icons.lock_outline,
-                            color: selected ? previewPalette.primary : previewPalette.textSecondary,
+                            unlocked
+                                ? Icons.volume_up_outlined
+                                : Icons.lock_outline,
+                            color: selected
+                                ? previewPalette.primary
+                                : previewPalette.textSecondary,
                           ),
-                          title: Text(a.name, style: TextStyle(color: previewPalette.textPrimary, fontWeight: FontWeight.w700)),
-                          trailing: selected ? Icon(Icons.check_circle, color: previewPalette.primary) : null,
+                          title: Text(
+                            a.name,
+                            style: TextStyle(
+                              color: previewPalette.textPrimary,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          trailing: selected
+                              ? Icon(
+                                  Icons.check_circle,
+                                  color: previewPalette.primary,
+                                )
+                              : null,
                           onTap: () {
                             if (!unlocked) {
                               ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(content: Text('Unlock ${a.name} in Kingdoms to use its sounds.')),
+                                SnackBar(
+                                  content: Text(
+                                    'Unlock ${a.name} in Kingdoms to use its sounds.',
+                                  ),
+                                ),
                               );
                               return;
                             }
@@ -390,25 +515,51 @@ class _ThemePickerScreenState extends ConsumerState<ThemePickerScreen> {
                                 color: previewPalette.surface,
                                 borderRadius: BorderRadius.circular(11),
                                 border: Border.all(
-                                  color: _draftAppTheme == p.id ? previewPalette.primary : previewPalette.border,
+                                  color: _draftAppTheme == p.id
+                                      ? previewPalette.primary
+                                      : previewPalette.border,
                                   width: _draftAppTheme == p.id ? 2 : 1,
                                 ),
                               ),
                               child: Row(
                                 children: [
-                                  for (final c in [p.nav, p.bg, p.surface, p.primary, p.gold])
+                                  for (final c in [
+                                    p.nav,
+                                    p.bg,
+                                    p.surface,
+                                    p.primary,
+                                    p.gold,
+                                  ])
                                     Container(width: 14, height: 26, color: c),
                                   const SizedBox(width: 12),
                                   Expanded(
                                     child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
                                       children: [
-                                        Text(p.id.displayName, style: TextStyle(fontWeight: FontWeight.w800, color: previewPalette.textPrimary)),
-                                        Text(p.id.description, style: TextStyle(fontSize: 11.5, color: previewPalette.textSecondary)),
+                                        Text(
+                                          p.id.displayName,
+                                          style: TextStyle(
+                                            fontWeight: FontWeight.w800,
+                                            color: previewPalette.textPrimary,
+                                          ),
+                                        ),
+                                        Text(
+                                          p.id.description,
+                                          style: TextStyle(
+                                            fontSize: 11.5,
+                                            color: previewPalette.textSecondary,
+                                          ),
+                                        ),
                                       ],
                                     ),
                                   ),
-                                  if (_draftAppTheme == p.id) Icon(Icons.check_circle, color: previewPalette.primary, size: 20),
+                                  if (_draftAppTheme == p.id)
+                                    Icon(
+                                      Icons.check_circle,
+                                      color: previewPalette.primary,
+                                      size: 20,
+                                    ),
                                 ],
                               ),
                             ),
@@ -424,13 +575,28 @@ class _ThemePickerScreenState extends ConsumerState<ThemePickerScreen> {
                   color: previewPalette.nav,
                   border: Border(top: BorderSide(color: previewPalette.border)),
                 ),
-                child: Row(
+                child: Wrap(
+                  alignment: WrapAlignment.end,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 6,
+                  runSpacing: 4,
                   children: [
                     TextButton(
+                      style: TextButton.styleFrom(
+                        minimumSize: const Size(48, 44),
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                      ),
                       onPressed: () => Navigator.pop(context),
-                      child: Text('Cancel', style: TextStyle(color: previewPalette.textSecondary)),
+                      child: Text(
+                        'Cancel',
+                        style: TextStyle(color: previewPalette.textSecondary),
+                      ),
                     ),
                     TextButton(
+                      style: TextButton.styleFrom(
+                        minimumSize: const Size(48, 44),
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                      ),
                       onPressed: () => setState(() {
                         _draftAppTheme = AscendraThemeId.midnightBlue;
                         _draftBoardId = 'standard';
@@ -438,11 +604,15 @@ class _ThemePickerScreenState extends ConsumerState<ThemePickerScreen> {
                         _draftBgId = 'standard';
                         _draftSoundId = 'standard';
                       }),
-                      child: Text('Reset', style: TextStyle(color: previewPalette.gold)),
+                      child: Text(
+                        'Reset',
+                        style: TextStyle(color: previewPalette.gold),
+                      ),
                     ),
-                    const Spacer(),
                     ElevatedButton(
                       style: ElevatedButton.styleFrom(
+                        minimumSize: const Size(48, 44),
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
                         backgroundColor: previewPalette.primary,
                         foregroundColor: previewPalette.onPrimary,
                       ),
@@ -458,12 +628,17 @@ class _ThemePickerScreenState extends ConsumerState<ThemePickerScreen> {
                           ),
                         );
                         if (err != null && context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(err)));
+                          ScaffoldMessenger.of(context)
+                              .showSnackBar(SnackBar(content: Text(err)));
                           return;
                         }
                         if (context.mounted) {
                           ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text('Theme saved (${_draftAppTheme.displayName}).')),
+                            SnackBar(
+                              content: Text(
+                                'Theme saved (${_draftAppTheme.displayName}).',
+                              ),
+                            ),
                           );
                           Navigator.pop(context);
                         }

@@ -26,9 +26,9 @@ export interface UserSummary {
     avatarVersion?: number;
     preferences?: Record<string, unknown>;
     privacySettings: { showCountry: boolean; showRecentGames: boolean; allowChallenges: boolean };
-    aiPracticeRatings?: Record<string, { rating: number; rd: number; gamesPlayed: number; provisional: boolean }>;
   };
-  ratings: Record<'bullet' | 'blitz' | 'rapid' | 'classical', { rating: number; rd: number; gamesPlayed: number; provisional: boolean }>;
+  ratings: { overall?: { rating: number; rd: number; gamesPlayed: number; provisional: boolean } };
+  competitiveStats?: { games: number; wins: number; draws: number; losses: number };
   onlineProgression: {
     totalRecordedGames: number;
     verifiedRankedGames: number;

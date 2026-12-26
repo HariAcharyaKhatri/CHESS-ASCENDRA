@@ -1,3 +1,4 @@
+import '../../shared/widgets/overall_rating_card.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'package:dartchess/dartchess.dart';
@@ -251,43 +252,12 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
               ListView(
                 padding: const EdgeInsets.all(14),
                 children: [
-                  GridView.count(
-                    shrinkWrap: true,
-                    physics: const NeverScrollableScrollPhysics(),
-                    crossAxisCount: 2,
-                    mainAxisSpacing: 8,
-                    crossAxisSpacing: 8,
-                    childAspectRatio: 2.2,
-                    children: [
-                      _StatBox('Bullet', '${app.ratings['bullet']?.round() ?? 1200}'),
-                      _StatBox('Blitz', '${app.ratings['blitz']?.round() ?? 1200}'),
-                      _StatBox('Rapid', '${app.ratings['rapid']?.round() ?? 1200}'),
-                      _StatBox('Classical', '${app.ratings['classical']?.round() ?? 1200}'),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  Card(
-                    child: Column(
-                      children: [
-                        const ListTile(
-                          leading: Icon(Icons.smart_toy_outlined, color: AscendraColors.gold),
-                          title: Text('AI Practice Ratings (Separate)'),
-                          subtitle: Text('Only server-confirmed AI games update these ratings.'),
-                        ),
-                        for (final category in ['bullet', 'blitz', 'rapid', 'classical'])
-                          ListTile(
-                            dense: true,
-                            title: Text('${category[0].toUpperCase()}${category.substring(1)}'),
-                            trailing: Text('${(app.aiPracticeRatings[category] ?? 1200).round()}',
-                                style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
-                          ),
-                      ],
-                    ),
-                  ),
+                  OverallRatingCard(rating: app.overallRating),
+                  OverallCompetitiveRecord(stats: app.competitiveStats),
                   const SizedBox(height: 8),
                   OutlinedButton.icon(
                     icon: const Icon(Icons.show_chart_rounded, size: 18),
-                    label: const Text('Open Rating History & Graphs'),
+                    label: const Text('Rating history'),
                     onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const RatingsStatsScreen())),
                   ),
                 ],
@@ -307,9 +277,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                         children: [
                           const Text('Official Competitive Record', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5)),
                           const SizedBox(height: 8),
-                          Text('Verified Rated Games: ${app.counters.verifiedRankedGames}'),
-                          Text('Wins: ${app.counters.verifiedRankedWins} • Draws: ${app.counters.draws} • Losses: ${app.counters.losses}'),
-                          Text('Win Rate: ${app.counters.informationalWinRatePercent.toStringAsFixed(1)}%'),
+                          OverallCompetitiveRecord(stats: app.competitiveStats),
                           const Divider(height: 16),
                           Text('Brilliant (!!): ${app.brilliantMovesCount} • Great (!): ${app.greatMovesCount}'),
                           Text('Highest Bot Defeated: ${app.highestDefeatedBotElo} Elo'),
@@ -1056,16 +1024,16 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Technical Diagnostics',
+                  'Connection & performance',
                   style: AscendraTheme.serifStyle(context, fontSize: 18),
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  app.backendStatusLabel,
+                  app.backendOnline ? 'Connected' : 'Offline',
                   style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant),
                 ),
                 const SizedBox(height: 10),
-                Text('Local AI Search Depth Cap: ${app.aiDepthCap}', style: const TextStyle(fontWeight: FontWeight.w600)),
+                Text('Practice engine strength: ${app.aiDepthCap}', style: const TextStyle(fontWeight: FontWeight.w600)),
                 Slider(
                   min: 1,
                   max: 3,
@@ -1536,33 +1504,6 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
             },
             child: const Text('Continue Offline as Guest'),
           ),
-        ],
-      ),
-    );
-  }
-}
-
-class _StatBox extends StatelessWidget {
-  final String label;
-  final String value;
-  const _StatBox(this.label, this.value);
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      decoration: BoxDecoration(
-        color: Theme.of(context).cardTheme.color,
-        borderRadius: BorderRadius.circular(AscendraRadii.md),
-        border: Border.all(color: Theme.of(context).dividerColor),
-      ),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(label, style: TextStyle(fontSize: 11, color: Colors.grey.shade400)),
-          const SizedBox(height: 2),
-          Text(value, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: AscendraColors.gold)),
         ],
       ),
     );

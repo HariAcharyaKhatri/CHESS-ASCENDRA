@@ -49,6 +49,7 @@ export class PostgresPersistence implements AvatarStorageProvider {
   private lastFlushError: string | null = null;
   private flushDebounceMs = 2000;
   private needsFullSnapshot = true;
+  private readonly persistedOverallSettlementIds = new Set<string>();
   private readonly persistedCompletedMatchIds = new Set<string>();
   private readonly persistedMatchMoveCounts = new Map<string, number>();
   private readonly persistedBotMoveIdempKeys = new Set<string>();
@@ -281,7 +282,10 @@ export class PostgresPersistence implements AvatarStorageProvider {
       // Hydration has already reconciled the fictional roster country flags without resetting ratings.
       // Mark already-completed matches and ledger records so subsequent flushes are incremental!
       for (const m of store.matches.values()) {
-        if (m.status === 'completed') this.persistedCompletedMatchIds.add(m.id);
+        if (m.status === 'completed') {
+          this.persistedCompletedMatchIds.add(m.id);
+          if (m.ratingSystem === 'overall_v1' && m.ratingScope === 'human_competitive') this.persistedOverallSettlementIds.add(m.id);
+        }
       }
       for (const cl of store.rewardClaims.values()) this.persistedRewardClaimIds.add(cl.id);
       for (const tx of store.xpTransactions) this.persistedXpTxIds.add(tx.id);
@@ -587,10 +591,20 @@ export class PostgresPersistence implements AvatarStorageProvider {
         outcome: string | null;
         termination_reason: string | null;
         completed_at: Date | string | null;
-      }>(`SELECT id, current_fen, pgn, white_time_ms, black_time_ms, last_move_at, status, outcome, termination_reason, completed_at FROM matches WHERE status = 'active'`);
+        ai_identity_id: string | null;
+        player_color: string | null;
+        verification_level: string | null;
+        match_classification: string | null;
+      }>(`SELECT id, current_fen, pgn, white_time_ms, black_time_ms, last_move_at, status, outcome, termination_reason, completed_at,
+                ai_identity_id,player_color,verification_level,match_classification FROM matches WHERE status = 'active'`);
       for (const row of activeRows.rows) {
         const match = store.matches.get(row.id);
         if (!match || match.status !== 'active') continue;
+        if (store.isOnlineAiMatch(match) && (row.ai_identity_id !== match.aiIdentityId ||
+            row.player_color !== match.playerColor || row.verification_level !== match.verificationLevel ||
+            row.match_classification !== match.matchClassification)) {
+          throw new Error('Invalid persisted online AI match metadata');
+        }
         const moveRows = await this.pool.query<{
           ply: number;
           san: string;
@@ -618,6 +632,16 @@ export class PostgresPersistence implements AvatarStorageProvider {
     // Consume this flag before the first await. Mutations arriving during the
     // transaction can schedule their own full snapshot and must not be erased.
     this.needsFullSnapshot = false;
+    // Freeze canonical state before ANY await. A move may finish while SQL is
+    // running; that later result is persisted by the next dirty flush, not
+    // leaked into this snapshot's rating/ledger rows.
+    if (writeFullSnapshot) for (const uid of store.ratings.keys()) store.getOverallRating(uid);
+    const snapshotJson = writeFullSnapshot ? JSON.stringify(serializeStorePayload(store)) : null;
+    const frozen = snapshotJson ? JSON.parse(snapshotJson) as PersistedStorePayload : null;
+    const frozenRatings = frozen ? new Map(frozen.ratings) : null;
+    const frozenMatchRows = frozen ? frozen.matches.map(([,m]) => m as MatchRecord) : null;
+    const frozenUserIds = frozen ? new Set(frozen.users.map(([id]) => id)) : null;
+    const frozenMatchIds = frozen ? new Set(frozen.matches.map(([id]) => id)) : null;
     let client: pg.PoolClient;
     try {
       client = await this.pool.connect();
@@ -628,21 +652,22 @@ export class PostgresPersistence implements AvatarStorageProvider {
     try {
       await client.query('BEGIN');
       if (writeFullSnapshot) {
-        const payload = serializeStorePayload(store);
+
         await client.query(
           `INSERT INTO runtime_state_sync (state_key, payload, updated_at)
            VALUES ('primary', $1::jsonb, NOW())
            ON CONFLICT (state_key) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()`,
-          [JSON.stringify(payload)],
+          [snapshotJson],
         );
       }
 
       const updatedUserHashes = new Map<string, string>();
       for (const user of store.users.values()) {
         if (!writeFullSnapshot) break;
+        if (!frozenUserIds?.has(user.id)) continue;
         const profile = store.profiles.get(user.id);
         const prog = store.onlineProgression.get(user.id);
-        const userRatings = store.ratings.get(user.id);
+        const userRatings = frozenRatings?.get(user.id);
         const bpMap = store.botProgress.get(user.id);
         const owned = store.armyOwnership.get(user.id);
         const titles = store.userTitles.get(user.id);
@@ -775,19 +800,26 @@ export class PostgresPersistence implements AvatarStorageProvider {
         }
 
         if (userRatings) {
+          const overall = userRatings.overall!;
+          const source = (['rapid','blitz','bullet','classical'] as const)
+            .map(cat => ({ cat, rating: userRatings[cat] }))
+            .sort((a,b) => b.rating.gamesPlayed - a.rating.gamesPlayed || a.rating.rd - b.rating.rd)[0];
+          await client.query(
+            `INSERT INTO overall_ratings
+             (user_id,rating,rating_deviation,volatility,games_played,provisional,source_time_category)
+             VALUES ($1,$2,$3,$4,$5,$6,$7)
+             ON CONFLICT (user_id) DO UPDATE SET rating=EXCLUDED.rating,rating_deviation=EXCLUDED.rating_deviation,
+                volatility=EXCLUDED.volatility,games_played=EXCLUDED.games_played,provisional=EXCLUDED.provisional,updated_at=NOW()`,
+            [user.id, overall.rating, overall.rd, overall.volatility, overall.gamesPlayed, overall.provisional,
+             source.rating.gamesPlayed ? source.cat : 'initial'],
+          );
+          // Existing normalized legacy category records are never overwritten.
           for (const cat of ['bullet', 'blitz', 'rapid', 'classical'] as const) {
             const r = userRatings[cat];
             await client.query(
               `INSERT INTO ratings (user_id, time_category, rating, rating_deviation, volatility, games_played, provisional, peak_rating, updated_at)
                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NOW())
-               ON CONFLICT (user_id, time_category) DO UPDATE SET
-                 rating = EXCLUDED.rating,
-                 rating_deviation = EXCLUDED.rating_deviation,
-                 volatility = EXCLUDED.volatility,
-                 games_played = EXCLUDED.games_played,
-                 provisional = EXCLUDED.provisional,
-                 peak_rating = GREATEST(ratings.peak_rating, EXCLUDED.rating),
-                 updated_at = NOW()`,
+               ON CONFLICT (user_id, time_category) DO NOTHING`,
               [user.id, cat, r.rating, r.rd, r.volatility, r.gamesPlayed, r.provisional, r.rating],
             );
           }
@@ -856,22 +888,24 @@ export class PostgresPersistence implements AvatarStorageProvider {
       }
 
       // Clean up any match row that was previously persisted while active and later aborted
-      if (store.abortedMatchIdsToDelete.size > 0) {
-        const idsToDelete = [...store.abortedMatchIdsToDelete];
+      const idsToDelete = [...store.abortedMatchIdsToDelete].filter(id => !frozenMatchIds?.has(id));
+      if (idsToDelete.length > 0) {
         await client.query(`DELETE FROM analysis_jobs WHERE match_id = ANY($1::uuid[])`, [idsToDelete]);
         await client.query(`DELETE FROM matches WHERE id = ANY($1::uuid[])`, [idsToDelete]);
         for (const id of idsToDelete) {
           this.persistedCompletedMatchIds.delete(id);
         }
-        store.abortedMatchIdsToDelete.clear();
+
       }
 
       // Mirror active or newly-completed matches (skip aborted, waiting_for_players, and already-persisted completed history!)
       const newlyCompletedIds: string[] = [];
+      const newOverallSettlementIds: string[] = [];
       const updatedMoveCounts = new Map<string, number>();
-      for (const source of store.matches.values()) {
+      for (const source of frozenMatchRows ?? store.matches.values()) {
         if (source.status === 'aborted' || source.status === 'waiting_for_players') continue;
-        if (source.status === 'completed' && this.persistedCompletedMatchIds.has(source.id)) continue;
+        if (source.status === 'completed' && this.persistedCompletedMatchIds.has(source.id) &&
+            !(source.ratingSystem === 'overall_v1' && !this.persistedOverallSettlementIds.has(source.id))) continue;
         // Completed games and reward changes must be written with the full
         // snapshot. A newly completed game will be picked up by the next flush.
         if (!writeFullSnapshot && source.status !== 'active') continue;
@@ -884,8 +918,9 @@ export class PostgresPersistence implements AvatarStorageProvider {
             id, mode, time_category, time_control_label, initial_seconds, increment_seconds,
             white_user_id, black_user_id, bot_id, player_color, initial_fen, current_fen,
             pgn, white_time_ms, black_time_ms, last_move_at, status, outcome,
-            termination_reason, is_reward_eligible, is_custom_position, verification_level, fair_play_status, created_at, completed_at
-          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)
+            termination_reason, is_reward_eligible, is_custom_position, verification_level, fair_play_status, created_at, completed_at,
+            ai_identity_id, match_classification, rating_scope, rating_system, pgn_hash, duration_seconds, total_plies
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32)
           ON CONFLICT (id) DO UPDATE SET
             current_fen = EXCLUDED.current_fen,
             pgn = EXCLUDED.pgn,
@@ -897,6 +932,11 @@ export class PostgresPersistence implements AvatarStorageProvider {
             termination_reason = EXCLUDED.termination_reason,
             verification_level = EXCLUDED.verification_level,
             fair_play_status = EXCLUDED.fair_play_status,
+            is_reward_eligible = EXCLUDED.is_reward_eligible,
+            ai_identity_id = EXCLUDED.ai_identity_id,
+            match_classification = EXCLUDED.match_classification,
+            rating_scope = EXCLUDED.rating_scope, rating_system = EXCLUDED.rating_system,
+            pgn_hash = EXCLUDED.pgn_hash, duration_seconds = EXCLUDED.duration_seconds, total_plies = EXCLUDED.total_plies,
             completed_at = EXCLUDED.completed_at`,
           [
             m.id,
@@ -924,6 +964,8 @@ export class PostgresPersistence implements AvatarStorageProvider {
             m.fairPlayStatus,
             m.createdAt,
             m.completedAt,
+            m.aiIdentityId ?? null, m.matchClassification ?? null, m.ratingScope ?? null,
+            m.ratingSystem ?? null, m.pgnHash ?? null, m.durationSeconds ?? null, m.moves.length,
           ],
         );
 
@@ -931,11 +973,14 @@ export class PostgresPersistence implements AvatarStorageProvider {
           await client.query(
             `INSERT INTO match_results (
               match_id, white_rating_delta, black_rating_delta,
-              white_xp_awarded, black_xp_awarded, white_ap_awarded, black_ap_awarded
-            ) VALUES ($1,$2,$3,$4,$5,$6,$7)
+              white_xp_awarded, black_xp_awarded, white_ap_awarded, black_ap_awarded,
+              white_rating_before,white_rating_after,black_rating_before,black_rating_after
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
             ON CONFLICT (match_id) DO UPDATE SET
               white_rating_delta = EXCLUDED.white_rating_delta,
               black_rating_delta = EXCLUDED.black_rating_delta,
+              white_rating_before = EXCLUDED.white_rating_before, white_rating_after = EXCLUDED.white_rating_after,
+              black_rating_before = EXCLUDED.black_rating_before, black_rating_after = EXCLUDED.black_rating_after,
               white_xp_awarded = EXCLUDED.white_xp_awarded,
               black_xp_awarded = EXCLUDED.black_xp_awarded,
               white_ap_awarded = EXCLUDED.white_ap_awarded,
@@ -948,8 +993,23 @@ export class PostgresPersistence implements AvatarStorageProvider {
               m.xpAwardedBlack,
               m.apAwardedWhite,
               m.apAwardedBlack,
+              m.whiteRatingBefore ?? null,m.whiteRatingAfter ?? null,m.blackRatingBefore ?? null,m.blackRatingAfter ?? null,
             ],
           );
+          if (m.ratingSystem === 'overall_v1' && m.ratingScope === 'human_competitive') {
+            newOverallSettlementIds.push(m.id);
+            for (const [uid,before,after,delta] of [
+              [m.whiteUserId,m.whiteRatingBefore,m.whiteRatingAfter,m.ratingDeltaWhite],
+              [m.blackUserId,m.blackRatingBefore,m.blackRatingAfter,m.ratingDeltaBlack],
+            ] as const) {
+              if (!uid || before == null || after == null || delta == null) continue;
+              await client.query(
+                `INSERT INTO overall_rating_settlements(match_id,user_id,rating_before,rating_after,rating_delta)
+                 VALUES($1,$2,$3,$4,$5) ON CONFLICT(match_id,user_id) DO NOTHING`,
+                [m.id,uid,before,after,delta],
+              );
+            }
+          }
           for (const mv of m.moves) {
             await client.query(
               `INSERT INTO match_moves (match_id, ply, san, uci, fen_after, elapsed_ms, server_timestamp)
@@ -1168,6 +1228,8 @@ export class PostgresPersistence implements AvatarStorageProvider {
       for (const [mid, cnt] of updatedMoveCounts.entries()) this.persistedMatchMoveCounts.set(mid, cnt);
       for (const k of newIdempKeys) this.persistedBotMoveIdempKeys.add(k);
       for (const id of newlyCompletedIds) this.persistedCompletedMatchIds.add(id);
+      for (const id of newOverallSettlementIds) this.persistedOverallSettlementIds.add(id);
+      for (const id of idsToDelete) store.abortedMatchIdsToDelete.delete(id);
       for (const id of newClaimIds) this.persistedRewardClaimIds.add(id);
       for (const id of newXpIds) this.persistedXpTxIds.add(id);
       for (const id of newApIds) this.persistedApTxIds.add(id);
@@ -1337,7 +1399,10 @@ export function hydrateStoreFromPayload(store: AscendraStore, data: PersistedSto
   }
 
   store.ratings.clear();
-  for (const [k, v] of data.ratings) store.ratings.set(k, v);
+  for (const [k, v] of data.ratings) {
+    store.ratings.set(k, { ...v });
+    store.getOverallRating(k);
+  }
 
   store.onlineProgression.clear();
   for (const [k, v] of data.onlineProgression) store.onlineProgression.set(k, v as never);

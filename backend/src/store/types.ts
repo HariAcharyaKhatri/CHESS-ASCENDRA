@@ -166,6 +166,7 @@ export interface MatchRecord {
   blackRatingBefore?: number | null;
   blackRatingAfter?: number | null;
   ratingScope?: 'human_competitive' | 'ai_competitive' | 'unrated';
+  ratingSystem?: 'overall_v1';
   opponentFixedRating?: boolean;
   xpAwardedWhite: number;
   xpAwardedBlack: number;
@@ -339,6 +340,8 @@ export interface AuditLogRecord {
 }
 
 export interface UserRatingsMap {
+  // Legacy categories are retained as archived records and never updated by Phase 11.
+  overall?: Glicko2Rating;
   bullet: Glicko2Rating;
   blitz: Glicko2Rating;
   rapid: Glicko2Rating;

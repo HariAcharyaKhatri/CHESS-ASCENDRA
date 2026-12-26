@@ -30,7 +30,7 @@ vi.mock('../components/PlayerAvatar', () => ({ PlayerAvatar: () => null }));
 vi.mock('../components/CountryFlag', () => ({ CountryFlag: () => null }));
 vi.mock('../components/MoveList', () => ({ MoveList: () => null }));
 vi.mock('../components/PostGameResultModal', () => ({
-  PostGameResultModal: (props: any) => props.open ? <div data-testid="result">{props.title}<span>{props.terminationReason}</span><span>{props.subtitle}</span><pre data-testid="result-pgn">{props.pgn}</pre>{props.onRematch && <button onClick={props.onRematch}>Rematch</button>}{props.onClose && <button onClick={props.onClose}>Close Result</button>}{props.reviewHref && <a href={props.reviewHref}>Review</a>}</div> : null,
+  PostGameResultModal: (props: any) => props.open ? <div data-testid="result" data-rating-delta={props.ratingDelta ?? ""} data-rating-scope={props.ratingScopeLabel ?? ""}>{props.title}<span>{props.terminationReason}</span><span>{props.subtitle}</span><pre data-testid="result-pgn">{props.pgn}</pre>{props.onRematch && <button onClick={props.onRematch}>Rematch</button>}{props.onClose && <button onClick={props.onClose}>Close Result</button>}{props.reviewHref && <a href={props.reviewHref}>Review</a>}</div> : null,
 }));
 vi.mock('../components/ChessBoard', () => ({
   ChessBoard: (props: any) => <div>
@@ -54,42 +54,67 @@ function emit(event: string, data: any) { act(() => { mocks.handlers.get(event)?
 describe('PlayOnlinePage regressions', () => {
   beforeEach(() => { vi.clearAllMocks(); mocks.handlers.clear(); localStorage.clear(); });
   afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
-  it('finalizes only once if a pending Stockfish reply arrives after resignation, and opens the saved review', async () => {
-    let finishReply!: (r: any) => void;
-    const reply = new Promise(resolve => { finishReply = resolve; });
-    mocks.analyze.mockResolvedValueOnce({ bestMove: 'e7e5', lines: [] }).mockResolvedValueOnce({ bestMove: 'b8c6', lines: [] }).mockReturnValueOnce(reply);
-    mocks.apiRequest.mockResolvedValueOnce({ match: { id: 'saved-123' }, humanAiPracticeRating: { rating: 1180 }, humanRatingDelta: -20 });
+  it('uses only server-authoritative AI moves and one persisted overall result', async () => {
     setup();
     fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+    expect(mocks.emitter).toHaveBeenCalledWith('matchmaking:join', expect.objectContaining({ serverAi: true }));
     const aiData = { offerId: 'test-offer', aiOpponent: { id: 'ai-1', displayName: 'Test AI', rating: 1200 }, color: 'white', timeCategory: 'bullet', timeControlLabel: '1+1', initialSeconds: 60, incrementSeconds: 1 };
-    emit('matchmaking:ai_matched', aiData); // Unoffered event must be ignored
+    emit('matchmaking:ai_matched', aiData);
     expect(screen.getByText('Finding an opponent')).toBeTruthy();
     expect(screen.getByText('Finding an opponent').closest('.match-lobby-layout')).not.toBeNull();
     emit('matchmaking:fallback_ready', aiData);
     expect(mocks.emitter).toHaveBeenCalledWith('matchmaking:accept_ai',
       { offerId: aiData.offerId, aiIdentityId: aiData.aiOpponent.id }, expect.any(Function));
-    expect(mocks.analyze).not.toHaveBeenCalled();
-    expect(screen.queryByText('Play AI Opponent')).toBeNull();
     expect(screen.getByText('Opponent found')).toBeTruthy();
-    emit('matchmaking:ai_matched', aiData);
+    const base = {
+      id: 'server-ai', whiteUserId: 'human', blackUserId: null, currentFen: initialFen, status: 'waiting_for_players',
+      initialSeconds: 60, incrementSeconds: 1, timeControlLabel: '1+1', whiteTimeMs: 60000, blackTimeMs: 60000,
+      moves: [], revision: 1, mode: 'ranked_online', aiIdentityId: 'ai-1',
+      participants: {
+        white: { id: 'human', displayName: 'QA', rating: 1240 },
+        black: { id: 'ai-1', displayName: 'Test AI', rating: 1200, isAi: true },
+      },
+    };
+    emit('matchmaking:matched', { ...aiData, isAi: true, match: base, participants: base.participants });
     expect(screen.getByLabelText('AI opponent')).toBeTruthy();
     expect(screen.getByLabelText('AI opponent').closest('.match-lobby-layout')).toBeNull();
+    expect(mocks.emitter).toHaveBeenCalledWith('match:ready', { matchId: 'server-ai', revision: 1 });
+    emit('match:started', { match: { ...base, status: 'active', revision: 2 } });
     fireEvent.click(screen.getByText('e2e4'));
-    await waitFor(() => expect((screen.getByText('g1f3') as HTMLButtonElement).disabled).toBe(false), { timeout: 4000 });
-    fireEvent.click(screen.getByText('g1f3'));
-    await waitFor(() => expect((screen.getByText('f1b5') as HTMLButtonElement).disabled).toBe(false), { timeout: 4000 });
-    fireEvent.click(screen.getByText('f1b5'));
+    expect(mocks.emitter).toHaveBeenCalledWith('match:move', { matchId: 'server-ai', uci: 'e2e4' });
+    expect(screen.getByTestId('fen').textContent).toBe(initialFen);
+    const afterWhite = 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1';
+    const afterBlack = 'rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2';
+    emit('match:moved', { match: { ...base, status: 'active', revision: 3, currentFen: afterWhite, moves: [{ uci: 'e2e4', san: 'e4' }] } });
+    expect(screen.getByTestId('fen').textContent).toBe(afterWhite);
+    expect((screen.getByText('g1f3') as HTMLButtonElement).disabled).toBe(true);
+    const latest = { ...base, status: 'active', revision: 4, currentFen: afterBlack, moves: [{ uci: 'e2e4', san: 'e4' }, { uci: 'e7e5', san: 'e5' }] };
+    emit('match:moved', { match: latest });
+    expect((screen.getByText('g1f3') as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: 'Resign' }));
     fireEvent.click(screen.getByRole('button', { name: 'Resign Match' }));
-    await waitFor(() => expect(screen.getByText('Review').getAttribute('href')).toBe('/review?matchId=saved-123'), { timeout: 4000 });
-    const finalFen = screen.getByTestId('fen').textContent;
-    await act(async () => { finishReply({ bestMove: 'a7a6', lines: [] }); });
-    expect(screen.getByTestId('fen').textContent).toBe(finalFen);
-    expect(screen.getByTestId('result').textContent).toContain('resignation');
-    expect(mocks.apiRequest).toHaveBeenCalledTimes(1);
-    expect(mocks.apiRequest.mock.calls[0][1].body.uciMoves).toHaveLength(5);
+    expect(mocks.emitter).toHaveBeenCalledWith('match:resign', { matchId: 'server-ai' });
+    const ended = { ...latest, status: 'completed', outcome: 'black_win', terminationReason: 'resignation', ratingSystem: 'overall_v1', ratingScope: 'human_competitive', whiteRatingBefore: 1240, whiteRatingAfter: 1220, ratingDeltaWhite: -20, pgn: '1. e4 e5 0-1', revision: 5 };
+    emit('match:ended', { match: ended });
+    expect(screen.getByText('Review').getAttribute('href')).toBe('/review?matchId=server-ai');
+    expect(screen.getByTestId('result').getAttribute('data-rating-delta')).toBe('-20');
+    fireEvent.click(screen.getByRole('button', { name: 'Close Result' }));
+    emit('match:ended', { match: ended });
+    expect(screen.queryByTestId('result')).toBeNull();
+    expect(mocks.analyze).not.toHaveBeenCalled();
+    expect(mocks.apiRequest).not.toHaveBeenCalled();
     expect(mocks.refreshUser).toHaveBeenCalledTimes(1);
-  }, 15000);
+  });
+  it('never starts local fallback even when an old server acknowledges a legacy offer', () => {
+    setup();
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+    const offer = { offerId: 'legacy', aiOpponent: { id: 'ai-1', displayName: 'Legacy AI', rating: 1200 } };
+    emit('matchmaking:fallback_ready', offer);
+    emit('matchmaking:ai_matched', offer);
+    expect(screen.getByText(/server does not yet support online AI/)).toBeTruthy();
+    expect(mocks.analyze).not.toHaveBeenCalled();
+    expect(mocks.apiRequest).not.toHaveBeenCalled();
+  });
 
   it('rehydrates own and opponent draw offers, and clears both when server says null', async () => {
     setup();

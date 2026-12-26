@@ -42,23 +42,23 @@ export const APP_THEMES: AppThemeDef[] = [
   {
     id: 'obsidian_emerald',
     name: 'Obsidian Emerald',
-    description: 'Deep charcoal with calm competitive emerald.',
+    description: 'Deep obsidian with vibrant emerald and restrained royal gold.',
     isLight: false,
-    bg: '#171B22',
-    nav: '#12161C',
-    surface: '#222A34',
-    elevated: '#303B48',
-    secondary: '#2A3441',
-    hover: '#364352',
-    primary: '#3C936B',
-    primaryHover: '#47A479',
-    accent: '#6FAD83',
-    gold: '#E7BD76',
-    text: '#F1F4F8',
-    textSecondary: '#A5B1C0',
-    muted: '#7C8A9A',
-    border: '#394655',
-    onPrimary: '#F8FAFC',
+    bg: '#081419',
+    nav: '#051015',
+    surface: '#112329',
+    elevated: '#193139',
+    secondary: '#172C32',
+    hover: '#21414A',
+    primary: '#18B981',
+    primaryHover: '#32CF99',
+    accent: '#62E5AD',
+    gold: '#D9B76C',
+    text: '#F2F7F5',
+    textSecondary: '#B8C9CC',
+    muted: '#93A9AE',
+    border: '#2D4851',
+    onPrimary: '#081419',
   },
   {
     id: 'classic_olive',
@@ -324,6 +324,9 @@ export function applyThemeToDocument(prefs: Pick<UserUiPreferences, 'appTheme' |
   root.style.setProperty('--primary-soft', t.isLight ? 'rgba(60, 122, 87, 0.14)' : `${t.primary}38`);
   root.style.setProperty('--accent', t.accent);
   root.style.setProperty('--gold', t.gold);
+  root.style.setProperty('--success', t.accent);
+  root.style.setProperty('--danger', t.isLight ? '#9F263B' : '#F19AA1');
+  root.style.setProperty('--warning', t.gold);
   root.style.setProperty('--text', prefs.highContrast ? (t.isLight ? '#000000' : '#FFFFFF') : t.text);
   root.style.setProperty('--text-secondary', prefs.highContrast ? (t.isLight ? '#1A1A1A' : '#E8EDF2') : t.textSecondary);
   root.style.setProperty('--muted', t.muted);

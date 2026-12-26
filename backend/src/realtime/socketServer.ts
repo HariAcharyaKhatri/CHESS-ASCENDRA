@@ -4,7 +4,8 @@ import { z } from 'zod';
 import { verifyAccessToken } from '../auth/authService.js';
 import type { AppConfig, TimeCategory } from '../config/index.js';
 import type { RedisCoordinator } from '../database/redisCoordinator.js';
-import { selectClosestAiOpponent } from '../modules/ai/aiPopulation.js';
+import { selectClosestAiOpponent, type AiIdentityRecord } from '../modules/ai/aiPopulation.js';
+import { BotEnginePool } from '../modules/chess/botEnginePool.js';
 import { SocketEventLimiter } from '../security/rateLimiter.js';
 import { DomainError, type AscendraStore } from '../store/inMemoryStore.js';
 import type { MatchRecord } from '../store/types.js';
@@ -26,6 +27,7 @@ interface QueueTicket {
   incrementSeconds: number;
   rating: number;
   humanOnly: boolean;
+  serverAi: boolean;
   fallbackEmitted: boolean;
   offer?: ReturnType<typeof makeAiOffer>;
   joinedAt: number;
@@ -34,6 +36,9 @@ interface QueueTicket {
 export interface SocketServerDeps {
   redis?: RedisCoordinator;
   onPersist?: (immediate?: boolean, moveOnly?: boolean) => void;
+  ensurePersisted?: () => Promise<void>;
+  botEnginePool?: Pick<BotEnginePool, 'selectMove'>;
+  shutdownSignal?: AbortSignal;
 }
 
 type AckFn = (response: Record<string, unknown>) => void;
@@ -51,6 +56,7 @@ const matchmakingJoinSchema = z.object({
   initialSeconds: z.number().int().min(30).max(7200),
   incrementSeconds: z.number().int().min(0).max(120).default(0),
   humanOnly: z.boolean().optional(),
+  serverAi: z.boolean().default(false),
 });
 
 const acceptAiSchema = z.object({
@@ -58,10 +64,13 @@ const acceptAiSchema = z.object({
   aiIdentityId: z.string().uuid(),
 });
 
-function makeAiOffer(ticket: QueueTicket, ai: ReturnType<typeof selectClosestAiOpponent>, waitSec: number) {
+function makeAiOffer(ticket: QueueTicket, ai: AiIdentityRecord, waitSec: number) {
   return {
     offerId: crypto.randomUUID(),
-    mode: ticket.mode,
+    // Clients predating the authoritative protocol can still play their
+    // old local fallback as practice, but are never offered rated replay.
+    mode: ticket.serverAi ? ticket.mode : 'casual',
+    serverAi: ticket.serverAi,
     waitSeconds: Math.round(waitSec),
     searchRange: Math.round(150 + waitSec * 15),
     isAi: true,
@@ -77,7 +86,7 @@ function makeAiOffer(ticket: QueueTicket, ai: ReturnType<typeof selectClosestAiO
       countryFlag: ai.countryFlag,
       personality: ai.personality,
       calibratedStrengthElo: ai.calibratedStrengthElo,
-      rating: ai.ratings[ticket.timeCategory].rating,
+      rating: ai.calibratedStrengthElo,
       engineConfig: ai.engineConfig,
       isAi: true,
     },
@@ -96,6 +105,17 @@ const matchMoveSchema = z.object({
     .trim()
     .regex(/^[a-h][1-8][a-h][1-8][qrbn]?$/i, 'Invalid UCI move format'),
 });
+
+const MAX_RANKED_AI_RATING_DIFF = 350;
+
+const isAuthoritativeAi = (m: MatchRecord): boolean =>
+  Boolean(m.aiIdentityId && m.verificationLevel === 'server_authoritative' &&
+    (m.mode === 'ranked_online' || m.mode === 'casual_online'));
+
+const aiToMove = (m: MatchRecord): boolean =>
+  isAuthoritativeAi(m) && m.status === 'active' &&
+  ((m.currentFen.split(' ')[1] === 'w' && !m.whiteUserId) ||
+   (m.currentFen.split(' ')[1] === 'b' && !m.blackUserId));
 
 const MAX_SOCKET_BUFFER_BYTES = 64 * 1024; // 64 KB cap for chess JSON events
 
@@ -146,6 +166,12 @@ export function attachSocketServer(
 
   const queues = new Map<string, QueueTicket[]>();
   const userSockets = new Map<string, Set<string>>();
+  const ownBotEngine = deps.botEnginePool ? null : new BotEnginePool({ forceInProcess: config.nodeEnv === 'test' });
+  const botEngine = deps.botEnginePool ?? ownBotEngine!;
+  const aiTurns = new Map<string, AbortController>();
+  const pendingEnded = new Set<string>();
+  const ending = new Map<string, Promise<void>>();
+  let closed = false;
 
   const emitAborted = (abortInfo: NonNullable<ReturnType<AscendraStore['abortOnlineMatch']>>) => {
     const payload = {
@@ -163,14 +189,113 @@ export function attachSocketServer(
     deps.onPersist?.(true);
   };
 
+  // Terminal rating changes must survive a durable flush before being
+  // acknowledged to a client. A failed flush is retried in the sweep without
+  // applying the rating again or publishing a false successful result.
+  const persistTerminal = async (m: MatchRecord) => {
+    pendingEnded.add(m.id);
+    deps.onPersist?.(true);
+    await deps.ensurePersisted?.();
+  };
+  const publishEnded = (m: MatchRecord, move?: ReturnType<AscendraStore['applyOnlineMove']>): Promise<void> => {
+    const pending = ending.get(m.id);
+    if (pending) return pending;
+    const done = (async () => {
+      try {
+        await persistTerminal(m);
+        if (closed) return;
+        const enriched = store.enrichMatchPayload(m);
+        if (move) {
+          io.to(`match:${m.id}`).emit('match:moved', { ...move, match: enriched, participants: enriched.participants });
+        }
+        io.to(`match:${m.id}`).emit('match:ended', enriched);
+        pendingEnded.delete(m.id);
+      } finally {
+        ending.delete(m.id);
+      }
+    })();
+    ending.set(m.id, done);
+    return done;
+  };
+  const publishEndedEventually = (m: MatchRecord) => {
+    void publishEnded(m).catch(err => console.error('[Match] durable result pending:', err instanceof Error ? err.message : 'error'));
+  };
+  const applyMoveAndPublish = async (res: ReturnType<AscendraStore['applyOnlineMove']>) => {
+    if ('aborted' in res && res.aborted && res.abortInfo) {
+      emitAborted(res.abortInfo);
+      return;
+    }
+    const m = res.match;
+    if (m.status !== 'active') {
+      // The final position is included in match:ended, even if a prior flush
+      // failed. Avoid emitting a rated result before persistence.
+      await publishEnded(m, res);
+    } else {
+      const enriched = store.enrichMatchPayload(m);
+      io.to(`match:${m.id}`).emit('match:moved', { ...res, match: enriched, participants: enriched.participants });
+      deps.onPersist?.(false, true);
+    }
+  };
+  const scheduleAiTurn = (matchId: string) => {
+    const original = store.matches.get(matchId);
+    if (closed || !original || !aiToMove(original) || aiTurns.has(matchId)) return;
+    const expectedPly = original.moves.length;
+    const expectedFen = original.currentFen;
+    const ai = original.aiIdentityId ? store.aiIdentities.get(original.aiIdentityId) : undefined;
+    if (!ai?.active) {
+      const aborted = store.abortOnlineMatch(matchId, 'ai_engine_unavailable', null);
+      if (aborted) emitAborted(aborted);
+      return;
+    }
+    const controller = new AbortController();
+    aiTurns.set(matchId, controller);
+    const stillSameTurn = () => {
+      const current = store.matches.get(matchId);
+      return current && aiToMove(current) && current.moves.length === expectedPly &&
+        current.currentFen === expectedFen;
+    };
+    void (async () => {
+      try {
+        // The server's calibrated engine chooses the move, not a client-provided
+        // UCI, result, FEN, or arbitrary AI selection. Bound work through the
+        // same pool used by the authoritative campaign.
+        const move = await botEngine.selectMove(expectedFen, ai.calibratedStrengthElo, undefined, controller.signal);
+        if (closed || !stillSameTurn()) return;
+        if (!move?.uci) throw new Error('AI engine returned no legal move');
+        const res = store.applyOnlineAiMove(matchId, expectedPly, move.uci.toLowerCase());
+        await applyMoveAndPublish(res);
+      } catch (err) {
+        if (!closed && stillSameTurn()) {
+          // A backend engine failure is not a player victory and must not
+          // award rating. Otherwise overloading the worker would farm Elo.
+          const aborted = store.abortOnlineMatch(matchId, 'ai_engine_unavailable', null);
+          if (aborted) emitAborted(aborted);
+        }
+        if (!controller.signal.aborted && !closed) console.warn('[AI move]', err instanceof Error ? err.message : 'error');
+      } finally {
+        aiTurns.delete(matchId);
+      }
+    })();
+  };
+
   // Single lightweight 1s tick handles clock timeouts, challenge expiry, readiness timeout,
   // disconnect grace expiry, and human-first AI fallback strictly in memory (ZERO Redis commands per tick!).
   const timeoutSweep = setInterval(() => {
     const now = Date.now();
     store.expirePendingChallenges(now);
 
+    for (const id of pendingEnded) {
+      const m = store.matches.get(id);
+      if (m && m.status === 'completed') publishEndedEventually(m);
+      else pendingEnded.delete(id);
+    }
+    for (const [id, controller] of aiTurns) {
+      const m = store.matches.get(id);
+      if (!m || m.status !== 'active') controller.abort();
+    }
+
     for (const m of [...store.matches.values()]) {
-      if (!m.whiteUserId || !m.blackUserId) continue;
+      if ((!m.whiteUserId || !m.blackUserId) && !isAuthoritativeAi(m)) continue;
 
       // 15s readiness handshake timeout
       if (m.status === 'waiting_for_players' && m.readinessDeadlineMs && now >= m.readinessDeadlineMs) {
@@ -196,8 +321,7 @@ export function attachSocketServer(
         } else {
           const outcome = whiteExpired && blackExpired ? 'draw' : whiteExpired ? 'black_win' : 'white_win';
           store.finalizeOnlineMatch(m, outcome, 'disconnect_timeout');
-          io.to(`match:${m.id}`).emit('match:ended', store.enrichMatchPayload(m));
-          deps.onPersist?.(true);
+          publishEndedEventually(m);
         }
         continue;
       }
@@ -208,9 +332,10 @@ export function attachSocketServer(
         if (check.aborted && check.abortInfo) {
           emitAborted(check.abortInfo);
         } else {
-          io.to(`match:${m.id}`).emit('match:ended', store.enrichMatchPayload(check.match));
-          deps.onPersist?.(true);
+          publishEndedEventually(check.match);
         }
+      } else {
+        scheduleAiTurn(m.id);
       }
     }
 
@@ -233,16 +358,22 @@ export function attachSocketServer(
           const recentAiIds = new Set(
             [...store.matches.values()]
               .filter((m) => (m.whiteUserId === ticket.userId || m.blackUserId === ticket.userId) && m.aiIdentityId)
-              .slice(-5)
+              .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+              .slice(0, 5)
               .map((m) => m.aiIdentityId as string),
           );
-          const candidates = [...store.aiIdentities.values()].filter((a) => !recentAiIds.has(a.id));
-          const practiceRating = store.profiles.get(ticket.userId)?.aiPracticeRatings?.[ticket.timeCategory];
-          const ai = selectClosestAiOpponent(
-            candidates.length > 0 ? candidates : [...store.aiIdentities.values()],
-            practiceRating && practiceRating.gamesPlayed > 0 ? practiceRating.rating : ticket.rating,
-            ticket.timeCategory,
-          );
+          const rating = store.getOverallRating(ticket.userId).rating;
+          const active = [...store.aiIdentities.values()].filter(a => a.active);
+          const eligible = active.filter(a => !(ticket.serverAi && ticket.mode === 'ranked') ||
+            Math.abs(a.calibratedStrengthElo - rating) <= MAX_RANKED_AI_RATING_DIFF);
+          const candidates = eligible.filter(a => !recentAiIds.has(a.id));
+          // An empty or out-of-rating roster leaves the player in the human
+          // queue. In particular, a strong player cannot farm weak bots.
+          const pool = candidates.length ? candidates :
+            ticket.serverAi && ticket.mode === 'ranked' ? [] : eligible;
+          if (!pool.length) continue;
+          const ai = selectClosestAiOpponent(pool, rating, ticket.timeCategory);
+          if (!ai) continue;
           ticket.offer = makeAiOffer(ticket, ai, waitSec);
           io.to(ticket.socketId).emit('matchmaking:fallback_ready', ticket.offer);
         }
@@ -250,10 +381,21 @@ export function attachSocketServer(
     }
   }, 1000);
   timeoutSweep.unref?.();
-  httpServer.once('close', () => {
+  const stopRealtime = () => {
+    if (closed) return;
+    closed = true;
     clearInterval(timeoutSweep);
     eventLimiter.close();
-  });
+    for (const controller of aiTurns.values()) controller.abort();
+    aiTurns.clear();
+    // If the pool belongs to the server, it will be closed by shutdown.
+    // In-flight results must not abort a perfectly resumable match merely
+    // because the process itself is shutting down.
+    void ownBotEngine?.close();
+  };
+  httpServer.once('close', stopRealtime);
+  deps.shutdownSignal?.addEventListener('abort', stopRealtime, { once: true });
+  if (deps.shutdownSignal?.aborted) stopRealtime();
 
   io.use((socket, next) => {
     const raw = socket.handshake.auth?.token;
@@ -325,6 +467,10 @@ export function attachSocketServer(
           : undefined;
       const rawPayload = args.length > 0 ? args[0] : undefined;
 
+      if (closed) {
+        emitSocketError(socket, maybeAck, 'SERVER_RESTARTING', 'Server restarting. Please reconnect.');
+        return;
+      }
       const userId = requireActiveUser(socket);
       if (!userId) {
         emitSocketError(socket, maybeAck, 'UNAUTHORIZED', 'Session expired — please sign in again');
@@ -471,7 +617,7 @@ export function attachSocketServer(
       removeFromAllQueues(uid);
       const key = `${payload.mode}:${derivedCategory}:${label}:${payload.initialSeconds}:${payload.incrementSeconds}`;
       const list = queues.get(key) ?? [];
-      const rating = store.ratings.get(uid)?.[derivedCategory]?.rating ?? 1200;
+      const rating = store.getOverallRating(uid).rating;
 
       const filtered = list.filter((t) => t.userId !== uid && io.sockets.sockets.has(t.socketId) &&
         store.users.get(t.userId)?.status === 'active' && !store.getActiveCompetitiveMatchForUser(t.userId));
@@ -553,6 +699,7 @@ export function attachSocketServer(
           incrementSeconds: payload.incrementSeconds,
           rating,
           humanOnly: Boolean(payload.humanOnly),
+          serverAi: payload.serverAi,
           fallbackEmitted: false,
           joinedAt: now,
         });
@@ -585,14 +732,56 @@ export function attachSocketServer(
       throw new DomainError(409, 'AI offer no longer available. Continue searching for a human.', 'AI_OFFER_EXPIRED');
     };
 
-    bindSafe(socket, 'matchmaking:accept_ai', acceptAiSchema, ({ userId: uid, payload, ack }) => {
-      const { key, list, index, offer } = findOfferedTicket(uid, payload);
-      // Socket handlers are synchronous. A human pairing that consumed the ticket
-      // before this handler wins; no invalid retry can remove a waiting ticket.
+    bindSafe(socket, 'matchmaking:accept_ai', acceptAiSchema, async ({ userId: uid, payload, ack }) => {
+      const { key, list, index, ticket, offer } = findOfferedTicket(uid, payload);
+      const ai = store.aiIdentities.get(payload.aiIdentityId);
+      if (!ai?.active) throw new DomainError(409, 'AI opponent unavailable', 'AI_OFFER_EXPIRED');
+      if (ticket.serverAi && ticket.mode === 'ranked' &&
+          Math.abs(ai.calibratedStrengthElo - store.getOverallRating(uid).rating) > MAX_RANKED_AI_RATING_DIFF) {
+        throw new DomainError(409, 'AI opponent outside current rating range', 'AI_OFFER_EXPIRED');
+      }
+      if (!ticket.serverAi) {
+        // Older clients may complete their local practice match; the legacy
+        // replay endpoint is unrated. Never treat that payload as ranked.
+        list.splice(index, 1);
+        if (!list.length) queues.delete(key);
+        socket.emit('matchmaking:ai_matched', offer);
+        ack?.({ ok: true, ...offer });
+        return;
+      }
+      // No await before creating the match and consuming the exact ticket:
+      // a simultaneous human pairing or second acceptance cannot create a
+      // parallel rated game.
+      const match = store.createOnlineAiMatch({
+        mode: ticket.mode === 'ranked' ? 'ranked_online' : 'casual_online',
+        timeCategory: ticket.timeCategory,
+        timeControlLabel: ticket.timeControlLabel,
+        initialSeconds: ticket.initialSeconds,
+        incrementSeconds: ticket.incrementSeconds,
+        humanUserId: uid,
+        aiIdentityId: ai.id,
+        color: offer.color as 'white' | 'black',
+        requireReadiness: true,
+      });
       list.splice(index, 1);
-      if (list.length === 0) queues.delete(key);
-      socket.emit('matchmaking:ai_matched', offer);
-      ack?.({ ok: true, ...offer });
+      if (!list.length) queues.delete(key);
+      removeFromAllQueues(uid);
+      socket.join(`match:${match.id}`);
+      deps.onPersist?.(true);
+      await deps.ensurePersisted?.();
+      const enriched = store.enrichMatchPayload(match);
+      const matched = {
+        ...offer,
+        matchId: match.id,
+        whiteUserId: match.whiteUserId,
+        blackUserId: match.blackUserId,
+        initialFen: match.initialFen,
+        isAi: true,
+        participants: enriched.participants,
+        match: enriched,
+      };
+      socket.emit('matchmaking:matched', matched);
+      ack?.({ ok: true, ...matched, matched: true });
     });
 
     bindSafe(socket, 'matchmaking:decline_ai', acceptAiSchema, ({ userId: uid, payload, ack }) => {
@@ -606,7 +795,7 @@ export function attachSocketServer(
       ack?.({ ok: true });
     });
 
-    bindSafe(socket, 'match:join', matchIdSchema, ({ userId: uid, payload, ack }) => {
+    bindSafe(socket, 'match:join', matchIdSchema, async ({ userId: uid, payload, ack }) => {
       // STRICT AUTHORIZATION BEFORE socket.join!
       const m = requireParticipantMatch(payload.matchId, uid);
       socket.join(`match:${payload.matchId}`);
@@ -616,8 +805,7 @@ export function attachSocketServer(
           if (check.aborted && check.abortInfo) {
             emitAborted(check.abortInfo);
           } else {
-            io.to(`match:${payload.matchId}`).emit('match:ended', store.enrichMatchPayload(check.match));
-            deps.onPersist?.(true);
+            await publishEnded(check.match);
           }
           ack?.({ ok: true, status: check.aborted ? 'aborted' : 'completed' });
           return;
@@ -626,6 +814,7 @@ export function attachSocketServer(
         socket.emit('match:state', enriched);
         ack?.({ ok: true, status: enriched.status });
       } else {
+        if (pendingEnded.has(m.id)) await publishEnded(m);
         const enriched = store.enrichMatchPayload(m);
         socket.emit('match:state', enriched);
         ack?.({ ok: true, status: enriched.status });
@@ -640,13 +829,14 @@ export function attachSocketServer(
       });
     });
 
-    bindSafe(socket, 'match:ready', matchIdSchema, ({ userId: uid, payload, ack }) => {
+    bindSafe(socket, 'match:ready', matchIdSchema, async ({ userId: uid, payload, ack }) => {
       // P0 FIX: Validate participant membership BEFORE joining the private match room!
       requireParticipantMatch(payload.matchId, uid);
       const res = store.markMatchPlayerReady(payload.matchId, uid);
       socket.join(`match:${payload.matchId}`);
       const enriched = store.enrichMatchPayload(res.match);
       if (res.startedNow) {
+        if (isAuthoritativeAi(res.match)) await deps.ensurePersisted?.();
         io.to(`match:${payload.matchId}`).emit('match:started', enriched);
         if (res.match.whiteUserId) io.to(`user:${res.match.whiteUserId}`).emit('match:started', enriched);
         if (res.match.blackUserId) io.to(`user:${res.match.blackUserId}`).emit('match:started', enriched);
@@ -655,9 +845,10 @@ export function attachSocketServer(
         io.to(`match:${payload.matchId}`).emit('match:state', enriched);
       }
       ack?.({ ok: true, startedNow: res.startedNow, status: enriched.status });
+      scheduleAiTurn(payload.matchId);
     });
 
-    bindSafe(socket, 'match:claim_timeout', matchIdSchema, ({ userId: uid, payload, ack }) => {
+    bindSafe(socket, 'match:claim_timeout', matchIdSchema, async ({ userId: uid, payload, ack }) => {
       requireParticipantMatch(payload.matchId, uid);
       const check = store.claimOnlineTimeout(payload.matchId);
       if (!check.timedOut) {
@@ -667,32 +858,20 @@ export function attachSocketServer(
         emitAborted(check.abortInfo);
         ack?.({ ok: true, status: 'aborted' });
       } else {
-        io.to(`match:${payload.matchId}`).emit('match:ended', store.enrichMatchPayload(check.match));
-        deps.onPersist?.(true);
+        await publishEnded(check.match);
         ack?.({ ok: true, status: 'completed' });
       }
     });
 
-    bindSafe(socket, 'match:move', matchMoveSchema, ({ userId: uid, payload, ack }) => {
+    bindSafe(socket, 'match:move', matchMoveSchema, async ({ userId: uid, payload, ack }) => {
       requireParticipantMatch(payload.matchId, uid);
       const res = store.applyOnlineMove(payload.matchId, uid, payload.uci.toLowerCase());
-      if ('aborted' in res && res.aborted && res.abortInfo) {
-        emitAborted(res.abortInfo);
-        ack?.({ ok: true, status: 'aborted' });
-        return;
-      }
-      const enriched = store.enrichMatchPayload(res.match);
-      io.to(`match:${payload.matchId}`).emit('match:moved', { ...res, match: enriched, participants: enriched.participants });
-      if (res.match.status !== 'active') {
-        io.to(`match:${payload.matchId}`).emit('match:ended', enriched);
-        deps.onPersist?.(true);
-      } else {
-        deps.onPersist?.(false, true);
-      }
-      ack?.({ ok: true, status: enriched.status, ply: enriched.moves.length });
+      await applyMoveAndPublish(res);
+      ack?.({ ok: true, status: res.match.status, ply: res.match.moves.length });
+      scheduleAiTurn(payload.matchId);
     });
 
-    bindSafe(socket, 'match:resign', matchIdSchema, ({ userId: uid, payload, ack }) => {
+    bindSafe(socket, 'match:resign', matchIdSchema, async ({ userId: uid, payload, ack }) => {
       const existing = store.matches.get(payload.matchId);
       if (!existing) {
         throw new DomainError(404, 'Match not found', 'MATCH_NOT_FOUND');
@@ -701,6 +880,7 @@ export function attachSocketServer(
         throw new DomainError(403, 'Not a participant in this match', 'NOT_PARTICIPANT');
       }
       if (existing.status !== 'active' && existing.status !== 'waiting_for_players') {
+        if (pendingEnded.has(existing.id)) await publishEnded(existing);
         socket.emit('match:ended', store.enrichMatchPayload(existing));
         ack?.({ ok: true, status: existing.status, idempotent: true });
         return;
@@ -723,24 +903,29 @@ export function attachSocketServer(
         ack?.({ ok: true, status: 'aborted' });
         return;
       }
-      io.to(`match:${payload.matchId}`).emit('match:ended', store.enrichMatchPayload(match));
-      deps.onPersist?.(true);
+      await publishEnded(match);
       ack?.({ ok: true, status: 'completed' });
     });
 
     bindSafe(socket, 'match:offer_draw', matchIdSchema, ({ userId: uid, payload, ack }) => {
       const m = requireParticipantMatch(payload.matchId, uid);
       if (m.status !== 'active') throw new DomainError(409, 'Match is not active');
+      if (isAuthoritativeAi(m)) {
+        // A client cannot negotiate a pre-arranged draw with a server bot.
+        io.to(`match:${m.id}`).emit('match:draw_declined', { matchId: m.id, by: m.aiIdentityId });
+        ack?.({ ok: true, status: 'draw_declined' });
+        return;
+      }
       m.drawOfferedBy = uid;
       io.to(`match:${payload.matchId}`).emit('match:draw_offered', { matchId: payload.matchId, by: uid });
       deps.onPersist?.(false);
       ack?.({ ok: true });
     });
 
-    bindSafe(socket, 'match:accept_draw', matchIdSchema, ({ userId: uid, payload, ack }) => {
+    bindSafe(socket, 'match:accept_draw', matchIdSchema, async ({ userId: uid, payload, ack }) => {
       const m = requireParticipantMatch(payload.matchId, uid);
       if (m.status !== 'active') throw new DomainError(409, 'Match is not active');
-      if (!m.drawOfferedBy || m.drawOfferedBy === uid) {
+      if (isAuthoritativeAi(m) || !m.drawOfferedBy || m.drawOfferedBy === uid) {
         throw new DomainError(400, 'No draw offer to accept');
       }
       if (m.moves.length < 2) {
@@ -750,8 +935,7 @@ export function attachSocketServer(
         return;
       }
       store.finalizeOnlineMatch(m, 'draw', 'agreement');
-      io.to(`match:${payload.matchId}`).emit('match:ended', store.enrichMatchPayload(m));
-      deps.onPersist?.(true);
+      await publishEnded(m);
       ack?.({ ok: true, status: 'completed' });
     });
 

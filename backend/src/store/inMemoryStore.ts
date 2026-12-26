@@ -211,7 +211,7 @@ export class AscendraStore {
   // Includes ranked, casual, and friend matches; single-human campaign/practice games do not count.
   public getActiveCompetitiveMatchForUser(userId: string): MatchRecord | null {
     for (const m of this.matches.values()) {
-      if (!m.whiteUserId || !m.blackUserId) continue;
+      if ((!m.whiteUserId || !m.blackUserId) && !this.isOnlineAiMatch(m)) continue;
       if (m.status !== 'active' && m.status !== 'waiting_for_players') continue;
       if (m.whiteUserId === userId || m.blackUserId === userId) return m;
     }
@@ -369,6 +369,7 @@ export class AscendraStore {
     });
 
     this.ratings.set(id, {
+      overall: createInitialRating(),
       bullet: createInitialRating(),
       blitz: createInitialRating(),
       rapid: createInitialRating(),
@@ -412,6 +413,34 @@ export class AscendraStore {
     return user;
   }
 
+  /** Freeze old official time-control pools; initialise overall exactly once.
+   * Never source this value from a practice rating. Stable ties prefer rapid,
+   * blitz, bullet, then classical. The full old records remain archived.
+   */
+  public getOverallRating(userId: string): NonNullable<UserRatingsMap['overall']> {
+    const map = this.ratings.get(userId);
+    if (!map) throw new DomainError(404, 'Rating not found');
+    if (!map.overall) {
+      const order = ['rapid', 'blitz', 'bullet', 'classical'] as const;
+      const candidates = order.map((cat) => map[cat]).filter(Boolean);
+      const source = candidates.sort((a,b) => b.gamesPlayed - a.gamesPlayed || a.rd - b.rd)[0];
+      map.overall = { ...(source ?? createInitialRating()) };
+    }
+    return map.overall;
+  }
+
+  public getCompetitiveStats(userId: string) {
+    let wins = 0, draws = 0, losses = 0;
+    for (const m of this.matches.values()) {
+      if (m.status !== 'completed' || m.ratingScope !== 'human_competitive' ||
+          (m.whiteUserId !== userId && m.blackUserId !== userId)) continue;
+      if (m.outcome === 'draw') draws++;
+      else if (m.outcome === (m.whiteUserId === userId ? 'white_win' : 'black_win')) wins++;
+      else if (m.outcome === 'white_win' || m.outcome === 'black_win') losses++;
+    }
+    return { games: wins + draws + losses, wins, draws, losses };
+  }
+
   public getUserSummary(userId: string) {
     const user = this.users.get(userId);
     const profile = this.profiles.get(userId);
@@ -420,6 +449,7 @@ export class AscendraStore {
     if (!user || !profile || !ratings || !online) {
       throw new DomainError(404, 'User not found');
     }
+    const overall = this.getOverallRating(userId);
     const ownership = this.armyOwnership.get(userId)!;
     const ownedArmyIds = [...ownership.values()].filter((a) => !a.revoked).map((a) => a.armyId);
     const winRateInfo =
@@ -470,14 +500,11 @@ export class AscendraStore {
           gameChatScope: profile.privacySettings?.gameChatScope ?? 'everyone',
         },
         preferences: profile.preferences ?? {},
-        aiPracticeRatings: profile.aiPracticeRatings ?? {
-          bullet: createInitialRating(),
-          blitz: createInitialRating(),
-          rapid: createInitialRating(),
-          classical: createInitialRating(),
-        },
+        // Deprecated compatibility fields are aliases, not active AI ratings.
+        aiPracticeRatings: { bullet: overall, blitz: overall, rapid: overall, classical: overall },
       },
-      ratings,
+      ratings: { overall, bullet: overall, blitz: overall, rapid: overall, classical: overall },
+      competitiveStats: this.getCompetitiveStats(userId),
       onlineProgression: {
         ...online,
         informationalWinRatePercent: winRateInfo,
@@ -1759,6 +1786,62 @@ export class AscendraStore {
     return match;
   }
 
+  public isOnlineAiMatch(match: MatchRecord): boolean {
+    return Boolean(match.aiIdentityId && match.verificationLevel === 'server_authoritative' &&
+      (match.mode === 'ranked_online' || match.mode === 'casual_online') &&
+      ((match.whiteUserId && !match.blackUserId && match.playerColor === 'white') ||
+       (match.blackUserId && !match.whiteUserId && match.playerColor === 'black')));
+  }
+
+  /** Only call from accepted server matchmaking ticket, not a client start/replay route. */
+  public createOnlineAiMatch(params: {
+    mode: 'ranked_online' | 'casual_online'; timeCategory: TimeCategory;
+    timeControlLabel: string; initialSeconds: number; incrementSeconds: number;
+    humanUserId: string; aiIdentityId: string; color: 'white' | 'black'; requireReadiness?: boolean;
+  }): MatchRecord {
+    const uid = params.humanUserId;
+    const ai = this.aiIdentities.get(params.aiIdentityId);
+    if (this.users.get(uid)?.status !== 'active') throw new DomainError(403, 'Account unavailable');
+    if (!ai?.active) throw new DomainError(404, 'AI opponent not available');
+    if (this.getActiveCompetitiveMatchForUser(uid)) throw new DomainError(409, 'Already in an active match', 'ALREADY_IN_MATCH');
+    if (params.initialSeconds <= 0) throw new DomainError(400, 'Timed match required');
+    const now = Date.now();
+    const waiting = Boolean(params.requireReadiness);
+    const match: MatchRecord = {
+      id: crypto.randomUUID(), mode: params.mode, timeCategory: params.timeCategory,
+      timeControlLabel: params.timeControlLabel, initialSeconds: params.initialSeconds,
+      incrementSeconds: params.incrementSeconds,
+      whiteUserId: params.color === 'white' ? uid : null,
+      blackUserId: params.color === 'black' ? uid : null,
+      botId: null, playerColor: params.color, aiIdentityId: ai.id,
+      initialFen: START_FEN, currentFen: START_FEN, pgn: '',
+      whiteTimeMs: params.initialSeconds * 1000, blackTimeMs: params.initialSeconds * 1000,
+      lastMoveAtMs: waiting ? null : now, startedAtMs: waiting ? null : now,
+      readinessDeadlineMs: waiting ? now + 15_000 : null,
+      readyWhite: !waiting || params.color === 'black', readyBlack: !waiting || params.color === 'white',
+      revision: 1, disconnectedWhiteAtMs: null, disconnectedBlackAtMs: null,
+      disconnectGraceSeconds: this.getDisconnectGraceSeconds(params.timeCategory, params.initialSeconds),
+      status: waiting ? 'waiting_for_players' : 'active', outcome: null, terminationReason: null,
+      isRewardEligible: params.mode === 'ranked_online', isCustomPosition: false,
+      verificationLevel: 'server_authoritative', fairPlayStatus: 'clear', drawOfferedBy: null,
+      moves: [], fenHistory: [START_FEN], ratingDeltaWhite: null, ratingDeltaBlack: null,
+      xpAwardedWhite: 0, xpAwardedBlack: 0, apAwardedWhite: 0, apAwardedBlack: 0,
+      matchClassification: 'HUMAN_VS_AI_FALLBACK', opponentFixedRating: true,
+      createdAt: new Date(now).toISOString(), completedAt: null,
+    };
+    this.matches.set(match.id, match);
+    return match;
+  }
+
+  public applyOnlineAiMove(matchId: string, expectedPly: number, uci: string) {
+    const match = this.matches.get(matchId);
+    if (!match || !this.isOnlineAiMatch(match)) throw new DomainError(404, 'Authoritative AI match not found');
+    if (match.status !== 'active' || match.moves.length !== expectedPly) throw new DomainError(409, 'AI turn changed', 'STALE_AI_TURN');
+    const active = match.currentFen.split(' ')[1] === 'w' ? 'white' : 'black';
+    if (active === match.playerColor) throw new DomainError(403, 'Not AI turn', 'NOT_YOUR_TURN');
+    return this.applyOnlineMoveInternal(matchId, null, uci);
+  }
+
   public markMatchPlayerReady(matchId: string, userId: string): { startedNow: boolean; alreadyStarted: boolean; noChange?: boolean; match: MatchRecord } {
     const match = this.matches.get(matchId);
     if (!match) throw new DomainError(404, 'Match not found');
@@ -1865,6 +1948,11 @@ export class AscendraStore {
   }
 
   public applyOnlineMove(matchId: string, userId: string, uci: string) {
+    if (!userId) throw new DomainError(403, 'Not a participant');
+    return this.applyOnlineMoveInternal(matchId, userId, uci);
+  }
+
+  private applyOnlineMoveInternal(matchId: string, userId: string | null, uci: string) {
     const match = this.matches.get(matchId);
     if (!match) throw new DomainError(404, 'Match not found');
     if (match.status === 'waiting_for_players') {
@@ -1881,12 +1969,19 @@ export class AscendraStore {
     const now = Date.now();
     const elapsedMs = match.lastMoveAtMs ? Math.max(0, now - match.lastMoveAtMs) : 0;
 
+    // Invalid moves must not deduct the elapsed interval multiple times.
+    const result = validateAndApplyMove(match.currentFen, uci, match.fenHistory, match.pgn);
+    if (!result) throw new DomainError(400, 'Illegal move', 'ILLEGAL_MOVE');
     // Server-authoritative clock check before applying move (applies from ply 1!)
     if (match.initialSeconds > 0) {
       if (activeColor === 'w') {
         match.whiteTimeMs -= elapsedMs;
         if (match.whiteTimeMs <= 0) {
           match.whiteTimeMs = 0;
+          if (this.isOnlineAiMatch(match) && !match.whiteUserId) {
+            const aborted = this.abortOnlineMatch(match.id, 'ai_engine_timeout', null);
+            return { timeout: true, aborted: true, abortInfo: aborted, match: { ...match, status: 'aborted' as const, outcome: 'aborted' as const, terminationReason: 'ai_engine_timeout' } };
+          }
           if (match.moves.length < 2) {
             const aborted = this.abortOnlineMatch(match.id, 'aborted_timeout', match.whiteUserId);
             return { timeout: true, aborted: true, abortInfo: aborted, match: { ...match, status: 'aborted' as const, outcome: 'aborted' as const, terminationReason: 'aborted_timeout' } };
@@ -1899,6 +1994,10 @@ export class AscendraStore {
         match.blackTimeMs -= elapsedMs;
         if (match.blackTimeMs <= 0) {
           match.blackTimeMs = 0;
+          if (this.isOnlineAiMatch(match) && !match.blackUserId) {
+            const aborted = this.abortOnlineMatch(match.id, 'ai_engine_timeout', null);
+            return { timeout: true, aborted: true, abortInfo: aborted, match: { ...match, status: 'aborted' as const, outcome: 'aborted' as const, terminationReason: 'ai_engine_timeout' } };
+          }
           if (match.moves.length < 2) {
             const aborted = this.abortOnlineMatch(match.id, 'aborted_timeout', match.blackUserId);
             return { timeout: true, aborted: true, abortInfo: aborted, match: { ...match, status: 'aborted' as const, outcome: 'aborted' as const, terminationReason: 'aborted_timeout' } };
@@ -1908,11 +2007,6 @@ export class AscendraStore {
           return { timeout: true, match };
         }
       }
-    }
-
-    const result = validateAndApplyMove(match.currentFen, uci, match.fenHistory, match.pgn);
-    if (!result) {
-      throw new DomainError(400, 'Illegal move', 'ILLEGAL_MOVE');
     }
 
     if (match.initialSeconds > 0) {
@@ -1964,6 +2058,11 @@ export class AscendraStore {
     if (remaining <= 0) {
       if (activeColor === 'w') match.whiteTimeMs = 0;
       else match.blackTimeMs = 0;
+      if (this.isOnlineAiMatch(match) && !(activeColor === 'w' ? match.whiteUserId : match.blackUserId)) {
+        const abortInfo = this.abortOnlineMatch(match.id, 'ai_engine_timeout', null);
+        return { timedOut: true, aborted: true, abortInfo, remainingMs: 0,
+          match: { ...match, status: 'aborted', outcome: 'aborted', terminationReason: 'ai_engine_timeout' } };
+      }
       if (match.moves.length < 2) {
         const timedOutUser = activeColor === 'w' ? match.whiteUserId : match.blackUserId;
         const abortInfo = this.abortOnlineMatch(match.id, 'aborted_timeout', timedOutUser);
@@ -2021,7 +2120,7 @@ export class AscendraStore {
     match.pgnHash = computeCanonicalPgnHash(match.initialFen, match.moves.map((m) => m.uci));
     match.durationSeconds = Math.max(0, Math.round((Date.parse(match.completedAt) - Date.parse(match.createdAt)) / 1000));
     match.matchClassification =
-      match.mode === 'ranked_online'
+      this.isOnlineAiMatch(match) ? 'HUMAN_VS_AI_FALLBACK' : match.mode === 'ranked_online'
         ? 'HUMAN_VS_HUMAN_RANKED'
         : match.mode === 'casual_online' || match.mode === 'friend_online'
           ? 'HUMAN_VS_HUMAN_CASUAL'
@@ -2036,6 +2135,10 @@ export class AscendraStore {
       }
     }
 
+    if (this.isOnlineAiMatch(match)) {
+      this.finalizeOnlineAiResult(match);
+      return;
+    }
     const wId = match.whiteUserId;
     const bId = match.blackUserId;
     if (!wId || !bId) return;
@@ -2129,8 +2232,8 @@ export class AscendraStore {
     // Verified Ranked Game! Update Glicko-2 ratings
     const wRatingMap = this.ratings.get(wId)!;
     const bRatingMap = this.ratings.get(bId)!;
-    const wBefore = wRatingMap[cat];
-    const bBefore = bRatingMap[cat];
+    const wBefore = this.getOverallRating(wId);
+    const bBefore = this.getOverallRating(bId);
 
     const wScore: 0 | 0.5 | 1 = outcome === 'white_win' ? 1 : outcome === 'draw' ? 0.5 : 0;
     const bScore: 0 | 0.5 | 1 = outcome === 'black_win' ? 1 : outcome === 'draw' ? 0.5 : 0;
@@ -2138,8 +2241,9 @@ export class AscendraStore {
     const wAfter = updateGlicko2(wBefore, bBefore, wScore);
     const bAfter = updateGlicko2(bBefore, wBefore, bScore);
 
-    wRatingMap[cat] = wAfter;
-    bRatingMap[cat] = bAfter;
+    wRatingMap.overall = wAfter;
+    bRatingMap.overall = bAfter;
+    match.ratingSystem = 'overall_v1';
 
     match.ratingDeltaWhite = Math.round((wAfter.rating - wBefore.rating) * 100) / 100;
     match.ratingDeltaBlack = Math.round((bAfter.rating - bBefore.rating) * 100) / 100;
@@ -2197,6 +2301,103 @@ export class AscendraStore {
     return true;
   }
 
+  private recentRatedAiPairCount(match: MatchRecord, uid: string): number {
+    const cutoff = Date.now() - this.config.economy.antiFarming.sameOpponentCollusionWindowHours * 3_600_000;
+    return [...this.matches.values()].filter(m => m.id !== match.id &&
+      m.aiIdentityId === match.aiIdentityId && (m.whiteUserId === uid || m.blackUserId === uid) &&
+      m.ratingSystem === 'overall_v1' && m.status === 'completed' && Date.parse(m.completedAt ?? m.createdAt) >= cutoff).length;
+  }
+
+  private finalizeOnlineAiResult(match: MatchRecord): void {
+    const uid = match.whiteUserId ?? match.blackUserId;
+    if (!uid) return;
+    const progress = this.onlineProgression.get(uid);
+    if (progress) {
+      progress.totalRecordedGames++;
+      if (match.status === 'aborted') progress.abortedGames++;
+    }
+    match.opponentFixedRating = true;
+    if (match.status !== 'completed' || match.mode !== 'ranked_online' || !match.isRewardEligible ||
+        match.moves.length < 2 || match.isCustomPosition || match.fairPlayStatus !== 'clear') {
+      match.ratingScope = 'unrated';
+      return;
+    }
+    // The same-AI cap is enforced across time formats, regardless of outcome.
+    const pairCount = this.recentRatedAiPairCount(match, uid);
+    if (pairCount >= this.config.economy.antiFarming.sameOpponentRankedGamesThreshold) {
+      match.isRewardEligible = false;
+      match.ratingScope = 'unrated';
+      return;
+    }
+    const humanWhite = match.playerColor === 'white';
+    const humanLost = match.outcome === (humanWhite ? 'black_win' : 'white_win');
+    const isQuickLoss = humanLost && match.terminationReason === 'resignation' &&
+      match.moves.length <= this.config.economy.antiFarming.suspiciousResignPliesThreshold;
+    const screen = screenMatchForFairPlay(this.config.economy, {
+      userId: uid,
+      opponentUserId: match.aiIdentityId ?? null,
+      mode: match.mode,
+      plyCount: match.moves.length,
+      terminationReason: match.terminationReason ?? 'unknown',
+      moveElapsedMs: match.moves.filter(m => (m.ply % 2 === 1) === humanWhite).map(m => m.elapsedMs),
+      recentQuickLossesInWindow: isQuickLoss ? Math.max(0, this.countRecentQuickLosses(uid) - 1) : 0,
+      recentGamesVsSameOpponent: pairCount,
+      playerReportCount: this.countReportsAgainst(uid),
+    });
+    if (screen.recommendedAction !== 'clear') {
+      match.fairPlayStatus = 'pending_verification';
+      if (progress) progress.pendingVerificationGames++;
+      const id = crypto.randomUUID();
+      this.investigations.set(id, {
+        id,userId:uid,matchId:match.id,triggerReason:screen.explanation,signals:screen.flags,
+        riskScore:screen.riskScore,status:'open',resolutionNotes:null,
+        createdAt:new Date().toISOString(),resolvedAt:null,
+      });
+      return;
+    }
+    this.settleOnlineAiMatch(match);
+  }
+
+  private settleOnlineAiMatch(match: MatchRecord): boolean {
+    const uid = match.whiteUserId ?? match.blackUserId;
+    const ai = match.aiIdentityId ? this.aiIdentities.get(match.aiIdentityId) : null;
+    if (!uid || !ai || match.ratingScope || match.ratingDeltaWhite != null || match.ratingDeltaBlack != null) return false;
+    if (!this.isOnlineAiMatch(match) || match.status !== 'completed' ||
+        match.mode !== 'ranked_online' || !match.isRewardEligible || match.isCustomPosition ||
+        match.moves.length < 2 || match.fairPlayStatus !== 'clear' || !isStandardStartFen(match.initialFen) ||
+        !['white_win','black_win','draw'].includes(match.outcome ?? '')) return false;
+    if (this.recentRatedAiPairCount(match, uid) >= this.config.economy.antiFarming.sameOpponentRankedGamesThreshold) {
+      match.isRewardEligible = false;
+      match.ratingScope = 'unrated';
+      return false;
+    }
+    const before = this.getOverallRating(uid);
+    const cat = match.timeCategory as TimeCategory;
+    const fixed = { ...ai.ratings[cat], rating: ai.calibratedStrengthElo };
+    const humanWhite = match.playerColor === 'white';
+    const result: 0 | 0.5 | 1 = match.outcome === 'draw' ? 0.5 :
+      match.outcome === (humanWhite ? 'white_win' : 'black_win') ? 1 : 0;
+    const after = updateGlicko2(before, fixed, result);
+    this.ratings.get(uid)!.overall = after;
+    const delta = Math.round((after.rating - before.rating) * 100) / 100;
+    match.ratingScope = 'human_competitive';
+    match.ratingSystem = 'overall_v1';
+    match.whiteRatingBefore = humanWhite ? Math.round(before.rating) : Math.round(fixed.rating);
+    match.whiteRatingAfter = humanWhite ? Math.round(after.rating) : Math.round(fixed.rating);
+    match.blackRatingBefore = humanWhite ? Math.round(fixed.rating) : Math.round(before.rating);
+    match.blackRatingAfter = humanWhite ? Math.round(fixed.rating) : Math.round(after.rating);
+    match.ratingDeltaWhite = humanWhite ? delta : 0;
+    match.ratingDeltaBlack = humanWhite ? 0 : delta;
+    const stats = ai.statsByTimeControl[cat];
+    ai.totalGames++; stats.games++;
+    if (result === 1) { ai.losses++; stats.losses++; }
+    else if (result === 0) { ai.wins++; stats.wins++; }
+    else { ai.draws++; stats.draws++; }
+    ai.lastMatchAt = match.completedAt;
+    // No campaign/Veteran unlock credit. Those retain their verified human-only requirements.
+    return true;
+  }
+
   private releasePendingCounters(match: MatchRecord): void {
     if (match.mode !== 'ranked_online' || match.timeCategory === 'untimed') return;
     for (const userId of new Set([match.whiteUserId, match.blackUserId])) {
@@ -2217,7 +2418,7 @@ export class AscendraStore {
     const wasPending = match.fairPlayStatus === 'pending_verification';
     if (!wasPending && !repairLegacyClear) return;
     match.fairPlayStatus = 'clear';
-    const applied = this.applyVerifiedRankedResult(match);
+    const applied = this.isOnlineAiMatch(match) ? this.settleOnlineAiMatch(match) : this.applyVerifiedRankedResult(match);
     if (wasPending || (repairLegacyClear && applied)) this.releasePendingCounters(match);
   }
 
@@ -2341,8 +2542,8 @@ export class AscendraStore {
         const isCheaterWhite = m.whiteUserId === user.id;
         const opponentId = isCheaterWhite ? m.blackUserId : m.whiteUserId;
         const oppDelta = isCheaterWhite ? m.ratingDeltaBlack : m.ratingDeltaWhite;
-        if (opponentId && oppDelta !== null && oppDelta < 0 && m.timeCategory !== 'untimed') {
-          const oppRating = this.ratings.get(opponentId)?.[m.timeCategory as TimeCategory];
+        if (opponentId && oppDelta !== null && oppDelta < 0 && m.timeCategory !== 'untimed' && m.ratingSystem === 'overall_v1') {
+          const oppRating = this.ratings.has(opponentId) ? this.getOverallRating(opponentId) : undefined;
           if (oppRating) {
             oppRating.rating = Math.round((oppRating.rating + Math.abs(oppDelta)) * 100) / 100;
             this.pushNotification(
@@ -2378,7 +2579,7 @@ export class AscendraStore {
     return { investigation: inv, sanction };
   }
 
-  public getLeaderboard(timeCategory: TimeCategory) {
+  public getLeaderboard(_timeCategory: TimeCategory | 'overall') {
     const entries: Array<{
       userId: string;
       username: string;
@@ -2392,7 +2593,7 @@ export class AscendraStore {
     for (const user of this.users.values()) {
       // Banned or deleted accounts are strictly excluded from competitive leaderboards
       if (user.status === 'banned' || user.status === 'deleted') continue;
-      const r = this.ratings.get(user.id)?.[timeCategory];
+      const r = this.ratings.has(user.id) ? this.getOverallRating(user.id) : undefined;
       if (!r || r.gamesPlayed === 0) continue;
       entries.push({
         userId: user.id,
@@ -2414,7 +2615,7 @@ export class AscendraStore {
    * Equal ratings ALWAYS receive equal competition ranks (1, 2, 2, 4).
    */
   public queryLeaderboard(params: {
-    timeCategory: TimeCategory;
+    timeCategory: TimeCategory | 'overall';
     category?: 'humans' | 'ai_competitive' | 'ai' | 'all';
     scope?: 'all' | 'pilot';
     country?: string;
@@ -2423,8 +2624,8 @@ export class AscendraStore {
     limit?: number;
     viewerUserId?: string | null;
   }) {
-    const cat = params.timeCategory;
-    const category = params.category ?? 'humans';
+    const cat: TimeCategory = params.timeCategory === 'overall' ? 'rapid' : params.timeCategory;
+    const category = params.category === 'ai_competitive' ? 'humans' : params.category ?? 'humans';
     const scope = params.scope ?? 'all';
     const countryFilter = params.country?.trim().toUpperCase() || '';
     const q = params.search?.trim().toLowerCase() || '';
@@ -2455,75 +2656,16 @@ export class AscendraStore {
 
     const raw: Array<Omit<Row, 'rank'>> = [];
 
-    if (category === 'ai_competitive') {
-      for (const user of this.users.values()) {
-        if (user.status === 'banned' || user.status === 'deleted') continue;
-        const prof = this.profiles.get(user.id);
-        const r = prof?.aiPracticeRatings?.[cat];
-        if (!r || r.gamesPlayed === 0) continue;
-        const showCountry = prof?.privacySettings?.showCountry ?? true;
-        const cc = showCountry ? (prof?.countryCode ?? 'UN') : 'UN';
-        const cInfo = getCountryByCode(cc);
-        let wins = 0;
-        let losses = 0;
-        let draws = 0;
-        for (const m of this.matches.values()) {
-          if (m.status !== 'completed' || m.timeCategory !== cat || !m.aiIdentityId) continue;
-          const isW = m.whiteUserId === user.id;
-          const isB = m.blackUserId === user.id;
-          if (!isW && !isB) continue;
-          if (m.outcome === 'draw') draws++;
-          else if ((isW && m.outcome === 'white_win') || (isB && m.outcome === 'black_win')) wins++;
-          else losses++;
-        }
-        raw.push({
-          id: user.id,
-          userId: user.id,
-          username: user.username,
-          handle: user.username,
-          displayName: prof?.displayName ?? user.username,
-          playerCode: user.playerCode,
-          countryCode: cInfo.code,
-          countryFlag: cInfo.flag,
-          avatarId: 'standard_king',
-          rating: Math.round(r.rating),
-          rd: Math.round(r.rd),
-          gamesPlayed: r.gamesPlayed,
-          wins,
-          losses,
-          draws,
-          isAi: false,
-          fixedRating: false,
-          ratingScope: 'ai_competitive',
-          provisional: r.provisional,
-        });
-      }
-    }
-
     if (category === 'humans' || category === 'all') {
       for (const user of this.users.values()) {
         if (user.status === 'banned' || user.status === 'deleted') continue;
-        const r = this.ratings.get(user.id)?.[cat];
+        const r = this.ratings.has(user.id) ? this.getOverallRating(user.id) : undefined;
         if (!r || r.gamesPlayed === 0) continue;
         const prof = this.profiles.get(user.id);
         const showCountry = prof?.privacySettings?.showCountry ?? true;
         const cc = showCountry ? (prof?.countryCode ?? 'UN') : 'UN';
         const cInfo = getCountryByCode(cc);
-        let wins = 0;
-        let losses = 0;
-        let draws = 0;
-        for (const m of this.matches.values()) {
-          if (m.status !== 'completed' || m.timeCategory !== cat || m.mode !== 'ranked_online') continue;
-          if (m.whiteUserId === user.id) {
-            if (m.outcome === 'white_win') wins++;
-            else if (m.outcome === 'black_win') losses++;
-            else if (m.outcome === 'draw') draws++;
-          } else if (m.blackUserId === user.id) {
-            if (m.outcome === 'black_win') wins++;
-            else if (m.outcome === 'white_win') losses++;
-            else if (m.outcome === 'draw') draws++;
-          }
-        }
+        const {wins, losses, draws} = this.getCompetitiveStats(user.id);
         raw.push({
           id: user.id,
           userId: user.id,
@@ -2562,9 +2704,9 @@ export class AscendraStore {
           countryCode: cInfo.code,
           countryFlag: cInfo.flag,
           avatarId: ai.avatarId,
-          rating: Math.round(r.rating),
+          rating: Math.round(ai.calibratedStrengthElo),
           rd: Math.round(r.rd),
-          gamesPlayed: r.gamesPlayed ?? st.games,
+          gamesPlayed: st.games,
           wins: st.wins,
           losses: st.losses,
           draws: st.draws,
@@ -2614,7 +2756,7 @@ export class AscendraStore {
     const start = (page - 1) * limit;
 
     return {
-      timeCategory: cat,
+      timeCategory: params.timeCategory,
       category,
       scope,
       total: filtered.length,
@@ -2625,7 +2767,7 @@ export class AscendraStore {
         category === 'all'
           ? 'Combined view includes fictional AI opponents labeled with an AI badge. Human competitive ratings and AI strength ratings may not be directly comparable.'
           : category === 'ai'
-            ? 'AI opponents are fictional identities. Country flags are fictional profile attributes and ratings are platform-specific dynamic estimates.'
+            ? 'AI opponents are fictional identities with configured fixed strengths.'
             : null,
       entries: filtered.slice(start, start + limit),
     };
@@ -2787,7 +2929,7 @@ export class AscendraStore {
     this.friendChallenges.set(challenge.id, challenge);
     const cProfile = this.profiles.get(challengerId);
     const cat = this.timeCategoryForSeconds(initialSeconds);
-    const cRating = Math.round(this.ratings.get(challengerId)?.[cat]?.rating ?? 1200);
+    const cRating = Math.round(this.getOverallRating(challengerId).rating ?? 1200);
     const cCountry = cProfile?.privacySettings?.showCountry !== false ? (cProfile?.countryCode ?? 'UN') : 'UN';
 
     this.pushNotification(
@@ -2866,7 +3008,7 @@ export class AscendraStore {
             countryCode: sp?.privacySettings?.showCountry !== false ? (sp?.countryCode ?? 'UN') : 'UN',
             avatarVersion: av,
             avatarUrl: av > 0 ? `/api/v1/profiles/${sender.id}/avatar?size=thumb&v=${av}` : null,
-            rating: Math.round(this.ratings.get(sender.id)?.[cat]?.rating ?? 1200),
+            rating: Math.round(this.getOverallRating(sender.id).rating ?? 1200),
             online: this.onlinePresence.has(sender.id),
           });
         }
@@ -3108,7 +3250,7 @@ export class AscendraStore {
             displayName: ai.displayName,
             countryCode: ai.countryCode,
             countryFlag: ai.countryFlag,
-            rating: Math.round(ai.ratings[cat]?.rating ?? ai.calibratedStrengthElo),
+            rating: Math.round(ai.calibratedStrengthElo),
             isAi: true,
             online: true,
           };
@@ -3152,7 +3294,7 @@ export class AscendraStore {
         displayName: p.displayName || u.username,
         countryCode,
         countryFlag: getCountryByCode(countryCode).flag,
-        rating: Math.round(r?.[cat]?.rating ?? 1200),
+        rating: Math.round(r ? this.getOverallRating(uid).rating : 1200),
         avatarVersion,
         avatarUrl,
         isAi: false,
@@ -3436,17 +3578,8 @@ export class AscendraStore {
 
   public getRatingHistoryForUser(userId: string) {
     const summary = this.getUserSummary(userId);
-    const series: Record<'bullet' | 'blitz' | 'rapid' | 'classical' | 'ai_competitive' | 'ai_bullet' | 'ai_blitz' | 'ai_rapid' | 'ai_classical', Array<{ matchId: string; timestamp: string; rating: number; delta: number; outcome: string }>> = {
-      bullet: [],
-      blitz: [],
-      rapid: [],
-      classical: [],
-      ai_competitive: [],
-      ai_bullet: [],
-      ai_blitz: [],
-      ai_rapid: [],
-      ai_classical: [],
-    };
+    type Point = { matchId: string; timestamp: string; rating: number; delta: number; outcome: string };
+    const overall: Point[] = [];
     const completed = [...this.matches.values()]
       .filter((m) => (m.whiteUserId === userId || m.blackUserId === userId) && m.status === 'completed')
       .sort((a, b) => (a.completedAt ?? a.createdAt).localeCompare(b.completedAt ?? b.createdAt));
@@ -3466,32 +3599,13 @@ export class AscendraStore {
         delta: Math.round(delta ?? 0),
         outcome,
       };
-      const isAiMatch = m.ratingScope === 'ai_competitive' || m.matchClassification === 'HUMAN_VS_AI_FALLBACK' || m.matchClassification === 'HUMAN_VS_AI_PRACTICE';
-      if (m.timeCategory !== 'bullet' && m.timeCategory !== 'blitz' && m.timeCategory !== 'rapid' && m.timeCategory !== 'classical') continue;
-      if (isAiMatch) {
-        if (m.ratingScope !== 'ai_competitive') continue;
-        series[`ai_${m.timeCategory}`].push(point);
-        // Legacy clients display a single Rapid AI Practice value; don't mix pools.
-        if (m.timeCategory === 'rapid') series.ai_competitive.push(point);
-      } else {
-        series[m.timeCategory].push(point);
-      }
+      if (m.ratingSystem === 'overall_v1' && m.ratingScope === 'human_competitive') overall.push(point);
     }
-
+    const rating = Math.round(summary.ratings.overall.rating);
     return {
       userId,
-      currentRatings: {
-        bullet: Math.round(summary.ratings.bullet.rating),
-        blitz: Math.round(summary.ratings.blitz.rating),
-        rapid: Math.round(summary.ratings.rapid.rating),
-        classical: Math.round(summary.ratings.classical.rating),
-        ai_competitive: Math.round(summary.profile.aiPracticeRatings.rapid.rating),
-        ai_bullet: Math.round(summary.profile.aiPracticeRatings.bullet.rating),
-        ai_blitz: Math.round(summary.profile.aiPracticeRatings.blitz.rating),
-        ai_rapid: Math.round(summary.profile.aiPracticeRatings.rapid.rating),
-        ai_classical: Math.round(summary.profile.aiPracticeRatings.classical.rating),
-      },
-      series,
+      currentRatings: { overall: rating, bullet: rating, blitz: rating, rapid: rating, classical: rating },
+      series: { overall, bullet: overall, blitz: overall, rapid: overall, classical: overall },
     };
   }
 
@@ -3575,6 +3689,7 @@ export class AscendraStore {
         ...(isSelf ? { preferences: profRec?.preferences ?? {} } : {}),
       },
       ratings: summary.ratings,
+      competitiveStats: summary.competitiveStats,
       onlineProgression: summary.onlineProgression,
       aiPracticeStats: {
         games: aiMatches.length,
@@ -3635,7 +3750,7 @@ export class AscendraStore {
         if (filters.opponentType === 'ai' && !isAiMatch) return false;
         if (filters.opponentType === 'human' && isAiMatch) return false;
         if (filters.timeCategory && m.timeCategory !== filters.timeCategory) return false;
-        const isRated = m.ratingScope === 'human_competitive' || m.ratingScope === 'ai_competitive' || m.mode === 'ranked_online';
+        const isRated = m.ratingScope === 'human_competitive' || m.ratingScope === 'ai_competitive';
         if (typeof filters.rated === 'boolean' && isRated !== filters.rated) return false;
         if (filters.result) {
           const isWhite = m.whiteUserId === userId;
@@ -3705,6 +3820,7 @@ export class AscendraStore {
       .slice(0, 20);
     return {
       ...ai,
+      rating: ai.calibratedStrengthElo,
       isAi: true,
       winPercentage: ai.totalGames > 0 ? Math.round((ai.wins / ai.totalGames) * 1000) / 10 : 0,
       ratingHistory: history,
@@ -3744,6 +3860,9 @@ export class AscendraStore {
       uciMoves: payload.uciMoves,
       terminationReason: payload.terminationReason,
       declaredResult: payload.declaredResult,
+      initialFen: payload.initialFen ?? START_FEN, playerColor: payload.playerColor,
+      initialSeconds: payload.initialSeconds, incrementSeconds: payload.incrementSeconds,
+      matchClassification: payload.matchClassification,
     });
     const existingClaim = this.rewardClaims.get(scopedKey);
     if (existingClaim) {
@@ -3770,6 +3889,13 @@ export class AscendraStore {
       throw new DomainError(400, `AI match replay failed: ${replay.error}`, 'INVALID_MOVES');
     }
 
+    const history = [startFen];
+    let reconstructedPgn = '';
+    const reconstructed = payload.uciMoves.map((uci, idx) => {
+      const mv = validateAndApplyMove(history[history.length - 1], uci, history, reconstructedPgn)!;
+      history.push(mv.fenAfter); reconstructedPgn = mv.pgn;
+      return { ply: idx + 1, san: mv.san, uci: mv.uci, fenAfter: mv.fenAfter, elapsedMs: 0, serverTimestamp: new Date().toISOString() };
+    });
     let derivedResult: 'win' | 'loss' | 'draw' = payload.declaredResult;
     let outcome: 'white_win' | 'black_win' | 'draw';
     if (payload.terminationReason === 'resignation' || payload.terminationReason === 'timeout') {
@@ -3805,21 +3931,6 @@ export class AscendraStore {
     }
 
     const cat = this.timeCategoryForSeconds(payload.initialSeconds);
-    if (!profile.aiPracticeRatings) {
-      profile.aiPracticeRatings = {
-        bullet: createInitialRating(),
-        blitz: createInitialRating(),
-        rapid: createInitialRating(),
-        classical: createInitialRating(),
-      };
-    }
-
-    const humanBefore = profile.aiPracticeRatings[cat];
-    const aiBefore = ai.ratings[cat];
-    const humanScore: 0 | 0.5 | 1 = derivedResult === 'win' ? 1 : derivedResult === 'draw' ? 0.5 : 0;
-    const aiScore: 0 | 0.5 | 1 = derivedResult === 'loss' ? 1 : derivedResult === 'draw' ? 0.5 : 0;
-
-    // Custom FEN positions NEVER affect ratings or AI statistics!
     const eligible = !isCustomPosition && payload.uciMoves.length >= 4 && payload.terminationReason !== 'aborted';
     const matchId = crypto.randomUUID();
     const nowIso = new Date().toISOString();
@@ -3850,15 +3961,8 @@ export class AscendraStore {
       verificationLevel: isCustomPosition ? 'custom_position_practice' : 'client_replay_unverified',
       fairPlayStatus: 'clear',
       drawOfferedBy: null,
-      moves: payload.uciMoves.map((u, idx) => ({
-        ply: idx + 1,
-        san: u,
-        uci: u,
-        fenAfter: idx === payload.uciMoves.length - 1 ? replay.finalFen : startFen,
-        elapsedMs: 0,
-        serverTimestamp: nowIso,
-      })),
-      fenHistory: [startFen, replay.finalFen],
+      moves: reconstructed,
+      fenHistory: history,
       ratingDeltaWhite: null,
       ratingDeltaBlack: null,
       xpAwardedWhite: 0,
@@ -3877,59 +3981,11 @@ export class AscendraStore {
       completedAt: nowIso,
     };
 
-    let humanRatingDelta = 0;
-    const aiRatingDelta = 0; // Phase 10: ALL 220 AI opponent ratings are strictly FIXED!
-    if (eligible) {
-      // Treat AI opponent's calibrated rating & uncertainty strictly as fixed reference values.
-      const humanAfter = updateGlicko2(humanBefore, aiBefore, humanScore);
-      profile.aiPracticeRatings[cat] = humanAfter;
-      humanRatingDelta = Math.round((humanAfter.rating - humanBefore.rating) * 100) / 100;
-
-      // Actual AI game statistics still update (ratings & calibratedStrengthElo remain frozen).
-      const aiRes: 'win' | 'loss' | 'draw' = aiScore === 1 ? 'win' : aiScore === 0 ? 'loss' : 'draw';
-      ai.totalGames += 1;
-      ai.statsByTimeControl[cat].games += 1;
-      if (aiRes === 'win') {
-        ai.wins += 1;
-        ai.statsByTimeControl[cat].wins += 1;
-      } else if (aiRes === 'loss') {
-        ai.losses += 1;
-        ai.statsByTimeControl[cat].losses += 1;
-      } else {
-        ai.draws += 1;
-        ai.statsByTimeControl[cat].draws += 1;
-      }
-      ai.lastMatchAt = nowIso;
-
-      // Preserve auditable record showing AI rating stayed unchanged (delta = 0).
-      this.aiRatingHistory.push({
-        id: crypto.randomUUID(),
-        aiIdentityId: ai.id,
-        matchId,
-        timeCategory: cat,
-        previousRating: aiBefore.rating,
-        newRating: aiBefore.rating,
-        ratingDelta: 0,
-        ratingDeviation: aiBefore.rd,
-        volatility: aiBefore.volatility,
-        peakRating: ai.peakRatings[cat],
-        result: aiRes,
-        eligibleGameCount: ai.totalGames,
-        recordedAt: nowIso,
-      });
-
-      match.ratingDeltaWhite = payload.playerColor === 'white' ? humanRatingDelta : 0;
-      match.ratingDeltaBlack = payload.playerColor === 'black' ? humanRatingDelta : 0;
-      match.whiteRatingBefore = payload.playerColor === 'white' ? Math.round(humanBefore.rating) : Math.round(aiBefore.rating);
-      match.whiteRatingAfter = payload.playerColor === 'white' ? Math.round(humanAfter.rating) : Math.round(aiBefore.rating);
-      match.blackRatingBefore = payload.playerColor === 'black' ? Math.round(humanBefore.rating) : Math.round(aiBefore.rating);
-      match.blackRatingAfter = payload.playerColor === 'black' ? Math.round(humanAfter.rating) : Math.round(aiBefore.rating);
-      match.ratingScope = 'ai_competitive';
-      match.opponentFixedRating = true;
-    } else {
-      match.ratingScope = 'unrated';
-      match.opponentFixedRating = true;
-    }
+    // Legacy replay is not server-authoritative, regardless of a legal move list.
+    // It can be saved for history/review but never awards rating or progression.
+    const humanRatingDelta = 0;
+    match.ratingScope = 'unrated';
+    match.opponentFixedRating = true;
 
     this.matches.set(match.id, match);
     this.rewardClaims.set(scopedKey, {
@@ -3953,7 +4009,7 @@ export class AscendraStore {
     return {
       duplicate: false,
       match,
-      humanAiPracticeRating: profile.aiPracticeRatings[cat],
+      humanAiPracticeRating: this.getOverallRating(userId),
       humanRatingDelta,
       aiOpponent: {
         id: ai.id,

@@ -16,7 +16,7 @@ Realtime WebSocket: `ws://localhost:3000` (Socket.IO)
 - `POST /auth/login` — Email/password sign-in returning JWT + profile
 - `POST /auth/guest` — Create guest session account
 - `POST /auth/firebase` — Verify Firebase ID token (when Firebase Admin credentials are configured)
-- `GET /auth/me` — Authenticated user profile, ratings, counters, balance
+- `GET /auth/me` — Authenticated user profile, canonical `ratings.overall`, counters, balance. Legacy category fields are read-only compatibility aliases of Overall Elo, not separate competitive pools.
 
 ### Users & Profile
 - `GET /users/:id` — Public profile & stats
@@ -53,7 +53,7 @@ Realtime WebSocket: `ws://localhost:3000` (Socket.IO)
 ### Challenges, Achievements, Leaderboards & Tournaments
 - `GET /challenges`
 - `GET /achievements`
-- `GET /leaderboards/:timeCategory` — Excludes banned accounts
+- `GET /leaderboards/overall?category=humans` — Unified competitive leaderboard; excludes banned accounts. Legacy time-category URLs are compatible aliases.
 - `GET /tournaments` / `POST /tournaments` / `POST /tournaments/:id/join`
 
 ### Fair Play, Reports & Appeals
@@ -66,7 +66,8 @@ Realtime WebSocket: `ws://localhost:3000` (Socket.IO)
 ## Socket.IO Events
 
 ### Client → Server
-- `matchmaking:join` `{ timeControl, mode: 'ranked' | 'casual' }`
+- `matchmaking:join` — mode, timeCategory, timeControlLabel, initialSeconds, incrementSeconds, humanOnly, and `serverAi: true` for authoritative AI support.
+- `matchmaking:accept_ai` — exact server-issued offerId and aiIdentityId; no client-chosen AI, custom FEN, or outcome.
 - `matchmaking:leave`
 - `match:join` `{ matchId }`
 - `match:move` `{ matchId, uci, clientSentAt }`
@@ -76,10 +77,18 @@ Realtime WebSocket: `ws://localhost:3000` (Socket.IO)
 - `presence:ping`
 
 ### Server → Client
-- `matchmaking:matched` `{ matchId, color, opponent, timeControl, initialFen }`
+- `matchmaking:fallback_ready` — server-issued optional AI offer; AI identity and calibrated fixed strength.
+- `matchmaking:matched` — regular server match for both human and authoritative AI; AI matches include `isAi: true`, `aiOpponent`, match ID and participant metadata.
 - `match:state` (authoritative FEN, clocks, move list, legal status, turn, connection status)
 - `match:moved` (validated move, SAN, UCI, updated clocks)
 - `match:ended` (result, reason, rating delta, reward hold status)
 - `match:draw:offered`
 - `presence:update`
 - `error`
+
+
+## Overall Elo — Phase 11
+- Ranked human and server-authorized ranked AI games across all timed formats update the same official `ratings.overall`. AI displayed strength remains fixed. Time controls remain game formats, not separate competitive rating pools.
+- Casual, friend, private-room, offline/campaign, practice and aborted matches are unrated. The pre-Phase-11 `POST /ai/matches/complete` legacy replay endpoint can retain unrated history but cannot award competitive rating. Older clients that do not advertise `serverAi` get unrated legacy AI instead.
+- Server AI moves use the authoritative clock/game protocol and legal-move engine; clients submit only their own moves. Final rating events wait for durable persistence; fair-play holds defer rating until cleared.
+- Match results include authoritative rating before/after/delta for rated games. Save and display only the server values; no local speculative rating.

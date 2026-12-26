@@ -403,7 +403,7 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
         outcomeKind={outcome === 'draw' ? 'draw' : (isBotMode ? ((outcome === 'white_win' && playerColor === 'w') || (outcome === 'black_win' && playerColor === 'b') ? 'victory' : 'defeat') : 'victory')}
         outcome={outcome}
         terminationReason={termReason}
-        myColor={isBotMode ? (playerColor === 'w' ? 'white' : 'black') : 'white'}
+        myColor={isBotMode ? (playerColor === 'w' ? 'white' : 'black') : null}
         scoreLabel={outcome === 'draw' ? '½ – ½' : outcome === 'white_win' ? '1 – 0' : '0 – 1'}
         whiteName={whiteName}
         blackName={blackName}
@@ -413,18 +413,18 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
           displayName: whiteName,
           countryCode: playerColor === 'w' ? (user?.profile.countryCode ?? 'UN') : 'UN',
           isAi: isBotMode && playerColor === 'b',
-          fixedRating: isBotMode && playerColor === 'b',
+          rating: isBotMode && playerColor === 'b' ? selectedBot?.targetElo ?? null : null,
         }}
         blackMeta={{
           displayName: blackName,
           countryCode: playerColor === 'b' ? (user?.profile.countryCode ?? 'UN') : 'UN',
           isAi: isBotMode && playerColor === 'w',
-          fixedRating: isBotMode && playerColor === 'w',
+          rating: isBotMode && playerColor === 'w' ? selectedBot?.targetElo ?? null : null,
         }}
-        ratingScopeLabel={isBotMode ? `Bot Practice · Fixed ${selectedBot?.targetElo ?? 400}` : 'Pass & Play (Local)'}
+        ratingScopeLabel={isBotMode ? 'Practice · Unrated' : 'Pass & Play'}
         moveCount={moveItems.length}
         pgn={game.pgn()}
-        analysisHref="#/analysis"
+        analysisHref="/analysis"
         onClose={() => setResultOpen(false)}
         onNewGame={startFreshGame}
       />

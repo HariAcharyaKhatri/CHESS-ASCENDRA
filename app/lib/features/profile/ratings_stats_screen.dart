@@ -1,9 +1,10 @@
+import '../../shared/widgets/overall_rating_card.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import '../../core/theme/app_theme.dart';
 import '../../state/app_state.dart';
 
-/// Real Ratings & Statistics screen with separate Official Human vs AI Practice ratings.
+/// Unified competitive rating history, with archived legacy formats excluded.
 /// Graphs render ONLY when genuine persisted rating history exists; otherwise shows honest provisional state.
 class RatingsStatsScreen extends ConsumerStatefulWidget {
   final String? userId;
@@ -16,7 +17,6 @@ class RatingsStatsScreen extends ConsumerStatefulWidget {
 class _RatingsStatsScreenState extends ConsumerState<RatingsStatsScreen> {
   Map<String, dynamic>? _history;
   bool _loading = true;
-  String _selectedCat = 'rapid';
 
   @override
   void initState() {
@@ -49,21 +49,12 @@ class _RatingsStatsScreenState extends ConsumerState<RatingsStatsScreen> {
     final app = ref.watch(appStateProvider);
     final scheme = Theme.of(context).colorScheme;
     final seriesMap = (_history?['series'] as Map<String, dynamic>?) ?? const {};
-    final rawPoints = (seriesMap[_selectedCat] as List<dynamic>?) ?? const [];
+    final rawPoints = (seriesMap['overall'] as List<dynamic>?) ?? const [];
     final points = rawPoints
         .whereType<Map>()
-        .map((m) => (rating: (m['rating'] as num?)?.toDouble() ?? 1200.0, delta: (m['delta'] as num?)?.round() ?? 0))
+        .where((m) => m['rating'] is num && (m['rating'] as num).isFinite)
+        .map((m) => (rating: (m['rating'] as num).toDouble(), delta: (m['delta'] as num?)?.round() ?? 0))
         .toList();
-
-    final cats = <(String key, String label, IconData icon, Color color, double rating)>[
-      ('bullet', 'Bullet', Icons.flash_on_rounded, const Color(0xFFE0B35F), app.ratings['bullet'] ?? 1200),
-      ('blitz', 'Blitz', Icons.bolt_rounded, AscendraColors.gold, app.ratings['blitz'] ?? 1200),
-      ('rapid', 'Rapid', Icons.timer_outlined, AscendraColors.success, app.ratings['rapid'] ?? 1200),
-      ('classical', 'Classical', Icons.hourglass_bottom_rounded, AscendraColors.mint, app.ratings['classical'] ?? 1200),
-      for (final category in ['bullet', 'blitz', 'rapid', 'classical'])
-        ('ai_$category', 'AI ${category[0].toUpperCase()}${category.substring(1)}', Icons.smart_toy_outlined,
-            scheme.onSurfaceVariant, app.aiPracticeRatings[category] ?? 1200),
-    ];
 
     final peak = points.isEmpty
         ? null
@@ -74,57 +65,9 @@ class _RatingsStatsScreenState extends ConsumerState<RatingsStatsScreen> {
       body: ListView(
         padding: const EdgeInsets.all(14),
         children: [
-          GridView.count(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            crossAxisCount: 2,
-            mainAxisSpacing: 8,
-            crossAxisSpacing: 8,
-            childAspectRatio: 2.35,
-            children: cats.map((c) {
-              final selected = _selectedCat == c.$1;
-              return InkWell(
-                borderRadius: BorderRadius.circular(AscendraRadii.lg),
-                onTap: () => setState(() => _selectedCat = c.$1),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                  decoration: BoxDecoration(
-                    color: selected ? scheme.primary.withValues(alpha: 0.16) : Theme.of(context).cardTheme.color,
-                    borderRadius: BorderRadius.circular(AscendraRadii.lg),
-                    border: Border.all(
-                      color: selected ? scheme.primary : scheme.outline,
-                      width: selected ? 1.6 : 1.0,
-                    ),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Row(
-                        children: [
-                          Icon(c.$3, size: 15, color: c.$4),
-                          const SizedBox(width: 5),
-                          Expanded(
-                            child: Text(
-                              c.$2,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(fontSize: 11.5, color: scheme.onSurfaceVariant, fontWeight: FontWeight.w600),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        '${c.$5.round()}',
-                        style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
-                      ),
-                    ],
-                  ),
-                ),
-              );
-            }).toList(),
-          ),
+          OverallRatingCard(rating: widget.userId == null ? app.overallRating : (points.isEmpty ? null : points.last.rating)),
+          if (widget.userId == null) OverallCompetitiveRecord(stats: app.competitiveStats),
+
           const SizedBox(height: 12),
           Card(
             child: Padding(
@@ -135,7 +78,7 @@ class _RatingsStatsScreenState extends ConsumerState<RatingsStatsScreen> {
                   Row(
                     children: [
                       Text(
-                        '${cats.firstWhere((c) => c.$1 == _selectedCat).$2} History',
+                        'Overall Elo History',
                         style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5),
                       ),
                       const Spacer(),
@@ -152,7 +95,7 @@ class _RatingsStatsScreenState extends ConsumerState<RatingsStatsScreen> {
                       child: Center(
                         child: Text(
                           points.isEmpty
-                              ? 'Provisional — play rated games in this category to build rating history.'
+                              ? 'Play ranked games to build your rating history.'
                               : '1 rated game recorded (${points.first.rating.round()}). Play one more for a trend graph.',
                           textAlign: TextAlign.center,
                           style: TextStyle(fontSize: 12.5, color: scheme.onSurfaceVariant),
@@ -166,7 +109,7 @@ class _RatingsStatsScreenState extends ConsumerState<RatingsStatsScreen> {
                       child: CustomPaint(
                         painter: _RatingLinePainter(
                           values: points.map((p) => p.rating).toList(),
-                          lineColor: _selectedCat.startsWith('ai_') ? scheme.onSurfaceVariant : scheme.primary,
+                          lineColor: scheme.primary,
                           gridColor: scheme.outline.withValues(alpha: 0.45),
                         ),
                       ),
@@ -182,7 +125,7 @@ class _RatingsStatsScreenState extends ConsumerState<RatingsStatsScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text('Official Human Competitive Record', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5)),
+                  const Text('Kingdom and relic eligibility', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5)),
                   const SizedBox(height: 8),
                   _kvRow('Rated Games', '${app.counters.verifiedRankedGames}'),
                   _kvRow('Wins', '${app.counters.verifiedRankedWins}', color: AscendraColors.success),
@@ -190,10 +133,8 @@ class _RatingsStatsScreenState extends ConsumerState<RatingsStatsScreen> {
                   _kvRow('Losses', '${app.counters.losses}', color: AscendraColors.danger),
                   _kvRow('Win Rate', '${app.counters.informationalWinRatePercent.toStringAsFixed(1)}%'),
                   const Divider(height: 18),
-                  const Text('Separate Progression', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
+                  const Text('Kingdom Progression', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
                   const SizedBox(height: 6),
-                  for (final category in ['bullet', 'blitz', 'rapid', 'classical'])
-                    _kvRow('AI ${category[0].toUpperCase()}${category.substring(1)}', '${(app.aiPracticeRatings[category] ?? 1200).round()}'),
                   _kvRow('Kingdoms Owned', '${app.ownedArmies.length} / 27', color: AscendraColors.gold),
                   _kvRow('Highest Bot Defeated', '${app.highestDefeatedBotElo} Elo'),
                 ],

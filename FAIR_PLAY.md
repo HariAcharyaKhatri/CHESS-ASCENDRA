@@ -32,3 +32,7 @@
 ## Disclaimer
 
 External chess engine assistance cannot be detected with 100% certainty. Chess Ascendra uses layered probabilistic evidence and human review rather than automated single-game bans.
+
+
+## Phase 11: authoritative ranked AI
+Only an accepted server matchmaking offer creates a ranked AI game. Client-supplied replay outcomes are unrated. A server worker controls the bot's expected-ply move, and the bot uses a fixed calibrated strength. Rank matching restricts eligible AI strength and excludes recently played opponents; repeated same-opponent settlement limits, fair-play holds, no parallel competitive games, and a unique durable settlement protect the single Overall Elo pool. Engine/time-out failures of the server bot abort without rating credit. Friend and casual challenges remain unrated.

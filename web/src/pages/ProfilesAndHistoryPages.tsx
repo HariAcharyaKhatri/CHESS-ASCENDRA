@@ -9,6 +9,7 @@ import { AvatarUploadModal } from '../components/AvatarUploadModal';
 import { RatingSparkline, type RatingPoint } from '../components/RatingSparkline';
 import { GameHistoryTable, type HistoryMatchRow } from '../components/GameHistoryTable';
 import { CampaignPlayPanel } from '../components/CampaignPlayPanel';
+import { kingdomAvatar } from '../utils/kingdomArt';
 import {
   listActiveCampaignMatches,
   startCampaignMatch,
@@ -76,14 +77,13 @@ export const HumanProfilePage: React.FC = () => {
   if (!data) return <div className="card"><div className="skeleton" style={{ width: '55%' }} /></div>;
 
   const prog = data.onlineProgression ?? {};
-  const totalGames = Number(prog.verifiedRankedGames ?? 0);
-  const wins = Number(prog.verifiedRankedWins ?? 0);
-  const losses = Number(prog.losses ?? 0);
-  const draws = Number(prog.draws ?? 0);
+  const humanWins = Number(prog.verifiedRankedWins ?? 0);
+  const totalGames = Number(data.competitiveStats?.games ?? 0);
+  const wins = Number(data.competitiveStats?.wins ?? 0);
+  const losses = Number(data.competitiveStats?.losses ?? 0);
+  const draws = Number(data.competitiveStats?.draws ?? 0);
   const winPct = totalGames > 0 ? Math.round((wins / totalGames) * 1000) / 10 : 0;
-  const aiStats = data.aiPracticeStats ?? { games: 0, wins: 0, losses: 0, draws: 0 };
-  const aiWinPct = aiStats.games > 0 ? Math.round((aiStats.wins / aiStats.games) * 1000) / 10 : 0;
-  const equippedRelicName = data.equippedRelic?.name ?? RELIC_TIERS.slice().reverse().find((r) => wins >= r.minWins)?.name ?? 'Unranked';
+  const equippedRelicName = data.equippedRelic?.name ?? RELIC_TIERS.slice().reverse().find((r) => humanWins >= r.minWins)?.name ?? 'Unranked';
   const memberSince = data.createdAt ? new Date(data.createdAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : '';
 
   const saveProfile = async () => {
@@ -106,12 +106,10 @@ export const HumanProfilePage: React.FC = () => {
     finally { setSaving(false); }
   };
 
-  const timeCats: Array<{ key: 'rapid' | 'bullet' | 'blitz' | 'classical'; label: string; icon: React.ReactNode; color: string }> = [
-    { key: 'rapid', label: 'Rapid', icon: <Clock size={14} style={{ color: 'var(--accent)' }} />, color: 'var(--accent)' },
-    { key: 'bullet', label: 'Bullet', icon: <Zap size={14} style={{ color: '#E0B35F' }} />, color: '#E0B35F' },
-    { key: 'blitz', label: 'Blitz', icon: <Flame size={14} style={{ color: '#E07A5F' }} />, color: '#E07A5F' },
-    { key: 'classical', label: 'Classical', icon: <Hourglass size={14} style={{ color: '#7AB2FF' }} />, color: '#7AB2FF' },
-  ];
+  const overall = data.ratings?.overall;
+  const overallPoints = ratingSeries.overall ?? [];
+  const displayRating = typeof overall?.rating === 'number' ? Math.round(overall.rating) : null;
+  const lastDelta = overallPoints[overallPoints.length - 1]?.delta;
 
   return (
     <div>
@@ -174,10 +172,10 @@ export const HumanProfilePage: React.FC = () => {
                   method: 'POST',
                   body: { timeControlLabel: '5+0', initialSeconds: 300, incrementSeconds: 0 },
                 });
-                setNotice(`Challenge sent to ${data.displayName} (5+0).`);
+                setNotice(`Casual challenge sent to ${data.displayName} (5+0).`);
               } catch (e: any) { setErr(e.message); }
             }}>
-              <Swords size={14} /> Challenge
+              <Swords size={14} /> Casual Challenge
             </button>
           ) : user && !data.hasPendingRequest && !data.isBlocked ? (
             <button className="btn btn-primary btn-sm" onClick={async () => {
@@ -215,70 +213,29 @@ export const HumanProfilePage: React.FC = () => {
 
       {tab === 'overview' && (
         <div className="grid" style={{ gap: 14 }}>
-          <div className="tiny muted" style={{ fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.07em' }}>
-            Human Competitive Ratings
+          <div className="section-title-row">
+            <h2>Overall Elo</h2><span className="badge badge-ok">Ranked</span>
           </div>
-          <div className="grid grid-4">
-            {timeCats.map((tc) => {
-              const r = data.ratings?.[tc.key] ?? { rating: 1200, gamesPlayed: 0, provisional: true };
-              const pts = ratingSeries[tc.key] ?? [];
-              const delta = pts.length >= 2 ? pts[pts.length - 1].rating - pts[0].rating : null;
-              return (
-                <div key={tc.key} className="card card-tight">
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span className="tiny secondary" style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontWeight: 700 }}>
-                      {tc.icon} {tc.label}
-                    </span>
-                    {delta != null && delta !== 0 && (
-                      <span className={`tiny ${delta > 0 ? 'gh-delta-pos' : 'gh-delta-neg'}`}>{delta > 0 ? `↑ ${delta}` : `↓ ${Math.abs(delta)}`}</span>
-                    )}
-                  </div>
-                  <div style={{ fontSize: '1.5rem', fontWeight: 900, margin: '2px 0' }}>
-                    {Math.round(r.rating ?? 1200)}
-                    {r.provisional ? <span className="muted tiny" title="Provisional"> ?</span> : null}
-                  </div>
-                  <RatingSparkline points={pts} currentRating={Math.round(r.rating ?? 1200)} color={tc.color} height={48} />
-                  <div className="tiny muted">{r.gamesPlayed ?? 0} rated games</div>
-                </div>
-              );
-            })}
+          <div className="overall-rating">
+            <span className="rating-eyebrow">COMPETITIVE RATING</span>
+            <strong>{displayRating != null ? displayRating.toLocaleString() : '—'}</strong>
+            {lastDelta != null && lastDelta !== 0 && <span className={lastDelta > 0 ? 'gh-delta-pos' : 'gh-delta-neg'}>{lastDelta > 0 ? '+' : ''}{Math.round(lastDelta)} last match</span>}
+            <span className="tiny muted">All ranked time controls</span>
+            {overall?.provisional && <span className="tiny muted">Provisional rating</span>}
           </div>
-
-          <div className="grid grid-2">
+          {displayRating != null && (
             <div className="card card-tight">
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-                <span className="small" style={{ fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                  <Cpu size={15} style={{ color: 'var(--accent)' }} /> AI Practice Rating (Separate)
-                </span>
-                <span className="badge">AI Opponents Fixed</span>
-              </div>
-              <div style={{ fontSize: '1.35rem', fontWeight: 900 }}>
-                {Math.round(data.profile?.aiPracticeRatings?.rapid?.rating ?? 1200)}
-              </div>
-              <RatingSparkline
-                points={ratingSeries.ai_competitive ?? []}
-                currentRating={Math.round(data.profile?.aiPracticeRatings?.rapid?.rating ?? 1200)}
-                color="var(--gold)"
-                height={44}
-              />
-              <div className="tiny muted">
-                {aiStats.games} games · {aiStats.wins}W / {aiStats.draws}D / {aiStats.losses}L ({aiWinPct}%)
-              </div>
+              <div className="section-title-row"><h3>Overall Elo performance</h3></div>
+              <RatingSparkline points={overallPoints} currentRating={displayRating} height={92} />
+              {overallPoints.length < 2 && <div className="tiny muted">Play ranked games to establish your rating trend.</div>}
             </div>
-
-            <div className="card card-tight">
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                <span className="small" style={{ fontWeight: 800 }}>Human Record Summary</span>
-                <button type="button" className="tiny" style={{ background: 'none', border: 'none', color: 'var(--accent)', cursor: 'pointer' }} onClick={() => setTab('stats')}>Full Stats →</button>
-              </div>
-              <div className="dash-stat-list">
-                <div className="dash-stat-row"><span>Verified Ranked Games</span><strong>{totalGames}</strong></div>
-                <div className="dash-stat-row"><span>Wins / Draws / Losses</span><strong>{wins} / {draws} / {losses}</strong></div>
-                <div className="dash-stat-row"><span>Win Percentage</span><strong>{winPct}%</strong></div>
-                <div className="dash-stat-row"><span>Kingdoms Owned</span><strong>{data.ownedKingdomsCount ?? 0} / 27</strong></div>
-              </div>
-            </div>
+          )}
+          <div className="competitive-record" aria-label="Ranked record">
+            <div><strong>{wins}</strong><span>Wins</span></div>
+            <div><strong>{losses}</strong><span>Losses</span></div>
+            <div><strong>{draws}</strong><span>Draws</span></div>
           </div>
+          <Link to="/ranks" className="btn btn-block">Leaderboard</Link>
 
           <div className="card card-tight">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
@@ -307,9 +264,9 @@ export const HumanProfilePage: React.FC = () => {
       {tab === 'stats' && (
         <div className="grid grid-2">
           <div className="card">
-            <h3 style={{ marginTop: 0 }}>Official Human Record</h3>
+            <h3 style={{ marginTop: 0 }}>Ranked Record</h3>
             <div className="dash-stat-list">
-              <div className="dash-stat-row"><span>Verified Ranked Games</span><strong>{totalGames}</strong></div>
+              <div className="dash-stat-row"><span>Overall Ranked Games</span><strong>{totalGames}</strong></div>
               <div className="dash-stat-row"><span>Wins</span><strong>{wins}</strong></div>
               <div className="dash-stat-row"><span>Draws</span><strong>{draws}</strong></div>
               <div className="dash-stat-row"><span>Losses</span><strong>{losses}</strong></div>
@@ -317,12 +274,10 @@ export const HumanProfilePage: React.FC = () => {
             </div>
           </div>
           <div className="card">
-            <h3 style={{ marginTop: 0 }}>Color Breakdown &amp; AI Practice</h3>
+            <h3 style={{ marginTop: 0 }}>Color Breakdown</h3>
             <div className="dash-stat-list">
               <div className="dash-stat-row"><span>As White</span><strong>{data.sideStats?.white?.wins ?? 0}W · {data.sideStats?.white?.draws ?? 0}D · {data.sideStats?.white?.losses ?? 0}L</strong></div>
               <div className="dash-stat-row"><span>As Black</span><strong>{data.sideStats?.black?.wins ?? 0}W · {data.sideStats?.black?.draws ?? 0}D · {data.sideStats?.black?.losses ?? 0}L</strong></div>
-              <div className="dash-stat-row"><span>AI Practice Games</span><strong>{aiStats.games} ({aiWinPct}% win)</strong></div>
-              <div className="dash-stat-row"><span>AI Record</span><strong>{aiStats.wins}W · {aiStats.draws}D · {aiStats.losses}L</strong></div>
             </div>
           </div>
         </div>
@@ -354,7 +309,7 @@ export const HumanProfilePage: React.FC = () => {
       {tab === 'awards' && (
         <div className="grid grid-3">
           {RELIC_TIERS.map((tier) => {
-            const unlocked = wins >= tier.minWins;
+            const unlocked = humanWins >= tier.minWins;
             return (
               <div key={tier.id} className={`card card-tight ${unlocked ? 'relic-unlocked' : ''}`}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
@@ -445,28 +400,24 @@ export const AiProfilePage: React.FC = () => {
             <h1 style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <CountryFlag code={ai.countryCode} width={22} height={16} />
               <span>{ai.displayName}</span>
-              <span className="badge badge-ai">AI · Fixed</span>
+              <span className="badge badge-ai">AI</span>
             </h1>
-            <div className="page-sub">{ai.handle} · {ai.personality} · Fixed target {ai.calibratedStrengthElo}</div>
+            <div className="page-sub">{ai.handle} · {ai.personality}</div>
           </div>
         </div>
         <Link to="/bots" className="btn btn-primary btn-sm">Play Bots</Link>
       </div>
       <div className="notice" style={{ marginBottom: 14 }}>
-        Fictional AI opponent with fixed rating. Country flag and biography are fictional attributes — not a real human player.
+        AI opponent. Its character and biography are fictional.
       </div>
       <div className="card" style={{ marginBottom: 14 }}>
         <p style={{ margin: 0 }}>{ai.bio}</p>
         <div className="tiny muted" style={{ marginTop: 8 }}>Preferred Openings: {(ai.openingPreferences ?? []).join(', ')}</div>
       </div>
-      <div className="grid grid-4" style={{ marginBottom: 14 }}>
-        {(['bullet', 'blitz', 'rapid', 'classical'] as const).map((cat) => (
-          <div key={cat} className="card">
-            <div className="tiny muted">{cat[0].toUpperCase() + cat.slice(1)} Rating</div>
-            <div style={{ fontSize: '1.4rem', fontWeight: 900 }}>{Math.round(ai.ratings?.[cat]?.rating ?? ai.calibratedStrengthElo)}</div>
-            <div className="tiny muted">Fixed · {ai.statsByTimeControl?.[cat]?.games ?? 0}g</div>
-          </div>
-        ))}
+      <div className="overall-rating" style={{ marginBottom: 14 }}>
+        <span className="rating-eyebrow">PLAYING STRENGTH</span>
+        <strong>{Math.round(ai.calibratedStrengthElo)}</strong>
+        <span className="tiny muted">Fixed AI difficulty</span>
       </div>
       <div className="card small">
         Total Games: <strong>{ai.totalGames}</strong> · Wins: <strong>{ai.wins}</strong> · Losses: <strong>{ai.losses}</strong> · Draws: <strong>{ai.draws}</strong>
@@ -640,7 +591,7 @@ export const CampaignPage: React.FC = () => {
             </div>
             <div>
               <h1 style={{ margin: 0, fontSize: '1.45rem' }}>Kingdoms Campaign</h1>
-              <div className="page-sub">27 official Kings (100 → 3200 Elo). Fantasy piece sets &amp; custom sound packs unlock on Android.</div>
+              <div className="page-sub">27 Kingdoms · Conquer kings and unlock their armies.</div>
             </div>
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
@@ -668,9 +619,14 @@ export const CampaignPage: React.FC = () => {
 
       {openMatch && user && (
         <CampaignPlayPanel
+          key={openMatch.id}
           match={openMatch}
           botName={openBot?.kingName ?? openMatch.botId}
           botElo={openBot?.targetElo ?? 100}
+          armyId={openBot?.armyId}
+          armyName={openBot?.armyName}
+          bots={bots}
+          onNextOpponent={(botId) => { setOpenMatch(null); void handleStartBot(botId, 'campaign'); }}
           playerName={user.profile.displayName || user.username}
           onClose={() => { setOpenMatch(null); loadCampaign(); }}
           onMatchUpdated={(m) => {
@@ -722,7 +678,7 @@ export const CampaignPage: React.FC = () => {
                 </div>
                 <span className={`badge ${owned ? 'badge-ok' : isCurrent ? 'badge-gold' : ''}`}>{b.targetElo}</span>
               </div>
-              <div className="small secondary">{b.armyName}</div>
+              <div className="kingdom-card-army">{kingdomAvatar(b.armyId) && <img className="campaign-bot-avatar" src={kingdomAvatar(b.armyId)} loading="lazy" alt="" />}<span className="small secondary">{b.armyName}</span></div>
               <div className="tiny muted" style={{ marginTop: 2 }}>{b.personality}</div>
               <div className="tiny muted" style={{ marginTop: 8, display: 'flex', alignItems: 'center', gap: 5 }}>
                 {owned ? (

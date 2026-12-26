@@ -12,10 +12,8 @@ import { CountryFlag } from '../components/CountryFlag';
 import { MoveList } from '../components/MoveList';
 import { PlayerAvatar } from '../components/PlayerAvatar';
 import { PostGameResultModal } from '../components/PostGameResultModal';
-import { StockfishWorkerClient } from '../engine/stockfishWorker';
-import { scoreToCentipawns } from '../chess/accuracyCore.mjs';
 import { loadGameplayPrefs } from '../utils/gameplayPrefs';
-import { boardTermination, canApplyAiReply, clockAfterMove, readClock, replayOnlineAiMoves, type RunningClock, type AiOutcome } from '../chess/onlineAiGame';
+import { readClock, type RunningClock } from '../chess/onlineAiGame';
 
 type TimeCat = 'bullet' | 'blitz' | 'rapid' | 'classical';
 type PageState =
@@ -24,7 +22,6 @@ type PageState =
   | 'fetching_match'
   | 'waiting_opponent'
   | 'active'
-  | 'playing_ai'
   | 'ended'
   | 'error';
 
@@ -97,24 +94,7 @@ interface QueueRequest {
   initialSeconds: number;
   incrementSeconds: number;
   humanOnly: boolean;
-}
-
-interface AiGame {
-    sessionKey: string;
-    savedMatchId?: string;
-    opponent: any;
-    color: 'white' | 'black';
-    preset: TimePreset;
-    chess: Chess;
-    uciMoves: string[];
-    sanMoves: string[];
-    thinking: boolean;
-    outcome: 'white_win' | 'black_win' | 'draw' | null;
-    terminationReason: string | null;
-    savedNote: string | null;
-    humanRatingDelta?: number;
-    humanRatingBefore?: number | null;
-    humanRatingAfter?: number | null;
+  serverAi: true;
 }
 
 export const PlayOnlinePage: React.FC = () => {
@@ -129,7 +109,6 @@ export const PlayOnlinePage: React.FC = () => {
   const [params] = useSearchParams();
   const location = useLocation();
   const nav = useNavigate();
-  const sfRef = useRef<StockfishWorkerClient | null>(null);
   const prevPlyRef = useRef<number>(0);
   const lastRevisionRef = useRef<number>(0);
   const readySentKeyRef = useRef<string | null>(null);
@@ -189,15 +168,8 @@ export const PlayOnlinePage: React.FC = () => {
     }
     return null;
   });
-  const [aiGame, setAiGame] = useState<AiGame | null>(null);
-  const aiGameRef = useRef<AiGame | null>(null);
-  const aiClockRef = useRef<RunningClock | null>(null);
   const humanClockRef = useRef<RunningClock | null>(null);
-  const commitAiState = (next: AiGame | null) => {
-    aiGameRef.current = next;
-    if (!next) aiClockRef.current = null;
-    setAiGame(next);
-  };
+  const currentMatchIdRef = useRef<string | null>(requestedMatchId);
   const [flipped, setFlipped] = useState(false);
   const [manualFlipOverride, setManualFlipOverride] = useState<boolean | null>(null);
   const [drawIncoming, setDrawIncoming] = useState(false);
@@ -212,14 +184,10 @@ export const PlayOnlinePage: React.FC = () => {
   useEffect(() => {
     if (!requestedMatchId) setSelectedPreset(initialPreset);
   }, [initialPreset, requestedMatchId]);
-  useEffect(() => () => { aiGameRef.current = null; aiClockRef.current = null; sfRef.current?.dispose(); }, []);
 
   // Derive local player color STRICTLY from server whitePlayerId/blackPlayerId vs authenticated user.id.
   // NEVER default to 'white' when participant data is missing!
-  const myColor: 'white' | 'black' | null = useMemo(() => {
-    if (aiGame && (status === 'playing_ai' || status === 'ended')) return aiGame.color;
-    return deriveColor(match, user?.id);
-  }, [status, aiGame, match, user?.id]);
+  const myColor = useMemo(() => deriveColor(match, user?.id), [match, user?.id]);
 
   // Synchronize board orientation with confirmed assigned color unless user clicked Flip
   useEffect(() => {
@@ -236,14 +204,16 @@ export const PlayOnlinePage: React.FC = () => {
       return; // Ignore stale events from a previous match
     }
 
+    if (currentMatchIdRef.current && currentMatchIdRef.current !== mid && !queueRef.current) return;
     const incomingRev = Number(m.revision ?? 0);
     const incomingPly = Array.isArray(m.moves) ? m.moves.length : Number(m.plyCount ?? 0);
     // Reject stale revisions unless the match is terminating
-    if (!endedFlag && incomingRev > 0 && incomingRev < lastRevisionRef.current) {
+    if (incomingRev > 0 && incomingRev < lastRevisionRef.current) {
       return;
     }
     if (incomingRev > lastRevisionRef.current) lastRevisionRef.current = incomingRev;
 
+    if (endedHandledRef.current === mid && ['active', 'waiting_for_players'].includes(m.status)) return;
     const assigned = deriveColor(m, user.id);
     if (!assigned) {
       setErrorMsg('You are not a verified participant in this match.');
@@ -273,7 +243,7 @@ export const PlayOnlinePage: React.FC = () => {
     // Authoritative time control ALWAYS overrides any client default (e.g., 5+0 never shows 15:00!)
     const serverPreset = presetFromMatch(merged);
     setSelectedPreset(serverPreset);
-    commitAiState(null);
+    currentMatchIdRef.current = mid;
     clearQueue();
     setMatch(merged);
     setErrorMsg(null);
@@ -350,162 +320,8 @@ export const PlayOnlinePage: React.FC = () => {
     setBlackMs(clock.black);
   };
 
-  const persistAiMatch = async (g: AiGame) => {
-    const reason = g.terminationReason;
-    const decl = g.outcome === 'draw' ? 'draw' :
-      g.outcome === (g.color === 'white' ? 'white_win' : 'black_win') ? 'win' : 'loss';
-    if (!user || !reason) return;
-    // Backend rejects client-claimed AI timeout wins. Do not forge a rated result;
-    // report the local result as unverified until server-authoritative play exists.
-    if (g.uciMoves.length < 4 || (reason === 'timeout' && decl === 'win')) {
-      if (aiGameRef.current?.sessionKey === g.sessionKey) commitAiState({
-        ...aiGameRef.current, savedNote: 'Local result only; this match is not eligible for a verified rating or review.'
-      });
-      return;
-    }
-    try {
-      const res = await apiRequest<any>('/api/v1/ai/matches/complete', {
-        method: 'POST',
-        body: {
-          aiIdentityId: g.opponent.id,
-          matchClassification: 'HUMAN_VS_AI_FALLBACK',
-          timeCategory: g.preset.category,
-          timeControlLabel: g.preset.label,
-          initialSeconds: g.preset.initialSeconds,
-          incrementSeconds: g.preset.incrementSeconds,
-          playerColor: g.color,
-          uciMoves: g.uciMoves,
-          terminationReason: reason,
-          declaredResult: decl,
-          idempotencyKey: g.sessionKey,
-        },
-      });
-      if (aiGameRef.current?.sessionKey !== g.sessionKey) return;
-      const saved = res?.match;
-      const d = Number(res?.humanRatingDelta ?? (g.color === 'white' ? saved?.ratingDeltaWhite : saved?.ratingDeltaBlack) ?? 0);
-      const after = res?.humanAiPracticeRating?.rating ?? (g.color === 'white' ? saved?.whiteRatingAfter : saved?.blackRatingAfter);
-      commitAiState({
-        ...aiGameRef.current,
-        savedMatchId: saved?.id,
-        savedNote: `AI Competitive ${d >= 0 ? '+' : ''}${Math.round(d)} (AI rating fixed).`,
-        humanRatingDelta: d,
-        humanRatingBefore: typeof after === 'number' ? Math.round(after - d) : null,
-        humanRatingAfter: typeof after === 'number' ? Math.round(after) : null,
-      });
-      void refreshUserRef.current();
-    } catch (e: any) {
-      if (aiGameRef.current?.sessionKey === g.sessionKey) commitAiState({
-        ...aiGameRef.current, savedNote: `Result not saved: ${e?.message ?? 'Please check your connection.'}`
-      });
-    }
-  };
-
-  const endAi = (g: AiGame, outcome: AiOutcome, reason: string) => {
-    if (!canApplyAiReply(aiGameRef.current, g.sessionKey, g.uciMoves.length)) return;
-    const finished = { ...g, thinking: false, outcome, terminationReason: reason };
-    const clock = aiClockRef.current;
-    if (clock) showClocks(readClock(clock, performance.now()));
-    aiClockRef.current = null;
-    commitAiState(finished); // synchronously guards late engine replies and duplicate finalization
-    soundService.playGameEnd();
-    setStatus('ended'); setResultOpen(true);
-    void persistAiMatch(finished);
-  };
-
-  const checkAiFlag = () => {
-    const g = aiGameRef.current;
-    const clock = aiClockRef.current;
-    if (!g || g.outcome || !clock) return false;
-    const remaining = readClock(clock, performance.now());
-    showClocks(remaining);
-    if (remaining[clock.turn] > 0) return false;
-    endAi(g, clock.turn === 'white' ? 'black_win' : 'white_win', 'timeout');
-    return true;
-  };
-
-  const acceptAiMove = (g: AiGame, from: string, to: string, promotion?: string) => {
-    if (!canApplyAiReply(aiGameRef.current, g.sessionKey, g.uciMoves.length) || checkAiFlag()) return false;
-    let next: Chess;
-    try {
-      next = replayOnlineAiMoves(g.uciMoves);
-      const mv = next.move({ from, to, promotion });
-      const clock = aiClockRef.current;
-      if (clock) {
-        const advanced = clockAfterMove(clock, performance.now(), g.preset.incrementSeconds * 1000);
-        if (!advanced) { checkAiFlag(); return false; }
-        aiClockRef.current = advanced;
-        showClocks({ white: advanced.white, black: advanced.black });
-      }
-      if (mv.san.includes('+')) soundService.playCheck();
-      else if (mv.san.includes('O-O')) soundService.playCastle();
-      else if (mv.captured) soundService.playCapture();
-      else soundService.playMove();
-      const updated = { ...g, chess: next, uciMoves: [...g.uciMoves, `${mv.from}${mv.to}${mv.promotion ?? ''}`], sanMoves: [...g.sanMoves, mv.san], thinking: false };
-      commitAiState(updated);
-      const terminal = boardTermination(next);
-      if (terminal) { endAi(updated, terminal.outcome, terminal.reason); return false; }
-      return true;
-    } catch { return false; }
-  };
-
-  // Stockfish replies must belong to the exact unfinished game and ply that requested them.
-  const runAiTurn = async (g: AiGame) => {
-    if (!canApplyAiReply(aiGameRef.current, g.sessionKey, g.uciMoves.length) || aiGameRef.current?.thinking || checkAiFlag()) return;
-    commitAiState({ ...g, thinking: true });
-    const opp = g.opponent;
-    try {
-      if (!sfRef.current) sfRef.current = new StockfishWorkerClient('lite');
-      const elo = opp.calibratedStrengthElo ?? 1200;
-      const multipv = elo < 1900 ? 3 : 1;
-      const skill = Math.max(0, Math.min(20, Math.round((elo - 400) / 110)));
-      const res = await sfRef.current.analyze({
-        fen: g.chess.fen(),
-        skillLevel: skill,
-        multipv,
-        movetimeMs: Math.min(550, opp.engineConfig?.movetimeMs ?? 300),
-      });
-      let chosen = res.bestMove;
-      if (res.lines.length > 1 && elo < 1900) {
-        const temp = opp.engineConfig?.topMoveTemperature ?? 0.6;
-        const sign = g.chess.turn() === 'w' ? 1 : -1;
-        const roll = Math.random();
-        const blunder = opp.engineConfig?.blunderRate ?? 0.05;
-        const inacc = opp.engineConfig?.inaccuracyRate ?? 0.12;
-        if (roll < blunder && res.lines[2]?.pv?.[0]) chosen = res.lines[2].pv[0];
-        else if (roll < blunder + inacc && res.lines[1]?.pv?.[0]) chosen = res.lines[1].pv[0];
-        else {
-          const scores = res.lines.map((l) => (scoreToCentipawns(l.score) * sign) / (100 * Math.max(0.25, temp)));
-          const maxS = Math.max(...scores);
-          const weights = scores.map((s) => Math.exp(Math.max(-10, s - maxS)));
-          const sumW = weights.reduce((a, b) => a + b, 0);
-          let pick = Math.random() * sumW;
-          for (let i = 0; i < res.lines.length; i++) {
-            pick -= weights[i];
-            if (pick <= 0 && res.lines[i].pv?.[0]) { chosen = res.lines[i].pv[0]; break; }
-          }
-        }
-      }
-      if (!canApplyAiReply(aiGameRef.current, g.sessionKey, g.uciMoves.length)) return;
-      if (!acceptAiMove(g, chosen.slice(0, 2), chosen.slice(2, 4), chosen[4] || undefined)) {
-        const current = aiGameRef.current;
-        if (canApplyAiReply(current, g.sessionKey, g.uciMoves.length)) throw new Error('Engine returned an illegal move');
-      }
-    } catch {
-      if (canApplyAiReply(aiGameRef.current, g.sessionKey, g.uciMoves.length)) {
-        const legal = g.chess.moves({ verbose: true });
-        if (legal.length > 0) {
-          const pick = legal[Math.floor(Math.random() * legal.length)];
-          acceptAiMove(g, pick.from, pick.to, pick.promotion);
-        }
-      }
-    } finally {
-      const current = aiGameRef.current;
-      if (canApplyAiReply(current, g.sessionKey, g.uciMoves.length) && current) commitAiState({ ...current, thinking: false });
-    }
-  };
-
   useEffect(() => {
-    setIsInActiveGame(status === 'active' || status === 'playing_ai' || status === 'waiting_opponent');
+    setIsInActiveGame(status === 'active' || status === 'waiting_opponent');
     return () => setIsInActiveGame(false);
   }, [status, setIsInActiveGame]);
 
@@ -523,6 +339,7 @@ export const PlayOnlinePage: React.FC = () => {
   // Reset match-scoped guards when switching requestedMatchId
   useEffect(() => {
     if (!requestedMatchId) return;
+    currentMatchIdRef.current = requestedMatchId;
     lastRevisionRef.current = 0;
     prevPlyRef.current = 0;
     readySentKeyRef.current = null;
@@ -586,9 +403,8 @@ export const PlayOnlinePage: React.FC = () => {
     const s = socket;
 
     const joinIfNeeded = () => {
-      if (requestedMatchId) {
-        s.emit('match:join', { matchId: requestedMatchId });
-      }
+      const mid = requestedMatchId ?? currentMatchIdRef.current;
+      if (mid) s.emit('match:join', { matchId: mid });
     };
     if (s.connected) {
       joinIfNeeded();
@@ -634,17 +450,25 @@ export const PlayOnlinePage: React.FC = () => {
         if (s.connected) s.emit('matchmaking:join', queueRef.current);
       }, 12000);
       s.emit('matchmaking:accept_ai', { offerId: data.offerId, aiIdentityId: data.aiOpponent.id }, (ack: any) => {
-        if (ack?.ok === false && acceptedOfferRef.current === data.offerId && queueRef.current) {
+        if (acceptedOfferRef.current !== data.offerId || !queueRef.current) return;
+        if (ack?.ok === true && ack?.match?.id && ack.isAi) {
+          onMatched(ack);
+        } else if (ack?.ok === false) {
           clearOffer();
           if (s.connected) s.emit('matchmaking:join', queueRef.current);
         }
       });
     };
     const onMatched = (data: any) => {
-      clearQueue();
+      const m = data?.match ?? data;
+      const mid = m?.id ?? m?.matchId;
+      if (!mid || !deriveColor(m, user.id)) return;
+      if (currentMatchIdRef.current === mid) return; // event + ack may both arrive
+      if (!queueRef.current && !requestedMatchId) return; // cancelled or stale ticket
       lastRevisionRef.current = 0;
       prevPlyRef.current = 0;
       readySentKeyRef.current = null;
+      endedHandledRef.current = null;
       setManualFlipOverride(null);
       applyMatchRef.current(data);
     };
@@ -653,31 +477,13 @@ export const PlayOnlinePage: React.FC = () => {
       setOpponentDiscSeconds(null);
       applyMatchRef.current(data);
     };
-    const onAiMatched = (data: any) => {
-      if (!queueRef.current || !offerRef.current || !acceptedOfferRef.current ||
-          data.offerId !== acceptedOfferRef.current || data.aiOpponent?.id !== offerRef.current.aiOpponent.id) return;
+    const onAiMatched = () => {
+      // A legacy server cannot authoritatively settle ranked AI games.
+      // Never construct a local match, engine or ranked replay in this route.
+      if (!queueRef.current || !acceptedOfferRef.current) return;
       clearQueue();
-      const preset: TimePreset = {
-        label: data.timeControlLabel,
-        category: data.timeCategory,
-        initialSeconds: data.initialSeconds,
-        incrementSeconds: data.incrementSeconds,
-      };
-      const color: 'white' | 'black' = data.color === 'black' ? 'black' : 'white';
-      const fresh = new Chess();
-      setMatch(null);
-      setInfoMsg(null);
-      setSelectedPreset(preset);
-      setWhiteMs(preset.initialSeconds * 1000);
-      setBlackMs(preset.initialSeconds * 1000);
-      setFlipped(color === 'black');
-      setResultOpen(false);
-      const game: AiGame = { sessionKey: `web-auto-ai-${crypto.randomUUID()}`, opponent: data.aiOpponent, color, preset, chess: fresh, uciMoves: [], sanMoves: [], thinking: false, outcome: null, terminationReason: null, savedNote: null };
-      aiClockRef.current = preset.initialSeconds > 0 ? { white: preset.initialSeconds * 1000, black: preset.initialSeconds * 1000, turn: 'white', startedAt: performance.now() } : null;
-      setDrawSent(false); setDrawIncoming(false);
-      commitAiState(game);
-      setStatus('playing_ai');
-      if (color === 'black') void runAiTurn(game);
+      setStatus('idle');
+      setErrorMsg('The game server does not yet support online AI. Try Human only or retry later.');
     };
     const onState = (data: any) => applyMatchRef.current(data);
     const onMoved = (data: any) => applyMatchRef.current(data);
@@ -777,10 +583,6 @@ export const PlayOnlinePage: React.FC = () => {
       const t = setInterval(tick, 250);
       return () => clearInterval(t);
     }
-    if (status === 'playing_ai') {
-      const t = setInterval(checkAiFlag, 250);
-      return () => clearInterval(t);
-    }
   }, [status, match, socket]);
 
   const joinQueue = () => {
@@ -790,7 +592,8 @@ export const PlayOnlinePage: React.FC = () => {
     }
     setErrorMsg(null);
     setInfoMsg(null);
-    commitAiState(null);
+    currentMatchIdRef.current = null;
+    lastRevisionRef.current = 0; prevPlyRef.current = 0; readySentKeyRef.current = null; endedHandledRef.current = null;
     setDrawSent(false); setDrawIncoming(false);
     setShowPicker(false);
     clearOffer();
@@ -801,6 +604,7 @@ export const PlayOnlinePage: React.FC = () => {
       initialSeconds: selectedPreset.initialSeconds,
       incrementSeconds: selectedPreset.incrementSeconds,
       humanOnly,
+      serverAi: true,
     };
     setStatus('queued');
     setServerWaking(!socket?.connected);
@@ -825,33 +629,20 @@ export const PlayOnlinePage: React.FC = () => {
   const handleMove = (from: string, to: string, promotion?: string) => {
     if (status === 'active' && match && myColor) {
       socket?.emit('match:move', { matchId: match.id, uci: `${from}${to}${promotion ?? ''}` });
-      return;
-    }
-    const current = aiGameRef.current;
-    if (status === 'playing_ai' && current && !current.thinking && !current.outcome && current.chess.turn() === (current.color === 'white' ? 'w' : 'b')) {
-      if (acceptAiMove(current, from, to, promotion ?? 'q') && aiGameRef.current) {
-        void runAiTurn(aiGameRef.current);
-      }
     }
   };
 
-  const fen = aiGame ? aiGame.chess.fen() : (match?.currentFen || START_FEN);
+  const fen = match?.currentFen || START_FEN;
   const turn: 'white' | 'black' = fen.split(' ')[1] === 'b' ? 'black' : 'white';
-  const myTurn =
-    (status === 'active' && myColor !== null && turn === myColor) ||
-    (status === 'playing_ai' && Boolean(aiGame && !aiGame.thinking && turn === myColor));
+  const myTurn = status === 'active' && myColor !== null && turn === myColor;
   const mat = useMemo(() => computeCapturedMaterial(fen), [fen]);
   const lastMove = useMemo(() => {
-    if (aiGame && aiGame.uciMoves.length) {
-      const u = aiGame.uciMoves[aiGame.uciMoves.length - 1];
-      return { from: u.slice(0, 2), to: u.slice(2, 4) };
-    }
     const moves = match?.moves ?? [];
     if (!moves.length) return null;
     const u = String(moves[moves.length - 1].uci ?? '');
     return u.length >= 4 ? { from: u.slice(0, 2), to: u.slice(2, 4) } : null;
-  }, [aiGame, match]);
-  const outcomeVal = aiGame?.outcome ?? match?.outcome;
+  }, [match]);
+  const outcomeVal = match?.outcome;
   const outcomeTitle = useMemo(() => {
     if (status !== 'ended') return '';
     if (outcomeVal === 'draw') return 'Draw';
@@ -859,9 +650,8 @@ export const PlayOnlinePage: React.FC = () => {
     return won ? 'Victory!' : 'Defeat';
   }, [status, outcomeVal, myColor]);
   const moveItems = useMemo(() => {
-    if (aiGame) return aiGame.sanMoves.map((san, idx) => ({ ply: idx + 1, san }));
     return (match?.moves ?? []).map((m: any, idx: number) => ({ ply: m.ply ?? idx + 1, san: m.san }));
-  }, [aiGame, match]);
+  }, [match]);
 
   // Explicit loading / error state when opening a specific match URL (NEVER flashes 15:00 idle screen!)
   if (status === 'fetching_match' || (requestedMatchId && authLoading)) {
@@ -886,15 +676,14 @@ export const PlayOnlinePage: React.FC = () => {
     avatarVersion: (user?.profile as any)?.avatarVersion ?? 0,
     displayName: user?.profile.displayName ?? 'Your profile',
     countryCode: user?.profile.countryCode ?? 'UN',
-    rating: aiGame ? (aiGame.humanRatingAfter ?? user?.profile.aiPracticeRatings?.[aiGame.preset.category]?.rating ?? 1200) : (user?.ratings?.[selectedPreset.category]?.rating ?? 1200),
+    rating: user?.ratings?.overall?.rating ?? null,
     isAi: false,
   };
-  const pWhite = aiGame
-    ? (aiGame.color === 'white' ? meMeta : { id: aiGame.opponent.id, avatarVersion: 0, displayName: aiGame.opponent.displayName, countryCode: aiGame.opponent.countryCode, rating: aiGame.opponent.rating, isAi: true })
-    : (match?.participants?.white ?? (status === 'idle' || status === 'queued' ? meMeta : { displayName: 'Loading…', countryCode: 'UN', rating: 0, avatarVersion: 0, isAi: false }));
-  const pBlack = aiGame
-    ? (aiGame.color === 'black' ? meMeta : { id: aiGame.opponent.id, avatarVersion: 0, displayName: aiGame.opponent.displayName, countryCode: aiGame.opponent.countryCode, rating: aiGame.opponent.rating, isAi: true })
-    : (match?.participants?.black ?? { displayName: status === 'idle' || status === 'queued' ? 'Opponent' : 'Loading…', countryCode: 'UN', rating: 0, avatarVersion: 0, isAi: false });
+  const pWhite = match?.participants?.white ?? (status === 'idle' || status === 'queued' ? meMeta : { displayName: 'Loading…', countryCode: 'UN', rating: 0, avatarVersion: 0, isAi: false });
+  const pBlack = match?.participants?.black ?? { displayName: status === 'idle' || status === 'queued' ? 'Opponent' : 'Loading…', countryCode: 'UN', rating: 0, avatarVersion: 0, isAi: false };
+  const aiOpponent = match && (myColor === 'white' ? pBlack : pWhite);
+  const isAiMatch = Boolean(aiOpponent?.isAi || match?.aiIdentityId || match?.isAi);
+  const isOverallRated = match?.ratingSystem === 'overall_v1' && match?.ratingScope === 'human_competitive';
 
   const topSide: 'white' | 'black' = flipped ? 'white' : 'black';
   const botSide: 'white' | 'black' = flipped ? 'black' : 'white';
@@ -907,7 +696,7 @@ export const PlayOnlinePage: React.FC = () => {
   const topAdv = topSide === 'white' ? mat.whiteAdv : mat.blackAdv;
   const botAdv = botSide === 'white' ? mat.whiteAdv : mat.blackAdv;
 
-  const isPlaying = status === 'active' || status === 'playing_ai';
+  const isPlaying = status === 'active';
   const scoreLabel = outcomeVal === 'white_win' ? '1 – 0' : outcomeVal === 'black_win' ? '0 – 1' : '½ – ½';
 
   return (
@@ -923,7 +712,7 @@ export const PlayOnlinePage: React.FC = () => {
         <div className="board-col">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <h1 style={{ margin: 0, fontSize: '1.3rem', fontWeight: 800 }}>
-              {match || aiGame ? `${selectedPreset.label} · You play ${myColor ? (myColor[0].toUpperCase() + myColor.slice(1)) : '…'}` : 'Play Chess'}
+              {match ? `${selectedPreset.label} · You play ${myColor ? (myColor[0].toUpperCase() + myColor.slice(1)) : '…'}` : 'Play Chess'}
             </h1>
             <span className={`badge ${connected ? 'badge-ok' : ''}`}>
               {user ? (connected ? 'Online' : 'Reconnecting…') : 'Sign in to play'}
@@ -937,7 +726,7 @@ export const PlayOnlinePage: React.FC = () => {
                 <div className="player-name" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                   <CountryFlag code={topPlayer.countryCode} width={18} height={13} />
                   <span>{topPlayer.displayName}</span>
-                  {topPlayer.isAi && <span className="badge badge-ai" title="AI opponent · separate AI rating" aria-label="AI opponent">AI</span>}
+                  {topPlayer.isAi && <span className="badge badge-ai" title="AI opponent" aria-label="AI opponent">AI</span>}
                   {topPlayer.rating ? <span className="muted" style={{ fontWeight: 600 }}>· {Math.round(topPlayer.rating)}</span> : null}
                 </div>
                 <div className="captured-row">
@@ -973,7 +762,7 @@ export const PlayOnlinePage: React.FC = () => {
                 <div className="player-name" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                   <CountryFlag code={botPlayer.countryCode} width={18} height={13} />
                   <span>{botPlayer.displayName}</span>
-                  {botPlayer.isAi && <span className="badge badge-ai" title="AI opponent · separate AI rating" aria-label="AI opponent">AI</span>}
+                  {botPlayer.isAi && <span className="badge badge-ai" title="AI opponent" aria-label="AI opponent">AI</span>}
                   {botPlayer.rating ? <span className="muted" style={{ fontWeight: 600 }}>· {Math.round(botPlayer.rating)}</span> : null}
                 </div>
                 <div className="captured-row">
@@ -1038,7 +827,7 @@ export const PlayOnlinePage: React.FC = () => {
                 <input type="checkbox" checked={humanOnly} onChange={(e) => setHumanOnly(e.target.checked)} />
                 Human only
               </label>
-              <p className="tiny muted">When off, an AI opponent may start automatically if no human matches. AI rating is separate.</p>
+              <p className="tiny muted">When off, the server may match you with an AI opponent. Ranked games update Overall Elo; casual games do not.</p>
             </details>
             <Link to="/rooms" className="btn btn-block"><Users size={16} /> Play a Friend</Link>
             <button className="btn btn-block"  onClick={() => setShowCustom(!showCustom)}>
@@ -1064,10 +853,10 @@ export const PlayOnlinePage: React.FC = () => {
             )}
           </div>
         ) : (
-          <div className="side-panel">
+          <div className="side-panel online-game-panel">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <strong>
-                {aiGame ? `${aiGame.preset.label} · ${aiGame.preset.category}` : `${selectedPreset.label} · ${match?.mode?.replace('_', ' ') ?? ''}`}
+                {selectedPreset.label} · {match?.mode === 'ranked_online' ? 'Ranked' : 'Casual'}
               </strong>
               <button className="btn btn-sm btn-ghost" onClick={() => { const next = !flipped; setFlipped(next); setManualFlipOverride(next); }} title="Flip board">
                 <RotateCw size={15} />
@@ -1076,8 +865,9 @@ export const PlayOnlinePage: React.FC = () => {
             {status === 'waiting_opponent' && (
               <div className="match-search-status compact" role="status"><LoaderCircle size={22} aria-hidden="true" /><strong>Getting your game ready…</strong><span className="tiny muted">Clocks start when both players are ready.</span></div>
             )}
-            {aiGame?.thinking && <div className="tiny muted">Opponent thinking…</div>}
-            {status === 'ended' && aiGame?.savedNote && <div className="notice tiny">{aiGame.savedNote}</div>}
+            {isPlaying && <div className={`online-turn-status ${myTurn ? 'is-my-turn' : ''}`} role="status">
+              <span aria-hidden="true" /> {myTurn ? 'Your turn' : isAiMatch ? 'Opponent thinking…' : 'Opponent turn'}
+            </div>}
             {status === 'ended' && (
               <button className="btn btn-primary btn-block" onClick={() => setResultOpen(true)}>View Result ({scoreLabel})</button>
             )}
@@ -1087,7 +877,7 @@ export const PlayOnlinePage: React.FC = () => {
                 <button className="btn btn-sm btn-ghost" onClick={() => setPremove(null)}>Clear</button>
               </div>
             )}
-            {drawIncoming && status === 'active' && (
+            {!isAiMatch && drawIncoming && status === 'active' && (
               <div className="notice">
                 Opponent offered a draw.
                 <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
@@ -1100,8 +890,8 @@ export const PlayOnlinePage: React.FC = () => {
             <MoveList moves={moveItems} height={240} emptyText={status === 'waiting_opponent' ? 'Game starts momentarily…' : 'Make a move to begin'} />
 
             {(isPlaying || status === 'waiting_opponent') && (
-              <div style={{ display: 'grid', gridTemplateColumns: status === 'active' ? '1fr 1fr' : '1fr', gap: 8 }}>
-                {status === 'active' && (
+              <div className="online-game-controls" style={{ display: 'grid', gridTemplateColumns: status === 'active' && !isAiMatch ? '1fr 1fr' : '1fr', gap: 8 }}>
+                {status === 'active' && !isAiMatch && (
                   <button className="btn btn-sm" disabled={drawSent} onClick={() => { socket?.emit('match:offer_draw', { matchId: match.id }); setDrawSent(true); }}>
                     <Handshake size={15} /> {drawSent ? 'Draw Sent' : 'Draw'}
                   </button>
@@ -1112,7 +902,7 @@ export const PlayOnlinePage: React.FC = () => {
               </div>
             )}
             {status === 'ended' && (
-              <button className="btn btn-sm btn-block" onClick={() => { clearQueue(); setStatus('idle'); setMatch(null); commitAiState(null); setDrawSent(false); setDrawIncoming(false); setResultOpen(false); nav('/play', { replace: true }); }}>
+              <button className="btn btn-sm btn-block" onClick={() => { clearQueue(); setStatus('idle'); setMatch(null); currentMatchIdRef.current = null; setDrawSent(false); setDrawIncoming(false); setResultOpen(false); nav('/play', { replace: true }); }}>
                 New Game
               </button>
             )}
@@ -1135,10 +925,6 @@ export const PlayOnlinePage: React.FC = () => {
               <button className="btn" onClick={() => setResignPrompt(false)}>Cancel</button>
               <button className="btn btn-danger" onClick={() => {
                 if ((status === 'active' || status === 'waiting_opponent') && match) socket?.emit('match:resign', { matchId: match.id });
-                else if (aiGame) {
-                  const current = aiGameRef.current;
-                  if (current && !checkAiFlag()) endAi(current, current.color === 'white' ? 'black_win' : 'white_win', 'resignation');
-                }
                 setResignPrompt(false);
               }}>
                 {(match?.moves?.length ?? 0) < 2 && (status === 'active' || status === 'waiting_opponent') ? 'Abort Game' : 'Resign Match'}
@@ -1149,13 +935,13 @@ export const PlayOnlinePage: React.FC = () => {
       )}
 
       <PostGameResultModal
-        open={resultOpen && status === 'ended' && Boolean(match || aiGame)}
+        open={resultOpen && status === 'ended' && Boolean(match)}
         onClose={() => setResultOpen(false)}
         title={outcomeTitle}
         outcomeKind={outcomeVal === 'draw' ? 'draw' : (outcomeVal === 'aborted' ? 'abort' : ((outcomeVal === 'white_win' && myColor === 'white') || (outcomeVal === 'black_win' && myColor === 'black') ? 'victory' : 'defeat'))}
         outcome={outcomeVal}
         myColor={myColor}
-        terminationReason={aiGame?.terminationReason ?? match?.terminationReason ?? null}
+        terminationReason={match?.terminationReason ?? null}
         scoreLabel={scoreLabel}
         whiteName={pWhite.displayName}
         blackName={pBlack.displayName}
@@ -1166,7 +952,6 @@ export const PlayOnlinePage: React.FC = () => {
           avatarVersion: pWhite.avatarVersion,
           rating: pWhite.rating ? Math.round(pWhite.rating) : null,
           isAi: Boolean(pWhite.isAi),
-          fixedRating: Boolean(pWhite.isAi),
         }}
         blackMeta={{
           id: pBlack.id,
@@ -1175,34 +960,30 @@ export const PlayOnlinePage: React.FC = () => {
           avatarVersion: pBlack.avatarVersion,
           rating: pBlack.rating ? Math.round(pBlack.rating) : null,
           isAi: Boolean(pBlack.isAi),
-          fixedRating: Boolean(pBlack.isAi),
         }}
-        timeControlLabel={aiGame ? aiGame.preset.label : selectedPreset.label}
+        timeControlLabel={selectedPreset.label}
         ratingScopeLabel={
-          aiGame
-            ? (aiGame.savedMatchId ? 'AI Competitive (AI Fixed)' : aiGame.savedNote ?? 'AI Competitive · Saving…')
-            : ['pending_verification', 'flagged'].includes(match?.fairPlayStatus)
-              ? 'Human rating held — fair-play verification pending'
-              : match?.fairPlayStatus === 'invalidated' || match?.status === 'invalidated'
-                ? 'Unrated — fair-play invalidation'
-                : match?.ratingScope === 'human_competitive'
-                  ? 'Rated · Human'
-                  : match?.mode === 'ranked_online'
-                    ? 'Unrated — result not eligible for Human rating'
-                    : 'Casual / Friend (Unrated)'
+          ['pending_verification', 'flagged'].includes(match?.fairPlayStatus)
+            ? 'Rating pending fair-play verification'
+            : match?.fairPlayStatus === 'invalidated' || match?.status === 'invalidated'
+              ? 'Unrated — fair-play invalidation'
+              : isOverallRated
+                ? 'Ranked'
+                : match?.ratingScope === 'human_competitive' ? 'Historical rated game' : 'Unrated'
         }
-        ratingDelta={aiGame ? aiGame.humanRatingDelta : (myColor === 'white' ? match?.ratingDeltaWhite : match?.ratingDeltaBlack)}
-        ratingBefore={aiGame ? aiGame.humanRatingBefore : (myColor === 'white' ? match?.whiteRatingBefore : match?.blackRatingBefore)}
-        ratingAfter={aiGame ? aiGame.humanRatingAfter : (myColor === 'white' ? match?.whiteRatingAfter : match?.blackRatingAfter)}
-        xpAwarded={aiGame ? undefined : (myColor === 'white' ? match?.xpAwardedWhite : match?.xpAwardedBlack)}
-        apAwarded={aiGame ? undefined : (myColor === 'white' ? match?.apAwardedWhite : match?.apAwardedBlack)}
+        ratingDelta={isOverallRated ? (myColor === 'white' ? match?.ratingDeltaWhite : match?.ratingDeltaBlack) : null}
+        ratingBefore={myColor === 'white' ? match?.whiteRatingBefore : match?.blackRatingBefore}
+        ratingAfter={myColor === 'white' ? match?.whiteRatingAfter : match?.blackRatingAfter}
+        xpAwarded={myColor === 'white' ? match?.xpAwardedWhite : match?.xpAwardedBlack}
+        apAwarded={myColor === 'white' ? match?.apAwardedWhite : match?.apAwardedBlack}
         opening={match?.openingName}
         moveCount={moveItems.length}
-        pgn={aiGame ? aiGame.chess.pgn() : (match?.pgn ?? '')}
-        reviewHref={aiGame ? (aiGame.savedMatchId ? `/review?matchId=${encodeURIComponent(aiGame.savedMatchId)}` : undefined) : (match?.id ? `/review?matchId=${encodeURIComponent(match.id)}` : undefined)}
+        pgn={match?.pgn ?? ''}
+        reviewHref={match?.id ? `/review?matchId=${encodeURIComponent(match.id)}` : undefined}
         analysisHref="/analysis"
-        opponentProfileHref={aiGame ? `/ai/${aiGame.opponent.id}` : (myColor === 'white' ? (match?.blackUserId ? `/profile/${match.blackUserId}` : undefined) : (match?.whiteUserId ? `/profile/${match.whiteUserId}` : undefined))}
-        onNewGame={() => { clearQueue(); setStatus('idle'); setMatch(null); commitAiState(null); setDrawSent(false); setDrawIncoming(false); setResultOpen(false); nav('/play', { replace: true }); }}
+        opponentProfileHref={isAiMatch && aiOpponent?.id ? `/ai/${aiOpponent.id}` :
+          (myColor === 'white' ? (match?.blackUserId ? `/profile/${match.blackUserId}` : undefined) : (match?.whiteUserId ? `/profile/${match.whiteUserId}` : undefined))}
+        onNewGame={() => { clearQueue(); setStatus('idle'); setMatch(null); currentMatchIdRef.current = null; setDrawSent(false); setDrawIncoming(false); setResultOpen(false); nav('/play', { replace: true }); }}
       />
     </div>
   );
