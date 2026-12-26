@@ -2438,3 +2438,52 @@ table.data-table tbody tr.me-row td { background: var(--primary-soft); }
   .gr-shell[data-view-mode="summary"] .gr-board-col {width:min(100%,230px)}
   .gr-shell[data-view-mode="summary"] .gr-panel-scroll {gap:7px}
 }
+
+/* Review v5: display the board as large as the desktop viewport allows and
+   reserve a fixed footer independently of the coach/continuation content. */
+.gr-shell[data-view-mode] .gr-class-link {background:transparent;border-color:transparent;border-radius:4px;color:var(--gr-mint)}
+.gr-shell[data-view-mode] .gr-class-link:hover {background:transparent;text-decoration:underline;border-color:transparent}
+.gr-shell[data-view-mode] .gr-class-link:focus-visible {outline:2px solid var(--gr-mint);outline-offset:1px}
+.gr-shell[data-view-mode] .gr-class-link:active {color:#e5fff2}
+.gr-shell[data-view-mode] .gr-class-row-center {justify-content:center;padding-left:0}
+.gr-shell[data-view-mode] .gr-terminal-result {font-size:.9rem;font-weight:900;color:var(--gr-mint);font-variant-numeric:tabular-nums}
+.gr-eval-horiz-label.gr-terminal-white {color:#171b22;text-shadow:none}
+.gr-shell[data-view-mode="review"] .gr-nav-tools {flex-wrap:nowrap}
+.gr-shell[data-view-mode="review"] .gr-nav-tools > div {min-width:0;white-space:nowrap}
+.gr-shell[data-view-mode="review"] .gr-nav-tools > div:first-child span {white-space:nowrap;font-size:clamp(.58rem,1vw,.72rem)}
+@media (min-width:981px) {
+  .gr-shell[data-view-mode] {max-width:none}
+  .gr-shell[data-view-mode] .gr-workspace {
+    grid-template-columns:minmax(0,min(84vh,760px)) minmax(310px,1fr);
+    width:100%;gap:14px;align-items:start;justify-content:start;
+  }
+  .gr-shell[data-view-mode] .gr-board-square {max-width:calc(100dvh - 180px)}
+  .gr-shell[data-view-mode="summary"] .gr-board-square {max-width:calc(100dvh - 130px)}
+  .gr-shell[data-view-mode] .gr-board-with-eval {max-width:calc(100dvh - 146px)}
+  .gr-shell[data-view-mode="summary"] .gr-board-with-eval {max-width:calc(100dvh - 96px)}
+  .gr-shell[data-view-mode] .gr-board-col {width:100%;max-width:calc(100dvh - 146px)}
+  .gr-shell[data-view-mode="summary"] .gr-board-col {max-width:calc(100dvh - 96px)}
+  .gr-shell[data-view-mode] .gr-panel {
+    height:calc(100dvh - 105px);
+    min-height:320px;max-height:calc(100dvh - 105px);
+  }
+  .gr-shell[data-view-mode] .gr-panel-scroll {flex:1 1 0;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
+  .gr-shell[data-view-mode] .gr-panel-scroll > * {flex-shrink:0}
+  .gr-shell[data-view-mode] .gr-panel-tabs,.gr-shell[data-view-mode] .gr-nav-desktop,.gr-shell[data-view-mode] .gr-summary-footer {flex:0 0 auto}
+}
+@media (max-width:980px) {
+  .gr-shell[data-view-mode="review"] .gr-saved-line {max-height:170px;overflow-y:auto;overscroll-behavior:contain}
+  .gr-shell[data-view-mode="review"] .gr-nav-tools > div {gap:3px!important}
+  .gr-shell[data-view-mode="review"] .gr-nav-tools .btn {padding-inline:5px}
+  .gr-shell[data-view-mode="review"] .gr-nav-tools .btn-icon {width:30px}
+}
+
+@media (min-width:981px) {
+  .gr-shell[data-view-mode] {gap:8px}
+  .gr-shell[data-view-mode] .gr-header {padding-bottom:4px}
+  .gr-shell[data-view-mode] .gr-board-col {gap:6px}
+  .gr-shell[data-view-mode="review"] .gr-player-strip {min-height:28px;padding-block:0}
+}
+.gr-eval-terminal .gr-eval-fill,.gr-eval-terminal .gr-eval-horiz-fill {transition:none}
+.gr-shell[data-view-mode] .gr-saved-line {min-width:0;grid-template-columns:minmax(0,1fr)}
+.gr-shell[data-view-mode] .gr-saved-line-option,.gr-shell[data-view-mode] .gr-saved-line-moves {min-width:0;max-width:100%}

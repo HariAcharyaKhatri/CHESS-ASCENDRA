@@ -29,6 +29,7 @@ class ReviewVariation {
       final ucis = <String>[], sans = <String>[];
       final useUci = uci.isNotEmpty;
       for (final raw in (useUci ? uci : san).take(16)) {
+        if (pos.isCheckmate || pos.isStalemate || pos.isInsufficientMaterial) break;
         try {
           final mv = useUci ? pos.normalizeMove(NormalMove.fromUci(raw)) : pos.parseSan(raw);
           if (mv is! NormalMove || !pos.isLegal(mv)) break;

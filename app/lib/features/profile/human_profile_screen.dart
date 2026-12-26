@@ -6,6 +6,7 @@ import '../../domain/models/country_catalog.dart';
 import '../../shared/widgets/country_flag_widget.dart';
 import '../../state/app_state.dart';
 import '../online/online_gameplay_screen.dart';
+import '../history/game_history_body.dart';
 import '../play/play_setup_screens.dart';
 import '../social/social_screens.dart';
 
@@ -347,7 +348,14 @@ class _HumanProfileScreenState extends ConsumerState<HumanProfileScreen> {
                   ),
                 ],
                 const SizedBox(height: 12),
-                const Text('Recent Games', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
+                Row(children: [
+                  const Expanded(child: Text('Recent Games', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14))),
+                  if (p?['canViewRecentGames'] == true)
+                    TextButton(onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => Scaffold(
+                      appBar: AppBar(title: Text('$displayName · Game History')),
+                      body: GameHistoryBody(publicUserId: widget.userId),
+                    ))), child: const Text('View all')),
+                ]),
                 const SizedBox(height: 6),
                 if (p?['canViewRecentGames'] == false)
                   const Text('This player keeps recent games private.', style: TextStyle(fontSize: 12, color: Colors.grey))

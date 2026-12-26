@@ -13,7 +13,7 @@ class LocalDriftDatabase extends GeneratedDatabase {
       : super(executor ?? driftDatabase(name: 'chess_ascendra_local'));
 
   @override
-  int get schemaVersion => 4;
+  int get schemaVersion => 5;
 
   @override
   Iterable<TableInfo<Table, dynamic>> get allTables => const [];
@@ -45,6 +45,7 @@ class LocalDriftDatabase extends GeneratedDatabase {
               ai_sync_status TEXT,
               client_match_id TEXT,
               ai_rating_delta REAL,
+              history_json TEXT,
               PRIMARY KEY (owner_key, id)
             )
           ''');
@@ -82,6 +83,9 @@ class LocalDriftDatabase extends GeneratedDatabase {
           }
           if (from < 4) {
             await customStatement('ALTER TABLE local_matches ADD COLUMN ai_rating_delta REAL');
+          }
+          if (from < 5) {
+            await customStatement('ALTER TABLE local_matches ADD COLUMN history_json TEXT');
           }
         },
       );
@@ -154,8 +158,8 @@ class LocalDriftDatabase extends GeneratedDatabase {
       '''INSERT OR REPLACE INTO local_matches (
         owner_key, id, mode, white_name, black_name, result, termination_reason, pgn,
         final_fen, uci_moves_json, bot_id, xp_delta, ap_delta,
-        is_verified_server, is_practice_only, played_at, initial_fen, white_army_id, black_army_id, ai_sync_status, client_match_id, ai_rating_delta
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+        is_verified_server, is_practice_only, played_at, initial_fen, white_army_id, black_army_id, ai_sync_status, client_match_id, ai_rating_delta, history_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
       [
         ownerKey,
         match.id,
@@ -179,14 +183,24 @@ class LocalDriftDatabase extends GeneratedDatabase {
         match.aiSyncStatus,
         match.clientMatchId,
         match.aiRatingDelta,
+        jsonEncode(match.historyMetadata),
       ],
     );
   }
 
-  Future<List<StoredMatchSummary>> loadMatches({int limit = 100, String ownerKey = 'guest'}) async {
+  Map<String, dynamic> _decodeHistoryMetadata(String? raw) {
+    try {
+      final decoded = jsonDecode(raw ?? '{}');
+      return decoded is Map ? Map<String, dynamic>.from(decoded) : const {};
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  Future<List<StoredMatchSummary>> loadMatches({int limit = 100, int offset = 0, String ownerKey = 'guest'}) async {
     final rows = await customSelect(
-      'SELECT * FROM local_matches WHERE owner_key = ? ORDER BY played_at DESC LIMIT ?',
-      variables: [Variable.withString(ownerKey), Variable.withInt(limit)],
+      'SELECT * FROM local_matches WHERE owner_key = ? ORDER BY played_at DESC, id DESC LIMIT ? OFFSET ?',
+      variables: [Variable.withString(ownerKey), Variable.withInt(limit), Variable.withInt(offset)],
     ).get();
     return rows.map((r) {
       final movesRaw = jsonDecode(r.read<String>('uci_moves_json')) as List<dynamic>;
@@ -211,6 +225,7 @@ class LocalDriftDatabase extends GeneratedDatabase {
         aiSyncStatus: r.readNullable<String>('ai_sync_status'),
         clientMatchId: r.readNullable<String>('client_match_id'),
         aiRatingDelta: r.readNullable<double>('ai_rating_delta'),
+        historyMetadata: _decodeHistoryMetadata(r.readNullable<String>('history_json')),
         playedAt: DateTime.tryParse(r.read<String>('played_at')) ?? DateTime.now(),
       );
     }).toList();

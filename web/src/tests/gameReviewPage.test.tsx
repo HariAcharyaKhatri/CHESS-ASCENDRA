@@ -2,7 +2,7 @@ import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { GameReviewPage, savedReviewVariation } from '../pages/GameReviewPage';
+import { GameReviewPage, savedReviewVariation, terminalReviewPosition } from '../pages/GameReviewPage';
 
 const mockUser = {
   id: 'u-white',
@@ -23,7 +23,7 @@ vi.mock('../services/api', () => ({
 
 vi.mock('../components/ChessBoard', () => ({
   ChessBoard: (props: any) => (
-    <div data-testid="review-board" data-fen={props.fen} data-badge={props.squareBadge?.symbol ?? ''} />
+    <div data-testid="review-board" data-fen={props.fen} data-badge={props.squareBadge?.symbol ?? ''} data-flipped={String(props.flipped)} />
   ),
 }));
 
@@ -238,6 +238,44 @@ describe('GameReviewPage Summary + Move-by-Move Chess.com flow', () => {
     expect(screen.getByTestId('review-board').getAttribute('data-fen')).toBe(first);
     fireEvent.click(screen.getAllByRole('button',{name:'All moves'})[0]);
     expect(screen.queryByLabelText('Classification filter')).toBeNull();
+  });
+
+
+  it('focuses the signed-in Black player and displays a real checkmate outcome instead of a clipped score, including variation replay', async () => {
+    const moves=['f2f3','e7e5','g2g4','d8h4'];
+    const match={id:'m-mate',whiteUserId:'u-black',blackUserId:'u-white',outcome:'black_win',terminationReason:'checkmate',
+      initialFen:'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',moves:moves.map(uci=>({uci}))};
+    const cached={analysisLevel:'normal',actualAvgDepth:8,positions:moves.map((uci,i)=>({ply:i+1,playedUci:uci,bestUci:uci,classification:'best',evalBeforeCp:10,evalAfterCp:i===3?-2500:20,depth:8,wdl:{white:20,draw:30,black:50},...(i===1?{alternatives:[{uci:'e7e5',san:'e5',evalWhiteCp:10,pvUci:['e7e5','g2g4','d8h4'],depth:8}]}:{})}))};
+    apiRequestMock.mockImplementation(async (path:string)=>path.endsWith('/review')?{preferred:cached}:match);
+    render(<MemoryRouter initialEntries={['/review?matchId=m-mate']}><Routes><Route path="/review" element={<GameReviewPage/>}/></Routes></MemoryRouter>);
+    await waitFor(()=>expect(screen.getByLabelText('Evaluation 0-1 · Checkmate')).toBeTruthy());
+    expect(screen.getByLabelText('Win draw loss probabilities').textContent).toContain('Black 100.0%');
+    expect(screen.getByTestId('review-board').getAttribute('data-flipped')).toBe('true');
+    fireEvent.click(screen.getAllByRole('button',{name:'Start Review'})[0]);
+    expect(screen.getAllByText('Move 1/2 · B').length).toBeGreaterThan(0);
+    expect(screen.getByRole('button',{name:'Explore saved line: Qh4#'})).toBeTruthy();
+    fireEvent.click(screen.getByRole('button',{name:'Explore saved line: Qh4#'}));
+    expect(screen.getByLabelText('Evaluation 0-1 · Checkmate')).toBeTruthy();
+    expect(screen.queryByLabelText('Saved engine continuation')).toBeNull();
+    expect(screen.getByLabelText('Win draw loss probabilities').textContent).toContain('Black 100.0%');
+    fireEvent.click(screen.getByRole('button',{name:'Back to main game'}));
+    expect(screen.getByLabelText('Evaluation +0.20')).toBeTruthy();
+    fireEvent.click(screen.getAllByRole('button',{name:'Last move'})[0]);
+    expect(screen.getByLabelText('Evaluation 0-1 · Checkmate')).toBeTruthy();
+    expect(screen.queryByLabelText('Saved engine continuation')).toBeNull();
+    expect(screen.getByLabelText('Win draw loss probabilities').textContent).toContain('Black 100.0%');
+    // The explicitly requested Best preview refers to the position BEFORE mate.
+    fireEvent.click(screen.getAllByRole('button',{name:'Show best move'})[0]);
+    expect(screen.getByLabelText('Evaluation +0.10')).toBeTruthy();
+    expect(screen.getByLabelText('Saved engine continuation')).toBeTruthy();
+  });
+
+  it('determines the winner and draw from the actual terminal FEN, not an engine score', () => {
+    expect(terminalReviewPosition('rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3')).toEqual({result:'0-1',reason:'Checkmate',whitePercent:0});
+    expect(terminalReviewPosition('7k/6Q1/5K2/8/8/8/8/8 b - - 0 1')).toEqual({result:'1-0',reason:'Checkmate',whitePercent:100});
+    expect(terminalReviewPosition('7k/5Q2/6K1/8/8/8/8/8 b - - 0 1')).toEqual({result:'½-½',reason:'Stalemate',whitePercent:50});
+    expect(terminalReviewPosition('7k/8/6K1/8/8/8/8/8 b - - 0 1')).toEqual({result:'½-½',reason:'Insufficient material',whitePercent:50});
+    expect(terminalReviewPosition('rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1')).toBeNull();
   });
 
   it('does not present a contradictory or illegal saved line as the engine recommendation', () => {

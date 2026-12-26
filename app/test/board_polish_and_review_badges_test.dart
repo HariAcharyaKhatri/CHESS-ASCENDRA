@@ -364,11 +364,20 @@ void main() {
       ));
       await tester.pumpAndSettle();
       expect(tester.getSize(find.byType(ChessBoardWidget)).width, lessThanOrEqualTo(250));
-      if (size.width == 390 && scale == 1) {
-        expect(tester.getRect(find.byKey(const ValueKey('quality-black-checkmate'))).bottom,
-          lessThanOrEqualTo(tester.getRect(find.text('Start Review')).top),
-          reason: 'All classifications fit above the sticky CTA on typical phone');
-      }
+      final lastCount = find.byKey(const ValueKey('quality-black-checkmate'));
+      await tester.ensureVisible(lastCount);
+      await tester.pumpAndSettle();
+      expect(lastCount.hitTestable(), findsOneWidget, reason: 'Every classification is reachable by scrolling');
+      expect(tester.getRect(lastCount).bottom, lessThanOrEqualTo(tester.getRect(find.text('Start Review')).top));
+      final totals = find.byKey(const ValueKey('review-quality-totals'));
+      await tester.ensureVisible(totals);
+      await tester.pumpAndSettle();
+      expect(totals.hitTestable(), findsOneWidget);
+      expect(find.descendant(of: totals, matching: find.text('2')), findsNWidgets(2));
+      final headers = ['White', 'Classification', 'Black'];
+      final center = tester.getCenter(find.text(headers[1]));
+      expect(tester.getCenter(find.byKey(const ValueKey('quality-white-checkmate'))).dx, lessThan(center.dx));
+      expect(tester.getCenter(lastCount).dx, greaterThan(center.dx));
       await tester.tap(find.text('Start Review'));
       await tester.pumpAndSettle();
       final anchor = find.byKey(const ValueKey('anchored-review-board'));
@@ -394,6 +403,109 @@ void main() {
       expect(tester.getRect(anchor), rect);
       expect(find.textContaining('White Brilliant · 2/2'), findsOneWidget);
       expect(find.text('More lines'), findsNothing);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    }
+  });
+
+  testWidgets('Review uses saved player color, normal counts, terminal result and stable navigation', (tester) async {
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final boot = _makeBoot();
+    for (final (size, color, ucis, result, reason) in [
+      (const Size(390, 844), 'black', ['f2f3', 'e7e5', 'g2g4', 'd8h4'], '0-1', 'Checkmate'),
+      (const Size(320, 568), 'white', ['e2e4', 'e7e5', 'f1c4', 'b8c6', 'd1h5', 'g8f6', 'h5f7'], '1-0', 'Checkmate'),
+      (const Size(390, 844), 'black', ['g1f3', 'g8f6', 'f3g1', 'f6g8', 'g1f3', 'g8f6', 'f3g1', 'f6g8'], '1/2-1/2', 'Threefold repetition'),
+      (const Size(390, 844), 'white', ['e2e4', 'e7e5', 'g1f3', 'b8c6'], '1-0', 'Resignation'),
+    ]) {
+      tester.view.physicalSize = size;
+      Position pos = Chess.initial;
+      final analyzed = <AnalyzedMove>[];
+      for (var i = 0; i < ucis.length; i++) {
+        final (next, san) = pos.makeSan(pos.normalizeMove(NormalMove.fromUci(ucis[i])));
+        analyzed.add(AnalyzedMove(
+          ply: i + 1, san: san, uci: ucis[i], fenBefore: pos.fen, fenAfter: next.fen,
+          playedBy: pos.turn, evalBeforeCp: 25, evalAfterCp: i == ucis.length - 1 && reason != 'Resignation' ? -2500 : 30,
+          winPercentAfter: 50, moveAccuracy: 90, cpLoss: 0,
+          quality: next.isCheckmate ? MoveQuality.checkmate : MoveQuality.good,
+          explanation: i.isEven ? 'A short explanation.' : List.filled(40, 'Long strategic explanation.').join(' '),
+          alternatives: [MoveAlternative(uci: ucis[i], san: san, evalWhiteCp: 30,
+            pvUci: ucis.skip(i).take(i.isEven ? 1 : 6).toList())],
+        ));
+        pos = next;
+      }
+      final report = GameReviewReport(openingName: 'Local fixture',
+        evalGraphCp: List.filled(ucis.length + 1, -2500),
+        evalGraphWinPercent: List.filled(ucis.length + 1, 50.0),
+        moves: analyzed, whiteAccuracy: 90, blackAccuracy: 90);
+      final match = StoredMatchSummary(
+        id: 'perspective-$color-$result-$reason', mode: 'Ranked Online',
+        whiteName: 'Player One', blackName: 'Player Two', result: result,
+        terminationReason: reason,
+        pgn: '[Result "$result"]', finalFen: pos.fen,
+        uciMoves: ucis, playedAt: DateTime.now(),
+        historyMetadata: {'playerColor': color},
+      );
+      await tester.pumpWidget(ProviderScope(
+        key: ValueKey(match.id), overrides: [bootstrapProvider.overrideWithValue(boot)],
+        child: MaterialApp(theme: AscendraTheme.dark(),
+          home: GameReviewScreen(match: match, precomputedReport: report)),
+      ));
+      await tester.pump(const Duration(milliseconds: 400));
+      ChessBoardWidget board() => tester.widget<ChessBoardWidget>(find.byType(ChessBoardWidget));
+      expect(board().flipped, color == 'black');
+      await tester.tap(find.text('Start Review'));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(board().lastTo, NormalMove.fromUci(ucis[color == 'black' ? 1 : 0]).to);
+      final anchor = find.byKey(const ValueKey('anchored-review-board'));
+      final footer = find.byKey(const ValueKey('review-sticky-nav'));
+      final rect = tester.getRect(anchor);
+      final footerRect = tester.getRect(footer);
+      await tester.tap(find.byTooltip('Next'));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(tester.getRect(anchor), rect);
+      expect(tester.getRect(footer), footerRect);
+      await tester.tap(find.byTooltip('End'));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(tester.getRect(anchor), rect);
+      expect(tester.getRect(footer), footerRect);
+      final fill = tester.widget<FractionallySizedBox>(find.byKey(const ValueKey('review-eval-white-fill'))).widthFactor;
+      if (reason == 'Resignation') {
+        expect(find.text('+0.3'), findsOneWidget);
+        expect(fill, closeTo(.515, .0001));
+        expect(find.byKey(const ValueKey('saved-line-0')), findsOneWidget);
+        expect(find.byKey(const ValueKey('review-terminal-result')), findsNothing);
+      } else {
+        expect(find.text(result == '1/2-1/2' ? '½-½' : result), findsOneWidget);
+        expect(fill, result == '1-0' ? 1.0 : result == '0-1' ? 0.0 : 0.5);
+        expect(find.byKey(const ValueKey('saved-line-0')), findsNothing);
+        expect(find.byKey(const ValueKey('review-terminal-result')), findsOneWidget);
+      }
+      await tester.tap(find.byTooltip('Flip board'));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(board().flipped, color != 'black');
+      expect(find.byTooltip('Finish Review'), findsOneWidget);
+      // The previous arrow must remain usable at the last move.
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(tester.getRect(anchor), rect);
+      await tester.tap(find.byTooltip('Next'));
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.tap(find.byTooltip('Finish Review'));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('Start Review'), findsOneWidget);
+      final count = find.byKey(ValueKey(pos.isCheckmate
+          ? 'quality-${pos.turn.opposite.name}-checkmate' : 'quality-black-good'));
+      await tester.ensureVisible(count);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(count.hitTestable(), findsOneWidget);
+      expect(find.descendant(of: count, matching: find.byType(Container)), findsNothing,
+        reason: 'Clickable counts are plain numbers, not outlined chips.');
+      await tester.tap(count);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(board().lastTo, NormalMove.fromUci(pos.isCheckmate ? ucis.last : ucis[1]).to);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();

@@ -3,6 +3,8 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/theme/app_theme.dart';
 import '../../data/network/realtime_coordinator.dart';
 import '../../domain/models/bot_model.dart';
+import '../../domain/models/game_history_entry.dart';
+import '../history/game_history_body.dart';
 import '../../domain/relics/relic_system.dart';
 import '../../shared/widgets/ascendra_logo.dart';
 import '../../shared/widgets/country_flag_widget.dart';
@@ -70,6 +72,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final relic = RelicSystem.tierById(app.cosmetics.equippedRelicId, tiers: boot.config.relicTiers);
     final cleared = app.clearedCampaignCount(bots);
     final latestGame = app.matchHistory.isNotEmpty ? app.matchHistory.first : null;
+    final latestEntry = latestGame == null ? null : GameHistoryEntry.local(latestGame, username: app.username, displayName: app.displayName);
     final scheme = Theme.of(context).colorScheme;
     final avUrl = app.isGuest ? null : api.avatarUrlForUser(api.authenticatedUserId, api.cachedAvatarVersion, thumb: true);
 
@@ -283,14 +286,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                             icon: Icons.analytics_rounded,
                             iconColor: AscendraColors.success,
                             eyebrow: 'GAME REVIEW',
-                            title: latestGame == null ? 'No games yet' : (latestGame.result == 'win' ? 'Victory' : (latestGame.result == 'loss' ? 'Defeat' : 'Draw')),
+                            title: latestEntry == null ? 'No games yet' : (latestEntry.relativeResult == 'win' ? 'Victory' : (latestEntry.relativeResult == 'loss' ? 'Defeat' : latestEntry.relativeResult == 'draw' ? 'Draw' : latestEntry.score)),
                             subtitle: latestGame == null ? 'Play to review' : latestGame.mode,
                             actionLabel: latestGame == null ? 'History' : 'Review',
                             onTap: () {
                               if (latestGame == null) {
                                 Navigator.push(context, MaterialPageRoute(builder: (_) => const GameHistoryScreen()));
                               } else {
-                                Navigator.push(context, MaterialPageRoute(builder: (_) => GameReviewScreen(match: latestGame)));
+                                Navigator.push(context, MaterialPageRoute(builder: (_) => GameReviewScreen(match: latestGame, playerSide: latestEntry?.playerSide)));
                               }
                             },
                           ),
@@ -402,12 +405,13 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                             for (int i = 0; i < app.matchHistory.take(4).length; i++) ...[
                               () {
                                 final m = app.matchHistory[i];
-                                final isWin = m.result == 'win';
-                                final isLoss = m.result == 'loss';
+                                final entry = GameHistoryEntry.local(m, username: app.username, displayName: app.displayName);
+                                final isWin = entry.relativeResult == 'win';
+                                final isLoss = entry.relativeResult == 'loss';
                                 final badgeColor = isWin
                                     ? AscendraColors.success
                                     : (isLoss ? AscendraColors.danger : scheme.onSurfaceVariant);
-                                final badgeText = isWin ? 'W' : (isLoss ? 'L' : 'D');
+                                final badgeText = isWin ? 'W' : (isLoss ? 'L' : entry.relativeResult == 'draw' ? 'D' : '–');
                                 return ListTile(
                                   dense: true,
                                   leading: Container(
@@ -430,15 +434,20 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                     style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
                                   ),
                                   subtitle: Text(
-                                    '${m.mode} • ${m.terminationReason}',
+                                    [m.mode, entry.timeControl, entry.score, '${entry.fullMoves} moves'].whereType<String>().join(' • '),
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),
                                   ),
+                                  onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => GameHistoryDetail(
+                                    entry: entry,
+                                    owner: ref.read(appStateProvider.notifier).localOwnerKey,
+                                    onReview: (review) => Navigator.push(context, MaterialPageRoute(builder: (_) => GameReviewScreen(match: review.match, playerSide: review.playerSide))),
+                                  ))),
                                   trailing: TextButton(
                                     onPressed: () => Navigator.push(
                                       context,
-                                      MaterialPageRoute(builder: (_) => GameReviewScreen(match: m)),
+                                      MaterialPageRoute(builder: (_) => GameReviewScreen(match: m, playerSide: entry.playerSide)),
                                     ),
                                     child: const Text('Review', style: TextStyle(fontSize: 12)),
                                   ),

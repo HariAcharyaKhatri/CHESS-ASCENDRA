@@ -1,0 +1,230 @@
+import 'dart:io' as io;
+
+import 'package:chess_ascendra/data/local/app_database.dart';
+import 'package:chess_ascendra/domain/models/bot_model.dart';
+import 'package:chess_ascendra/domain/models/game_history_entry.dart';
+import 'package:dartchess/dartchess.dart';
+import 'package:drift/native.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:chess_ascendra/features/history/game_history_body.dart';
+
+StoredMatchSummary sample(
+  String id, {
+  Map<String, dynamic> metadata = const {},
+}) => StoredMatchSummary(
+  id: id,
+  mode: 'Ranked Online',
+  whiteName: 'Hari',
+  blackName: 'Opponent A',
+  result: '0-1',
+  terminationReason: 'Checkmate',
+  pgn: '[Result "0-1"]',
+  initialFen: Chess.initial.fen,
+  finalFen: Chess.initial.fen,
+  uciMoves: const ['e2e4', 'd7d5'],
+  playedAt: DateTime.utc(2026, 12, 26),
+  historyMetadata: metadata,
+);
+
+void main() {
+  test('server row preserves game result, exact rating, date, opening, moves and side', () {
+    final entry = GameHistoryEntry.fromServer({
+      'id': 'x',
+      'status': 'completed',
+      'whiteUserId': 'a',
+      'blackUserId': 'b',
+      'mode': 'ranked_online',
+      'outcome': 'black_win',
+      'terminationReason': 'checkmate',
+      'timeCategory': 'blitz',
+      'timeControlLabel': '3+2',
+      'whiteRatingBefore': 974,
+      'blackRatingAfter': 1001,
+      'ratingDeltaWhite': -12.5,
+      'durationSeconds': 300,
+      'createdAt': '2026-12-26T00:00:00Z',
+      'completedAt': '2026-12-26T00:05:00Z',
+      'totalPlies': 56,
+      'openingName': 'Scandinavian Defense',
+      'ecoCode': 'B01',
+      'whiteAccuracy': 68.3,
+      'blackAccuracy': 84.5,
+      'participants': {
+        'white': {'displayName': 'Hari'},
+        'black': {'displayName': 'Opponent A'},
+      },
+      'moves': [
+        {'uci': 'e2e4'},
+        {'uci': 'd7d5'},
+      ],
+      'initialFen': Chess.initial.fen,
+    }, 'a')!;
+    expect(entry.fullMoves, 28);
+    expect(entry.score, '0-1');
+    expect(entry.relativeResult, 'loss');
+    expect(entry.playerSide, Side.white);
+    expect(entry.playerLabel(Side.black), 'Opponent A (1001)');
+    expect(entry.timeControl, '3+2');
+    expect(entry.timeCategory, 'blitz');
+    expect(entry.eco, 'B01');
+    expect(entry.opening, 'Scandinavian Defense');
+    expect(entry.ratingDelta, -12.5);
+    expect(entry.number('whiteAccuracy'), 68.3);
+    expect(entry.durationSeconds, 300);
+  });
+
+  testWidgets(
+    'mobile game card displays names, ratings, result, opening and move count',
+    (tester) async {
+      final entry = GameHistoryEntry.fromServer({
+        'id': 'game',
+        'status': 'completed',
+        'whiteUserId': 'a',
+        'blackUserId': 'b',
+        'mode': 'ranked_online',
+        'outcome': 'black_win',
+        'terminationReason': 'checkmate',
+        'timeCategory': 'blitz',
+        'timeControlLabel': '3+2',
+        'whiteRatingBefore': 974,
+        'blackRatingAfter': 1001,
+        'ratingDeltaWhite': -12.5,
+        'completedAt': '2026-12-26T00:05:00Z',
+        'totalPlies': 56,
+        'openingName': 'Scandinavian Defense',
+        'ecoCode': 'B01',
+        'participants': {
+          'white': {'displayName': 'Hari'},
+          'black': {'displayName': 'Opponent A'},
+        },
+      }, 'a')!;
+      tester.view.physicalSize = const Size(360, 760);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      var tapped = false;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: GameHistoryCard(entry: entry, onTap: () => tapped = true),
+          ),
+        ),
+      );
+      expect(find.text('0-1'), findsOneWidget);
+      expect(find.textContaining('3+2'), findsOneWidget);
+      expect(find.textContaining('28 moves'), findsOneWidget);
+      expect(find.textContaining('Opponent A (1001)'), findsOneWidget);
+      expect(find.textContaining('B01'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.tap(find.byType(GameHistoryCard));
+      expect(tapped, isTrue);
+    },
+  );
+
+  test('server merge preserves local replay, aliases and unknown campaign identity', () {
+    final local = GameHistoryEntry.local(
+      sample(
+        'x',
+        metadata: {'playerColor': 'white', 'timeControlLabel': '3+2'},
+      ),
+      username: 'Hari',
+      displayName: '',
+    );
+    final server = GameHistoryEntry.fromServer({
+      'id': 'x',
+      'status': 'completed',
+      'whiteUserId': 'a',
+      'blackUserId': null,
+      'mode': 'bot_campaign',
+      'botId': 'bot_X',
+      'outcome': 'black_win',
+      'createdAt': '2026-12-26T00:00:00Z',
+      'participants': {
+        'black': {'displayName': 'Opponent'},
+      },
+    }, 'a')!;
+    final merged = mergeGameHistory([local], [server]).single;
+    expect(merged.match.blackName, 'Opponent A');
+    expect(merged.match.uciMoves, local.match.uciMoves);
+    expect(merged.timeControl, '3+2');
+    expect(merged.eco, 'B01');
+    expect(merged.ratingDelta, isNull);
+    expect(
+      GameHistoryEntry.fromServer({'id': 'x', 'status': 'active'}, 'a'),
+      isNull,
+    );
+  });
+
+  test('DB paging preserves all owner-scoped matches and ignores malformed optional metadata', () async {
+    final db = LocalDriftDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    for (var i = 0; i < 105; i++) {
+      await db.saveMatch(
+        sample(
+          'a-$i',
+          metadata: {'playerColor': 'white', 'timeControlLabel': '3+2'},
+        ),
+        ownerKey: 'user:a',
+      );
+    }
+    await db.saveMatch(sample('b'), ownerKey: 'user:b');
+    final first = await db.loadMatches(ownerKey: 'user:a', limit: 50);
+    final second = await db.loadMatches(
+      ownerKey: 'user:a',
+      limit: 50,
+      offset: 50,
+    );
+    final last = await db.loadMatches(
+      ownerKey: 'user:a',
+      limit: 50,
+      offset: 100,
+    );
+    expect({
+      ...first.map((m) => m.id),
+      ...second.map((m) => m.id),
+      ...last.map((m) => m.id),
+    }, hasLength(105));
+    expect((await db.loadMatches(ownerKey: 'user:b')).single.id, 'b');
+    await db.customStatement(
+      "UPDATE local_matches SET history_json='invalid' WHERE id='a-0'",
+    );
+    final rows = await db.loadMatches(ownerKey: 'user:a', limit: 110);
+    expect(rows, hasLength(105));
+    expect(rows.firstWhere((m) => m.id == 'a-0').historyMetadata, isEmpty);
+    expect(rows.firstWhere((m) => m.id == 'a-1').playerColor, 'white');
+  });
+
+  test('v4 database migration keeps existing game when metadata column added', () async {
+    final dir = await io.Directory.systemTemp.createTemp('history-migration');
+    final file = io.File('${dir.path}/history.sqlite');
+    var db = LocalDriftDatabase(NativeDatabase(file));
+    // Construct an actual v4-shaped table from the current schema, then
+    // reopen with v5 to exercise the upgrade path and preserve legacy records.
+    await db.saveMatch(sample('before'), ownerKey: 'user:a');
+    await db.customStatement(
+      'ALTER TABLE local_matches DROP COLUMN history_json',
+    );
+    await db.customStatement('PRAGMA user_version = 4');
+    await db.close();
+    db = LocalDriftDatabase(NativeDatabase(file));
+    addTearDown(() async {
+      await db.close();
+      await dir.delete(recursive: true);
+    });
+    final loaded = (await db.loadMatches(ownerKey: 'user:a')).single;
+    expect(loaded.id, 'before');
+    expect(loaded.historyMetadata, isEmpty);
+    expect(await db.loadMatches(ownerKey: 'user:b'), isEmpty);
+    await db.saveMatch(
+      sample('after', metadata: {'timeControlLabel': '3+2'}),
+      ownerKey: 'user:a',
+    );
+    expect(
+      (await db.loadMatches(ownerKey: 'user:a'))
+          .firstWhere((m) => m.id == 'after')
+          .historyMetadata['timeControlLabel'],
+      '3+2',
+    );
+  });
+}

@@ -20,6 +20,7 @@ import 'ratings_stats_screen.dart';
 import 'settings_theme_picker.dart';
 import '../legal/legal_documents_screen.dart';
 import '../review/review_screen.dart';
+import '../history/game_history_body.dart';
 import '../settings/settings_screens.dart';
 import '../updates/update_dialog.dart';
 import '../voice/voice_settings_screen.dart';
@@ -291,28 +292,9 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                   ),
                 ],
               ),
-              // Games tab
-              app.matchHistory.isEmpty
-                  ? Center(child: Text('No completed games yet.', style: TextStyle(color: scheme.onSurfaceVariant)))
-                  : ListView.separated(
-                      padding: const EdgeInsets.all(14),
-                      itemCount: app.matchHistory.length.clamp(0, 30),
-                      separatorBuilder: (_, _) => const SizedBox(height: 6),
-                      itemBuilder: (_, i) {
-                        final m = app.matchHistory[i];
-                        final c = m.result == 'win'
-                            ? AscendraColors.success
-                            : (m.result == 'loss' ? AscendraColors.danger : scheme.onSurfaceVariant);
-                        return Card(
-                          child: ListTile(
-                            title: Text('${m.whiteName} vs ${m.blackName}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
-                            subtitle: Text('${m.mode} • ${m.aiSyncLabel ?? m.terminationReason}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11.5)),
-                            trailing: Text(m.result.toUpperCase(), style: TextStyle(fontWeight: FontWeight.w800, color: c)),
-                            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => GameReviewScreen(match: m))),
-                          ),
-                        );
-                      },
-                    ),
+              // Games tab: complete paginated local + authenticated server history.
+              GameHistoryBody(onReview: (entry) => Navigator.push(context,
+                MaterialPageRoute(builder: (_) => GameReviewScreen(match: entry.match, playerSide: entry.playerSide)))),
               // Statistics tab
               ListView(
                 padding: const EdgeInsets.all(14),

@@ -55,6 +55,28 @@ function fullMoveCountText(halfMoves: number): string {
   return `${count} ${count === 1 ? 'move' : 'moves'}`;
 }
 
+
+export type TerminalReviewResult = { result: '1-0' | '0-1' | '½-½'; reason: string; whitePercent: number };
+/** Derive terminal outcome from the actually displayed board, never a clipped centipawn sentinel.
+ * A recorded draw claim is only applicable to the recorded final position (not a branch). */
+export function terminalReviewPosition(fen: string, recordedDrawReason?: string, priorFens: string[] = []): TerminalReviewResult | null {
+  try {
+    const chess = new Chess(fen);
+    if (chess.isCheckmate()) {
+      return chess.turn() === 'b' ? { result: '1-0', reason: 'Checkmate', whitePercent: 100 }
+        : { result: '0-1', reason: 'Checkmate', whitePercent: 0 };
+    }
+    const positionKey = (value: string) => value.split(' ').slice(0,4).join(' ');
+    const repeated = priorFens.filter(value => positionKey(value) === positionKey(fen)).length >= 4;
+    const drawReason = chess.isStalemate() ? 'Stalemate' : chess.isInsufficientMaterial() ? 'Insufficient material'
+      : repeated ? 'Fivefold repetition' : Number(fen.split(' ')[4]) >= 150 ? '75-move rule'
+      : ({ threefold_repetition: 'Threefold repetition', fivefold_repetition: 'Fivefold repetition',
+        fifty_move_rule: '50-move rule', seventy_five_move_rule: '75-move rule',
+        draw_agreement: 'Draw by agreement', agreement: 'Draw by agreement', timeout: 'Draw on time', draw: 'Draw' } as Record<string,string>)[recordedDrawReason ?? ''];
+    return drawReason ? { result: '½-½', reason: drawReason, whitePercent: 50 } : null;
+  } catch { return null; }
+}
+
 function computeEvalPercentWhite(score: EngineScore | null): number {
   if (!score) return 50;
   if (score.type === 'mate') {
@@ -213,7 +235,7 @@ export const GameReviewPage: React.FC = () => {
         const m = await apiRequest<any>(`/api/v1/matches/${encodeURIComponent(matchId)}`);
         if (cancelled) return;
         setMatch(m);
-        setFlipped(m.blackUserId === user.id);
+        setFlipped((m.blackUserId ?? m.participants?.black?.id) === user.id);
 
         const revData = await apiRequest<any>(`/api/v1/matches/${encodeURIComponent(matchId)}/review`).catch(() => null);
         if (cancelled) return;
@@ -371,7 +393,7 @@ export const GameReviewPage: React.FC = () => {
     const onKey = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       if (variation) {
-        if (e.key === 'ArrowRight') { e.preventDefault(); setVariation(v => v ? {...v,index:Math.min(v.index+1,v.plies.length-1)} : v); }
+        if (e.key === 'ArrowRight') { e.preventDefault(); setVariation(v => v && !terminalReviewPosition(v.plies[v.index]?.fen ?? '') ? {...v,index:Math.min(v.index+1,v.plies.length-1)} : v); }
         else if (e.key === 'ArrowLeft') { e.preventDefault(); setVariation(v => v ? {...v,index:Math.max(v.index-1,-1)} : v); }
         else if (e.key === 'Escape') setVariation(null);
         return;
@@ -407,7 +429,11 @@ export const GameReviewPage: React.FC = () => {
     });
     return () => cancelAnimationFrame(frame);
   }, [viewMode, selPly]);
-  const savedLines = useMemo(() => savedReviewLines(activeRow), [activeRow]);
+  const beforeVariationFens = useMemo(() => activeRow ? [rows[0]?.fenBefore, ...rows.slice(0,activeRow.ply-1).map(row=>row.fenAfter)].filter((fen):fen is string=>Boolean(fen)) : [], [activeRow,rows]);
+  const savedLines = useMemo(() => savedReviewLines(activeRow).map(line=>{
+    const terminalIndex = line.plies.findIndex((ply,index)=>terminalReviewPosition(ply.fen,undefined,[...beforeVariationFens,...line.plies.slice(0,index).map(previous=>previous.fen)]));
+    return terminalIndex >= 0 ? {...line,plies:line.plies.slice(0,terminalIndex+1)} : line;
+  }), [activeRow,beforeVariationFens]);
 
   const canShowBest = useMemo(() => {
     if (!activeRow?.bestMoveUci || activeRow.bestMoveUci.length < 4) return false;
@@ -417,6 +443,9 @@ export const GameReviewPage: React.FC = () => {
   const activeFen = activeRow
     ? (showBest ? activeRow.fenBefore : activeRow.fenAfter)
     : (rows[0]?.fenBefore ?? new Chess().fen());
+  const displayedFen = variation ? variation.plies[variation.index]?.fen ?? lineFen : activeFen;
+  const recordedDrawReason = !variation && !showBest && selPly === rows.length && match?.outcome === 'draw' ? match.terminationReason ?? 'draw' : undefined;
+  const terminal = useMemo(() => terminalReviewPosition(displayedFen, recordedDrawReason, variation ? variation.index < 0 ? beforeVariationFens.slice(0,-1) : [...beforeVariationFens,...variation.plies.slice(0,variation.index).map(p=>p.fen)] : showBest ? beforeVariationFens.slice(0,-1) : beforeVariationFens), [displayedFen, recordedDrawReason, variation, showBest, beforeVariationFens]);
   const activeArrow =
     viewMode === 'review' &&
     showBest &&
@@ -440,14 +469,16 @@ export const GameReviewPage: React.FC = () => {
         }
       : null;
   const criticalMoments = useMemo(() => rows.filter((r) => r.isCritical), [rows]);
-  const displayedEval: EngineScore | null = variation && variation.index >= 0 ? null :
+  const displayedEval: EngineScore | null = terminal || (variation && variation.index >= 0) ? null :
     (variation || showBest) && activeRow ? activeRow.evalBefore : activeRow?.evalAfter ?? rows[0]?.evalBefore ?? null;
-  const whiteBarPct = computeEvalPercentWhite(displayedEval);
+  const whiteBarPct = terminal?.whitePercent ?? computeEvalPercentWhite(displayedEval);
   const whiteWinning = whiteBarPct >= 50;
-  const evalShortText = formatCompactEval(displayedEval);
-  const candidateWdl = !showBest && !variation && activeRow && (wdlAvailablePlies == null || wdlAvailablePlies.has(activeRow.ply)) ? activeRow.wdl : null;
-  const displayedWdl = candidateWdl && Object.values(candidateWdl).every(v => Number.isFinite(v) && v >= 0 && v <= 100) &&
-    Math.abs(candidateWdl.white + candidateWdl.draw + candidateWdl.black - 100) <= 1.5 ? candidateWdl : null;
+  const evalShortText = terminal?.result ?? formatCompactEval(displayedEval);
+  const evalLabel = terminal ? `${terminal.result} · ${terminal.reason}` : formatWhiteScore(displayedEval);
+  const candidateWdl = !terminal && !showBest && !variation && activeRow && (wdlAvailablePlies == null || wdlAvailablePlies.has(activeRow.ply)) ? activeRow.wdl : null;
+  const exactWdl = terminal ? {white: terminal.whitePercent === 100 ? 100 : 0, draw: terminal.whitePercent === 50 ? 100 : 0, black: terminal.whitePercent === 0 ? 100 : 0} : null;
+  const displayedWdl = exactWdl ?? (candidateWdl && Object.values(candidateWdl).every(v => Number.isFinite(v) && v >= 0 && v <= 100) &&
+    Math.abs(candidateWdl.white + candidateWdl.draw + candidateWdl.black - 100) <= 1.5 ? candidateWdl : null);
 
 
   const countsBySide = useMemo(() => {
@@ -468,12 +499,13 @@ export const GameReviewPage: React.FC = () => {
     if (!rows.length) return '';
     const pts = [rows[0].evalBefore, ...rows.map(r=>r.evalAfter)].map((score, idx) => {
       const x = (idx / rows.length) * 100;
-      const cp = Math.max(-1000, Math.min(1000, scoreToCentipawns(score)));
+      const end = idx === rows.length ? terminalReviewPosition(rows[rows.length-1].fenAfter, match?.outcome === 'draw' ? match.terminationReason : undefined) : null;
+      const cp = end ? (end.whitePercent - 50) * 20 : Math.max(-1000, Math.min(1000, scoreToCentipawns(score)));
       const y = 50 - (cp / 1000) * 46;
       return `${x.toFixed(1)},${y.toFixed(1)}`;
     });
     return `M 0,100 L ${pts.join(' L ')} L 100,100 Z`;
-  }, [rows]);
+  }, [rows, match?.outcome, match?.terminationReason]);
 
   const matchingPlies = useMemo(() => classFilter ? rows.filter(r => r.side === classFilter.side && r.label === classFilter.label).map(r=>r.ply) : [], [classFilter,rows]);
   const jumpFiltered = (dir: -1 | 1) => {
@@ -492,7 +524,9 @@ export const GameReviewPage: React.FC = () => {
     setVariation(null); setShowBest(false); setClassFilter(null);
   };
 
-  const startGuidedReview = (tab: 'coach' | 'moves' = 'coach', ply = 1) => {
+  const preferredSide = user && (match?.blackUserId ?? match?.participants?.black?.id) === user.id ? 'b' : 'w';
+  const firstOwnPly = rows.find(row=>row.side===preferredSide)?.ply ?? rows[0]?.ply ?? 0;
+  const startGuidedReview = (tab: 'coach' | 'moves' = 'coach', ply = firstOwnPly) => {
     setViewMode('review');
     setPanelTab(tab);
     if (viewMode === 'summary') scrollOnOpen.current = true;
@@ -653,6 +687,7 @@ export const GameReviewPage: React.FC = () => {
 
   const handleNext = () => {
     if (variation) {
+      if (terminal) return;
       setVariation({
         ...variation,
         index: Math.min(variation.plies.length - 1, variation.index + 1),
@@ -680,7 +715,7 @@ export const GameReviewPage: React.FC = () => {
         role="img"
         aria-label="Evaluation graph — click to jump to a move"
         tabIndex={0}
-        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); startGuidedReview('coach', 1); } }}
+        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); startGuidedReview('coach'); } }}
       >
         <path d={areaPathWhite} fill="#eef1f5" />
         <line x1="0" y1="50" x2="100" y2="50" stroke="rgba(110,120,132,0.5)" strokeWidth="1" />
@@ -700,7 +735,7 @@ export const GameReviewPage: React.FC = () => {
 
   const renderWdl = () => displayedWdl ? (
     <div className="gr-wdl" aria-label="Win draw loss probabilities">
-      <div className="gr-wdl-title tiny muted">W / D / L · model estimate for displayed position</div>
+      <div className="gr-wdl-title tiny muted">{terminal ? 'W / D / L · final result' : 'W / D / L · model estimate for displayed position'}</div>
       <div className="gr-wdl-bar" aria-hidden="true">
         <span style={{ flex: displayedWdl.white, background: '#eef1f5' }} />
         <span style={{ flex: displayedWdl.draw, background: '#8995a2' }} />
@@ -764,7 +799,17 @@ export const GameReviewPage: React.FC = () => {
           <Compass size={22} />
         </div>
         <div className="gr-coach-bubble">
-          {variation ? (
+          {terminal ? (
+            <>
+              <div className="gr-coach-headline">
+                {!variation && activeRow && meta && <span className="gr-coach-badge" style={{ background: meta.color }}><MoveBadgeGlyph label={activeRow.label} size={11} color="#0b1117" /><span>{meta.name}</span></span>}
+                {!variation && activeRow && <span>{activeRow.moveNumber}{activeRow.side==='w'?'.':'...'} {activeRow.san}</span>}
+                {variation && variation.plies[variation.index] && <span>{variation.plies[variation.index].san}</span>}
+                <span className="gr-terminal-result">{terminal.result}</span><span>{terminal.reason}</span>
+              </div>
+              <div className="gr-coach-text">{terminal.whitePercent === 100 ? 'White won.' : terminal.whitePercent === 0 ? 'Black won.' : 'Drawn position.'} {variation ? 'Return to the main game to continue reviewing.' : 'This is the final position; no further moves.'}</div>
+            </>
+          ) : variation ? (
             <>
               <div className="gr-coach-headline">Alternative line #{variation.rank}</div>
               <div className="gr-coach-text">{variation.index >= 0 ? 'Exploring a suggested continuation. This new position has not been evaluated.' : 'Position before the played move.'} Return to the main game to continue review.</div>
@@ -812,7 +857,7 @@ export const GameReviewPage: React.FC = () => {
     );
   };
 
-  const renderSavedLines = () => (viewMode === 'review' && activeRow && <div className="gr-saved-line" aria-label="Saved engine continuation"><div className="gr-section-caption"><span>Engine continuations</span><span>White POV</span></div>
+  const renderSavedLines = () => terminal ? (variation ? <button type="button" className="btn btn-sm btn-ghost" onClick={()=>setVariation(null)}>Back to main game</button> : null) : (viewMode === 'review' && activeRow && <div className="gr-saved-line" aria-label="Saved engine continuation"><div className="gr-section-caption"><span>Engine continuations</span><span>White POV</span></div>
             {savedLines.length ? savedLines.map(line => <div className={`gr-saved-line-option ${variation?.rank===line.rank ? 'selected' : ''}`} key={line.rank}>
               <div className="gr-saved-line-head"><strong>{line.rank === 1 ? 'Best line' : `Alternative ${line.rank}`}</strong><span>{formatWhiteScore(line.score)} · d{line.depth || '—'}</span></div>
               <div className="gr-saved-line-moves">
@@ -875,7 +920,7 @@ export const GameReviewPage: React.FC = () => {
           type="button"
           className="gr-next-btn"
           onClick={handleNext}
-          disabled={variation ? variation.index >= variation.plies.length - 1 : false}
+          disabled={variation ? Boolean(terminal) || variation.index >= variation.plies.length - 1 : false}
         >
           <span>{variation ? 'Next Line Move' : selPly === 0 ? 'Start Review' : selPly >= rows.length ? 'Finish Review' : 'Next'}</span>
           <ChevronRight size={18} />
@@ -922,12 +967,12 @@ export const GameReviewPage: React.FC = () => {
 
       <div className="gr-workspace">
         <div className="gr-board-col" ref={boardRef}>
-          {viewMode === 'summary' && <div className="gr-final-caption"><span>Final position</span><span>{resultLabel}</span></div>}
+          {viewMode === 'summary' && <div className="gr-final-caption"><span>Final position</span><span>{terminal ? `${terminal.result} · ${terminal.reason}` : resultLabel}</span></div>}
 
           {(viewMode === 'review' || viewMode === 'summary') && (
-            <div className={`gr-eval-horiz ${displayedEval ? '' : 'gr-eval-unknown'}`} aria-hidden="true">
+            <div className={`gr-eval-horiz ${terminal ? 'gr-eval-terminal' : displayedEval ? '' : 'gr-eval-unknown'}`} aria-hidden="true">
               <div className="gr-eval-horiz-fill" style={{ width: `${whiteBarPct.toFixed(1)}%` }} />
-              <span className="gr-eval-horiz-label">{formatWhiteScore(displayedEval)}</span>
+              <span className={`gr-eval-horiz-label ${terminal?.whitePercent === 100 ? 'gr-terminal-white' : ''}`}>{evalLabel}</span>
             </div>
           )}
 
@@ -947,8 +992,8 @@ export const GameReviewPage: React.FC = () => {
           </div>
 
           <div className="gr-board-with-eval">
-            <div className="gr-eval-wrap" aria-label={`Evaluation ${formatWhiteScore(displayedEval)}`}>
-              <div className={`gr-eval-bar ${displayedEval ? '' : 'gr-eval-unknown'}`}>
+            <div className="gr-eval-wrap" aria-label={`Evaluation ${evalLabel}`}>
+              <div className={`gr-eval-bar ${terminal ? 'gr-eval-terminal' : displayedEval ? '' : 'gr-eval-unknown'}`}>
                 <div
                   className={`gr-eval-fill ${flipped ? 'top' : 'bottom'}`}
                   style={{ height: `${whiteBarPct.toFixed(1)}%` }}
@@ -967,7 +1012,7 @@ export const GameReviewPage: React.FC = () => {
 
             <div className="gr-board-square">
               <ChessBoard
-                fen={variation ? variation.plies[variation.index]?.fen ?? lineFen : activeFen}
+                fen={displayedFen}
                 flipped={flipped}
                 interactive={false}
                 lastMove={
@@ -1055,13 +1100,13 @@ export const GameReviewPage: React.FC = () => {
                   <button
                     type="button"
                     className="gr-next-btn gr-start-btn"
-                    onClick={() => startGuidedReview('coach', 1)}
+                    onClick={() => startGuidedReview('coach')}
                   >
                     <span>Start Review</span>
                     <ChevronRight size={20} />
                   </button>
                   <div className="gr-summary-links">
-                    <button type="button" className="gr-summary-link" onClick={() => startGuidedReview('moves', selPly || 1)}>
+                    <button type="button" className="gr-summary-link" onClick={() => startGuidedReview('moves')}>
                       Moves ({Math.ceil(rows.length / 2)})
                     </button>
                   </div>
@@ -1072,13 +1117,13 @@ export const GameReviewPage: React.FC = () => {
                 <button
                   type="button"
                   className="gr-next-btn gr-start-btn"
-                  onClick={() => startGuidedReview('coach', 1)}
+                  onClick={() => startGuidedReview('coach')}
                 >
                   <span>Start Review</span>
                   <ChevronRight size={20} />
                 </button>
                 <div className="gr-summary-links">
-                  <button type="button" className="gr-summary-link" onClick={() => startGuidedReview('moves', selPly || 1)}>
+                  <button type="button" className="gr-summary-link" onClick={() => startGuidedReview('moves')}>
                     Moves ({Math.ceil(rows.length / 2)})
                   </button>
                 </div>

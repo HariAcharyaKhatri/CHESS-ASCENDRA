@@ -301,6 +301,8 @@ class StoredMatchSummary {
   final String? aiSyncStatus;
   final String? clientMatchId;
   final double? aiRatingDelta;
+  final Map<String, dynamic> historyMetadata;
+  String? get playerColor => historyMetadata['playerColor']?.toString();
 
   String? get aiSyncLabel => mode != 'Online AI Practice' ? null : switch (aiSyncStatus) {
     'pending' => 'Pending AI rating sync',
@@ -339,6 +341,7 @@ class StoredMatchSummary {
     this.aiSyncStatus,
     this.clientMatchId,
     this.aiRatingDelta,
+    this.historyMetadata = const {},
   });
 
   Map<String, dynamic> toJson() => {
@@ -363,6 +366,7 @@ class StoredMatchSummary {
         'aiSyncStatus': aiSyncStatus,
         'clientMatchId': clientMatchId,
         'aiRatingDelta': aiRatingDelta,
+        'historyMetadata': historyMetadata,
       };
 
   factory StoredMatchSummary.fromJson(Map<String, dynamic> j) => StoredMatchSummary(
@@ -386,6 +390,7 @@ class StoredMatchSummary {
         aiSyncStatus: j['aiSyncStatus'] as String?,
         clientMatchId: j['clientMatchId'] as String?,
         aiRatingDelta: (j['aiRatingDelta'] as num?)?.toDouble(),
+        historyMetadata: j['historyMetadata'] is Map ? Map<String, dynamic>.from(j['historyMetadata'] as Map) : const {},
         playedAt: DateTime.tryParse(j['playedAt'] as String? ?? '') ?? DateTime.now(),
       );
 }

@@ -159,6 +159,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
   int _apAwardedMe = 0;
   String? _matchOpeningName;
   bool _humanOnly = false;
+  late final String _historyOwner;
   int _searchSeconds = 0;
   Map<String, dynamic>? _aiFallbackOffer;
   String? _pendingAiOfferId;
@@ -176,6 +177,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
   @override
   void initState() {
     super.initState();
+    _historyOwner = ref.read(appStateProvider.notifier).localOwnerKey;
     WidgetsBinding.instance.addObserver(this);
     AppUpdateService.setActiveGame(true);
     _activeTc = widget.timeControl;
@@ -1094,7 +1096,22 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       blackArmyId: _mySide == Side.black ? app.cosmetics.equippedPieceSetId : app.cosmetics.opponentPieceSetId,
       xpDelta: _xpAwardedMe,
       apDelta: _apAwardedMe,
-      playedAt: DateTime.now(),
+      isVerifiedServer: data['verificationLevel'] == 'human_online_authoritative',
+      historyMetadata: {
+        'playerColor': _mySide == Side.white ? 'white' : 'black',
+        'timeControlLabel': _activeTc.label,
+        'timeCategory': _activeTc.category.name,
+        'openingName': opening,
+        if (durationSec > 0) 'durationSeconds': durationSec,
+        if (data['ecoCode'] != null) 'ecoCode': data['ecoCode'],
+        'whiteRatingBefore': ?wBefore,
+        'whiteRatingAfter': ?wAfter,
+        'blackRatingBefore': ?bBefore,
+        'blackRatingAfter': ?bAfter,
+        if (_ratingDeltaWhite != null) 'ratingDeltaWhite': _ratingDeltaWhite,
+        if (_ratingDeltaBlack != null) 'ratingDeltaBlack': _ratingDeltaBlack,
+      },
+      playedAt: DateTime.tryParse(data['completedAt']?.toString() ?? '') ?? DateTime.now(),
     );
 
     AppUpdateService.setActiveGame(false);
@@ -1110,6 +1127,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       _lastCompletedSummary = summary;
     });
 
+    unawaited(ref.read(appStateProvider.notifier).recordCompletedOnlineHistory(_historyOwner, summary).catchError((_) {}));
     unawaited(ref.read(appStateProvider.notifier).refreshServerProfile());
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _openResultModal();

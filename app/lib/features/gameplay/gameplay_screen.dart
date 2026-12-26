@@ -929,6 +929,16 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
         ? (_playerSide == Side.black ? (widget.config.isOnlineAi ? _matchPlayerName : app.username) : widget.config.bot!.kingName)
         : 'Black Player';
 
+    final historyMetadata = <String, dynamic>{
+      'timeControlLabel': widget.config.timeControl.label,
+      'timeCategory': widget.config.timeControl.category.name,
+      if (!widget.config.isPassAndPlay) 'playerColor': _playerSide == Side.white ? 'white' : 'black',
+      if (widget.config.bot != null)
+        (_playerSide == Side.white ? 'blackRatingBefore' : 'whiteRatingBefore'): _opponentDisplayRating,
+      if (_game.initialFen == Chess.initial.fen) 'openingName': GameReviewService.identifyOpening(_game.uciMoves),
+      if (_game.initialFen == Chess.initial.fen) 'ecoCode': GameReviewService.identifyEcoCode(_game.uciMoves),
+    };
+
     if (widget.config.isOnlineAi) {
       final opponent = widget.config.onlineAiOpponent!;
       final tc = widget.config.timeControl;
@@ -961,6 +971,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
         pgn: _game.exportPgn(whiteName: whiteName, blackName: blackName),
         initialFen: _game.initialFen, finalFen: _game.fen, uciMoves: List<String>.of(_game.uciMoves),
         whiteArmyId: armies.whiteArmyId, blackArmyId: armies.blackArmyId,
+        historyMetadata: historyMetadata,
         isPracticeOnly: true, playedAt: DateTime.now(),
       );
       try {
@@ -999,6 +1010,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
               matchId: _matchId,
               bot: widget.config.bot!,
               result: resStr,
+              historyMetadata: historyMetadata,
               terminationReason: _game.terminationLabel(),
               pgn: _game.exportPgn(whiteName: whiteName, blackName: blackName),
               initialFen: _game.initialFen,
@@ -1015,6 +1027,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
               bot: widget.config.bot!,
               result: resStr,
               requestedPractice: widget.config.isPractice || isCustomFen || !app.isGuest,
+              historyMetadata: historyMetadata,
               terminationReason: _game.terminationLabel(),
               pgn: _game.exportPgn(whiteName: whiteName, blackName: blackName),
               initialFen: _game.initialFen,
@@ -1046,7 +1059,8 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       final armies = _resolveArmies(app);
       notifier.recordPassAndPlayMatch(
         result: resStr,
-        terminationReason: _game.terminationLabel(),
+        historyMetadata: historyMetadata,
+              terminationReason: _game.terminationLabel(),
         pgn: _game.exportPgn(whiteName: whiteName, blackName: blackName),
         initialFen: _game.initialFen,
         finalFen: _game.fen,
@@ -1082,6 +1096,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       botId: widget.config.bot?.id,
       whiteArmyId: reviewArmies.whiteArmyId,
       blackArmyId: reviewArmies.blackArmyId,
+      historyMetadata: historyMetadata,
       playedAt: DateTime.now(),
     );
 

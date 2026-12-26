@@ -1359,6 +1359,12 @@ class AppStateNotifier extends Notifier<AppState> {
     _persistState();
   }
 
+  Future<void> recordCompletedOnlineHistory(String owner, StoredMatchSummary summary) async {
+    if (!owner.startsWith('user:')) return;
+    await _boot.database.saveMatch(summary, ownerKey: owner);
+    if (ref.mounted && _ownerKey == owner) _replaceAiHistory(summary);
+  }
+
   /// Capture owner at game start, persist before contacting the server.
   Future<StoredMatchSummary> recordOnlineAiResult({
     required String owner,
@@ -1430,6 +1436,7 @@ class AppStateNotifier extends Notifier<AppState> {
     required String whiteName,
     required String blackName,
     String? initialFen,
+    Map<String, dynamic> historyMetadata = const {},
   }) {
     final isPracticeOnly = completion['isPracticeOnly'] == true;
     final xpDelta = (completion['xp'] as num?)?.toInt() ?? 0;
@@ -1488,7 +1495,8 @@ class AppStateNotifier extends Notifier<AppState> {
         apDelta: apDelta,
         isVerifiedServer: !isPracticeOnly,
         isPracticeOnly: isPracticeOnly,
-        playedAt: DateTime.now(),
+        historyMetadata: historyMetadata,
+      playedAt: DateTime.now(),
       );
       state = state.copyWith(
         totalXp: state.totalXp + xpDelta,
@@ -1536,6 +1544,7 @@ class AppStateNotifier extends Notifier<AppState> {
     required String whiteName,
     required String blackName,
     String? initialFen,
+    Map<String, dynamic> historyMetadata = const {},
   }) {
     if (state.claimedMatchIds.contains(matchId)) {
       return (
@@ -1654,6 +1663,7 @@ class AppStateNotifier extends Notifier<AppState> {
       apDelta: apDelta,
       isVerifiedServer: false,
       isPracticeOnly: isPracticeOnly,
+      historyMetadata: historyMetadata,
       playedAt: DateTime.now(),
     );
 
@@ -1695,6 +1705,7 @@ class AppStateNotifier extends Notifier<AppState> {
     required List<String> uciMoves,
     String? whiteArmyId,
     String? blackArmyId,
+    Map<String, dynamic> historyMetadata = const {},
   }) {
     final summary = StoredMatchSummary(
       id: _uuid.v4(),
@@ -1713,6 +1724,7 @@ class AppStateNotifier extends Notifier<AppState> {
       apDelta: 0,
       isVerifiedServer: false,
       isPracticeOnly: true,
+      historyMetadata: historyMetadata,
       playedAt: DateTime.now(),
     );
     state = state.copyWith(matchHistory: [summary, ...state.matchHistory]);
