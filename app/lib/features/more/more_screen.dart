@@ -393,8 +393,8 @@ class HelpSupportScreen extends StatelessWidget {
           Card(
             child: ListTile(
               leading: Icon(Icons.sports_esports_outlined, color: AscendraColors.mint),
-              title: Text('Human-First Matchmaking'),
-              subtitle: Text('Online matchmaking searches for real players first. If no opponent joins inside the search window, an AI opponent can be offered automatically.'),
+              title: Text('Match options'),
+              subtitle: Text('Choose Human only from the New Game options to exclude AI opponents. AI and human ratings remain separate.'),
             ),
           ),
           SizedBox(height: 8),

@@ -4,8 +4,8 @@ import { executePendingAnalysisJob, hasForegroundReview } from './reviewSync';
 let workerRunning = false;
 
 /** Drain pending jobs while idle, stopping before the next claim when a game starts. */
-export async function runSilentBackgroundReviewPass(opts: { isInActiveGame: boolean; isCancelled?: () => boolean }): Promise<boolean> {
-  const cancelled = () => opts.isInActiveGame || Boolean(opts.isCancelled?.()) || hasForegroundReview();
+export async function runSilentBackgroundReviewPass(opts: { isInActiveGame: boolean; autoStart?: boolean; isCancelled?: () => boolean }): Promise<boolean> {
+  const cancelled = () => opts.autoStart === false || opts.isInActiveGame || Boolean(opts.isCancelled?.()) || hasForegroundReview();
   if (workerRunning || cancelled()) return false;
   workerRunning = true;
   let didWork = false;

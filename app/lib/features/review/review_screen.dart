@@ -13,6 +13,22 @@ import '../../shared/widgets/chess_board_widget.dart';
 import '../../shared/widgets/move_strip_widget.dart';
 import '../../state/app_state.dart';
 
+class _ReviewPalette {
+  final bool dark;
+  const _ReviewPalette(this.dark);
+  factory _ReviewPalette.of(BuildContext context) =>
+      _ReviewPalette(Theme.of(context).brightness == Brightness.dark);
+  Color get bg => dark ? const Color(0xFF0F171C) : const Color(0xFFF2F5F3);
+  Color get panel => dark ? const Color(0xFF1A272C) : Colors.white;
+  Color get inset => dark ? const Color(0xFF121F24) : const Color(0xFFE8EFEB);
+  Color get border => dark ? const Color(0xFF2D4144) : const Color(0xFFD1DFD7);
+  Color get text => dark ? const Color(0xFFF1F5EF) : const Color(0xFF1D2C25);
+  Color get muted => dark ? const Color(0xFFA6B8B3) : const Color(0xFF526760);
+  Color get accent => dark ? const Color(0xFF6ED2A7) : const Color(0xFF147A52);
+  Color get action => dark ? const Color(0xFF79D5A7) : const Color(0xFF19764B);
+  Color get onAction => dark ? const Color(0xFF0B251B) : Colors.white;
+}
+
 typedef ReviewStreamFactory = Stream<GameReviewProgress> Function({
   required String initialFen,
   required List<String> uciMoves,
@@ -185,32 +201,13 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
   bool _showSummary = true;
   ReviewVariation? _variation;
   int _variationPly = 0; // zero = analyzed root, distinct from the main game cursor
-  final Map<int, List<MoveAlternative>> _exploredLines = {};
-  int? _loadingLinesAt;
-  String? _lineError;
   final ScrollController _reviewScroll = ScrollController();
-  final GlobalKey _linesKey = GlobalKey();
+  Side? _filterSide;
+  MoveQuality? _filterQuality;
+  List<int> _filterIndices = const [];
   bool get _analysisBlocked => AppUpdateService.isInActiveGame;
 
-  Future<void> _revealLines() async {
-    if (_showSummary) {
-      setState(() => _showSummary = false);
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-    }
-    if (!_reviewScroll.hasClients) return;
-    // ListView estimates max extent until the tail is built, so reveal in passes.
-    for (int i = 0; i < 3 && mounted; i++) {
-      final target = _linesKey.currentContext;
-      if (target != null && target.mounted) {
-        await Scrollable.ensureVisible(target, duration: const Duration(milliseconds: 180));
-        return;
-      }
-      await _reviewScroll.animateTo(_reviewScroll.position.maxScrollExtent,
-        duration: const Duration(milliseconds: 180), curve: Curves.easeOut);
-    }
-  }
-
-  void _setMainCursor(int cursor, {bool openReview = true}) {
+  void _setMainCursor(int cursor, {bool openReview = true, bool keepFilter = false}) {
     if (_report == null) return;
     final last = _report!.moves.length - 1;
     setState(() {
@@ -218,87 +215,119 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
       if (openReview) _showSummary = false;
       _variation = null;
       _variationPly = 0;
-      _lineError = null;
+      if (!keepFilter) {
+        _filterSide = null;
+        _filterQuality = null;
+        _filterIndices = const [];
+      }
+    });
+  }
+
+  void _openQuality(Side side, MoveQuality quality) {
+    final moves = _report?.moves;
+    if (moves == null) return;
+    final indices = <int>[
+      for (int i = 0; i < moves.length; i++)
+        if (moves[i].playedBy == side && moves[i].quality == quality) i,
+    ];
+    if (indices.isEmpty) return;
+    setState(() {
+      _filterSide = side;
+      _filterQuality = quality;
+      _filterIndices = indices;
+      _cursor = indices.first;
+      _showSummary = false;
+      _variation = null;
+      _variationPly = 0;
+    });
+  }
+
+  void _showReviewSummary() {
+    setState(() {
+      _showSummary = true;
+      _variation = null;
+      _variationPly = 0;
+      _filterSide = null;
+      _filterQuality = null;
+      _filterIndices = const [];
     });
   }
 
   void _openVariation(ReviewVariation line) {
     setState(() {
       _variation = line;
-      _variationPly = 1; // show first move immediately
+      _variationPly = 1;
     });
-    if (_reviewScroll.hasClients) {
-      _reviewScroll.animateTo(0, duration: const Duration(milliseconds: 180), curve: Curves.easeOut);
-    }
   }
 
-  Future<void> _searchLines(AnalyzedMove move) async {
-    if (_loadingLinesAt != null || _analysisBlocked) return;
-    final index = _cursor;
-    setState(() { _loadingLinesAt = index; _lineError = null; });
-    try {
-      final lines = await GameReviewService.analyzePositionLines(
-        fen: move.fenBefore, isActiveRankedGame: _analysisBlocked,
+  Widget _savedLines(AnalyzedMove move) {
+    final lines = ReviewVariation.fromMove(move);
+    final palette = _ReviewPalette.of(context);
+    if (lines.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 7),
+        child: Text('No saved lines for this move.', style: TextStyle(fontSize: 12, color: palette.muted)),
       );
-      if (!mounted) return;
-      setState(() {
-        if (lines.isNotEmpty) {
-          _exploredLines[index] = lines;
-        } else if (_cursor == index) {
-          _lineError = 'No extra engine lines available. Saved review is unchanged.';
-        }
-      });
-    } catch (_) {
-      if (mounted && _cursor == index) setState(() => _lineError = 'Unable to analyze this position.');
-    } finally {
-      if (mounted) setState(() => _loadingLinesAt = null);
     }
-  }
-
-  Widget _analysisLinesCard(AnalyzedMove move) {
-    final savedLines = ReviewVariation.fromMove(move);
-    final extraLines = _exploredLines[_cursor] == null
-        ? <ReviewVariation>[]
-        : ReviewVariation.fromMove(move, extra: _exploredLines[_cursor])
-            .where((line) => line.source.contains('new position search')).toList();
-    final lines = [...savedLines, ...extraLines];
-    final activeGame = _analysisBlocked;
-    return Card(
-      margin: EdgeInsets.zero,
-      child: Padding(
-        padding: const EdgeInsets.all(10),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(children: [
-              const Expanded(child: Text('Engine lines', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14))),
-              if (_exploredLines[_cursor] == null && savedLines.length < 3) TextButton.icon(
-                icon: const Icon(Icons.insights_outlined, size: 16),
-                label: Text(_loadingLinesAt == _cursor ? 'Loading…' : 'More lines'),
-                onPressed: _loadingLinesAt != null || activeGame ? null : () => _searchLines(move),
-              ),
-            ]),
-            const Text('Position before the selected move · evaluation from White’s perspective', style: TextStyle(fontSize: 11.5, color: Colors.grey)),
-            if (activeGame)
-              const Text('Extra engine search available after leaving the active game.', style: TextStyle(fontSize: 11.5, color: Colors.grey)),
-            if (_lineError != null) Text(_lineError!, style: const TextStyle(fontSize: 12, color: Colors.grey)),
-            if (lines.isEmpty)
-              const Text('No saved engine lines for this move.', style: TextStyle(fontSize: 12)),
-            for (final line in lines) ...[
-              if (line == lines.first || (extraLines.isNotEmpty && line == extraLines.first))
-                Padding(padding: const EdgeInsets.only(top: 6), child: Text(extraLines.contains(line) ? 'New position search' : 'Saved review lines', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700))),
-              ListTile(
-                dense: true,
-                contentPadding: EdgeInsets.zero,
-                selected: identical(line, _variation) || (_variation?.ucis.join(' ') == line.ucis.join(' ')),
-                title: Text('${line.label}  ${line.evaluation}', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
-                subtitle: Text('${line.sans.join(' ')}\n${line.depth == null ? 'Depth unrecorded' : 'Depth ${line.depth}'} · ${line.source}', style: const TextStyle(fontSize: 12)),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => _openVariation(line),
-              ),
-            ],
+    return Container(
+      decoration: BoxDecoration(color: palette.panel, borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: palette.border)),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
+            child: Row(children: [
+              Expanded(child: Text('SAVED VARIATIONS', style: TextStyle(
+                color: palette.muted, letterSpacing: 0.9, fontSize: 10, fontWeight: FontWeight.w800))),
+              Text('White evaluation', style: TextStyle(fontSize: 10, color: palette.muted)),
+            ])),
+          for (int i = 0; i < lines.length; i++) ...[
+            Divider(height: 1, color: palette.border),
+            Builder(builder: (context) {
+              final line = lines[i];
+              final selected = _variation?.ucis.join(' ') == line.ucis.join(' ');
+              final hasScore = line.evalWhiteCp != null || line.mateInWhite != null;
+              final isPlayedContinuation = !hasScore && line.ucis.firstOrNull == move.uci;
+              final lineLabel = hasScore ? '${i + 1}.' : '–';
+              final scoreLabel = hasScore ? line.evaluation : (isPlayedContinuation ? 'Played' : 'Saved');
+              return Material(
+                color: selected ? palette.accent.withValues(alpha: .14)
+                    : i.isEven ? palette.inset : palette.panel,
+                child: InkWell(
+                  key: ValueKey('saved-line-$i'),
+                  onTap: () => _openVariation(line),
+                  child: Semantics(
+                    label: '${line.label}, evaluation ${line.evaluation}, ${line.sans.join(" ")}',
+                    button: true, selected: selected,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 45),
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(9, 6, 8, 6),
+                        child: Row(children: [
+                          SizedBox(width: 21, child: Text(lineLabel,
+                            style: TextStyle(fontSize: 11, color: palette.muted, fontWeight: FontWeight.w700))),
+                          Container(
+                            width: 63,
+                            padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 5),
+                            decoration: BoxDecoration(color: palette.bg, borderRadius: BorderRadius.circular(6)),
+                            child: Text(scoreLabel,
+                              textAlign: TextAlign.center, maxLines: 1, overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 12, color: i == 0 ? palette.accent : palette.text, fontWeight: FontWeight.w800))),
+                          const SizedBox(width: 8),
+                          Expanded(child: Text(line.sans.join(' '), maxLines: 2, overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 13, color: palette.text, fontWeight: FontWeight.w700))),
+                          Icon(selected ? Icons.check_circle_outline : Icons.chevron_right,
+                            size: 17, color: selected ? palette.accent : palette.muted),
+                        ]),
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            }),
           ],
-        ),
+        ],
       ),
     );
   }
@@ -333,7 +362,7 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
     final app = ref.read(appStateProvider);
     final id = ref.read(appStateProvider.notifier).apiClient.authenticatedUserId;
     if (!app.isGuest && id == null) return null;
-    return 'game-review-v2:${id ?? 'guest'}:${widget.match.id}';
+    return 'game-review-v3:${id ?? 'guest'}:${widget.match.id}';
   }
 
   Future<void> _loadCachedOrAnalyze() async {
@@ -342,6 +371,16 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
       return;
     }
     final cacheKey = _reviewCacheKey;
+    GameReviewReport? local;
+    if (cacheKey != null && mounted) {
+      try {
+        final cached = await ref.read(bootstrapProvider).database.getJson(cacheKey);
+        if (!mounted || cacheKey != _reviewCacheKey) return;
+        if (cached != null && cached['initialFen'] == _initialFen) {
+          local = _decodeCachedReview(cached);
+        }
+      } catch (_) { /* incompatible cache is never executed */ }
+    }
     if (widget.match.mode.toLowerCase().contains('online')) {
       try {
         final api = ref.read(appStateProvider.notifier).apiClient;
@@ -349,34 +388,27 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
         if (token != null && token.isNotEmpty) {
           final response = await api.getJson('/matches/${widget.match.id}/review')
               .timeout(const Duration(seconds: 5));
-          if (!mounted) return;
+          if (!mounted || cacheKey != _reviewCacheKey) return;
           for (final entry in [response['full'], response['preferred'], response['normal']]) {
             if (entry is! Map) continue;
             final report = _decodeCachedReview(entry);
             if (report != null) {
-              if (cacheKey != _reviewCacheKey) return;
-              _completeReview(report);
-              unawaited(_saveLocalReview(report, cacheKey));
+              final selected = local != null && ReviewVariation.sameQualityRicherLocal(local, report, entry)
+                  ? local : report;
+              _completeReview(selected);
+              unawaited(_saveLocalReview(selected, cacheKey));
               return;
             }
           }
         }
       } catch (_) { /* use saved on-device analysis */ }
     }
-    if (cacheKey != null && mounted) {
-      try {
-        final cached = await ref.read(bootstrapProvider).database.getJson(cacheKey);
-        if (!mounted) return;
-        if (cached != null && cached['initialFen'] == _initialFen) {
-          final report = _decodeCachedReview(cached);
-          if (report != null) {
-            if (cacheKey == _reviewCacheKey) _completeReview(report);
-            return;
-          }
-        }
-      } catch (_) { /* incompatible cache is never executed */ }
+    if (!mounted || cacheKey != _reviewCacheKey) return;
+    if (local != null) {
+      _completeReview(local);
+      return;
     }
-    if (mounted) _startReviewStream();
+    _startReviewStream();
   }
 
   void _completeReview(GameReviewReport report) {
@@ -400,6 +432,7 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
       await ref.read(bootstrapProvider).database.putJson(key, {
         'initialFen': _initialFen, 'openingName': report.openingName,
         'source': report.analysisSource, 'accuracyFormulaVersion': report.accuracyVersion,
+        'classificationFormulaVersion': GameReviewService.classificationFormulaVersion,
         'whiteAccuracy': report.whiteAccuracy, 'blackAccuracy': report.blackAccuracy,
         'positions': report.moves.map((m) => {
           'ply': m.ply, 'playedUci': m.uci, 'side': m.playedBy == Side.white ? 'w' : 'b',
@@ -407,16 +440,18 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
           'classification': m.quality.name, 'accuracy': m.moveAccuracy, 'depth': m.actualDepth,
           'bestUci': m.bestAlternativeUci, 'bestSan': m.bestAlternativeSan,
           'pvSan': m.principalVariationSan, 'explanation': m.explanation,
-          'alternatives': m.alternatives.map((a) => {
-            'uci': a.uci, 'san': a.san, 'evalWhiteCp': a.evalWhiteCp,
-            'pvUci': a.pvUci, 'depth': a.depth, 'mateInWhite': a.mateInWhite,
-          }).toList(),
+          'alternatives': ReviewVariation.alternativesPayload(m),
         }).toList(),
       });
     } catch (_) {}
   }
 
   GameReviewReport? _decodeCachedReview(Map raw) {
+    if (raw['accuracyFormulaVersion'] != GameReviewService.accuracyFormulaVersion) return null;
+    if (raw['executionEnv'] == 'android_on_device' &&
+        raw['classificationFormulaVersion'] != GameReviewService.classificationFormulaVersion) {
+      return null;
+    }
     final positions = raw['positions'];
     final timeline = _timeline.moves;
     final source = raw['source']?.toString() ?? 'Saved ${raw['engineName'] ?? 'server'} ${raw['analysisLevel'] ?? 'game'} review';
@@ -427,7 +462,9 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
     }
     final whiteAccuracy = raw['whiteAccuracy'];
     final blackAccuracy = raw['blackAccuracy'];
-    if ((whiteAccuracy != null && whiteAccuracy is! num) || (blackAccuracy != null && blackAccuracy is! num)) return null;
+    bool validAccuracy(dynamic value) => value == null ||
+        (value is num && value.isFinite && value >= 0 && value <= 100);
+    if (!validAccuracy(whiteAccuracy) || !validAccuracy(blackAccuracy)) return null;
     final moves = <AnalyzedMove>[];
     final graph = <int>[];
     final graphWin = <double>[];
@@ -441,7 +478,10 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
       }
       final before = row['evalBeforeCp'];
       final after = row['evalAfterCp'];
-      if (before is! num || after is! num) return null;
+      if (before is! num || after is! num || !before.isFinite || !after.isFinite ||
+          row['accuracy'] == null || !validAccuracy(row['accuracy'])) {
+        return null;
+      }
       final classification = row['classification'].toString().toLowerCase()
           .replaceAll(RegExp(r'[^a-z]'), '');
       final quality = MoveQuality.values.where((q) =>
@@ -478,23 +518,35 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
         bestAlternativeSan: row['bestSan']?.toString(),
         actualDepth: (row['depth'] as num?)?.toInt(),
         quality: quality,
-        alternatives: row['alternatives'] is List
-            ? (row['alternatives'] as List).whereType<Map>().where((a) => a['uci'] is String && a['san'] is String && a['evalWhiteCp'] is num).map((a) => MoveAlternative(
+        alternatives: ReviewVariation.vettedAlternatives(
+          i == 0 ? _initialFen : timeline[i - 1].fenAfter,
+          row['alternatives'] is List
+            ? (row['alternatives'] as List).whereType<Map>().where((a) => a['uci'] is String &&
+                a['san'] is String && a['evalWhiteCp'] is num && (a['evalWhiteCp'] as num).isFinite).map((a) => MoveAlternative(
                 uci: a['uci'] as String, san: a['san'] as String, evalWhiteCp: (a['evalWhiteCp'] as num).toInt(),
-                pvUci: (a['pvUci'] as List?)?.whereType<String>().toList() ?? const [],
-                depth: (a['depth'] as num?)?.toInt(), mateInWhite: (a['mateInWhite'] as num?)?.toInt(),
-              )).toList() : const [],
+                pvUci: a['pvUci'] is List ? (a['pvUci'] as List).whereType<String>().toList() : const [],
+                depth: a['depth'] is num && (a['depth'] as num).isFinite ? (a['depth'] as num).toInt() : null,
+                mateInWhite: a['mateInWhite'] is num && (a['mateInWhite'] as num).isFinite ? (a['mateInWhite'] as num).toInt() : null,
+              )) : const <MoveAlternative>[],
+        ),
         explanation: row['explanation']?.toString() ?? 'Saved review · ${quality.displayLabel}',
         analysisSource: source,
       ));
     }
+    final derivedWhite = GameReviewService.aggregateStandardAccuracy(
+        moves.where((m) => m.playedBy == Side.white).map((m) => m.moveAccuracy));
+    final derivedBlack = GameReviewService.aggregateStandardAccuracy(
+        moves.where((m) => m.playedBy == Side.black).map((m) => m.moveAccuracy));
+    bool agrees(num? saved, double? derived) =>
+        saved == null ? derived == null : derived != null && (saved - derived).abs() <= 0.11;
+    if (!agrees(whiteAccuracy as num?, derivedWhite) || !agrees(blackAccuracy as num?, derivedBlack)) return null;
     return GameReviewReport(
       openingName: raw['openingName']?.toString() ?? _openingPreview,
       evalGraphCp: graph,
       evalGraphWinPercent: graphWin,
       moves: moves,
-      whiteAccuracy: (whiteAccuracy as num?)?.toDouble(),
-      blackAccuracy: (blackAccuracy as num?)?.toDouble(),
+      whiteAccuracy: derivedWhite,
+      blackAccuracy: derivedBlack,
       accuracyVersion: raw['accuracyFormulaVersion']?.toString() ?? 'unversioned',
       analysisSource: source,
     );
@@ -595,6 +647,7 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
           'evalBeforeCp': m.evalBeforeCp.clamp(-30000, 30000),
           'evalAfterCp': m.evalAfterCp.clamp(-30000, 30000),
           'pvSan': m.principalVariationSan.take(12).toList(),
+          'alternatives': ReviewVariation.alternativesPayload(m),
           'wdl': {'white': wdl.white, 'draw': wdl.draw, 'black': wdl.black},
           'classification': m.quality.name,
           if (m.actualDepth != null) 'depth': m.actualDepth,
@@ -635,119 +688,6 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
     _reviewSub?.cancel();
     _reviewScroll.dispose();
     super.dispose();
-  }
-
-  void _showMoveDetailSheet(
-    BuildContext context,
-    AnalyzedMove m,
-    dynamic resolver,
-    String whiteArmyId,
-    String blackArmyId,
-    bool highContrast,
-  ) {
-    final beforePos = Chess.fromSetup(Setup.parseFen(m.fenBefore));
-    final parsed = NormalMove.fromUci(m.uci);
-    String fmtCp(int cp) => cp >= 25000
-        ? 'M+'
-        : cp <= -25000
-            ? 'M-'
-            : '${cp >= 0 ? "+" : ""}${(cp / 100.0).toStringAsFixed(2)}';
-
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      builder: (ctx) => SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: m.quality.badgeColor,
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        MoveQualityGlyph(quality: m.quality, size: 13),
-                        const SizedBox(width: 4),
-                        Text(
-                          m.quality.displayLabel.toUpperCase(),
-                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w900, color: Color(0xFF0A1218)),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      'Move ${m.ply}: ${m.san}',
-                      style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              Center(
-                child: SizedBox(
-                  width: 210,
-                  height: 210,
-                  child: ChessBoardWidget(
-                    board: beforePos.board,
-                    sideToMove: beforePos.turn,
-                    resolver: resolver,
-                    whiteArmyId: whiteArmyId,
-                    blackArmyId: blackArmyId,
-                    interactive: false,
-                    showCoordinates: true,
-                    externalCoordinates: true,
-                    showLegalHighlights: false,
-                    arrows: [BoardArrow(from: parsed.from, to: parsed.to, color: m.quality.badgeColor.withValues(alpha: 0.85))],
-                    legalDestinationsFor: (_) => const {},
-                    isPromotionMove: (_, _) => false,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 10),
-              Text(m.explanation, style: const TextStyle(fontSize: 13.5)),
-              const SizedBox(height: 8),
-              Text(
-                'Evaluation: ${fmtCp(m.evalBeforeCp)} → ${fmtCp(m.evalAfterCp)} • Source: ${m.analysisSource}',
-                style: const TextStyle(fontSize: 12, color: Colors.grey),
-              ),
-              if (m.materialSacrificeCp > 0) ...[
-                const SizedBox(height: 4),
-                Text(
-                  'Material sacrificed / offered: ${(m.materialSacrificeCp / 100.0).toStringAsFixed(1)} pawns (${m.materialSacrificeCp} cp)',
-                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: Color(0xFF1ECAD3)),
-                ),
-              ],
-              if (m.principalVariationSan.isNotEmpty) ...[
-                const SizedBox(height: 6),
-                Text('Continuation: ${m.principalVariationSan.join(" ")}',
-                    style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
-              ],
-              if (m.alternatives.isNotEmpty) ...[
-                const SizedBox(height: 8),
-                const Text('Top Alternatives', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5)),
-                const SizedBox(height: 4),
-                for (final alt in m.alternatives)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 2),
-                    child: Text('${alt.san}  (${fmtCp(alt.evalWhiteCp)})', style: const TextStyle(fontSize: 12)),
-                  ),
-              ],
-            ],
-          ),
-        ),
-      ),
-    );
   }
 
   @override
@@ -800,152 +740,72 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
         : isSummaryMode
             ? report.evalGraphCp.lastOrNull
             : analyzedMove?.evalAfterCp ?? report?.evalGraphCp.firstOrNull;
-    final bestLine = analyzedMove == null || analyzedMove.bestAlternativeUci == null
-        ? null
-        : ReviewVariation.fromMove(analyzedMove).where((line) =>
-            line.ucis.first == analyzedMove.bestAlternativeUci).firstOrNull ??
-            ReviewVariation.fromLine(rootFen: analyzedMove.fenBefore,
-              label: 'Saved best move', source: analyzedMove.analysisSource,
-              uci: [analyzedMove.bestAlternativeUci!], evalWhiteCp: analyzedMove.evalBeforeCp,
-              depth: analyzedMove.actualDepth);
     String numberedMove(int index) {
       if (index < 0 || index >= rawMoves.length) return 'Starting position';
       final n = _timeline.initialFullmoveNumber + ((index + (_timeline.initialSideToMove == Side.black ? 1 : 0)) ~/ 2);
       return '$n${rawMoves[index].movedBy == Side.white ? "." : "..."} ${rawMoves[index].san}';
     }
 
-    Widget buildCoachCard() {
-      if (!inVariation && analyzedMove != null) {
-        return Padding(
-          padding: const EdgeInsets.fromLTRB(10, 6, 10, 6),
-          child: InkWell(
-            borderRadius: BorderRadius.circular(12),
-            onTap: () => _showMoveDetailSheet(context, analyzedMove, boot.resolver, whiteArmyId, blackArmyId, app.highContrast),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Container(
-                  width: 40,
-                  height: 40,
-                  decoration: const BoxDecoration(
-                    color: Color(0xFF5D9948),
-                    shape: BoxShape.circle,
-                  ),
-                  alignment: Alignment.center,
-                  child: const Icon(Icons.lightbulb_outline, size: 22, color: Colors.white),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Container(
-                    padding: const EdgeInsets.all(11),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFF4F6F8),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: Colors.black12),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                              decoration: BoxDecoration(
-                                color: analyzedMove.quality.badgeColor,
-                                borderRadius: BorderRadius.circular(999),
-                              ),
-                              child: (analyzedMove.quality == MoveQuality.brilliant ||
-                                      analyzedMove.quality == MoveQuality.great ||
-                                      analyzedMove.quality == MoveQuality.inaccuracy ||
-                                      analyzedMove.quality == MoveQuality.mistake ||
-                                      analyzedMove.quality == MoveQuality.blunder ||
-                                      analyzedMove.quality == MoveQuality.checkmate)
-                                  ? Text(
-                                      '${analyzedMove.quality.badgeSymbol} ${analyzedMove.quality.displayLabel.toUpperCase()}',
-                                      style: const TextStyle(
-                                        fontSize: 10.5,
-                                        fontWeight: FontWeight.w900,
-                                        color: Color(0xFF0A1218),
-                                      ),
-                                    )
-                                  : Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        MoveQualityGlyph(quality: analyzedMove.quality, size: 11.5),
-                                        const SizedBox(width: 3),
-                                        Text(
-                                          analyzedMove.quality.displayLabel.toUpperCase(),
-                                          style: const TextStyle(
-                                            fontSize: 10.5,
-                                            fontWeight: FontWeight.w900,
-                                            color: Color(0xFF0A1218),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                            ),
-                            const SizedBox(width: 7),
-                            Expanded(
-                              child: Text(
-                                '${numberedMove(_cursor)}${analyzedMove.moveAccuracy != null ? " (${analyzedMove.moveAccuracy}%)" : ""}',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5, color: Color(0xFF171C22)),
-                              ),
-                            ),
-                            const Icon(Icons.open_in_new, size: 14, color: Color(0xFF5B6775)),
-                          ],
-                        ),
-                        const SizedBox(height: 5),
-                        Text(
-                          analyzedMove.explanation,
-                          style: const TextStyle(fontSize: 12.5, height: 1.3, color: Color(0xFF36414D)),
-                        ),
-                        if (bestLine != null && !isPlayedBest)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 4),
-                            child: Row(children: [
-                              Expanded(child: Text('Best: ${analyzedMove.bestAlternativeSan ?? bestLine.sans.first}',
-                                style: const TextStyle(fontSize: 12, color: Color(0xFF3C7A42), fontWeight: FontWeight.w800))),
-                              TextButton(onPressed: () => _openVariation(bestLine), child: const Text('Show best move')),
-                            ]),
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        );
-      }
-      if (!inVariation && rawMove != null) {
-        return Padding(
-          padding: const EdgeInsets.fromLTRB(10, 6, 10, 6),
-          child: Card(
-            margin: EdgeInsets.zero,
-            child: Padding(
-              padding: const EdgeInsets.all(11),
-              child: Text(
-                numberedMove(_cursor),
-                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
-              ),
-            ),
-          ),
-        );
-      }
+    final palette = _ReviewPalette.of(context);
+    Widget buildCoachCard({double? reservedHeight}) {
+      final move = analyzedMove;
       return Padding(
-        padding: const EdgeInsets.fromLTRB(10, 6, 10, 6),
-        child: Card(
-          margin: EdgeInsets.zero,
-          child: Padding(
-            padding: const EdgeInsets.all(11),
-            child: Text(
-              inVariation
-                  ? 'Exploring ${variation.label} · ${variation.evaluation}'
-                  : 'Starting position — tap Next to step through your game.',
-              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
-            ),
+        padding: const EdgeInsets.fromLTRB(10, 5, 10, 5),
+        child: Container(
+          height: reservedHeight == null ? null : reservedHeight - 10,
+          decoration: BoxDecoration(
+            color: palette.panel, borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: palette.border),
+          ),
+          child: SingleChildScrollView(
+            key: ValueKey('coach-text-$_cursor-$inVariation'),
+            primary: false,
+            padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              if (_filterIndices.isNotEmpty)
+                Row(children: [
+                  Expanded(child: Text(
+                    '${_filterSide == Side.white ? "White" : "Black"} ${_filterQuality!.displayLabel} · ${_filterIndices.indexOf(_cursor) + 1}/${_filterIndices.length}',
+                    maxLines: 1, overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: palette.accent))),
+                  InkWell(
+                    borderRadius: BorderRadius.circular(6), onTap: () => _setMainCursor(_cursor),
+                    child: Padding(padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                      child: Text('All moves', style: TextStyle(fontSize: 11, color: palette.accent, fontWeight: FontWeight.w700))),
+                  ),
+                ]),
+              if (inVariation) ...[
+                Text('Exploring ${variation.label} · ${variation.evaluation}',
+                  style: TextStyle(fontWeight: FontWeight.w700, color: palette.text, fontSize: 13)),
+                const SizedBox(height: 4),
+                Text('Saved line root evaluation · original game unchanged',
+                  style: TextStyle(fontSize: 11, color: palette.muted)),
+              ] else if (move != null) ...[
+                Row(children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+                    decoration: BoxDecoration(color: move.quality.badgeColor, borderRadius: BorderRadius.circular(6)),
+                    child: Text('${move.quality.badgeSymbol} ${move.quality.displayLabel.toUpperCase()}',
+                      maxLines: 1, style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w900, color: Color(0xFF0A1218))),
+                  ),
+                  const SizedBox(width: 7),
+                  Expanded(child: Text(numberedMove(_cursor),
+                    maxLines: 1, overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontWeight: FontWeight.w800, color: palette.text, fontSize: 14))),
+                  if (move.moveAccuracy != null)
+                    Text('${move.moveAccuracy!.toStringAsFixed(1)}%',
+                      style: TextStyle(color: palette.accent, fontWeight: FontWeight.w800, fontSize: 12)),
+                ]),
+                const SizedBox(height: 5),
+                Text(move.explanation, style: TextStyle(fontSize: 12.5, height: 1.28, color: palette.text)),
+                if (move.bestAlternativeSan != null && !isPlayedBest)
+                  Padding(padding: const EdgeInsets.only(top: 3),
+                    child: Text('Best  ${move.bestAlternativeSan}',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: palette.accent))),
+              ] else
+                Text('Starting position — tap Next to step through your game.',
+                  style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13, color: palette.muted)),
+            ]),
           ),
         ),
       );
@@ -994,31 +854,35 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
         );
 
     Widget buildEvalGraph() => Padding(
-          padding: const EdgeInsets.fromLTRB(10, 4, 10, 6),
-          child: SizedBox(
-            height: 64,
-            child: Card(
-              margin: EdgeInsets.zero,
-              clipBehavior: Clip.antiAlias,
-              child: LayoutBuilder(
-                builder: (ctx, c) => GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTapDown: (details) {
-                    final pts = report?.evalGraphWinPercent ?? const [];
-                    if (pts.length < 2 || moveCount <= 0) return;
-                    final ratio = (details.localPosition.dx / c.maxWidth).clamp(0.0, 1.0);
-                    final targetIdx = (ratio * moveCount).round() - 1;
-                    _setMainCursor(targetIdx);
-                  },
-                  child: CustomPaint(
-                    size: Size.infinite,
-                    painter: _EvalGraphPainter(report?.evalGraphWinPercent ?? const []),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        );
+      padding: const EdgeInsets.fromLTRB(10, 4, 10, 5),
+      child: Container(
+        decoration: BoxDecoration(color: palette.panel, borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: palette.border)),
+        padding: const EdgeInsets.fromLTRB(8, 5, 8, 5),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            Expanded(child: Text('EVALUATION TREND', style: TextStyle(color: palette.muted,
+              letterSpacing: .7, fontSize: 9, fontWeight: FontWeight.w900))),
+            Text('Tap graph to review', style: TextStyle(color: palette.muted, fontSize: 9)),
+          ]),
+          const SizedBox(height: 4),
+          SizedBox(height: 28, child: ClipRRect(
+            borderRadius: BorderRadius.circular(4),
+            child: LayoutBuilder(builder: (ctx, c) => GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTapDown: (details) {
+                final pts = report?.evalGraphWinPercent ?? const [];
+                if (pts.length < 2 || moveCount <= 0) return;
+                final ratio = (details.localPosition.dx / c.maxWidth).clamp(0.0, 1.0);
+                _setMainCursor((ratio * moveCount).round() - 1);
+              },
+              child: CustomPaint(size: Size.infinite,
+                painter: _EvalGraphPainter(report?.evalGraphWinPercent ?? const [])),
+            )),
+          )),
+        ]),
+      ),
+    );
 
     Widget buildProgressOrError() => Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1083,80 +947,58 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
           ],
         );
 
-    Widget buildAccuracyBoxes() => report == null
-        ? const SizedBox.shrink()
-        : Padding(
-            padding: const EdgeInsets.fromLTRB(10, 6, 10, 4),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFF1F5F9),
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Column(
-                      children: [
-                        Text(
-                          widget.match.whiteName,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: Color(0xFF334155)),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          'White Accuracy: ${report.whiteAccuracy == null ? 'N/A' : '${report.whiteAccuracy}%'}',
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 12, color: Color(0xFF0F172A)),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF1B2026),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: Colors.white12),
-                    ),
-                    child: Column(
-                      children: [
-                        Text(
-                          widget.match.blackName,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: Colors.white70),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          'Black Accuracy: ${report.blackAccuracy == null ? 'N/A' : '${report.blackAccuracy}%'}',
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 12, color: Colors.white),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          );
+    Widget buildAccuracyBoxes() {
+      if (report == null) return const SizedBox.shrink();
+      Widget playerCard(String name, Side side, double? accuracy) {
+        final white = side == Side.white;
+        return Expanded(child: Container(
+          padding: const EdgeInsets.fromLTRB(11, 6, 11, 6),
+          decoration: BoxDecoration(color: palette.panel,
+            border: Border.all(color: palette.border), borderRadius: BorderRadius.circular(12)),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Row(children: [
+              Container(width: 12, height: 12,
+                decoration: BoxDecoration(color: white ? const Color(0xFFF4F3E9) : const Color(0xFF111517),
+                  borderRadius: BorderRadius.circular(3), border: Border.all(color: palette.muted))),
+              const SizedBox(width: 6),
+              Expanded(child: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontWeight: FontWeight.w700, color: palette.text, fontSize: 12))),
+              Text(white ? 'WHITE' : 'BLACK', style: TextStyle(fontSize: 8, color: palette.muted, fontWeight: FontWeight.w800, letterSpacing: .5)),
+            ]),
+            const SizedBox(height: 5),
+            Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
+              Expanded(child: Text(accuracy == null ? 'N/A' : '${accuracy.toStringAsFixed(1)}%',
+                maxLines: 1, overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 23, height: 1.04, fontWeight: FontWeight.w900, color: palette.accent))),
+              Text('ACCURACY', style: TextStyle(fontSize: 8, color: palette.muted, fontWeight: FontWeight.w700, letterSpacing: .3)),
+            ]),
+            Semantics(label: '${white ? "White" : "Black"} Accuracy: ${accuracy == null ? "N/A" : "${accuracy.toStringAsFixed(1)}%"}',
+              container: true, child: const SizedBox.shrink()),
+          ]),
+        ));
+      }
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(10, 0, 10, 5),
+        child: Row(children: [
+          playerCard(widget.match.whiteName, Side.white, report.whiteAccuracy),
+          const SizedBox(width: 7),
+          playerCard(widget.match.blackName, Side.black, report.blackAccuracy),
+        ]),
+      );
+    }
 
     Widget buildSummaryFooter() => Container(
           padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
           decoration: BoxDecoration(
-            color: Theme.of(context).colorScheme.surface,
-            border: Border(top: BorderSide(color: Theme.of(context).dividerColor)),
+            color: palette.panel,
+            border: Border(top: BorderSide(color: palette.border)),
           ),
           child: SizedBox(
             width: double.infinity,
             child: ElevatedButton.icon(
               style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF5D9948),
-                foregroundColor: Colors.white,
+                backgroundColor: palette.action,
+                foregroundColor: palette.onAction,
                 minimumSize: const Size(0, 48),
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
               ),
@@ -1191,7 +1033,7 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
                       ),
                     ),
                     TextButton(
-                      onPressed: () => _setMainCursor(_cursor),
+                      onPressed: () => _setMainCursor(_cursor, keepFilter: true),
                       child: const Text('Return to game'),
                     ),
                   ],
@@ -1208,14 +1050,20 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
       );
     }
 
-    final canGoNext = inVariation ? _variationPly < variation.ucis.length : _cursor + 1 < moveCount;
-    final canGoPrev = inVariation ? _variationPly > 0 : _cursor >= 0;
+    final filtered = _filterIndices.isNotEmpty;
+    final filteredIndex = _filterIndices.indexOf(_cursor);
+    final canGoNext = inVariation ? _variationPly < variation.ucis.length
+        : filtered ? filteredIndex < _filterIndices.length - 1 : _cursor + 1 < moveCount;
+    final canGoPrev = inVariation ? _variationPly > 0
+        : filtered ? filteredIndex > 0 : _cursor >= 0;
+    void previousMain() => _setMainCursor(filtered ? _filterIndices[filteredIndex - 1] : _cursor - 1, keepFilter: filtered);
+    void nextMain() => _setMainCursor(filtered ? _filterIndices[filteredIndex + 1] : _cursor + 1, keepFilter: filtered);
 
     Widget buildBottomNavBar() => Container(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
           decoration: BoxDecoration(
-            color: Theme.of(context).colorScheme.surface,
-            border: Border(top: BorderSide(color: Theme.of(context).dividerColor)),
+            color: palette.panel,
+            border: Border(top: BorderSide(color: palette.border)),
           ),
           child: Column(mainAxisSize: MainAxisSize.min, children: [
             Text(inVariation
@@ -1226,13 +1074,13 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
               IconButton(
                 tooltip: inVariation ? 'Line start' : 'Start',
                 icon: const Icon(Icons.first_page),
-                onPressed: inVariation ? () => setState(() => _variationPly = 0) : () => _setMainCursor(-1),
+                onPressed: inVariation ? () => setState(() => _variationPly = 0) : () => _setMainCursor(filtered ? _filterIndices.first : -1, keepFilter: filtered),
               ),
               IconButton(
                 tooltip: inVariation ? 'Previous line move' : 'Back',
                 icon: const Icon(Icons.chevron_left),
                 onPressed: canGoPrev
-                    ? (inVariation ? () => setState(() => _variationPly--) : () => _setMainCursor(_cursor - 1))
+                    ? (inVariation ? () => setState(() => _variationPly--) : previousMain)
                     : null,
               ),
               const SizedBox(width: 4),
@@ -1241,15 +1089,15 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
                   message: inVariation ? 'Next line move' : 'Next',
                   child: ElevatedButton.icon(
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF5D9948),
-                      foregroundColor: Colors.white,
+                      backgroundColor: palette.action,
+                      foregroundColor: palette.onAction,
                       minimumSize: const Size(0, 44),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                     ),
                     onPressed: canGoNext
                         ? (inVariation
                             ? () => setState(() => _variationPly++)
-                            : () => _setMainCursor(_cursor + 1))
+                            : nextMain)
                         : null,
                     icon: const Icon(Icons.chevron_right, size: 18),
                     label: Text(
@@ -1269,32 +1117,29 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
                 icon: const Icon(Icons.last_page),
                 onPressed: inVariation
                     ? () => setState(() => _variationPly = variation.ucis.length)
-                    : (moveCount > 0 ? () => _setMainCursor(moveCount - 1) : null),
+                    : (moveCount > 0 ? () => _setMainCursor(filtered ? _filterIndices.last : moveCount - 1, keepFilter: filtered) : null),
               ),
             ]),
           ]),
         );
 
     return Scaffold(
+      backgroundColor: palette.bg,
       appBar: AppBar(
+        backgroundColor: palette.panel,
+        foregroundColor: palette.text,
         title: const Text('Game Review'),
         actions: [
           if (report != null && !isSummaryMode && !inVariation)
             TextButton(
-              onPressed: () => setState(() => _showSummary = true),
-              child: const Text('Summary'),
-            ),
-          if (analyzedMove != null && !isSummaryMode && !inVariation)
-            IconButton(
-              tooltip: 'Engine lines',
-              icon: const Icon(Icons.insights_outlined),
-              onPressed: _revealLines,
+              onPressed: _showReviewSummary,
+              child: Text('Summary', style: TextStyle(color: palette.accent, fontWeight: FontWeight.w700)),
             ),
           if (inVariation)
             IconButton(
               tooltip: 'Return to game',
               icon: const Icon(Icons.undo),
-              onPressed: () => _setMainCursor(_cursor),
+              onPressed: () => _setMainCursor(_cursor, keepFilter: true),
             ),
           IconButton(
             tooltip: 'Copy PGN',
@@ -1400,7 +1245,7 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
                                       buildAccuracyBoxes(),
                                       Padding(
                                         padding: const EdgeInsets.fromLTRB(10, 6, 10, 0),
-                                        child: _QualitySummaryCard(report: report),
+                                        child: _QualitySummaryCard(report: report, onTapQuality: _openQuality),
                                       ),
                                       Padding(
                                         padding: const EdgeInsets.fromLTRB(10, 6, 10, 0),
@@ -1419,7 +1264,7 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
                                       if (analyzedMove != null && !inVariation)
                                         Padding(
                                           padding: const EdgeInsets.fromLTRB(10, 8, 10, 0),
-                                          child: KeyedSubtree(key: _linesKey, child: _analysisLinesCard(analyzedMove)),
+                                          child: _savedLines(analyzedMove),
                                         ),
                                     ],
                             ),
@@ -1437,27 +1282,53 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
             // Summary mode ("Game Review Now On Mobile Apps"): Board -> Accuracy -> Classifications -> Eval graph -> Start Review
             // Review mode ("Game Review Now With New Features"): Move strip -> Coach bubble ABOVE board -> Eval bar -> Board -> Next bar
             if (isSummaryMode) {
+              final previewSize = (constraints.maxWidth * .55).clamp(180.0, 245.0);
               return Column(
                 children: [
                   Expanded(
                     child: ListView(
                       controller: _reviewScroll,
-                      padding: const EdgeInsets.fromLTRB(2, 6, 2, 12),
+                      padding: const EdgeInsets.fromLTRB(0, 6, 0, 7),
                       children: [
-                        buildBoardWidget(),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
+                          child: Row(children: [
+                            Icon(Icons.check_circle_outline, size: 15, color: palette.accent),
+                            const SizedBox(width: 5),
+                            Text('REVIEW COMPLETE', style: TextStyle(color: palette.accent, fontSize: 10,
+                              fontWeight: FontWeight.w900, letterSpacing: 1)),
+                            const Spacer(),
+                            Text('${(moveCount + 1) ~/ 2} moves', style: TextStyle(color: palette.muted, fontSize: 11)),
+                          ]),
+                        ),
                         buildAccuracyBoxes(),
                         Padding(
-                          padding: const EdgeInsets.fromLTRB(10, 6, 10, 0),
-                          child: _QualitySummaryCard(report: report),
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          child: Container(
+                            decoration: BoxDecoration(color: palette.inset, borderRadius: BorderRadius.circular(13),
+                              border: Border.all(color: palette.border)),
+                            padding: const EdgeInsets.fromLTRB(8, 7, 8, 5),
+                            child: Column(children: [
+                              Row(children: [
+                                Text('FINAL POSITION', style: TextStyle(color: palette.muted, fontSize: 9, fontWeight: FontWeight.w900, letterSpacing: .8)),
+                                const SizedBox(width: 8),
+                                Expanded(child: Text(report.openingName, textAlign: TextAlign.end, maxLines: 1,
+                                  overflow: TextOverflow.ellipsis, style: TextStyle(color: palette.text, fontWeight: FontWeight.w700, fontSize: 11))),
+                              ]),
+                              const SizedBox(height: 5),
+                              SizedBox(width: previewSize, height: previewSize, child: buildBoardWidget()),
+                            ]),
+                          ),
                         ),
                         buildEvalGraph(),
                         Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 10),
-                          child: Text(
-                            '${report.openingName} · ${(moveCount + 1) ~/ 2} moves\n${report.analysisSource} · ${report.accuracyVersion}',
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(fontSize: 11, color: Colors.grey),
-                          ),
+                          padding: const EdgeInsets.fromLTRB(10, 0, 10, 0),
+                          child: _QualitySummaryCard(report: report, onTapQuality: _openQuality),
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(14, 6, 14, 0),
+                          child: Text('${report.analysisSource} · ${report.accuracyVersion}',
+                            textAlign: TextAlign.center, style: TextStyle(fontSize: 9, color: palette.muted)),
                         ),
                       ],
                     ),
@@ -1467,42 +1338,52 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
               );
             }
 
+            final compact = constraints.maxHeight < 580;
+            final textScale = MediaQuery.textScalerOf(context).scale(1);
+            final coachHeight = (compact ? 86.0 : 96.0) + (textScale > 1 ? (textScale - 1) * 34 : 0);
+            const stripHeight = 44.0;
+            final evalHeight = 20.0 + (textScale > 1 ? (textScale - 1) * 8 : 0);
+            final navBudget = 86.0 + (textScale > 1 ? (textScale - 1) * 18 : 0);
+            final linesBudget = compact ? 52.0 : 92.0;
+            final availableBoard = (constraints.maxHeight - coachHeight - stripHeight - evalHeight - navBudget - linesBudget).clamp(0.0, constraints.maxWidth - 16);
             return Column(
               children: [
-                if (!inVariation) _PairedReviewStrip(
-                  moves: rawMoves,
-                  initialMoveNumber: _timeline.initialFullmoveNumber,
-                  startsBlack: _timeline.initialSideToMove == Side.black,
-                  activeIndex: _cursor,
-                  analyzedMoves: report.moves,
-                  onTapMove: _setMainCursor,
+                SizedBox(
+                  height: stripHeight,
+                  child: inVariation
+                      ? Center(child: Text('Saved line · step $_variationPly/${variation.ucis.length}',
+                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)))
+                      : _PairedReviewStrip(
+                          moves: rawMoves,
+                          initialMoveNumber: _timeline.initialFullmoveNumber,
+                          startsBlack: _timeline.initialSideToMove == Side.black,
+                          activeIndex: _cursor,
+                          analyzedMoves: report.moves,
+                          onTapMove: _setMainCursor,
+                        ),
                 ),
-                Expanded(
-                  child: ListView(
-                    controller: _reviewScroll,
-                    padding: const EdgeInsets.fromLTRB(2, 4, 2, 12),
-                    children: [
-                      buildProgressOrError(),
-                      buildCoachCard(),
-                      if (currentEvalCp != null)
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(10, 0, 10, 4),
-                          child: _EvalBarHorizontal(evalCp: currentEvalCp),
-                        ),
-                      if (inVariation)
-                        Padding(padding: const EdgeInsets.symmetric(horizontal: 10),
-                          child: Text('Line root evaluation · ${variation.evaluation}', style: const TextStyle(fontSize: 12))),
-
-                      buildBoardWidget(),
-                      if (inVariation) buildVariationCard(),
-                      if (analyzedMove != null && !inVariation)
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(10, 8, 10, 0),
-                          child: KeyedSubtree(key: _linesKey, child: _analysisLinesCard(analyzedMove)),
-                        ),
-                    ],
+                // Explanation length must never change board location.
+                SizedBox(height: coachHeight, child: buildCoachCard(reservedHeight: coachHeight)),
+                SizedBox(height: evalHeight,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    child: currentEvalCp == null
+                        ? const Center(child: Text('Evaluation unavailable', style: TextStyle(fontSize: 10)))
+                        : _EvalBarHorizontal(evalCp: currentEvalCp),
                   ),
                 ),
+                Center(child: SizedBox(
+                  key: const ValueKey('anchored-review-board'),
+                  width: availableBoard, height: availableBoard,
+                  child: buildBoardWidget(),
+                )),
+                Expanded(child: ListView(
+                  key: ValueKey('saved-lines-$_cursor-$inVariation'),
+                  padding: const EdgeInsets.fromLTRB(8, 5, 8, 4),
+                  children: [
+                    if (analyzedMove != null) _savedLines(analyzedMove),
+                  ],
+                )),
                 buildBottomNavBar(),
               ],
             );
@@ -1583,48 +1464,28 @@ class _EvalBarHorizontal extends StatelessWidget {
         : evalCp <= -25000
             ? 'M-'
             : '${evalCp >= 0 ? '+' : ''}${(evalCp / 100.0).toStringAsFixed(1)}';
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(5),
-      child: Container(
-        height: 11,
-        color: const Color(0xFF23272C),
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            Align(
-              alignment: Alignment.centerLeft,
-              child: FractionallySizedBox(
-                widthFactor: whitePct,
-                heightFactor: 1,
-                child: const ColoredBox(color: Color(0xFFEEF1F5)),
-              ),
-            ),
-            Align(
-              alignment: Alignment.centerRight,
-              child: Padding(
-                padding: const EdgeInsets.only(right: 6),
-                child: Text(
-                  label,
-                  style: const TextStyle(
-                    fontSize: 8.5,
-                    height: 1,
-                    fontWeight: FontWeight.w800,
-                    color: Color(0xFFEEF1F5),
-                    shadows: [Shadow(color: Colors.black87, blurRadius: 2)],
-                  ),
-                ),
-              ),
-            ),
-          ],
+    final palette = _ReviewPalette.of(context);
+    return Row(children: [
+      Expanded(child: ClipRRect(
+        borderRadius: BorderRadius.circular(4),
+        child: Container(height: 12, color: const Color(0xFF34413F),
+          child: FractionallySizedBox(alignment: Alignment.centerLeft,
+            widthFactor: whitePct, heightFactor: 1,
+            child: const ColoredBox(color: Color(0xFFEEF1E9))),
         ),
-      ),
-    );
+      )),
+      const SizedBox(width: 5),
+      SizedBox(width: 43, child: Text(label, textAlign: TextAlign.end,
+        maxLines: 1, overflow: TextOverflow.ellipsis,
+        style: TextStyle(fontSize: 10, height: 1, fontWeight: FontWeight.w900, color: palette.text))),
+    ]);
   }
 }
 
 class _QualitySummaryCard extends StatelessWidget {
   final GameReviewReport report;
-  const _QualitySummaryCard({required this.report});
+  final void Function(Side side, MoveQuality quality) onTapQuality;
+  const _QualitySummaryCard({required this.report, required this.onTapQuality});
 
   static const _tiers = [
     MoveQuality.brilliant,
@@ -1638,81 +1499,87 @@ class _QualitySummaryCard extends StatelessWidget {
     MoveQuality.blunder,
     MoveQuality.missedOpportunity,
     MoveQuality.forced,
+    MoveQuality.checkmate,
   ];
 
   @override
   Widget build(BuildContext context) {
-    return Card(
-      margin: EdgeInsets.zero,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Row(
-              children: [
-                SizedBox(width: 44, child: Text('White', textAlign: TextAlign.center, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700))),
-                Expanded(child: Text('Move Classifications', textAlign: TextAlign.center, style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12))),
-                SizedBox(width: 44, child: Text('Black', textAlign: TextAlign.center, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700))),
-              ],
+    final palette = _ReviewPalette.of(context);
+    Widget countCell(Side side, MoveQuality quality, double width) {
+      final count = report.countFor(side, quality);
+      return SizedBox(width: width, height: 44,
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            key: ValueKey('quality-${side.name}-${quality.name}'),
+            onTap: count == 0 ? null : () => onTapQuality(side, quality),
+            borderRadius: BorderRadius.circular(8),
+            child: Semantics(label: '${side == Side.white ? "White" : "Black"} ${quality.displayLabel}: $count',
+              button: count > 0,
+              child: Center(child: Container(
+                width: count > 0 ? 29 : null, height: count > 0 ? 27 : null,
+                decoration: count == 0 ? null : BoxDecoration(
+                  color: palette.accent.withValues(alpha: .15), borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: palette.accent.withValues(alpha: .35))),
+                alignment: Alignment.center,
+                child: Text('$count', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w900,
+                  color: count == 0 ? palette.muted : palette.accent)),
+              )),
             ),
-            const SizedBox(height: 6),
-            for (final q in _tiers)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 2.5),
-                child: Row(
-                  children: [
-                    SizedBox(
-                      width: 44,
-                      child: Text(
-                        '${report.countFor(Side.white, q)}',
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
-                      ),
-                    ),
-                    Expanded(
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Container(
-                            width: 20,
-                            height: 20,
-                            alignment: Alignment.center,
-                            decoration: BoxDecoration(
-                              color: q.badgeColor,
-                              shape: BoxShape.circle,
-                            ),
-                            child: MoveQualityGlyph(
-                              quality: q,
-                              size: 12.5,
-                              color: const Color(0xFF0A1218),
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          Flexible(
-                            child: Text(
-                              q.displayLabel,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    SizedBox(
-                      width: 44,
-                      child: Text(
-                        '${report.countFor(Side.black, q)}',
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-          ],
+          ),
         ),
-      ),
+      );
+    }
+    Widget column(List<MoveQuality> tiers, bool dense) {
+      final w = dense ? 44.0 : 48.0;
+      return Column(children: [
+        Row(children: [
+          SizedBox(width: w, child: Text('W', textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 10, color: palette.muted, fontWeight: FontWeight.w900))),
+          const Spacer(),
+          SizedBox(width: w, child: Text('B', textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 10, color: palette.muted, fontWeight: FontWeight.w900))),
+        ]),
+        for (final q in tiers)
+          Container(
+            decoration: BoxDecoration(border: Border(bottom: BorderSide(color: palette.border.withValues(alpha: .65)))),
+            child: Row(children: [
+              countCell(Side.white, q, w),
+              Expanded(child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                Container(width: dense ? 15 : 20, height: dense ? 15 : 20, alignment: Alignment.center,
+                  decoration: BoxDecoration(color: q.badgeColor, shape: BoxShape.circle),
+                  child: MoveQualityGlyph(quality: q, size: dense ? 10 : 12.5, color: const Color(0xFF0A1218))),
+                const SizedBox(width: 4),
+                Flexible(child: Text(q == MoveQuality.missedOpportunity && dense ? 'Missed' : q.displayLabel,
+                  maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: dense ? 10.5 : 12,
+                    fontWeight: FontWeight.w700, color: palette.text))),
+              ])),
+              countCell(Side.black, q, w),
+            ]),
+          ),
+      ]);
+    }
+    return Container(
+      decoration: BoxDecoration(color: palette.panel, borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: palette.border)),
+      padding: const EdgeInsets.fromLTRB(5, 7, 5, 4),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Padding(padding: const EdgeInsets.fromLTRB(7, 0, 7, 5),
+          child: Row(children: [
+            Expanded(child: Text('Move Classifications', style: TextStyle(
+              color: palette.text, fontWeight: FontWeight.w900, fontSize: 13))),
+            Text('Tap a count', style: TextStyle(color: palette.muted, fontSize: 10)),
+          ])),
+        LayoutBuilder(builder: (context, constraints) {
+          final dense = constraints.maxWidth >= 340 && MediaQuery.textScalerOf(context).scale(1) <= 1.15;
+          if (!dense) return column(_tiers, false);
+          return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Expanded(child: column(_tiers.take(6).toList(), true)),
+            Container(width: 1, height: 277, color: palette.border),
+            Expanded(child: column(_tiers.skip(6).toList(), true)),
+          ]);
+        }),
+      ]),
     );
   }
 }
@@ -1822,7 +1689,7 @@ class _PairedReviewStripState extends State<_PairedReviewStrip> {
       final quality = (widget.analyzedMoves != null && index < widget.analyzedMoves!.length)
           ? widget.analyzedMoves![index].quality : null;
       return Expanded(child: Material(
-        color: active ? colors.primaryContainer : Colors.transparent,
+        color: active ? _ReviewPalette.of(context).accent.withValues(alpha: .20) : Colors.transparent,
         borderRadius: BorderRadius.circular(6),
         child: InkWell(
           key: ValueKey('review-ply-$index'),
@@ -1832,7 +1699,7 @@ class _PairedReviewStripState extends State<_PairedReviewStrip> {
             child: Padding(padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 7),
               child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
                 Flexible(child: Text(widget.moves[index].san, maxLines: 1, overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 12, fontWeight: active ? FontWeight.w800 : FontWeight.w500))),
+                  style: TextStyle(fontSize: 12, color: active ? _ReviewPalette.of(context).accent : colors.onSurface, fontWeight: active ? FontWeight.w800 : FontWeight.w500))),
                 if (quality != null) ...[
                   const SizedBox(width: 2),
                   MoveQualityGlyph(quality: quality, color: quality.badgeColor, size: 10),

@@ -9,6 +9,7 @@ import 'package:chess_ascendra/domain/services/asset_resolver.dart';
 import 'package:chess_ascendra/features/gameplay/gameplay_screen.dart';
 import 'package:chess_ascendra/features/review/review_screen.dart';
 import 'package:chess_ascendra/shared/widgets/chess_board_widget.dart';
+import 'package:chess_ascendra/shared/widgets/country_flag_widget.dart';
 import 'package:chess_ascendra/shared/widgets/move_strip_widget.dart';
 import 'package:chess_ascendra/state/app_state.dart';
 import 'package:dartchess/dartchess.dart';
@@ -192,7 +193,7 @@ void main() {
     final boot = _makeBoot();
     final ai = <String, dynamic>{
       'id': 'qa-ai', 'displayName': 'QA Opponent', 'rating': 1010,
-      'calibratedStrengthElo': 1010,
+      'calibratedStrengthElo': 1010, 'countryCode': 'IN',
     };
     await tester.pumpWidget(ProviderScope(
       overrides: [bootstrapProvider.overrideWithValue(boot)],
@@ -209,6 +210,7 @@ void main() {
     await tester.pump();
     expect(find.text('QA Opponent'), findsOneWidget);
     expect(find.text('AI'), findsOneWidget);
+    expect(find.byWidgetPredicate((widget) => widget is CountryFlagWidget && widget.countryCode == 'IN'), findsWidgets);
     expect(find.text('Rating 1010'), findsOneWidget);
     expect(find.text('ONLINE AI PRACTICE'), findsNothing);
     expect(find.textContaining('separate rating • no human rank'), findsNothing);
@@ -294,24 +296,18 @@ void main() {
     ChessBoardWidget boardWidget() => tester.widget<ChessBoardWidget>(find.byType(ChessBoardWidget));
     expect(boardWidget().board.pieceAt(Square.e4)?.role, Role.pawn);
     expect(boardWidget().arrows, isEmpty);
-    await tester.tap(find.text('Show best move'));
-    await tester.pumpAndSettle();
-    expect(boardWidget().board.pieceAt(Square.d4)?.role, Role.pawn);
-    expect(boardWidget().board.pieceAt(Square.e4), isNull);
-    await tester.tap(find.byTooltip('Return to game'));
-    await tester.pumpAndSettle();
-    expect(boardWidget().board.pieceAt(Square.e4)?.role, Role.pawn);
-
-    // Open secondary saved engine line without altering the main move.
-    await tester.tap(find.byTooltip('Engine lines'));
-    await tester.pumpAndSettle();
-    final line2 = find.textContaining('Line 2  +0.20');
-    await tester.scrollUntilVisible(line2, 140, scrollable: find.byType(Scrollable).last);
+    expect(find.text('Show best move'), findsNothing);
+    expect(find.byTooltip('Engine lines'), findsNothing);
+    expect(find.text('More lines'), findsNothing);
+    // Tap an inline saved line; its board is independent of the played game.
+    final line2 = find.byKey(const ValueKey('saved-line-1'));
+    await tester.ensureVisible(line2);
     await tester.pumpAndSettle();
     await tester.tap(line2);
     await tester.pumpAndSettle();
     expect(boardWidget().board.pieceAt(Square.d4)?.role, Role.pawn);
     expect(boardWidget().board.pieceAt(Square.e4), isNull);
+    expect(find.byKey(const ValueKey('saved-line-1')), findsOneWidget);
     await tester.tap(find.byTooltip('Next line move'));
     await tester.pumpAndSettle();
     expect(boardWidget().board.pieceAt(Square.d5)?.color, Side.black);
@@ -320,4 +316,88 @@ void main() {
     expect(boardWidget().board.pieceAt(Square.e4)?.role, Role.pawn);
     expect(boardWidget().board.pieceAt(Square.d4), isNull);
   });
+
+  testWidgets('Mobile review anchors board across coach text and category navigation', (tester) async {
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final boot = _makeBoot();
+    final ucis = ['e2e4', 'e7e5', 'g1f3', 'b8c6'];
+    final sans = ['e4', 'e5', 'Nf3', 'Nc6'];
+    final qualities = [MoveQuality.brilliant, MoveQuality.mistake, MoveQuality.brilliant, MoveQuality.good];
+    final analyzed = <AnalyzedMove>[];
+    Position pos = Chess.initial;
+    for (var i = 0; i < ucis.length; i++) {
+      final next = pos.playUnchecked(pos.normalizeMove(NormalMove.fromUci(ucis[i])));
+      analyzed.add(AnalyzedMove(
+        ply: i + 1, san: sans[i], uci: ucis[i], fenBefore: pos.fen, fenAfter: next.fen,
+        playedBy: pos.turn, evalBeforeCp: 10, evalAfterCp: i * 10,
+        winPercentAfter: 50, moveAccuracy: 90, cpLoss: 3,
+        quality: qualities[i],
+        explanation: i.isEven ? 'Short explanation.' : List.filled(30, 'Long strategic explanation.').join(' '),
+      ));
+      pos = next;
+    }
+    final report = GameReviewReport(
+      openingName: 'Opening', evalGraphCp: const [10, 0, 10, 20, 30],
+      evalGraphWinPercent: const [50, 50, 50, 50, 50],
+      moves: analyzed, whiteAccuracy: 90, blackAccuracy: 90,
+    );
+    final match = StoredMatchSummary(
+      id: 'anchor-test', mode: 'Pass & Play', whiteName: 'White', blackName: 'Black',
+      result: '*', terminationReason: 'Test', pgn: '1. e4 e5 2. Nf3 Nc6 *',
+      finalFen: pos.fen, uciMoves: ucis, playedAt: DateTime.now(),
+    );
+    for (final (size, scale) in [
+      (const Size(320, 568), 1.0), (const Size(390, 844), 1.0),
+      (const Size(407, 904), 1.0), (const Size(390, 844), 1.35),
+    ]) {
+      tester.view.physicalSize = size;
+      await tester.pumpWidget(ProviderScope(
+        key: ValueKey((size.width, scale)),
+        overrides: [bootstrapProvider.overrideWithValue(boot)],
+        child: MaterialApp(theme: AscendraTheme.dark(),
+          builder: (context, child) => MediaQuery(data: MediaQuery.of(context).copyWith(
+            textScaler: TextScaler.linear(scale)), child: child!),
+          home: GameReviewScreen(match: match, precomputedReport: report),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      expect(tester.getSize(find.byType(ChessBoardWidget)).width, lessThanOrEqualTo(250));
+      if (size.width == 390 && scale == 1) {
+        expect(tester.getRect(find.byKey(const ValueKey('quality-black-checkmate'))).bottom,
+          lessThanOrEqualTo(tester.getRect(find.text('Start Review')).top),
+          reason: 'All classifications fit above the sticky CTA on typical phone');
+      }
+      await tester.tap(find.text('Start Review'));
+      await tester.pumpAndSettle();
+      final anchor = find.byKey(const ValueKey('anchored-review-board'));
+      final rect = tester.getRect(anchor);
+      await tester.tap(find.byTooltip('Next'));
+      await tester.pumpAndSettle();
+      expect(tester.getRect(anchor), rect, reason: 'Long coach text may not move board');
+      expect(tester.takeException(), isNull);
+      await tester.tap(find.text('Summary'));
+      await tester.pumpAndSettle();
+      final whiteBrilliant = find.byKey(const ValueKey('quality-white-brilliant'));
+      await tester.ensureVisible(whiteBrilliant);
+      await tester.pumpAndSettle();
+      await tester.tap(whiteBrilliant);
+      await tester.pumpAndSettle();
+      ChessBoardWidget board() => tester.widget<ChessBoardWidget>(find.byType(ChessBoardWidget));
+      expect(board().board.pieceAt(Square.e4)?.role, Role.pawn);
+      expect(board().board.pieceAt(Square.e5), isNull);
+      await tester.tap(find.byTooltip('Next'));
+      await tester.pumpAndSettle();
+      expect(board().board.pieceAt(Square.f3)?.role, Role.knight);
+      expect(board().board.pieceAt(Square.c6), isNull);
+      expect(tester.getRect(anchor), rect);
+      expect(find.textContaining('White Brilliant · 2/2'), findsOneWidget);
+      expect(find.text('More lines'), findsNothing);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    }
+  });
+
 }

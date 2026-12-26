@@ -1686,9 +1686,13 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     '/api/v1/reviews/jobs/:jobId/fail',
     requireAuth,
     asyncWrap((req, res) => {
-      const schema = z.object({ reason: z.string().min(1).max(300).default('Interrupted') });
+      const schema = z.object({
+        reason: z.string().min(1).max(300).default('Interrupted'),
+        workerIdentity: z.string().min(2).max(64).optional(),
+        cancelled: z.boolean().optional(),
+      });
       const body = schema.parse(req.body ?? {});
-      const job = store.failAnalysisJob(String(req.params.jobId), req.auth!.sub, body.reason);
+      const job = store.failAnalysisJob(String(req.params.jobId), req.auth!.sub, body.reason, body.workerIdentity, body.cancelled);
       res.json({ job });
     }),
   );

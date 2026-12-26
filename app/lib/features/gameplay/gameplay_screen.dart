@@ -20,6 +20,7 @@ import '../../domain/voice/voice_preferences.dart';
 import '../../domain/voice/voice_session_controller.dart';
 import '../../shared/widgets/ascendra_logo.dart';
 import '../../shared/widgets/chess_board_widget.dart';
+import '../../shared/widgets/country_flag_widget.dart';
 import '../../shared/widgets/move_strip_widget.dart';
 import '../../shared/widgets/piece_asset_widget.dart';
 import '../../shared/widgets/post_game_result_modal.dart';
@@ -1308,6 +1309,9 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
                       ? (widget.config.isOnlineAi ? 'Rating $_opponentDisplayRating' : widget.config.bot!.armyName)
                       : (topSide == Side.white ? 'White' : 'Black')),
               isAiOpponent: topIsBot && widget.config.isOnlineAi,
+              countryCode: widget.config.isOnlineAi
+                  ? (topIsBot ? CountryInfo.byCode(widget.config.onlineAiOpponent?['countryCode']?.toString()).code : app.countryCode)
+                  : null,
               useKingAvatar: topIsBot && !widget.config.isOnlineAi,
               avatarArmyId: topIsBot
                   ? widget.config.bot!.armyId
@@ -1458,6 +1462,9 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
                       ? (widget.config.isOnlineAi ? 'Rating $_opponentDisplayRating' : widget.config.bot!.armyName)
                       : (bottomSide == Side.white ? 'White' : 'Black')),
               isAiOpponent: bottomIsBot && widget.config.isOnlineAi,
+              countryCode: widget.config.isOnlineAi
+                  ? (bottomIsBot ? CountryInfo.byCode(widget.config.onlineAiOpponent?['countryCode']?.toString()).code : app.countryCode)
+                  : null,
               useKingAvatar: bottomIsBot && !widget.config.isOnlineAi,
               avatarArmyId: bottomIsBot ? widget.config.bot!.armyId : app.cosmetics.avatarArmyId,
               avatarColor: bottomIsBot ? bottomSide : app.cosmetics.avatarPieceColor,
@@ -1614,6 +1621,7 @@ class _PlayerBar extends StatelessWidget {
   final String subtitle;
   final bool useKingAvatar;
   final bool isAiOpponent;
+  final String? countryCode;
   final String avatarArmyId;
   final Side avatarColor;
   final Role avatarRole;
@@ -1632,6 +1640,7 @@ class _PlayerBar extends StatelessWidget {
     required this.subtitle,
     this.useKingAvatar = false,
     this.isAiOpponent = false,
+    this.countryCode,
     required this.avatarArmyId,
     required this.avatarColor,
     required this.avatarRole,
@@ -1677,6 +1686,10 @@ class _PlayerBar extends StatelessWidget {
               children: [
                 Row(
                   children: [
+                    if (countryCode != null) ...[
+                      CountryFlagWidget(countryCode: countryCode, width: 18, height: 13),
+                      const SizedBox(width: 5),
+                    ],
                     Flexible(
                       child: Text(
                         name,

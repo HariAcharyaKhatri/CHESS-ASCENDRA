@@ -161,8 +161,8 @@ void main() {
       await tester.pump();
 
       await tester.pump();
-      expect(find.text('White Accuracy: 95.0%'), findsOneWidget);
-      expect(find.text('Black Accuracy: 92.5%'), findsOneWidget);
+      expect(find.text('95.0%'), findsOneWidget);
+      expect(find.text('92.5%'), findsOneWidget);
       expect(find.text('Preparing Game Review'), findsNothing);
       expect(find.byType(ChessBoardWidget), findsOneWidget);
       expect(find.text('Start Review'), findsOneWidget);

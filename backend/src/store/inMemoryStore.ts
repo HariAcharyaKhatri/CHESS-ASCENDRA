@@ -224,11 +224,32 @@ export class AscendraStore {
   }
 
   public seedAiPopulation(count = 220) {
-    const generated = generateAiPopulation(count);
-    for (const ai of generated) {
-      if (!this.aiIdentities.has(ai.id)) {
+    // Include already seeded expanded rosters in the flag correction, but do
+    // not add or rename arbitrary/custom identities or reset any match stats.
+    const existingCount = [...this.aiIdentities.values()].reduce((max, ai) => {
+      const match = /^ai_(\d{4})$/.exec(ai.handle);
+      return match ? Math.max(max, Number(match[1])) : max;
+    }, count);
+    const generated = generateAiPopulation(existingCount);
+    const canonicalIds = new Set<string>();
+    for (const [index, ai] of generated.entries()) {
+      const current = this.aiIdentities.get(ai.id);
+      if (!current) {
+        if (index >= Math.max(200, Math.min(2000, count))) continue;
         this.aiIdentities.set(ai.id, ai);
+        canonicalIds.add(ai.id);
+      } else if (current.handle === ai.handle && current.displayName === ai.displayName) {
+        // Correct only the fictional country metadata for known roster IDs.
+        current.countryCode = ai.countryCode;
+        current.countryFlag = ai.countryFlag;
+        canonicalIds.add(ai.id);
       }
+    }
+    for (const match of this.matches.values()) {
+      if (!match.aiIdentityId || !canonicalIds.has(match.aiIdentityId)) continue;
+      const ai = this.aiIdentities.get(match.aiIdentityId)!;
+      if (match.playerColor === 'white') match.blackCountryCode = ai.countryCode;
+      if (match.playerColor === 'black') match.whiteCountryCode = ai.countryCode;
     }
   }
 
@@ -4109,6 +4130,9 @@ export class AscendraStore {
     if (job.status === 'PROCESSING' && job.leaseExpiresAt && Date.parse(job.leaseExpiresAt) > now) {
       throw new DomainError(409, 'Analysis job is currently leased by another worker');
     }
+    if (job.status === 'FAILED' || job.status === 'CANCELLED' || job.attemptCount >= job.maxAttempts) {
+      throw new DomainError(409, 'Analysis job has exhausted its attempts or was cancelled', 'ANALYSIS_JOB_UNAVAILABLE');
+    }
     job.status = 'PROCESSING';
     job.workerIdentity = workerIdentity.slice(0, 64);
     job.leaseExpiresAt = new Date(now + Math.max(15_000, Math.min(leaseMs, 600_000))).toISOString();
@@ -4117,7 +4141,7 @@ export class AscendraStore {
     return job;
   }
 
-  public failAnalysisJob(jobId: string, userId: string, reason: string): AnalysisJobRecord {
+  public failAnalysisJob(jobId: string, userId: string, reason: string, workerIdentity?: string, cancelled = false): AnalysisJobRecord {
     const job = [...this.analysisJobs.values()].find((j) => j.id === jobId);
     if (!job) throw new DomainError(404, 'Analysis job not found');
     const match = this.matches.get(job.matchId);
@@ -4126,8 +4150,20 @@ export class AscendraStore {
       throw new DomainError(403, 'Not authorized to update this job');
     }
     if (job.status === 'COMPLETED') return job;
-    job.status = job.attemptCount >= job.maxAttempts ? 'FAILED' : 'PENDING';
-    job.failureReason = reason.slice(0, 300);
+    // A worker must not release another device's renewed lease. Preserve the
+    // existing no-identity API for older clients using their original IDs.
+    const scopedWorker = /^(web_bg_|android_bg_)/.test(job.workerIdentity ?? '');
+    if (job.status !== 'PROCESSING' || !job.leaseExpiresAt || Date.parse(job.leaseExpiresAt) <= Date.now() ||
+        ((scopedWorker || workerIdentity !== undefined) && workerIdentity !== job.workerIdentity)) {
+      throw new DomainError(409, 'Analysis job lease is no longer owned by this worker', 'ANALYSIS_JOB_LEASE_EXPIRED');
+    }
+    // Voluntary cancellation while a match starts or app backgrounds is not
+    // an engine failure. Only refund the current authenticated matching lease.
+    const pause = (cancelled && workerIdentity === job.workerIdentity) ||
+      (!scopedWorker && reason === 'CANCELLED');
+    if (pause) job.attemptCount = Math.max(0, job.attemptCount - 1);
+    job.status = pause ? 'PAUSED' : job.attemptCount >= job.maxAttempts ? 'FAILED' : 'PENDING';
+    job.failureReason = pause ? null : reason.slice(0, 300);
     job.workerIdentity = null;
     job.leaseExpiresAt = null;
     job.updatedAt = new Date().toISOString();

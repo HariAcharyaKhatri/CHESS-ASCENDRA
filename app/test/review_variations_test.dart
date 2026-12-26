@@ -76,6 +76,61 @@ void main() {
     expect(m.fenAfter, p1.fen);
   });
 
+  test('compact alternatives contain only genuine legal distinct roots and PV prefixes', () {
+    final p0 = Chess.initial;
+    final p1 = p0.playUnchecked(NormalMove.fromUci('e2e4'));
+    final move = AnalyzedMove(
+      ply: 1, san: 'e4', uci: 'e2e4', fenBefore: p0.fen, fenAfter: p1.fen,
+      playedBy: Side.white, evalBeforeCp: 30, evalAfterCp: 20,
+      winPercentAfter: 51, cpLoss: 10, quality: MoveQuality.good, explanation: 'fixture',
+      alternatives: const [
+        MoveAlternative(uci: 'e2e5', san: 'invalid', evalWhiteCp: 900),
+        MoveAlternative(uci: 'e2e4', san: 'badSAN', evalWhiteCp: 30,
+            pvUci: ['e2e4', 'e7e5', 'e1e8'], depth: 17),
+        MoveAlternative(uci: 'e2e4', san: 'duplicate', evalWhiteCp: 99),
+        MoveAlternative(uci: 'd2d4', san: 'd4', evalWhiteCp: 20, pvUci: ['e2e4']),
+        MoveAlternative(uci: 'g1f3', san: 'Nf3', evalWhiteCp: 12),
+        MoveAlternative(uci: 'c2c4', san: 'c4', evalWhiteCp: 10),
+      ],
+    );
+    final payload = ReviewVariation.alternativesPayload(move);
+    expect(payload.map((r) => r['uci']), ['e2e4','d2d4','g1f3']);
+    expect(payload.first['san'], 'e4');
+    expect(payload.first['pvUci'], ['e2e4','e7e5']);
+    expect(payload.first['evalWhiteCp'], 30);
+    expect(payload.first['depth'], 17);
+    expect(payload[1]['pvUci'], ['d2d4']);
+    expect(ReviewVariation.fromMove(move).length, 3);
+  });
+
+  test('richer identical local normal report never overrides full, verified or stronger remote', () {
+    final p0 = Chess.initial;
+    final p1 = p0.playUnchecked(NormalMove.fromUci('e2e4'));
+    GameReviewReport report(List<MoveAlternative> lines, {int depth = 18, int after = 20}) => GameReviewReport(
+      openingName: 'fixture', evalGraphCp: [30, after], evalGraphWinPercent: const [51, 51],
+      whiteAccuracy: 90, blackAccuracy: null, analysisSource: 'Stockfish Light',
+      moves: [AnalyzedMove(
+        ply: 1, san: 'e4', uci: 'e2e4', fenBefore: p0.fen, fenAfter: p1.fen,
+        playedBy: Side.white, evalBeforeCp: 30, evalAfterCp: after, winPercentAfter: 51,
+        moveAccuracy: 90, cpLoss: 10, quality: MoveQuality.good, explanation: 'fixture',
+        actualDepth: depth, bestAlternativeUci: 'e2e4', alternatives: lines,
+      )],
+    );
+    const first = MoveAlternative(uci: 'e2e4', san: 'e4', evalWhiteCp: 30, pvUci: ['e2e4', 'e7e5']);
+    const second = MoveAlternative(uci: 'd2d4', san: 'd4', evalWhiteCp: 24);
+    final richer = report([first, second]);
+    final remote = report([first]);
+    const meta = {'analysisLevel': 'normal', 'verificationStatus': 'unverified', 'executionEnv': 'android_on_device'};
+    expect(ReviewVariation.sameQualityRicherLocal(richer, remote, meta), isTrue);
+    expect(ReviewVariation.sameQualityRicherLocal(richer, remote, {...meta, 'analysisLevel': 'full'}), isFalse);
+    expect(ReviewVariation.sameQualityRicherLocal(richer, remote, {...meta, 'verificationStatus': 'verified'}), isFalse);
+    expect(ReviewVariation.sameQualityRicherLocal(richer, report([first], depth: 20), meta), isFalse);
+    expect(ReviewVariation.sameQualityRicherLocal(richer, report([first], after: 24), meta), isFalse);
+    expect(ReviewVariation.sameQualityRicherLocal(richer, report([
+      const MoveAlternative(uci: 'g1f3', san: 'Nf3', evalWhiteCp: 18),
+    ]), meta), isFalse);
+  });
+
   test('extra engine search prohibited while a game is active', () async {
     await expectLater(GameReviewService.analyzePositionLines(fen: Chess.initial.fen, isActiveRankedGame: true), throwsStateError);
   });

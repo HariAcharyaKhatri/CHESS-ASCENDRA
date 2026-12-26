@@ -7,6 +7,7 @@ import 'core/theme/app_theme.dart';
 import 'data/local/app_database.dart';
 import 'data/network/realtime_coordinator.dart';
 import 'domain/services/asset_resolver.dart';
+import 'domain/analysis/background_review_worker.dart';
 import 'domain/updates/app_update_service.dart';
 import 'features/armies/army_screens.dart';
 import 'features/home/home_and_play_screens.dart';
@@ -77,7 +78,10 @@ Future<void> main() async {
   );
 }
 
+final _idleReviewRoutes = RouteObserver<ModalRoute<dynamic>>();
+
 final _router = GoRouter(
+  observers: [_idleReviewRoutes],
   navigatorKey: RealtimeCoordinator.rootNavigatorKey,
   initialLocation: '/',
   routes: [
@@ -131,10 +135,13 @@ class MainShell extends StatefulWidget {
   State<MainShell> createState() => _MainShellState();
 }
 
-class _MainShellState extends MainShellControllerMixin<MainShell> with WidgetsBindingObserver {
+class _MainShellState extends MainShellControllerMixin<MainShell> with WidgetsBindingObserver, RouteAware {
   int _index = 0;
   bool _updateCheckStarted = false;
   RealtimeCoordinator? _realtime;
+  BackgroundReviewWorker? _backgroundReview;
+  ModalRoute<dynamic>? _observedRoute;
+  bool _routeVisible = true;
 
   @override
   void initState() {
@@ -143,7 +150,46 @@ class _MainShellState extends MainShellControllerMixin<MainShell> with WidgetsBi
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _checkForAppUpdate();
       _initRealtime();
+      _initBackgroundReview();
     });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final route = ModalRoute.of(context);
+    if (route != _observedRoute) {
+      _idleReviewRoutes.unsubscribe(this);
+      _observedRoute = route;
+      if (route != null) _idleReviewRoutes.subscribe(this, route);
+    }
+  }
+
+  @override
+  void didPushNext() {
+    _routeVisible = false;
+    _backgroundReview?.interrupt();
+  }
+
+  @override
+  void didPopNext() { _routeVisible = true; }
+
+  void _initBackgroundReview() {
+    if (!mounted || _backgroundReview != null) return;
+    final container = ProviderScope.containerOf(context, listen: false);
+    _backgroundReview = BackgroundReviewWorker(
+      api: container.read(appStateProvider.notifier).apiClient,
+      isAllowed: () {
+        if (!mounted || !_routeVisible || _observedRoute?.isCurrent != true ||
+            AppUpdateService.isInActiveGame) { return false; }
+        final app = container.read(appStateProvider);
+        return app.sessionActive && !app.isGuest && app.appPreferences['reviewAutoStart'] != false;
+      },
+    )..start();
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    if (lifecycle != null && lifecycle != AppLifecycleState.resumed) {
+      _backgroundReview?.setForeground(false);
+    }
   }
 
   void _initRealtime() {
@@ -169,6 +215,8 @@ class _MainShellState extends MainShellControllerMixin<MainShell> with WidgetsBi
 
   @override
   void dispose() {
+    _backgroundReview?.dispose();
+    _idleReviewRoutes.unsubscribe(this);
     _realtime?.dispose();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
@@ -176,6 +224,7 @@ class _MainShellState extends MainShellControllerMixin<MainShell> with WidgetsBi
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _backgroundReview?.setForeground(state == AppLifecycleState.resumed);
     if (RealtimeCoordinator.shouldSetBackground(state)) {
       _realtime?.setForeground(false);
       if (state == AppLifecycleState.paused) {

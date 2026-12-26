@@ -1,6 +1,6 @@
 import { Chess, type Square } from 'chess.js';
-import { apiRequest } from './api';
-import { StockfishWorkerClient } from '../engine/stockfishWorker';
+import { apiRequest, getStoredToken } from './api';
+import { StockfishWorkerClient, type SearchResult } from '../engine/stockfishWorker';
 import {
   classifyReviewedMove,
   detectOpeningFromSan,
@@ -9,10 +9,11 @@ import {
   type MoveLabel,
 } from '../chess/classifier';
 import { aggregateMetricsByMode, scoreToCentipawns } from '../chess/accuracyCore.mjs';
+import { replayVariation } from '../chess/variation';
 import { estimateWdlFromCp } from '../chess/wdlUtils';
 
 export const REVIEW_PROFILES = {
-  normal: { variant: 'lite', depth: 8, multipv: 1, hashMb: 16 },
+  normal: { variant: 'lite', depth: 8, multipv: 2, hashMb: 16 },
   full: { variant: 'full', depth: 20, multipv: 2, hashMb: 64 },
 } as const;
 
@@ -61,6 +62,65 @@ export function isTrueMaterialSacrifice(fenBefore: string, fenAfter: string, mov
   return false;
 }
 
+export interface MoveAlternative {
+  uci: string;
+  san: string;
+  evalWhiteCp: number;
+  pvUci: string[];
+  depth?: number | null;
+  mateInWhite?: number | null;
+}
+
+const UCI = /^[a-h][1-8][a-h][1-8][qrbn]?$/;
+const legalPrefix = (fen: string, raw: unknown) => {
+  if (!Array.isArray(raw)) return [];
+  const ucis: string[] = [];
+  for (const uci of raw.slice(0,16)) {
+    if (typeof uci !== 'string' || !UCI.test(uci)) break;
+    ucis.push(uci);
+  }
+  return replayVariation(fen, ucis);
+};
+
+/** Decode only legal, scored roots in the stored order; never promote an orphan alternate to PV1. */
+export function decodeReviewAlternatives(fen: string, bestUci: string, raw: unknown): MoveAlternative[] {
+  if (!Array.isArray(raw)) return [];
+  const out: MoveAlternative[] = [];
+  const seen = new Set<string>();
+  for (const item of raw.slice(0,3)) {
+    if (!item || typeof item.uci !== 'string' || !UCI.test(item.uci) ||
+      !Number.isInteger(item.evalWhiteCp) || Math.abs(item.evalWhiteCp) > 30000 ||
+      (item.depth != null && (!Number.isInteger(item.depth) || item.depth < 1 || item.depth > 80)) ||
+      (item.mateInWhite != null && (!Number.isInteger(item.mateInWhite) || Math.abs(item.mateInWhite) > 200))) continue;
+    const pv = legalPrefix(fen, Array.isArray(item.pvUci) && item.pvUci.length ? item.pvUci : [item.uci]);
+    if (!pv.length || pv[0].uci !== item.uci || seen.has(item.uci)) continue;
+    if (!out.length && item.uci !== bestUci) return [];
+    seen.add(item.uci);
+    out.push({uci:item.uci,san:pv[0].san,evalWhiteCp:item.evalWhiteCp,pvUci:pv.map(p=>p.uci),depth:item.depth ?? null,mateInWhite:item.mateInWhite ?? null});
+  }
+  return out;
+}
+
+/** Only a legal, unbounded scored PV1 matching reported bestmove can support review accuracy.
+ * Alternate ranks must come from that same completed depth, not stale search iterations. */
+export function collectReviewAlternatives(fen: string, result: SearchResult) {
+  const primary = result.lines.find(l=>l.multipv===1);
+  const exact = (l: typeof primary) => Boolean(l && !l.bound && l.depth > 0 && l.score &&
+    (l.score.type === 'cp' || l.score.type === 'mate') && Number.isFinite(l.score.value));
+  if (!primary || !exact(primary) || primary.pv?.[0] !== result.bestMove ||
+      legalPrefix(fen, primary.pv)[0]?.uci !== result.bestMove) {
+    throw new Error('Stockfish returned no completed best-move evaluation');
+  }
+  const candidates = [];
+  for (const line of [primary, ...result.lines.filter(l=>l.multipv!==1).sort((a,b)=>a.multipv-b.multipv)]) {
+    if (!exact(line) || line.depth !== primary.depth || line.multipv < 1 || line.multipv > 3) continue;
+    const pv = legalPrefix(fen,line.pv);
+    if (!pv.length) continue;
+    candidates.push({uci:pv[0].uci,san:pv[0].san,evalWhiteCp:Math.round(Math.max(-30000,Math.min(30000,scoreToCentipawns(line.score)))),pvUci:pv.map(p=>p.uci),depth:line.depth,mateInWhite:line.score.type==='mate'?line.score.value:null});
+  }
+  return {primary, alternatives:decodeReviewAlternatives(fen,result.bestMove,candidates)};
+}
+
 export interface FullReviewedPly {
   ply: number;
   moveNumber: number;
@@ -74,6 +134,7 @@ export interface FullReviewedPly {
   bestMoveUci: string;
   bestMoveSan: string | null;
   pvSan: string[];
+  alternatives?: MoveAlternative[];
   label: MoveLabel;
   accuracy: number;
   cpl: number;
@@ -102,7 +163,8 @@ export function reconstructCachedReview(match: any, pref: any): FullReviewedPly[
       if (p.ply !== i + 1 || (p.playedUci ?? p.uci) !== uci) throw new Error('Review history mismatch');
       const fenBefore = game.fen();
       const move = game.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] || undefined });
-      const evalBeforeCp = p.evalBeforeCp ?? 0, evalAfterCp = p.evalAfterCp ?? 0;
+      if (!Number.isFinite(p.evalBeforeCp) || !Number.isFinite(p.evalAfterCp)) throw new Error('Missing cached evaluation');
+      const evalBeforeCp = p.evalBeforeCp, evalAfterCp = p.evalAfterCp;
       const side = move.color;
       const label = (p.classification ?? p.label ?? 'good') as MoveLabel;
       return {
@@ -114,7 +176,7 @@ export function reconstructCachedReview(match: any, pref: any): FullReviewedPly[
         cpl: p.cpl ?? Math.max(0, (side === 'w' ? 1 : -1) * (evalBeforeCp - evalAfterCp)),
         depth: p.depth ?? pref.actualAvgDepth ?? 0, selDepth: p.selDepth ?? null, nodes: p.nodes ?? null, timeMs: p.timeMs ?? null,
         accuracy: p.accuracy ?? 0, winProbBefore: 0, winProbAfter: 0,
-        wdl: p.wdl ?? estimateWdlFromCp(evalAfterCp), pvSan: p.pvSan ?? [], commentary: p.commentary ?? '',
+        wdl: p.wdl ?? estimateWdlFromCp(evalAfterCp), pvSan: p.pvSan ?? [], alternatives: decodeReviewAlternatives(fenBefore,p.bestUci ?? p.bestMoveUci ?? '',p.alternatives), commentary: p.commentary ?? '',
         isCritical: p.isCritical ?? ['blunder', 'mistake', 'missed_win', 'brilliant', 'great'].includes(label),
       };
     });
@@ -168,6 +230,7 @@ export async function runPositionByPositionAnalysis(params: {
     bestMove: string;
     bestSan: string | null;
     pvSan: string[];
+    alternatives: MoveAlternative[];
     depth: number;
     selDepth: number | null;
     nodes: number | null;
@@ -190,31 +253,20 @@ export async function runPositionByPositionAnalysis(params: {
         ? (replay.turn() === 'w' ? { white: 0, draw: 0, black: 100 } : { white: 100, draw: 0, black: 0 })
         : { white: 0, draw: 100, black: 0 };
       posMeta.push({
-        fen, eval: sc, bestMove: '', bestSan: null, pvSan: [], depth: 0, selDepth: null,
+        fen, eval: sc, bestMove: '', bestSan: null, pvSan: [], alternatives: [], depth: 0, selDepth: null,
         nodes: 0, timeMs: 0, wdl, legalCount,
       });
     } else {
       const res = await params.worker.analyze({
         fen, depth: params.targetDepth, multipv: params.multipv ?? 1,
       });
-      const top = res.lines[0];
-      if (!top?.score || !top.depth) throw new Error('Stockfish returned no completed evaluation');
+      const {primary: top, alternatives} = collectReviewAlternatives(fen,res);
       const sc = top.score;
-      let bestSan: string | null = null;
-      const pvSan: string[] = [];
-      if (res.bestMove && res.bestMove.length >= 4) {
-        const pvGame = new Chess(fen);
-        for (const u of (top?.pv ?? [res.bestMove]).slice(0, 6)) {
-          try {
-            const pm = pvGame.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] || undefined });
-            if (pm) pvSan.push(pm.san);
-          } catch { break; }
-        }
-        bestSan = pvSan[0] ?? null;
-      }
+      const pvSan = replayVariation(fen, alternatives[0].pvUci.slice(0,6)).map(p=>p.san);
+      const bestSan = alternatives[0].san;
       const wdlRaw = top?.wdl ?? estimateWdlFromCp(scoreToCentipawns(sc));
       posMeta.push({
-        fen, eval: sc, bestMove: res.bestMove, bestSan, pvSan,
+        fen, eval: sc, bestMove: res.bestMove, bestSan, pvSan, alternatives,
         depth: top?.depth ?? res.depth ?? 0,
         selDepth: top?.seldepth ?? null,
         nodes: res.nodes ?? top?.nodes ?? null,
@@ -265,6 +317,7 @@ export async function runPositionByPositionAnalysis(params: {
       bestMoveUci: before.bestMove,
       bestMoveSan: before.bestSan,
       pvSan: before.pvSan,
+      alternatives: before.alternatives,
       label: cls.label,
       accuracy: cls.accuracy,
       cpl: cls.cpl,
@@ -318,9 +371,11 @@ export async function submitReviewToServer(params: {
   multipv: number;
   mode: 'standard' | 'balanced' | 'lichess';
   result: Awaited<ReturnType<typeof runPositionByPositionAnalysis>>;
+  isCancelled?: () => boolean;
 }) {
   const { result } = params;
   const pgnHash = await computeCanonicalPgnHash(result.initialFen, result.uciMoves);
+  if (params.isCancelled?.()) throw new Error('CANCELLED');
   const summaryCounts = result.rows.reduce<Record<string, number>>((acc, r) => {
     acc[r.label] = (acc[r.label] ?? 0) + 1;
     return acc;
@@ -342,7 +397,7 @@ export async function submitReviewToServer(params: {
       threads: 1,
       multipv: params.multipv,
       accuracyFormulaVersion: `chess-review-v3.2-${params.mode}`,
-      classificationFormulaVersion: 'ascendra-web-v2',
+      classificationFormulaVersion: 'ascendra-web-v3',
       wdlModelVersion: 'stockfish-wdl-or-logistic-v1',
       executionEnv: 'web_worker_single_thread',
       whiteAccuracy: result.whiteAccuracy,
@@ -368,6 +423,7 @@ export async function submitReviewToServer(params: {
         evalAfterCp: Math.max(-30000, Math.min(30000, scoreToCentipawns(r.evalAfter))),
         mateScore: r.evalAfter.type === 'mate' ? r.evalAfter.value : null,
         pvSan: r.pvSan,
+        alternatives: r.alternatives,
         wdl: r.wdl,
         classification: r.label,
         accuracy: r.accuracy,
@@ -379,7 +435,7 @@ export async function submitReviewToServer(params: {
 
 /**
  * Authorized client worker that claims pending `normal` analysis jobs (never during
- * active competitive games!), executes Stockfish 18 Lite WASM at Depth 8 / MultiPV 1,
+ * active competitive games!), executes Stockfish 18 Lite WASM at Depth 8 / MultiPV 2,
  * and saves real completed reviews permanently to PostgreSQL.
  */
 export async function executePendingAnalysisJob(
@@ -387,13 +443,29 @@ export async function executePendingAnalysisJob(
   onProgress?: (msg: string) => void,
   isCancelled?: () => boolean,
 ): Promise<{ ok: boolean; message: string }> {
-  await apiRequest(`/api/v1/reviews/jobs/${job.id}/claim`, {
+  const token = getStoredToken();
+  let leaseDeadline = Infinity;
+  const cancelled = () => Boolean(isCancelled?.()) || getStoredToken() !== token ||
+    Date.now() + 10_000 >= leaseDeadline;
+  if (!token || cancelled()) return { ok: false, message: 'CANCELLED' };
+  const workerIdentity = `web_bg_${crypto.randomUUID()}`;
+  const claim = await apiRequest<{ job?: { status: string; workerIdentity: string | null; leaseExpiresAt?: string | null } }>(`/api/v1/reviews/jobs/${job.id}/claim`, {
     method: 'POST',
-    body: { workerIdentity: 'web_stockfish18_lite_single', leaseMs: 180_000 },
+    body: { workerIdentity, leaseMs: 180_000 },
   });
+  if (claim.job?.status === 'COMPLETED') return { ok: true, message: 'Review already complete.' };
+  if (claim.job?.status !== 'PROCESSING' || claim.job.workerIdentity !== workerIdentity) {
+    return { ok: false, message: 'Review lease unavailable.' };
+  }
+  leaseDeadline = Date.parse(claim.job.leaseExpiresAt ?? '');
+  if (!Number.isFinite(leaseDeadline)) return { ok: false, message: 'Review lease expiry unavailable.' };
   const profile = REVIEW_PROFILES[job.analysisLevel];
   const worker = new StockfishWorkerClient(profile.variant, {hashMb: profile.hashMb});
+  // Interrupt the active WASM search, not just the next position, when a new
+  // game/foreground review begins or the idle session loses its lease.
+  const cancelWatch = setInterval(() => { if (cancelled()) worker.dispose(); }, 150);
   try {
+    if (cancelled()) throw new Error('CANCELLED');
     const uciMoves = job.match?.uciMoves ?? [];
     const depth = profile.depth;
     const analysis = await runPositionByPositionAnalysis({
@@ -404,9 +476,9 @@ export async function executePendingAnalysisJob(
       mode: 'standard',
       worker,
       onProgress: (msg) => onProgress?.(msg),
-      isCancelled,
+      isCancelled: cancelled,
     });
-    if (isCancelled?.()) throw new Error('CANCELLED');
+    if (cancelled()) throw new Error('CANCELLED');
     await submitReviewToServer({
       matchId: job.matchId,
       analysisLevel: job.analysisLevel,
@@ -414,15 +486,19 @@ export async function executePendingAnalysisJob(
       multipv: profile.multipv,
       mode: 'standard',
       result: analysis,
+      isCancelled: cancelled,
     });
     return { ok: true, message: `Completed ${worker.engineVariant === 'full' ? 'full' : 'normal'} review (avg depth ${analysis.avgDepth}).` };
   } catch (err: any) {
-    await apiRequest(`/api/v1/reviews/jobs/${job.id}/fail`, {
+    // Do not make another account's request if sign-in changed mid-analysis.
+    if (getStoredToken() === token) await apiRequest(`/api/v1/reviews/jobs/${job.id}/fail`, {
       method: 'POST',
-      body: { reason: err?.message || 'Worker interrupted' },
+      body: { reason: (err?.message || 'Worker interrupted').slice(0, 300), workerIdentity,
+        cancelled: cancelled() || err?.message === 'CANCELLED' },
     }).catch(() => {});
     return { ok: false, message: err?.message || 'Failed to execute job.' };
   } finally {
+    clearInterval(cancelWatch);
     worker.dispose();
   }
 }

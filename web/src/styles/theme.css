@@ -2279,3 +2279,162 @@ table.data-table tbody tr.me-row td { background: var(--primary-soft); }
 .gr-wdl { display: grid; gap: 4px; }
 .gr-wdl-bar { display: flex; height: 7px; overflow: hidden; border: 1px solid var(--border-subtle); border-radius: 6px; }
 .gr-wdl-values { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px; font-variant-numeric: tabular-nums; }
+
+/* Compact review drill-down. Buttons are only enabled for nonzero classifications. */
+.gr-class-link { border: 1px solid transparent; border-radius: 6px; background: var(--elevated); color: var(--text); cursor: pointer; min-height: 28px; transition: border-color 120ms, background 120ms; }
+.gr-class-link:hover, .gr-class-link:focus-visible { border-color: var(--accent); background: var(--sidebar); outline-offset: 2px; }
+.gr-class-filter { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; font-size: .76rem; padding-bottom: 5px; border-bottom: 1px solid var(--border-subtle); }
+.gr-class-filter > span { min-width: 0; flex: 1; font-weight: 700; }
+.gr-saved-line { display: grid; gap: 5px; background: var(--elevated); border: 1px solid var(--border-subtle); border-radius: 8px; padding: 8px; }
+.gr-saved-line-head { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; font-size: .8rem; }
+.gr-saved-line-head span { color: var(--muted); font-size: .72rem; }
+.gr-saved-line-moves { display: flex; align-items: center; flex-wrap: wrap; gap: 3px; }
+.gr-saved-line-moves button { font-variant-numeric: tabular-nums; padding: 4px 6px; min-height: 30px; }
+.gr-saved-line-moves button.active { background: var(--sidebar); color: var(--accent); }
+@media (max-width: 980px) {
+  /* All variable review commentary is below the board. It must never move the board's top edge. */
+  .gr-board-col { scroll-margin-top: 62px; overflow-anchor: none; }
+  .gr-header { min-height: 44px; }
+  .gr-player-strip { min-height: 32px; }
+}
+.gr-saved-line-option + .gr-saved-line-option { border-top: 1px solid var(--border-subtle); padding-top: 5px; }
+
+/* Ascendra Game Review: calm obsidian surfaces, focused emerald controls.
+   Scoped to the ready workspace; other application surfaces are unchanged. */
+.gr-shell[data-view-mode] {
+  --gr-ink: #10171c;
+  --gr-panel: #151e23;
+  --gr-raised: #1c282d;
+  --gr-line: #2c3a40;
+  --gr-mint: #70d8ad;
+  --gr-soft: #a3b4bc;
+  gap: 14px;
+}
+.gr-shell[data-view-mode] .gr-header {align-items:center; padding:0 0 8px; border-bottom:1px solid var(--gr-line)}
+.gr-shell[data-view-mode] .gr-header-title h1 {font-size:1.28rem; letter-spacing:-.035em}
+.gr-shell[data-view-mode] .gr-header-actions .btn {border-color:var(--gr-line);background:var(--gr-panel)}
+.gr-shell[data-view-mode] .gr-panel {background:var(--gr-panel);border-color:var(--gr-line); border-radius:12px;box-shadow:0 14px 40px #0003;max-height:none}
+.gr-shell[data-view-mode] .gr-panel-scroll {padding:16px;gap:13px;overflow:visible}
+.gr-section-caption,.gr-final-caption {display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:.7rem;font-weight:700;letter-spacing:.055em;text-transform:uppercase;color:var(--gr-soft)}
+.gr-section-caption span:first-child,.gr-final-caption span:first-child {color:#e2ecee}
+.gr-section-caption span:last-child {font-size:.62rem;font-weight:500;letter-spacing:0;text-transform:none}
+.gr-final-caption {padding:0 1px 4px}.gr-final-caption span:last-child {color:var(--gr-mint);font-variant-numeric:tabular-nums}
+.gr-shell[data-view-mode="summary"] .gr-player-strip {display:none}
+.gr-shell[data-view-mode="summary"] .gr-board-col {max-width:100%}
+.gr-shell[data-view-mode] .gr-board-square {border-radius:7px;overflow:hidden;box-shadow:0 8px 22px #0004}
+.gr-shell[data-view-mode] .gr-summary-players {padding:9px 4px;background:var(--gr-ink);border:1px solid var(--gr-line);border-radius:9px;align-items:center}
+.gr-shell[data-view-mode] .gr-summary-player {gap:4px}
+.gr-shell[data-view-mode] .gr-summary-score {border:0;background:none;color:#edf5f5;padding:0;font-size:1.77rem;letter-spacing:-.05em}
+.gr-shell[data-view-mode] .gr-summary-score.black {color:#c0d7ce}
+.gr-shell[data-view-mode] .gr-summary-result {color:var(--gr-mint);font-size:1.12rem}
+.gr-shell[data-view-mode] .gr-graph-area-wrap {background:#10171c;border-color:var(--gr-line);margin-top:5px;border-radius:6px}
+.gr-shell[data-view-mode] .gr-graph-box {height:54px}
+.gr-shell[data-view-mode] .gr-graph-box path {fill:#99c8b8;opacity:.8}
+.gr-shell[data-view-mode] .gr-class-head {grid-template-columns:44px 1fr 44px;gap:6px;font-size:.66rem}
+.gr-shell[data-view-mode] .gr-class-rows {display:flex;flex-direction:column;align-items:stretch;gap:1px;margin-top:4px}
+.gr-class-entry {display:grid;grid-template-columns:44px minmax(0,1fr) 44px;align-items:center;gap:6px;min-height:29px}
+.gr-class-entry + .gr-class-entry {border-top:1px solid #ffffff08}
+.gr-shell[data-view-mode] .gr-class-row-center {justify-content:flex-start;font-size:.76rem;gap:7px;padding-left:15%;white-space:nowrap}
+.gr-shell[data-view-mode] .gr-class-pill {width:18px;height:18px}
+.gr-shell[data-view-mode] .gr-class-link {background:var(--gr-raised);border:1px solid var(--gr-line);color:#edf5f5;min-height:28px}
+.gr-shell[data-view-mode] .gr-class-link:hover,.gr-shell[data-view-mode] .gr-class-link:focus-visible {border-color:var(--gr-mint);color:var(--gr-mint)}
+.gr-shell[data-view-mode] .gr-class-count:not(button) {color:#8b9da5;font-weight:600}
+.gr-class-total-entry {margin-top:4px}
+.gr-shell[data-view-mode] .gr-class-total {border-top:none;padding:5px 0;color:#c0d0d4;font-weight:800}
+.gr-shell[data-view-mode] .gr-summary-footer,.gr-shell[data-view-mode] .gr-nav-bar {background:var(--gr-ink);border-color:var(--gr-line);padding:10px 12px}
+.gr-shell[data-view-mode] .gr-next-btn {background:#236e53;color:#f2fff8;box-shadow:0 2px 0 #124631;border:1px solid #3b8c6b;border-radius:8px}
+.gr-shell[data-view-mode] .gr-next-btn:focus-visible {outline:2px solid var(--gr-mint);outline-offset:3px}
+.gr-shell[data-view-mode] .gr-panel-tabs {grid-template-columns:1fr 1fr;background:var(--gr-ink);border-bottom:1px solid var(--gr-line)}
+.gr-shell[data-view-mode] .gr-panel-tab.active {border-bottom-color:var(--gr-mint);color:var(--gr-mint);background:var(--gr-panel)}
+.gr-shell[data-view-mode] .gr-coach-card {gap:8px;align-items:stretch}
+.gr-shell[data-view-mode] .gr-coach-avatar {width:31px;height:31px;border:1px solid #335747;background:#17362c;color:var(--gr-mint);border-radius:8px;box-shadow:none}
+.gr-shell[data-view-mode] .gr-coach-avatar svg {width:17px;height:17px}
+.gr-shell[data-view-mode] .gr-coach-bubble {min-height:85px;max-height:85px;background:var(--gr-ink);border:1px solid var(--gr-line);color:#e1ecec;border-radius:8px;box-shadow:none;padding:8px;overflow:auto}
+.gr-shell[data-view-mode] .gr-coach-bubble::before {display:none}
+.gr-shell[data-view-mode] .gr-coach-bubble .gr-coach-text {color:#bccbcf;font-size:.78rem;line-height:1.35}
+.gr-shell[data-view-mode] .gr-coach-bubble .tiny.muted {color:var(--gr-soft)}
+.gr-current-pair {display:grid;grid-template-columns:auto 1fr 1fr;gap:5px;align-items:center;padding:5px 7px;border:1px solid var(--gr-line);background:var(--gr-panel);border-radius:7px;color:var(--gr-soft);font-size:.78rem;font-variant-numeric:tabular-nums}
+.gr-current-pair button {display:flex;align-items:center;justify-content:center;gap:6px;background:var(--gr-ink);border:1px solid transparent;border-radius:5px;min-height:30px;color:#c4d4d8;font-weight:700;cursor:pointer}
+.gr-current-pair button[aria-pressed=true] {border-color:#4c9075;color:#e6f5ec;background:#1d3b31}
+.gr-shell[data-view-mode] .gr-saved-line {border-color:var(--gr-line);background:var(--gr-panel);border-radius:8px;gap:6px}
+.gr-shell[data-view-mode] .gr-saved-line-option {padding:6px 7px;border:1px solid var(--gr-line);border-radius:6px;background:var(--gr-ink)}
+.gr-shell[data-view-mode] .gr-saved-line-option.selected {border-color:#4c9075;background:#192f28}
+.gr-shell[data-view-mode] .gr-saved-line-moves button {min-height:32px;padding:4px 7px;font-weight:600}
+.gr-shell[data-view-mode] .gr-saved-line-moves button.active {color:var(--gr-mint);background:#294c3d;outline:1px solid #4c9075}
+.gr-shell[data-view-mode] .gr-saved-line-head span {color:var(--gr-soft);font-variant-numeric:tabular-nums}
+.gr-shell[data-view-mode] .gr-acc-box {background:var(--gr-ink);border-color:var(--gr-line)}
+@media (max-width:980px) {
+  .gr-shell[data-view-mode] {gap:7px;padding-bottom:104px}
+  .gr-shell[data-view-mode] .gr-header {min-height:39px;padding-bottom:4px}
+  .gr-shell[data-view-mode] .gr-header-title h1 {font-size:1.12rem}
+  .gr-shell[data-view-mode] .gr-header-sub {max-width:min(55vw,240px)}
+  .gr-shell[data-view-mode] .gr-workspace {gap:6px}
+  .gr-shell[data-view-mode] .gr-panel {border-radius:9px;box-shadow:none}
+  .gr-shell[data-view-mode] .gr-panel-scroll {padding:9px;gap:8px}
+  .gr-shell[data-view-mode="summary"] .gr-board-col {width:min(100%,238px);margin-inline:auto;gap:4px}
+  .gr-shell[data-view-mode="summary"] .gr-eval-horiz {display:none}
+  .gr-shell[data-view-mode] .gr-summary-players {padding:5px 2px}
+  .gr-shell[data-view-mode] .gr-summary-player {gap:2px}
+  .gr-shell[data-view-mode] .gr-summary-player > :first-child {display:none}
+  .gr-shell[data-view-mode] .gr-summary-score {font-size:1.4rem}
+  .gr-shell[data-view-mode] .gr-summary-name {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+  .gr-shell[data-view-mode] .gr-class-head {grid-template-columns:1fr 1.8fr 1fr}
+  .gr-shell[data-view-mode] .gr-class-rows {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:3px 6px}
+  .gr-class-entry {grid-template-columns:29px minmax(0,1fr) 29px;gap:2px;min-height:32px;border-top:0!important}
+  .gr-shell[data-view-mode] .gr-class-row-center {justify-content:center;gap:3px;padding-left:0;font-size:.64rem}
+  .gr-shell[data-view-mode] .gr-class-pill {width:15px;height:15px}
+  .gr-shell[data-view-mode] .gr-class-link {min-height:32px}
+  .gr-shell[data-view-mode] .gr-class-count {font-size:.75rem}
+  .gr-class-total-entry {grid-column:1/-1;grid-template-columns:44px 1fr 44px;margin:0;border-top:1px solid var(--gr-line)!important}
+  .gr-shell[data-view-mode] .gr-graph-box {height:42px}
+  .gr-shell[data-view-mode] .gr-mobile-summary-cta,.gr-shell[data-view-mode] .gr-nav-mobile {position:fixed;bottom:var(--gr-footer-offset,0px);left:50%;transform:translateX(-50%);width:min(100%,520px);margin:0;z-index:42;background:var(--gr-ink);border:1px solid var(--gr-line);box-shadow:0 -6px 22px #0005;border-radius:9px 9px 0 0;padding:7px 10px}
+  .gr-shell[data-view-mode] .gr-mobile-summary-cta {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px}
+  .gr-shell[data-view-mode] .gr-nav-mobile {gap:5px}
+  .gr-shell[data-view-mode] .gr-nav-tools .btn {min-height:30px}
+  .gr-shell[data-view-mode] .gr-nav-mobile .gr-next-btn {min-height:40px}
+  .gr-shell[data-view-mode="review"] {padding-bottom:150px}
+  .gr-shell[data-view-mode="review"] .gr-board-col {max-width:100%;gap:4px}
+  .gr-shell[data-view-mode="review"] .gr-board-square {max-width:min(100%,345px);margin-inline:auto}
+  .gr-shell[data-view-mode="review"] .gr-coach-bubble {min-height:72px;max-height:72px}
+  .gr-shell[data-view-mode="review"] .gr-current-pair {padding:3px 6px}
+  .gr-shell[data-view-mode] .gr-saved-line-moves {flex-wrap:nowrap;overflow-x:auto;scrollbar-width:thin}
+  .gr-shell[data-view-mode] .gr-saved-line-moves button {white-space:nowrap;flex-shrink:0}
+}
+@media (max-width:820px) {.gr-shell[data-view-mode] {--gr-footer-offset:var(--bottom-nav-h)}}
+@media (max-width:350px) {
+  .gr-shell[data-view-mode] .gr-class-rows {grid-template-columns:1fr}
+  .gr-class-entry {grid-template-columns:44px 1fr 44px}
+}
+.gr-shell[data-view-mode] .gr-class-head {display:block}
+.gr-class-head-group {display:grid;grid-template-columns:44px 1fr 44px;align-items:center;text-align:center;gap:6px}
+.gr-class-head-mobile {display:none}
+@media (max-width:980px) and (min-width:351px) {
+  .gr-shell[data-view-mode] .gr-class-head {display:grid;grid-template-columns:1fr 1fr;gap:6px}
+  .gr-class-head-group {grid-template-columns:29px 1fr 29px;gap:2px;font-size:.54rem;letter-spacing:0}
+  .gr-class-head-mobile {display:grid}
+}
+@media (max-width:820px) {
+  /* Immersive review has its own back/summary/next controls. Don't stack
+     global navigation and a game-specific fixed toolbar on the same screen. */
+  body:has(.gr-shell[data-view-mode]) .mobile-bar,
+  body:has(.gr-shell[data-view-mode]) .mobile-bottom-nav {display:none}
+  .main-content:has(.gr-shell[data-view-mode]) {padding-bottom:12px}
+  .gr-shell[data-view-mode] {--gr-footer-offset:0px}
+  .gr-shell[data-view-mode] .gr-header {position:sticky;top:0;background:#151b22;z-index:16}
+  .gr-shell[data-view-mode="review"] .gr-board-square {max-width:min(100%,320px)}
+  .gr-shell[data-view-mode="review"] .gr-board-col {scroll-margin-top:45px}
+  .gr-shell[data-view-mode="summary"] .gr-header-title h1 {font-size:1.15rem}
+}
+@media (max-width:980px) and (min-width:351px) {.gr-side-full {display:none}}
+@media (max-width:820px) {
+  .gr-shell[data-view-mode="review"] .gr-board-square {max-width:min(100%,300px)}
+  .gr-shell[data-view-mode="review"] .gr-coach-bubble {min-height:62px;max-height:62px}
+  .gr-shell[data-view-mode="review"] .gr-player-strip {min-height:29px;padding:0 2px}
+  .gr-shell[data-view-mode="review"] .gr-player-strip .gr-player-left > :first-child {transform:scale(.85)}
+  .gr-shell[data-view-mode] .gr-saved-line-option {padding:4px 6px}
+  .gr-shell[data-view-mode] .gr-saved-line {gap:4px;padding:6px}
+}
+@media (max-width:820px) {
+  .gr-shell[data-view-mode="summary"] .gr-board-col {width:min(100%,230px)}
+  .gr-shell[data-view-mode="summary"] .gr-panel-scroll {gap:7px}
+}

@@ -1,8 +1,8 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { GameReviewPage } from '../pages/GameReviewPage';
+import { GameReviewPage, savedReviewVariation } from '../pages/GameReviewPage';
 
 const mockUser = {
   id: 'u-white',
@@ -127,7 +127,8 @@ describe('GameReviewPage Summary + Move-by-Move Chess.com flow', () => {
           bestSan: 'c5',
           evalBeforeCp: 28,
           evalAfterCp: 105,
-          pvSan: ['e5', 'Nf3'],
+          pvSan: ['c5', 'Nf3'],
+          alternatives:[{uci:'c7c5',san:'c5',evalWhiteCp:28,pvUci:['c7c5','g1f3'],depth:20},{uci:'g8f6',san:'Nf6',evalWhiteCp:45,pvUci:['g8f6','b1c3'],depth:20}],
           wdl: { white: 62, draw: 22, black: 16 },
           classification: 'inaccuracy',
           depth: 20,
@@ -152,6 +153,7 @@ describe('GameReviewPage Summary + Move-by-Move Chess.com flow', () => {
     // Summary mode appears first (matches "Game Review - Chess Terms" & mobile summary).
     await waitFor(() => expect(screen.getByLabelText('White Accuracy')).toBeTruthy());
     expect(screen.getByLabelText('Black Accuracy')).toBeTruthy();
+    expect(screen.getByText(/1 move · Full/)).toBeTruthy();
     expect(screen.getByText('Classification')).toBeTruthy();
     expect(screen.getByLabelText('White moves').textContent).toBe('1');
     expect(screen.getByLabelText('Black moves').textContent).toBe('1');
@@ -177,27 +179,72 @@ describe('GameReviewPage Summary + Move-by-Move Chess.com flow', () => {
     expect(screen.getByTestId('review-board').getAttribute('data-fen')).not.toBe(playedFen);
     fireEvent.click(screen.getAllByRole('button',{name:'Show played move'})[0]);
     expect(screen.getByTestId('review-board').getAttribute('data-fen')).toBe(playedFen);
-    // Lines are optional, target only this position, and don't rerun game analysis.
-    engineAnalyzeMock.mockResolvedValueOnce({lines:[{multipv:1,depth:10,score:{type:'cp',value:28},pv:['c7c5','g1f3']}]});
-    fireEvent.click(screen.getByRole('tab',{name:'Lines'}));
-    expect(engineAnalyzeMock).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button',{name:'More lines'}));
-    await waitFor(()=>expect(screen.getByRole('button',{name:'Explore line 1: Nf3'})).toBeTruthy());
-    fireEvent.click(screen.getByRole('button',{name:'Explore line 1: Nf3'}));
+    // Saved line is immediately available, no separate analysis or engine lines tab.
+    expect(screen.queryByRole('tab',{name:'Lines'})).toBeNull();
+    expect(screen.queryByText('Engine Lines')).toBeNull();
+    expect(screen.queryByRole('button',{name:'More lines'})).toBeNull();
+    expect(screen.getByLabelText('Saved engine continuation')).toBeTruthy();
+    expect(screen.getByText('Alternative 2')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button',{name:'Explore alternative 2: Nf6'}));
+    expect(screen.getByLabelText('Evaluation —')).toBeTruthy();
+    expect(screen.getByTestId('review-board').getAttribute('data-fen')).not.toBe(playedFen);
+    fireEvent.click(screen.getByRole('button',{name:'Back to main game'}));
+    fireEvent.click(screen.getByRole('button',{name:'Explore saved line: Nf3'}));
     expect(screen.getByLabelText('Evaluation —')).toBeTruthy();
     fireEvent.click(screen.getByRole('button',{name:'Back to main game'}));
     expect(screen.getByTestId('review-board').getAttribute('data-fen')).toBe(playedFen);
     expect(runReviewMock).not.toHaveBeenCalled();
+    expect(engineAnalyzeMock).not.toHaveBeenCalled();
     // Moves tab shows real notation.
-    fireEvent.click(screen.getByRole('tab', { name: /Moves \(2\)/i }));
+    fireEvent.click(screen.getByRole('tab', { name: /Moves \(1\)/i }));
     await waitFor(() => expect(screen.getByTestId('move-list')).toBeTruthy());
-    expect(screen.getByText('e4')).toBeTruthy();
-    expect(screen.getByText('e5')).toBeTruthy();
+    expect(within(screen.getByTestId('move-list')).getByText('e4')).toBeTruthy();
+    expect(within(screen.getByTestId('move-list')).getByText('e5')).toBeTruthy();
+    const pair=within(screen.getByLabelText('Current move pair'));
+    expect(pair.getByRole('button',{name:'e5'}).getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(pair.getByRole('button',{name:'e4'}));
+    expect(screen.getByTestId('review-board').getAttribute('data-badge')).toBe('★');
+    fireEvent.click(pair.getByRole('button',{name:'e5'}));
 
     // Return to Summary cleanly.
     fireEvent.click(screen.getAllByRole('button', { name: /^Summary$/i })[0]);
     await waitFor(() => expect(screen.getByText('Classification')).toBeTruthy());
     expect(screen.getByTestId('review-board').getAttribute('data-fen')).toBe(playedFen);
+    // Clicking a side-specific count jumps directly to that exact position.
+    fireEvent.click(screen.getByRole('button',{name:'White Best (1)'}));
+    expect(screen.getByTestId('review-board').getAttribute('data-badge')).toBe('★');
+    expect(screen.getAllByLabelText('Classification filter')[0].textContent).toContain('White Best · 1/1');
+    expect(screen.queryByRole('button',{name:'Black Best (0)'})).toBeNull();
+    fireEvent.click(screen.getAllByRole('button',{name:'Summary'})[0]);
+    fireEvent.click(screen.getByRole('button',{name:'Black Inaccuracy (1)'}));
+    expect(screen.getByTestId('review-board').getAttribute('data-fen')).toBe(playedFen);
+    expect(screen.getByTestId('review-board').getAttribute('data-badge')).toBe('?!');
+  });
+
+  it('filters matching moves by side and steps through every occurrence without touching other plies', async () => {
+    const match={id:'m-filter',whiteUserId:'u-white',blackUserId:'u-black',initialFen:'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',moves:['e2e4','e7e5','g1f3','b8c6'].map(uci=>({uci}))};
+    const cached={analysisLevel:'normal',actualAvgDepth:10,positions:match.moves.map((m,i)=>({ply:i+1,playedUci:m.uci,bestUci:m.uci,classification:'best',evalBeforeCp:20,evalAfterCp:20,depth:10}))};
+    apiRequestMock.mockImplementation(async (path:string)=>path.endsWith('/review')?{preferred:cached}:match);
+    render(<MemoryRouter initialEntries={['/review?matchId=m-filter']}><Routes><Route path="/review" element={<GameReviewPage/>}/></Routes></MemoryRouter>);
+    await waitFor(()=>expect(screen.getByRole('button',{name:'White Best (2)'})).toBeTruthy());
+    fireEvent.click(screen.getByRole('button',{name:'White Best (2)'}));
+    const first=screen.getByTestId('review-board').getAttribute('data-fen');
+    expect(screen.getAllByLabelText('Classification filter')[0].textContent).toContain('1/2');
+    fireEvent.click(screen.getAllByRole('button',{name:'Next matching move'})[0]);
+    expect(screen.getByTestId('review-board').getAttribute('data-fen')).not.toBe(first);
+    expect(screen.getAllByLabelText('Classification filter')[0].textContent).toContain('2/2');
+    expect((screen.getAllByRole('button',{name:'Next matching move'})[0] as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getAllByRole('button',{name:'Previous matching move'})[0]);
+    expect(screen.getByTestId('review-board').getAttribute('data-fen')).toBe(first);
+    fireEvent.click(screen.getAllByRole('button',{name:'All moves'})[0]);
+    expect(screen.queryByLabelText('Classification filter')).toBeNull();
+  });
+
+  it('does not present a contradictory or illegal saved line as the engine recommendation', () => {
+    const row: any = {fenBefore:'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1',bestMoveUci:'c7c5',pvSan:['e5','Nf3']};
+    expect(savedReviewVariation(row).map(m=>m.san)).toEqual(['c5']);
+    expect(savedReviewVariation({...row,pvSan:['c5','Nf3','illegal']}).map(m=>m.san)).toEqual(['c5','Nf3']);
+    expect(savedReviewVariation({...row,bestMoveUci:'a1a8'})).toEqual([]);
   });
 
   it('does not claim 100% completion while final position is still being analyzed', async () => {

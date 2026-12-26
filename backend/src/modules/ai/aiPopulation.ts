@@ -102,16 +102,16 @@ const EXTRA_FIRST = [
   'Asha', 'Deepak', 'Vikas', 'Anil', 'Ramesh', 'Kriti', 'Pallavi', 'Sonia', 'Aarohi', 'Nitin',
 ];
 
-const EXTRA_LAST = [
-  'Khanna', 'Bhatt', 'Tiwari', 'Choudhary', 'Pandey', 'Iyer', 'Menon', 'Reddy', 'Bose', 'Das',
-  'Bennett', 'Hayes', 'Foster', 'Reed', 'Cole', 'Schmidt', 'Moreau', 'Bianchi', 'Gomez', 'Alvarez',
-  'Sato', 'Kato', 'Kim', 'Lee', 'Wang', 'Zhang', 'Volkov', 'Kowalski', 'Hansen', 'Silva',
-];
-
-const COUNTRY_POOL = [
-  'IN', 'IN', 'IN', 'NP', 'US', 'GB', 'DE', 'FR', 'RU', 'JP', 'CN', 'BR',
-  'CA', 'AU', 'NO', 'ES', 'IT', 'BD', 'ID', 'VN', 'PH', 'KR', 'NL', 'SE',
-  'PL', 'UA', 'AR', 'MX', 'TH', 'EG', 'PT', 'SG', 'PK', 'LK', 'TR', 'NZ', 'CH',
+// These are explicitly designed fictional roster attributes, not a nationality
+// inference about real people. Keep handles/names stable; assign each family
+// pool one consistent flag instead of mixing independently chosen countries.
+const EXTRA_LAST: ReadonlyArray<readonly [string, string]> = [
+  ['Khanna', 'IN'], ['Bhatt', 'IN'], ['Tiwari', 'IN'], ['Choudhary', 'IN'], ['Pandey', 'IN'],
+  ['Iyer', 'IN'], ['Menon', 'IN'], ['Reddy', 'IN'], ['Bose', 'IN'], ['Das', 'IN'],
+  ['Bennett', 'US'], ['Hayes', 'GB'], ['Foster', 'CA'], ['Reed', 'US'], ['Cole', 'AU'],
+  ['Schmidt', 'DE'], ['Moreau', 'FR'], ['Bianchi', 'IT'], ['Gomez', 'ES'], ['Alvarez', 'MX'],
+  ['Sato', 'JP'], ['Kato', 'JP'], ['Kim', 'KR'], ['Lee', 'KR'], ['Wang', 'CN'],
+  ['Zhang', 'CN'], ['Volkov', 'RU'], ['Kowalski', 'PL'], ['Hansen', 'NO'], ['Silva', 'BR'],
 ];
 
 const PERSONALITIES: readonly AiPersonality[] = [
@@ -191,9 +191,9 @@ export function generateAiPopulation(count = 220): AiIdentityRecord[] {
     } else {
       const idx = i - BASE_NAMES.length;
       const fn = EXTRA_FIRST[idx % EXTRA_FIRST.length];
-      const ln = EXTRA_LAST[Math.floor(idx / EXTRA_FIRST.length) % EXTRA_LAST.length];
+      const [ln, rosterCountry] = EXTRA_LAST[Math.floor(idx / EXTRA_FIRST.length) % EXTRA_LAST.length];
       displayName = `${fn} ${ln}`;
-      countryCode = COUNTRY_POOL[(i * 7 + idx) % COUNTRY_POOL.length];
+      countryCode = rosterCountry;
     }
 
     const handle = `ai_${String(i + 1).padStart(4, '0')}`;

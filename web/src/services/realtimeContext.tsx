@@ -4,6 +4,7 @@ import { io, type Socket } from 'socket.io-client';
 import { ACTIVE_MATCH_KEY, API_BASE_URL, apiRequest, getStoredToken } from './api';
 import { useAuth } from './authContext';
 import { runSilentBackgroundReviewPass } from './backgroundReviewWorker';
+import { useThemePrefs } from './themeContext';
 
 export interface IncomingChallengeItem {
   id: string;
@@ -81,6 +82,7 @@ function normalizeChallenge(raw: any): IncomingChallengeItem | null {
 
 export const RealtimeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user } = useAuth();
+  const { prefs } = useThemePrefs();
   const navigate = useNavigate();
   const [socket, setSocket] = useState<Socket | null>(null);
   const [connected, setConnected] = useState(false);
@@ -265,13 +267,16 @@ export const RealtimeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   // Opportunistic silent background review pass when signed in & idle (zero "Process Now" needed!)
   useEffect(() => {
-    if (!user || isInActiveGame) return;
+    if (!user || isInActiveGame || !prefs.reviewAutoStart) return;
     let cancelled = false;
-    const pass = () => void runSilentBackgroundReviewPass({ isInActiveGame, isCancelled: () => cancelled });
+    const pass = () => void runSilentBackgroundReviewPass({
+      isInActiveGame, autoStart: prefs.reviewAutoStart,
+      isCancelled: () => cancelled || document.hidden,
+    });
     const t = setTimeout(pass, 8000);
     const retry = setInterval(pass, 30_000);
     return () => { cancelled = true; clearTimeout(t); clearInterval(retry); };
-  }, [user, isInActiveGame]);
+  }, [user, isInActiveGame, prefs.reviewAutoStart]);
 
   const dismissPopup = useCallback((challengeId: string) => {
     setPopupQueue((prev) => prev.filter((id) => id !== challengeId));

@@ -72,6 +72,16 @@ export function computeCanonicalPgnHash(initialFen: string, uciMoves: string[]):
   return crypto.createHash('sha256').update(canonical).digest('hex');
 }
 
+const reviewUciSchema = z.string().regex(/^[a-h][1-8][a-h][1-8][qrbn]?$/);
+export const moveAlternativeSchema = z.object({
+  uci: reviewUciSchema,
+  san: z.string().min(1).max(12),
+  evalWhiteCp: z.number().int().min(-30000).max(30000),
+  pvUci: z.array(reviewUciSchema).max(16).default([]),
+  depth: z.number().int().min(1).max(80).nullable().optional(),
+  mateInWhite: z.number().int().min(-200).max(200).nullable().optional(),
+}).refine(a => a.pvUci.length === 0 || a.pvUci[0] === a.uci, { message: 'PV must start with the scored move' });
+
 export const compactPositionSchema = z.object({
   ply: z.number().int().min(1).max(600),
   moveNumber: z.number().int().min(1).max(300),
@@ -88,6 +98,7 @@ export const compactPositionSchema = z.object({
   evalAfterCp: z.number().int().min(-30000).max(30000),
   mateScore: z.number().int().min(-200).max(200).nullable().optional(),
   pvSan: z.array(z.string().max(12)).max(12).optional().default([]),
+  alternatives: z.array(moveAlternativeSchema).max(3).refine(a => new Set(a.map(x => x.uci)).size === a.length, { message: 'Alternative roots must be distinct' }).optional(),
   wdl: z
     .object({
       white: z.number().min(0).max(100),
@@ -201,12 +212,21 @@ export interface AnalysisJobRecord {
 export function pickPreferredReview(reviews: StoredGameReviewRecord[]): StoredGameReviewRecord | null {
   const completed = reviews.filter((r) => r.completionStatus === 'completed' && r.verificationStatus !== 'rejected');
   if (completed.length === 0) return null;
-  return [...completed].sort((a, b) => {
+  return [...completed].reverse().sort((a, b) => {
     const provRank = (r: StoredGameReviewRecord) => (r.verificationStatus === 'verified' ? 2 : 1);
     if (provRank(a) !== provRank(b)) return provRank(b) - provRank(a);
     const levelRank = (r: StoredGameReviewRecord) => (r.analysisLevel === 'full' ? 2 : 1);
     if (levelRank(a) !== levelRank(b)) return levelRank(b) - levelRank(a);
-    return (b.actualAvgDepth ?? 0) - (a.actualAvgDepth ?? 0);
+    const depthDiff = (b.actualAvgDepth ?? 0) - (a.actualAvgDepth ?? 0);
+    if (depthDiff) return depthDiff;
+    const completionTime = (r: StoredGameReviewRecord) => Date.parse(r.completedAt ?? r.createdAt) || 0;
+    const timeDiff = completionTime(b) - completionTime(a);
+    if (timeDiff) return timeDiff;
+    const createdDiff = (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0);
+    if (createdDiff) return createdDiff;
+    const richness = (r: StoredGameReviewRecord) => (r.positions ?? []).reduce((n,p)=>n+(p.alternatives?.length ?? 0),0);
+    return richness(b) - richness(a); // exact tie: reverse() prefers newest insertion
+
   })[0];
 }
 

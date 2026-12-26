@@ -278,8 +278,7 @@ export class PostgresPersistence implements AvatarStorageProvider {
     );
     if (res.rows.length > 0 && res.rows[0].payload) {
       hydrateStoreFromPayload(store, res.rows[0].payload);
-      // Ensure any new AI identities are seeded idempotently without resetting existing ratings!
-      store.seedAiPopulation();
+      // Hydration has already reconciled the fictional roster country flags without resetting ratings.
       // Mark already-completed matches and ledger records so subsequent flushes are incremental!
       for (const m of store.matches.values()) {
         if (m.status === 'completed') this.persistedCompletedMatchIds.add(m.id);
@@ -391,7 +390,10 @@ export class PostgresPersistence implements AvatarStorageProvider {
         created_at timestamptz,
         last_match_at timestamptz
       )
-      ON CONFLICT (id) DO NOTHING`,
+      ON CONFLICT (id) DO UPDATE SET country_code = EXCLUDED.country_code
+      WHERE ai_identities.handle = EXCLUDED.handle
+        AND ai_identities.display_name = EXCLUDED.display_name
+        AND ai_identities.country_code IS DISTINCT FROM EXCLUDED.country_code`,
       [JSON.stringify(rows)],
     );
   }
@@ -1411,6 +1413,9 @@ export function hydrateStoreFromPayload(store: AscendraStore, data: PersistedSto
   if (data.aiIdentities && data.aiIdentities.length > 0) {
     for (const [k, v] of data.aiIdentities) store.aiIdentities.set(k, v as never);
   }
+  // Apply deterministic roster flag corrections to old snapshots after matches
+  // and identities are loaded. No rating, history, or human flag is changed.
+  store.seedAiPopulation();
   store.aiRatingHistory.splice(0, store.aiRatingHistory.length, ...((data.aiRatingHistory ?? []) as never[]));
   store.gameReviews.clear();
   for (const [k, v] of data.gameReviews ?? []) store.gameReviews.set(k, v as never);

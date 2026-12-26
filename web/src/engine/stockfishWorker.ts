@@ -38,6 +38,7 @@ export interface EngineLine {
   seldepth?: number;
   nodes?: number;
   score: EngineScore; // White-POV!
+  bound?: 'lower' | 'upper'; // UCI aspiration bound is not an exact score
   wdl?: WdlProbability;
   pv: string[];
 }
@@ -238,6 +239,7 @@ export class StockfishWorkerClient {
     if (!score || depth === 0) return;
     const entry: EngineLine = {
       multipv,
+      bound: tokens.includes('lowerbound') ? 'lower' : tokens.includes('upperbound') ? 'upper' : undefined,
       depth,
       seldepth,
       nodes,

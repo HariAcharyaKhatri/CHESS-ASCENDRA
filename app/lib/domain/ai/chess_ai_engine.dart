@@ -66,6 +66,7 @@ class StockfishPvLine {
   final int multipv;
   final int scoreCp; // side-to-move perspective
   final bool isMate;
+  final bool isBound;
   final int? mateIn;
   final int? depth;
   final int? selDepth;
@@ -78,6 +79,7 @@ class StockfishPvLine {
     required this.multipv,
     required this.scoreCp,
     this.isMate = false,
+    this.isBound = false,
     this.mateIn,
     this.depth,
     this.selDepth,
@@ -228,8 +230,11 @@ class SharedStockfishService {
     required String positionCommand,
     required String goCommand,
     Duration timeout = const Duration(seconds: 15),
+    bool Function()? isCancelled,
   }) {
+    if (isCancelled?.call() == true) return Future.value(null);
     return runExclusive<StockfishSearchResult>((engine) async {
+      if (isCancelled?.call() == true) return null;
       for (final opt in setOptions) {
         if (opt == 'uci') continue;
         engine.send(opt);
@@ -242,13 +247,14 @@ class SharedStockfishService {
         timeout: const Duration(seconds: 5),
       );
 
+      if (isCancelled?.call() == true) return null;
       final bestCompleter = Completer<String?>();
       final linesByPv = <int, StockfishPvLine>{};
       final sub = engine.stdout.listen((raw) {
         final line = raw.trim();
         if (line.startsWith('info ')) {
           final parsed = parseInfoLine(line);
-          if (parsed != null) {
+          if (parsed != null && !parsed.isBound) {
             linesByPv[parsed.multipv] = parsed;
           }
         } else if (line.startsWith('bestmove')) {
@@ -257,10 +263,25 @@ class SharedStockfishService {
         }
       });
 
+      Timer? cancellationPoll;
       try {
+        if (isCancelled?.call() == true) return null;
+        if (isCancelled != null) {
+          cancellationPoll = Timer.periodic(const Duration(milliseconds: 50), (timer) {
+            if (!isCancelled()) return;
+            timer.cancel();
+            try { engine.send('stop'); } catch (_) {}
+            if (!bestCompleter.isCompleted) bestCompleter.complete(null);
+          });
+        }
         engine.send(positionCommand);
         engine.send(goCommand);
         final best = await bestCompleter.future.timeout(timeout);
+        if (isCancelled?.call() == true) {
+          // Never allow a late bestmove from a cancelled review into a live game.
+          await _disposeEngine();
+          return null;
+        }
         if (best == null || best.isEmpty) return null;
         final sorted = linesByPv.values.toList()
           ..sort((a, b) => a.multipv.compareTo(b.multipv));
@@ -269,9 +290,13 @@ class SharedStockfishService {
         try {
           engine.send('stop');
         } catch (_) {}
+        // Invalidate the runner before releasing the FIFO lock. A late
+        // bestmove/info from this timed-out search must not complete the next.
         debugPrint('[Stockfish] Timed out waiting for bestmove ($goCommand)');
+        await _disposeEngine();
         return null;
       } finally {
+        cancellationPoll?.cancel();
         await sub.cancel();
       }
     });
@@ -339,6 +364,7 @@ class SharedStockfishService {
       multipv: multipv,
       scoreCp: scoreCp,
       isMate: isMate,
+      isBound: RegExp(r'\b(?:lowerbound|upperbound)\b').hasMatch(line),
       mateIn: mateIn,
       depth: depthMatch != null ? int.tryParse(depthMatch.group(1)!) : null,
       selDepth: selDepthMatch != null ? int.tryParse(selDepthMatch.group(1)!) : null,

@@ -18,9 +18,10 @@ import { ChessBoard } from '../components/ChessBoard';
 import { CountryFlag } from '../components/CountryFlag';
 import { MoveList } from '../components/MoveList';
 import { MoveBadgeGlyph } from '../components/MoveBadge';
-import { EngineLinesPanel, VariationControls, type ExploredVariation } from '../components/EngineLinesPanel';
+import { type ExploredVariation } from '../components/EngineLinesPanel';
 import { PlayerAvatar } from '../components/PlayerAvatar';
-import { StockfishWorkerClient, type EngineLine } from '../engine/stockfishWorker';
+import { StockfishWorkerClient } from '../engine/stockfishWorker';
+import { replayVariation, type VariationPly } from '../chess/variation';
 import { formatWhiteScore, LABEL_META, type EngineScore, type MoveLabel } from '../chess/classifier';
 import { estimatePerformanceRatingDetails, scoreToCentipawns, formatAccuracy } from '../chess/accuracyCore.mjs';
 import { apiRequest } from '../services/api';
@@ -32,6 +33,7 @@ import {
   reconstructCachedReview,
   REVIEW_PROFILES,
   beginForegroundReview,
+  decodeReviewAlternatives,
 } from '../services/reviewSync';
 
 const CLASS_ORDER: MoveLabel[] = [
@@ -47,6 +49,11 @@ const CLASS_ORDER: MoveLabel[] = [
   'blunder',
   'forced',
 ];
+
+function fullMoveCountText(halfMoves: number): string {
+  const count = Math.ceil(halfMoves / 2);
+  return `${count} ${count === 1 ? 'move' : 'moves'}`;
+}
 
 function computeEvalPercentWhite(score: EngineScore | null): number {
   if (!score) return 50;
@@ -68,6 +75,37 @@ function formatCompactEval(score: EngineScore | null): string {
   return `${val > 0 ? '+' : ''}${Math.abs(val) >= 10 ? val.toFixed(0) : val.toFixed(1)}`;
 }
 
+/** Saved review PV is SAN. Replay only the genuine legal prefix from the pre-move FEN.
+ * Older clients sometimes saved a played line instead of the recorded best line.
+ * Do not mislabel it as an engine recommendation: fall back to the one verified best move. */
+export function savedReviewVariation(row: FullReviewedPly | null): VariationPly[] {
+  if (!row?.bestMoveUci || row.bestMoveUci.length < 4) return [];
+  try {
+    const best = replayVariation(row.fenBefore, [row.bestMoveUci]);
+    if (!best.length) return [];
+    const g = new Chess(row.fenBefore);
+    const ucis: string[] = [];
+    for (const san of row.pvSan.slice(0,12)) {
+      try { const move = g.move(san); ucis.push(`${move.from}${move.to}${move.promotion ?? ''}`); }
+      catch { break; }
+    }
+    if (ucis[0] !== row.bestMoveUci) return best;
+    return replayVariation(row.fenBefore, ucis);
+  } catch { return []; }
+}
+
+export function savedReviewLines(row: FullReviewedPly | null): {rank:number; plies:VariationPly[]; score:EngineScore; depth:number|null}[] {
+  if (!row) return [];
+  const alternatives = decodeReviewAlternatives(row.fenBefore,row.bestMoveUci,row.alternatives);
+  if (alternatives.length) return alternatives.map((a,i)=>({
+    rank:i+1, plies:replayVariation(row.fenBefore,a.pvUci),
+    score:a.mateInWhite != null ? {type:'mate',value:a.mateInWhite} : {type:'cp',value:a.evalWhiteCp},
+    depth:a.depth ?? null,
+  }));
+  const legacy = savedReviewVariation(row);
+  return legacy.length ? [{rank:1,plies:legacy,score:row.evalBefore,depth:row.depth || null}] : [];
+}
+
 /**
  * Chess.com-style two-mode Game Review UI:
  * - Summary mode (default on open):
@@ -77,9 +115,9 @@ function formatCompactEval(score: EngineScore | null): string {
  *   - Mobile ("Game Review Now On Mobile Apps"): header, full-width board, player accuracy
  *     boxes, symmetric classification counts, evaluation graph, and Start Review CTA.
  * - Move-by-move Review mode ("Game Review Now With New Features"):
- *   - Coach feedback speech bubble (above board on mobile, top of panel on desktop),
+ *   - Coach feedback speech bubble (below board on mobile, top of panel on desktop),
  *     board with floating classification badge & best-move arrow, horizontal/vertical eval bar,
- *     Moves & on-demand Lines tabs, and sticky bottom controls with prominent green Next button.
+ *     Moves and inline saved continuations, and sticky bottom controls with prominent green Next button.
  * Uses strictly real review/engine data — never invents evaluations or classifications.
  */
 export const GameReviewPage: React.FC = () => {
@@ -116,14 +154,20 @@ export const GameReviewPage: React.FC = () => {
   // 'summary' = board + graph + accuracy + classifications + Start Review
   // 'review'  = coach speech bubble + move-by-move navigation + prominent Next button
   const [viewMode, setViewMode] = useState<'summary' | 'review'>('summary');
-  const [panelTab, setPanelTab] = useState<'coach' | 'moves' | 'lines'>('coach');
+  const [panelTab, setPanelTab] = useState<'coach' | 'moves'>('coach');
   const [selPly, setSelPly] = useState(0);
   const [variation, setVariation] = useState<ExploredVariation | null>(null);
-  const [positionLines, setPositionLines] = useState<EngineLine[]>([]);
-  const [wantLines, setWantLines] = useState(false);
-  const [lineStatus, setLineStatus] = useState('');
+  const [classFilter, setClassFilter] = useState<{ side: 'w' | 'b'; label: MoveLabel } | null>(null);
+  const boardRef = useRef<HTMLDivElement | null>(null);
+  const scrollOnOpen = useRef(false);
   const [showBest, setShowBest] = useState(false);
   const [flipped, setFlipped] = useState(false);
+  const [compactLayout, setCompactLayout] = useState(() => typeof window !== 'undefined' && window.innerWidth <= 980);
+  useEffect(() => {
+    const onResize = () => setCompactLayout(window.innerWidth <= 980);
+    window.addEventListener('resize',onResize);
+    return () => window.removeEventListener('resize',onResize);
+  },[]);
 
   const sfRef = useRef<StockfishWorkerClient | null>(null);
 
@@ -160,6 +204,7 @@ export const GameReviewPage: React.FC = () => {
     setWhitePerf(null);
     setBlackPerf(null);
     setViewMode('summary');
+    setClassFilter(null);
     setPanelTab('coach');
     setSelPly(0);
 
@@ -353,38 +398,16 @@ export const GameReviewPage: React.FC = () => {
   const activeRow = selPly > 0 ? rows[selPly - 1] : null;
   useEffect(() => setShowBest(false), [selPly, matchId]);
   const lineFen = activeRow?.fenBefore ?? rows[0]?.fenBefore ?? new Chess().fen();
+  useEffect(() => { setVariation(null); }, [lineFen, matchId, selPly]);
   useEffect(() => {
-    setVariation(null);
-    setPositionLines([]);
-    setWantLines(false);
-  }, [lineFen, matchId, selPly]);
-  useEffect(() => {
-    if (!wantLines || stage !== 'ready') return;
-    let cancelled = false;
-    const endForeground = beginForegroundReview();
-    const worker = new StockfishWorkerClient('lite');
-    setLineStatus('Calculating three variations…');
-    void worker
-      .analyze({ fen: lineFen, depth: 10, multipv: 3 })
-      .then((res) => {
-        if (!cancelled) {
-          setPositionLines(res.lines);
-          setLineStatus('');
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setLineStatus('Unable to calculate lines. Turn off and retry.');
-      })
-      .finally(() => {
-        worker.dispose();
-        endForeground();
-      });
-    return () => {
-      cancelled = true;
-      worker.dispose();
-      endForeground();
-    };
-  }, [wantLines, stage, lineFen]);
+    if (viewMode !== 'review' || !scrollOnOpen.current) return;
+    scrollOnOpen.current = false;
+    const frame = requestAnimationFrame(() => {
+      if (window.innerWidth <= 980) window.scrollTo({top:0,behavior:'instant'});
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [viewMode, selPly]);
+  const savedLines = useMemo(() => savedReviewLines(activeRow), [activeRow]);
 
   const canShowBest = useMemo(() => {
     if (!activeRow?.bestMoveUci || activeRow.bestMoveUci.length < 4) return false;
@@ -452,15 +475,28 @@ export const GameReviewPage: React.FC = () => {
     return `M 0,100 L ${pts.join(' L ')} L 100,100 Z`;
   }, [rows]);
 
-  const returnToSummary = () => {
-    setViewMode('summary'); setSelPly(rows.length); setPanelTab('coach');
-    setVariation(null); setShowBest(false); setWantLines(false); setPositionLines([]);
+  const matchingPlies = useMemo(() => classFilter ? rows.filter(r => r.side === classFilter.side && r.label === classFilter.label).map(r=>r.ply) : [], [classFilter,rows]);
+  const jumpFiltered = (dir: -1 | 1) => {
+    const target = dir === 1 ? matchingPlies.find(p=>p>selPly) : [...matchingPlies].reverse().find(p=>p<selPly);
+    if (target != null) { setVariation(null); setShowBest(false); setSelPly(target); }
+  };
+  const openClassification = (side: 'w' | 'b', label: MoveLabel) => {
+    const first = rows.find(r=>r.side===side && r.label===label);
+    if (!first) return;
+    startGuidedReview('coach', first.ply);
+    setClassFilter({side,label});
   };
 
-  const startGuidedReview = (tab: 'coach' | 'moves' | 'lines' = 'coach', ply = 1) => {
+  const returnToSummary = () => {
+    setViewMode('summary'); setSelPly(rows.length); setPanelTab('coach');
+    setVariation(null); setShowBest(false); setClassFilter(null);
+  };
+
+  const startGuidedReview = (tab: 'coach' | 'moves' = 'coach', ply = 1) => {
     setViewMode('review');
     setPanelTab(tab);
-    setVariation(null); setShowBest(false); setWantLines(false); setPositionLines([]);
+    if (viewMode === 'summary') scrollOnOpen.current = true;
+    setVariation(null); setShowBest(false); setClassFilter(null);
     setSelPly(rows.length ? Math.max(0, Math.min(rows.length, ply)) : 0);
   };
 
@@ -513,7 +549,7 @@ export const GameReviewPage: React.FC = () => {
                         <span>{b.displayName}</span>
                       </div>
                       <div className="tiny muted">
-                        {m.timeControlLabel} · {m.moves?.length ?? 0} plies · {m.outcome?.replace('_', ' ') ?? m.status}
+                        {m.timeControlLabel} · {fullMoveCountText(m.moves?.length ?? 0)} · {m.outcome?.replace('_', ' ') ?? m.status}
                       </div>
                     </div>
                   </div>
@@ -635,7 +671,7 @@ export const GameReviewPage: React.FC = () => {
   };
 
   const renderEvalGraph = () => (
-    <div className="gr-graph-area-wrap">
+    <div className="gr-graph-section"><div className="gr-section-caption"><span>Evaluation</span><span>White perspective</span></div><div className="gr-graph-area-wrap">
       <svg
         viewBox="0 0 100 100"
         className="gr-graph-box"
@@ -643,6 +679,8 @@ export const GameReviewPage: React.FC = () => {
         onClick={handleGraphClick}
         role="img"
         aria-label="Evaluation graph — click to jump to a move"
+        tabIndex={0}
+        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); startGuidedReview('coach', 1); } }}
       >
         <path d={areaPathWhite} fill="#eef1f5" />
         <line x1="0" y1="50" x2="100" y2="50" stroke="rgba(110,120,132,0.5)" strokeWidth="1" />
@@ -657,7 +695,7 @@ export const GameReviewPage: React.FC = () => {
           />
         )}
       </svg>
-    </div>
+    </div></div>
   );
 
   const renderWdl = () => displayedWdl ? (
@@ -676,14 +714,18 @@ export const GameReviewPage: React.FC = () => {
     </div>
   ) : null;
 
+  const classCount = (side: 'w' | 'b', label: MoveLabel) => {
+    const count = countsBySide[side][label] ?? 0;
+    return count ? <button type="button" className="gr-class-count gr-class-link" aria-label={`${side === 'w' ? 'White' : 'Black'} ${LABEL_META[label].name} (${count})`} onClick={()=>openClassification(side,label)}>{count}</button> :
+      <span className="gr-class-count" aria-label={`${side === 'w' ? 'White' : 'Black'} ${LABEL_META[label].name} (0)`}>0</span>;
+  };
   const renderClassTable = () => (
     <div>
       <div className="gr-class-table gr-class-head">
-        <span style={{ textAlign: 'center' }}>White</span>
-        <span style={{ textAlign: 'center' }}>Classification</span>
-        <span style={{ textAlign: 'center' }}>Black</span>
+        <div className="gr-class-head-group"><span>W<span className="gr-side-full">hite</span></span><span>Classification</span><span>B<span className="gr-side-full">lack</span></span></div>
+        <div className="gr-class-head-group gr-class-head-mobile" aria-hidden="true"><span>W</span><span>Move quality</span><span>B</span></div>
       </div>
-      <div className="gr-class-table" style={{ marginTop: 6 }}>
+      <div className="gr-class-table gr-class-rows">
         {CLASS_ORDER.filter((k) => {
           // Always show the core Chess.com tiers cleanly in Summary mode, hide empty rare rows.
           if (k === 'brilliant' || k === 'great' || k === 'best' || k === 'excellent' || k === 'good' || k === 'book' || k === 'inaccuracy' || k === 'mistake' || k === 'missed_win' || k === 'blunder') {
@@ -691,25 +733,25 @@ export const GameReviewPage: React.FC = () => {
           }
           return (countsBySide.w[k] ?? 0) > 0 || (countsBySide.b[k] ?? 0) > 0;
         }).map((k) => (
-          <React.Fragment key={k}>
-            <span className="gr-class-count">{countsBySide.w[k] ?? 0}</span>
+          <div className="gr-class-entry" key={k}>
+            {classCount('w', k)}
             <span className="gr-class-row-center">
               <span className="gr-class-pill" style={{ background: LABEL_META[k].color }}>
                 <MoveBadgeGlyph label={k} size={12} color="#0b1117" />
               </span>
               <span style={{ color: LABEL_META[k].color }}>{LABEL_META[k].name}</span>
             </span>
-            <span className="gr-class-count">{countsBySide.b[k] ?? 0}</span>
-          </React.Fragment>
+            {classCount('b', k)}
+          </div>
         ))}
-        {(countsBySide.unknownWhite > 0 || countsBySide.unknownBlack > 0) && <>
+        {(countsBySide.unknownWhite > 0 || countsBySide.unknownBlack > 0) && <div className="gr-class-entry">
           <span className="gr-class-count">{countsBySide.unknownWhite}</span>
           <span className="gr-class-row-center muted">Other / unclassified</span>
           <span className="gr-class-count">{countsBySide.unknownBlack}</span>
-        </>}
-        <span className="gr-class-count gr-class-total" aria-label="White moves">{countsBySide.totalWhite}</span>
+        </div>}
+        <div className="gr-class-entry gr-class-total-entry"><span className="gr-class-count gr-class-total" aria-label="White moves">{countsBySide.totalWhite}</span>
         <span className="gr-class-row-center gr-class-total">Total moves</span>
-        <span className="gr-class-count gr-class-total" aria-label="Black moves">{countsBySide.totalBlack}</span>
+        <span className="gr-class-count gr-class-total" aria-label="Black moves">{countsBySide.totalBlack}</span></div>
       </div>
     </div>
   );
@@ -752,7 +794,6 @@ export const GameReviewPage: React.FC = () => {
                 {activeRow.bestMoveSan && activeRow.label !== 'best' && activeRow.label !== 'brilliant'
                   ? ` Best move: ${activeRow.bestMoveSan}.`
                   : ''}
-                {activeRow.pvSan.length > 1 ? ` Line: ${activeRow.pvSan.slice(0, 5).join(' ')}` : ''}
               </div>
             </>
           ) : (
@@ -771,8 +812,26 @@ export const GameReviewPage: React.FC = () => {
     );
   };
 
+  const renderSavedLines = () => (viewMode === 'review' && activeRow && <div className="gr-saved-line" aria-label="Saved engine continuation"><div className="gr-section-caption"><span>Engine continuations</span><span>White POV</span></div>
+            {savedLines.length ? savedLines.map(line => <div className={`gr-saved-line-option ${variation?.rank===line.rank ? 'selected' : ''}`} key={line.rank}>
+              <div className="gr-saved-line-head"><strong>{line.rank === 1 ? 'Best line' : `Alternative ${line.rank}`}</strong><span>{formatWhiteScore(line.score)} · d{line.depth || '—'}</span></div>
+              <div className="gr-saved-line-moves">
+                {line.plies.map((move,index)=><button key={`${move.uci}-${index}`} type="button" className={`btn btn-sm btn-ghost ${variation?.rank===line.rank && variation.index===index ? 'active' : ''}`} aria-label={`Explore ${line.rank===1?'saved line':`alternative ${line.rank}`}: ${move.san}`} aria-pressed={Boolean(variation?.rank===line.rank && variation.index===index)} onClick={()=>{ setShowBest(false); setVariation({rank:line.rank,plies:line.plies,index}); }}>
+                  {move.side==='w' ? `${move.moveNumber}. ` : index===0 ? `${move.moveNumber}… ` : ''}{move.san}
+                </button>)}
+              </div>
+            </div>) : <span className="tiny muted">No saved legal continuation for this move.</span>}
+            {variation && <button type="button" className="btn btn-sm btn-ghost" onClick={()=>setVariation(null)}>Back to main game</button>}
+          </div> );
+
   const renderNavBar = (extraClass: string) => (
     <div className={`gr-nav-bar ${extraClass}`}>
+      {classFilter && <div className="gr-class-filter" aria-label="Classification filter">
+        <span>{classFilter.side === 'w' ? 'White' : 'Black'} {LABEL_META[classFilter.label].name} · {matchingPlies.includes(selPly) ? matchingPlies.indexOf(selPly)+1 : '—'}/{matchingPlies.length}</span>
+        <button type="button" className="btn btn-sm btn-icon" aria-label="Previous matching move" disabled={!matchingPlies.some(p=>p<selPly)} onClick={()=>jumpFiltered(-1)}><ChevronLeft size={16}/></button>
+        <button type="button" className="btn btn-sm btn-icon" aria-label="Next matching move" disabled={!matchingPlies.some(p=>p>selPly)} onClick={()=>jumpFiltered(1)}><ChevronRight size={16}/></button>
+        <button type="button" className="btn btn-sm btn-ghost" onClick={()=>setClassFilter(null)}>All moves</button>
+      </div>}
       <div className="gr-nav-tools">
         <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
           <button type="button" className="btn btn-sm" onClick={returnToSummary}>
@@ -785,7 +844,7 @@ export const GameReviewPage: React.FC = () => {
             <SkipForward size={15} />
           </button>
           <span className="tiny muted" style={{ fontVariantNumeric: 'tabular-nums', paddingLeft: 2 }}>
-            {variation ? `Line ${variation.index + 1}/${variation.plies.length}` : `${selPly} / ${rows.length}`}
+            {variation ? `Line ${variation.index + 1}/${variation.plies.length}` : `Move ${Math.ceil(selPly / 2)}/${Math.ceil(rows.length / 2)}${activeRow ? activeRow.side === 'w' ? ' · W' : ' · B' : ''}`}
           </span>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
@@ -836,10 +895,10 @@ export const GameReviewPage: React.FC = () => {
             <ArrowLeft size={18} />
           </Link>
           <div style={{ minWidth: 0 }}>
-            <h1>Game Review</h1>
+            <h1>{viewMode === 'summary' ? 'Game Review' : 'Move Review'}</h1>
             <div className="gr-header-sub">
               {openingInfo ? `${openingInfo.eco} · ${openingInfo.name} · ` : ''}
-              {match?.timeControlLabel} · {rows.length} plies · {completedLevel === 'full' ? 'Full' : 'Normal'} · {engineLabel} ({actualDepthLabel})
+              {match?.timeControlLabel} · {fullMoveCountText(rows.length)} · {completedLevel === 'full' ? 'Full' : 'Normal'} · {engineLabel} ({actualDepthLabel})
             </div>
           </div>
         </div>
@@ -857,13 +916,13 @@ export const GameReviewPage: React.FC = () => {
               Full Review
             </button>
           )}
-          <Link to="/review" className="btn btn-sm">All Games</Link>
+
         </div>
       </div>
 
       <div className="gr-workspace">
-        <div className="gr-board-col">
-          {viewMode === 'review' && renderCoachCard('gr-coach-mobile')}
+        <div className="gr-board-col" ref={boardRef}>
+          {viewMode === 'summary' && <div className="gr-final-caption"><span>Final position</span><span>{resultLabel}</span></div>}
 
           {(viewMode === 'review' || viewMode === 'summary') && (
             <div className={`gr-eval-horiz ${displayedEval ? '' : 'gr-eval-unknown'}`} aria-hidden="true">
@@ -937,12 +996,14 @@ export const GameReviewPage: React.FC = () => {
             </span>
           </div>
 
-          {variation && viewMode === 'review' && (
-            <div className="gr-board-aligned">
-              <VariationControls variation={variation} onChange={setVariation} onBack={() => setVariation(null)} />
-            </div>
-          )}
-
+          {viewMode === 'review' && activeRow && <div className="gr-current-pair" aria-label="Current move pair">
+            <span>{activeRow.moveNumber}.</span>{(['w','b'] as const).map(side => {
+              const entry = rows.find(r=>r.moveNumber===activeRow.moveNumber && r.side===side);
+              return entry ? <button type="button" key={side} aria-pressed={entry.ply===selPly} onClick={()=>{setVariation(null);setShowBest(false);setSelPly(entry.ply);}}><span className={`gr-side-dot ${side==='w'?'white':'black'}`}/><span>{entry.san}</span><MoveBadgeGlyph label={entry.label} size={13} color={LABEL_META[entry.label]?.color}/></button> : <span key={side}>—</span>;
+            })}
+          </div>}
+          {viewMode === 'review' && renderCoachCard('gr-coach-mobile')}
+          {compactLayout && renderSavedLines()}
           {viewMode === 'review' && renderNavBar('gr-nav-mobile card-elevated')}
         </div>
 
@@ -952,9 +1013,7 @@ export const GameReviewPage: React.FC = () => {
             <>
               <div className="gr-panel-scroll">
                 {/* Summary Mode — matches Chess.com "Game Review - Chess Terms" & mobile summary */}
-                {renderEvalGraph()}
-                {renderWdl()}
-
+                <div className="gr-section-caption"><span>Match accuracy</span><span>Engine estimate</span></div>
                 <div className="gr-summary-players">
                   <div className="gr-summary-player">
                     <PlayerAvatar userId={pWhite.id} avatarVersion={pWhite.avatarVersion} displayName={pWhite.displayName} size={34} />
@@ -984,6 +1043,8 @@ export const GameReviewPage: React.FC = () => {
                   </div>
                 </div>
 
+                {renderEvalGraph()}
+                {renderWdl()}
                 {renderClassTable()}
 
                 <div className="tiny muted" style={{ textAlign: 'center' }} title="Accuracy is Ascendra's engine-based estimate, not Chess.com CAPS2; engine depth and evaluations may differ.">
@@ -1001,10 +1062,7 @@ export const GameReviewPage: React.FC = () => {
                   </button>
                   <div className="gr-summary-links">
                     <button type="button" className="gr-summary-link" onClick={() => startGuidedReview('moves', selPly || 1)}>
-                      Moves ({rows.length})
-                    </button>
-                    <button type="button" className="gr-summary-link" onClick={() => startGuidedReview('lines', selPly || 1)}>
-                      Engine Lines
+                      Moves ({Math.ceil(rows.length / 2)})
                     </button>
                   </div>
                 </div>
@@ -1021,10 +1079,7 @@ export const GameReviewPage: React.FC = () => {
                 </button>
                 <div className="gr-summary-links">
                   <button type="button" className="gr-summary-link" onClick={() => startGuidedReview('moves', selPly || 1)}>
-                    Moves ({rows.length})
-                  </button>
-                  <button type="button" className="gr-summary-link" onClick={() => startGuidedReview('lines', selPly || 1)}>
-                    Engine Lines
+                    Moves ({Math.ceil(rows.length / 2)})
                   </button>
                 </div>
               </div>
@@ -1048,16 +1103,7 @@ export const GameReviewPage: React.FC = () => {
                   className={`gr-panel-tab ${panelTab === 'moves' ? 'active' : ''}`}
                   onClick={() => setPanelTab('moves')}
                 >
-                  Moves ({rows.length})
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={panelTab === 'lines'}
-                  className={`gr-panel-tab ${panelTab === 'lines' ? 'active' : ''}`}
-                  onClick={() => setPanelTab('lines')}
-                >
-                  Lines
+                  Moves ({Math.ceil(rows.length / 2)})
                 </button>
               </div>
 
@@ -1065,6 +1111,7 @@ export const GameReviewPage: React.FC = () => {
                 {panelTab === 'coach' && (
                   <>
                     {renderCoachCard('gr-coach-desktop')}
+                    {!compactLayout && renderSavedLines()}
                     {renderEvalGraph()}
                     {renderWdl()}
                     <div className="gr-acc-grid">
@@ -1090,37 +1137,7 @@ export const GameReviewPage: React.FC = () => {
                   />
                 )}
 
-                {panelTab === 'lines' && (
-                  <>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                      <strong className="small">Engine variations</strong>
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        aria-pressed={wantLines}
-                        onClick={() => {
-                          setVariation(null);
-                          setPositionLines([]);
-                          setWantLines((v) => !v);
-                        }}
-                      >
-                        {wantLines ? 'Close lines' : 'More lines'}
-                      </button>
-                    </div>
-                    {wantLines ? (
-                      <>
-                        <p className="tiny muted" style={{ margin: 0 }}>
-                          {lineStatus || 'Explore any legal move in a line; main game is preserved.'}
-                        </p>
-                        <EngineLinesPanel fen={lineFen} lines={positionLines} onExplore={setVariation} />
-                      </>
-                    ) : (
-                      <p className="tiny muted" style={{ margin: 0 }}>
-                        Explore up to three alternatives for this position.
-                      </p>
-                    )}
-                  </>
-                )}
+
               </div>
 
               {renderNavBar('gr-nav-desktop')}

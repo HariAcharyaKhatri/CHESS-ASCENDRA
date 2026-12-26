@@ -5,6 +5,12 @@ import { runSilentBackgroundReviewPass } from './backgroundReviewWorker';
 vi.mock('./api', () => ({apiRequest:vi.fn()}));
 vi.mock('./reviewSync', () => ({executePendingAnalysisJob:vi.fn(), hasForegroundReview: () => false}));
 describe('idle review worker', () => {
+ it('does not start when the Auto-Start preference is off', async () => {
+   vi.clearAllMocks();
+   expect(await runSilentBackgroundReviewPass({isInActiveGame:false,autoStart:false})).toBe(false);
+   expect(apiRequest).not.toHaveBeenCalled();
+   expect(executePendingAnalysisJob).not.toHaveBeenCalled();
+ });
  it('drains multiple jobs', async () => {
    vi.mocked(apiRequest).mockResolvedValueOnce({jobs:[{id:'1',analysisLevel:'normal'}]}).mockResolvedValueOnce({jobs:[{id:'2',analysisLevel:'normal'}]}).mockResolvedValueOnce({jobs:[]});
    vi.mocked(executePendingAnalysisJob).mockResolvedValue({ok:true,message:'saved'});
