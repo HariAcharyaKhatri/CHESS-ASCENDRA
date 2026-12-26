@@ -123,6 +123,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
   bool _identityConfirmed = false;
   int _lastRevision = 0;
   late TimeControlPreset _activeTc;
+  String? _serverMatchMode;
   String _status = 'Connecting to game server…';
   bool _searching = false;
   bool _connected = false;
@@ -219,6 +220,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
   /// Derives authoritative player color strictly from server whitePlayerId/blackPlayerId
   /// compared against the authenticated JWT `sub`. Never falls back to White!
   void _syncIdentityAndTimeControl(Map matchMap) {
+    _serverMatchMode = matchMap['mode']?.toString() ?? _serverMatchMode;
     final initSec = (matchMap['initialSeconds'] as num?)?.toInt();
     final incSec = (matchMap['incrementSeconds'] as num?)?.toInt();
     final tcLabel = matchMap['timeControlLabel']?.toString();
@@ -634,14 +636,14 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
 
     _bind(sock, 'match:aborted', (data) {
       if (!mounted || data is! Map) return;
-      final aid = data['matchId']?.toString();
-      if (_matchId != null && aid != null && aid != _matchId) return;
+      final aid = (data['matchId'] ?? data['id'])?.toString();
+      if (_matchId == null || aid != _matchId) return;
       _clockTimer?.cancel();
       _discTimer?.cancel();
       _resignFallbackTimer?.cancel();
       _roomPollTimer?.cancel();
       _searchTimer?.cancel();
-      _handleMatchEnded({...data, 'id': aid, 'status': 'aborted', 'outcome': 'aborted', 'terminationReason': 'aborted'});
+      _handleMatchEnded({...data, 'id': aid, 'status': 'aborted', 'outcome': 'aborted', 'terminationReason': data['terminationReason'] ?? 'aborted'});
     });
 
     _bind(sock, 'match:opponent_disconnected', (data) {
@@ -1014,12 +1016,13 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
         data['openingName']?.toString() ??
         GameReviewService.identifyOpening(_game.uciMoves);
     final friendlyReason = formatTerminationReason(reason, isDraw: isDraw, isWin: myWin, isAbort: isAbort);
+    final resultMode = data['mode']?.toString() ?? _serverMatchMode ?? (widget.mode == 'ranked' ? 'ranked_online' : 'casual_online');
 
     final resultData = PostGameResultData(
       title: isAbort ? 'Aborted' : isDraw ? 'Draw' : (myWin ? 'Victory' : 'Defeat'),
       score: score,
       terminationReason: friendlyReason,
-      matchClassification: data['mode'] == 'ranked_online' ? 'Ranked · ${_activeTc.label}' : 'Casual · ${_activeTc.label}',
+      matchClassification: resultMode == 'ranked_online' ? 'Ranked · ${_activeTc.label}' : resultMode == 'friend_online' ? 'Friend · ${_activeTc.label}' : 'Casual · ${_activeTc.label}',
       whiteName: whiteName,
       blackName: blackName,
       whiteFlag: whiteFlag,
@@ -1053,7 +1056,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
 
     final summary = StoredMatchSummary(
       id: _matchId ?? endedMatchId ?? DateTime.now().millisecondsSinceEpoch.toString(),
-      mode: data['mode'] == 'ranked_online' ? 'Ranked Online' : data['mode'] == 'friend_online' ? 'Friend Online' : 'Casual Online',
+      mode: resultMode == 'ranked_online' ? 'Ranked Online' : resultMode == 'friend_online' ? 'Friend Online' : 'Casual Online',
       whiteName: whiteName,
       blackName: blackName,
       result: score,

@@ -45,6 +45,7 @@ describe('Phase 11 server-authoritative online AI transport', () => {
   let settlementObserved: boolean;
   let terminalFlushDone: boolean;
   let calls: Array<{ fen: string; elo: number }>;
+  let engineOverride: ((fen: string, elo: number) => Promise<BotMoveTelemetry | null>) | null;
 
   beforeEach(async () => {
     const cfg = loadConfig();
@@ -57,10 +58,12 @@ describe('Phase 11 server-authoritative online AI transport', () => {
     settlementObserved = false;
     terminalFlushDone = false;
     calls = [];
+    engineOverride = null;
     realEngine = null;
     const botEnginePool = {
       selectMove: async (fen: string, elo: number): Promise<BotMoveTelemetry | null> => {
         calls.push({ fen, elo });
+        if (engineOverride) return engineOverride(fen, elo);
         if (realEngine) return realEngine.selectMove(fen, elo);
         if (calls.length === 1) await firstBotGate;
         const next = ['e7e5', 'b8c6', 'g8f6'][calls.length - 1];
@@ -226,6 +229,64 @@ describe('Phase 11 server-authoritative online AI transport', () => {
     await ack(socket, 'match:resign', {matchId});
     expect(store.getOverallRating(userId).rating).toBe(original);
   }, 15_000);
+
+  it('a transient engine failure after seven full moves retries without aborting or changing Elo', async () => {
+    const ai = [...store.aiIdentities.values()].find(a => a.active)!;
+    const match = store.createOnlineAiMatch({
+      mode: 'ranked_online', timeCategory: 'blitz', timeControlLabel: '3+2',
+      initialSeconds: 180, incrementSeconds: 2, humanUserId: userId, aiIdentityId: ai.id,
+      color: 'black',
+    });
+    const script = ['d2d4', 'd7d5', 'c2c4', 'e7e6', 'b1c3', 'g8f6', 'c1g5', 'f8e7',
+      'e2e3', 'e8g8', 'g1f3', 'b8d7', 'f1d3', 'd5c4'];
+    for (const [ply, uci] of script.entries()) {
+      if (ply % 2 === 0) store.applyOnlineAiMove(match.id, ply, uci);
+      else store.applyOnlineMove(match.id, userId, uci);
+    }
+    expect(match.moves).toHaveLength(14);
+    const beforeRating = store.getOverallRating(userId).rating;
+    let attempts = 0;
+    engineOverride = async () => {
+      if (++attempts === 1) throw new Error('Bot search timed out');
+      return telemetry('d3c4');
+    };
+    const result = new Promise<any>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('no recovered bot move')), 5000);
+      socket.once('match:aborted', e => { clearTimeout(timer); reject(new Error('unexpected abort: ' + e.terminationReason)); });
+      socket.once('match:moved', e => { clearTimeout(timer); resolve(e); });
+    });
+    await ack(socket, 'match:join', { matchId: match.id });
+    const resumed = await result;
+    expect(resumed.match.moves).toHaveLength(15);
+    expect(resumed.match.moves[14].uci).toBe('d3c4');
+    expect(attempts).toBe(2);
+    expect(match.status).toBe('active');
+    expect(store.getOverallRating(userId).rating).toBe(beforeRating);
+    expect(calls.every(c => c.elo === ai.calibratedStrengthElo)).toBe(true);
+  }, 8000);
+
+  it('a permanent engine failure aborts unrated only after bounded retries and sends the real reason/mode', async () => {
+    const ai = [...store.aiIdentities.values()].find(a => a.active)!;
+    const match = store.createOnlineAiMatch({
+      mode: 'ranked_online', timeCategory: 'blitz', timeControlLabel: '3+2',
+      initialSeconds: 180, incrementSeconds: 2, humanUserId: userId, aiIdentityId: ai.id,
+      color: 'white',
+    });
+    store.applyOnlineMove(match.id, userId, 'e2e4');
+    store.applyOnlineAiMove(match.id, 1, 'e7e5');
+    store.applyOnlineMove(match.id, userId, 'g1f3');
+    const original = store.getOverallRating(userId).rating;
+    engineOverride = async () => { throw new Error('Engine unavailable'); };
+    const aborted = waitFor(socket, 'match:aborted');
+    await ack(socket, 'match:join', { matchId: match.id });
+    const result = await aborted;
+    expect(calls).toHaveLength(3);
+    expect(result.terminationReason).toBe('ai_engine_unavailable');
+    expect(result.mode).toBe('ranked_online');
+    expect(result.plyCount).toBe(3);
+    expect(store.matches.has(match.id)).toBe(false);
+    expect(store.getOverallRating(userId).rating).toBe(original);
+  }, 8000);
 
   it('a client disconnect or abort while a bot search is in flight cannot award rating', async () => {
     const offer = await offerRanked();

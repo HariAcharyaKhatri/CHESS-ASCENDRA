@@ -1896,7 +1896,7 @@ export class AscendraStore {
     matchId: string,
     reason: string,
     abortedByUserId: string | null = null,
-  ): { matchId: string; reason: string; abortedByUserId: string | null; participants: ReturnType<AscendraStore['getMatchParticipantsMeta']>; whiteUserId: string | null; blackUserId: string | null; abortWarning: string | null } | null {
+  ): { matchId: string; reason: string; mode: MatchRecord['mode']; plyCount: number; abortedByUserId: string | null; participants: ReturnType<AscendraStore['getMatchParticipantsMeta']>; whiteUserId: string | null; blackUserId: string | null; abortWarning: string | null } | null {
     const match = this.matches.get(matchId);
     if (!match) return null;
     if (match.status === 'completed' || match.status === 'invalidated') return null;
@@ -1939,6 +1939,8 @@ export class AscendraStore {
     return {
       matchId,
       reason,
+      mode: match.mode,
+      plyCount: match.moves.length,
       abortedByUserId,
       participants,
       whiteUserId,

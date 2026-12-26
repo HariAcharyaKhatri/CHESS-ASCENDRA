@@ -11,7 +11,7 @@ import { ChessBoard, computeCapturedMaterial, pieceUrl } from '../components/Che
 import { CountryFlag } from '../components/CountryFlag';
 import { MoveList } from '../components/MoveList';
 import { PlayerAvatar } from '../components/PlayerAvatar';
-import { PostGameResultModal } from '../components/PostGameResultModal';
+import { PostGameResultModal, formatTerminationReason } from '../components/PostGameResultModal';
 import { loadGameplayPrefs } from '../utils/gameplayPrefs';
 import { readClock, type RunningClock } from '../chess/onlineAiGame';
 
@@ -104,6 +104,7 @@ export const PlayOnlinePage: React.FC = () => {
     connected,
     setIsInActiveGame,
     lastAbortedMatchId,
+    lastAbortedMatchReason,
     clearLastAbortedMatchId,
   } = useRealtime();
   const [params] = useSearchParams();
@@ -270,7 +271,7 @@ export const PlayOnlinePage: React.FC = () => {
       setDrawSent(false);
       setPremove(null);
       setResultOpen(false);
-      setInfoMsg('Game aborted before both sides completed a move. No ratings or history saved.');
+      setInfoMsg(formatTerminationReason(merged.terminationReason, 'aborted'));
       try { localStorage.removeItem(ACTIVE_MATCH_KEY); } catch {}
       return;
     }
@@ -392,10 +393,10 @@ export const PlayOnlinePage: React.FC = () => {
       setResultOpen(false);
       setDrawIncoming(false);
       setDrawSent(false);
-      setInfoMsg('Game aborted before both sides completed a move. No ratings or history saved.');
+      setInfoMsg(formatTerminationReason(lastAbortedMatchReason, 'aborted'));
       clearLastAbortedMatchId();
     }
-  }, [lastAbortedMatchId, match?.id, requestedMatchId, clearLastAbortedMatchId]);
+  }, [lastAbortedMatchId, lastAbortedMatchReason, match?.id, requestedMatchId, clearLastAbortedMatchId]);
 
   // Subscribe to Socket.IO events on the shared connection
   useEffect(() => {

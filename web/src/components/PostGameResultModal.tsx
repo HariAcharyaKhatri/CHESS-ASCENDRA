@@ -16,9 +16,13 @@ export function formatTerminationReason(
   const lost =
     outcome === 'white_win' ? myColor === 'black' : outcome === 'black_win' ? myColor === 'white' : false;
 
-  if (outcome === 'aborted' || r.includes('abort') || r.includes('readiness')) {
+  if (r === 'ai_engine_unavailable' || r === 'ai_engine_timeout') {
+    return 'Game interrupted by server engine. No rating change.';
+  }
+  if (r.includes('readiness') || ['aborted_by_player', 'aborted_timeout', 'disconnect_abort', 'aborted_agreement'].includes(r)) {
     return 'Game aborted before play began';
   }
+  if (outcome === 'aborted' || r.includes('abort')) return 'Game aborted. No rating change.';
   if (r.includes('checkmate') || r === 'mate') {
     if (won) return 'You won by checkmate';
     if (lost) return 'You lost by checkmate';

@@ -301,7 +301,7 @@ function movePriority(m: Move, ttBestUci?: string): number {
 
 function checkBudget(ctx: SearchContext): boolean {
   ctx.nodes += 1;
-  if (ctx.nodes >= ctx.maxNodes || (ctx.nodes & 127) === 0 && Date.now() >= ctx.deadlineMs) {
+  if (ctx.nodes >= ctx.maxNodes || (ctx.nodes & 15) === 0 && Date.now() >= ctx.deadlineMs) {
     ctx.aborted = true;
     return true;
   }

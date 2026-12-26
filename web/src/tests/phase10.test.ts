@@ -12,6 +12,9 @@ describe('Phase 10 — Termination Copy, Gameplay Defaults & Country Suggestion'
     expect(formatTerminationReason('checkmate', 'white_win', 'white')).toBe('You won by checkmate');
     expect(formatTerminationReason('stalemate', 'draw', 'white')).toBe('Draw by stalemate');
     expect(formatTerminationReason('threefold_repetition', 'draw', 'black')).toBe('Draw by repetition');
+    expect(formatTerminationReason('ai_engine_unavailable', 'aborted', 'black')).toBe('Game interrupted by server engine. No rating change.');
+    expect(formatTerminationReason('ai_engine_timeout', 'aborted', 'white')).toBe('Game interrupted by server engine. No rating change.');
+    expect(formatTerminationReason('aborted', 'aborted', 'white')).toBe('Game aborted. No rating change.');
     expect(formatTerminationReason('readiness_timeout', 'aborted', 'white')).toBe('Game aborted before play began');
   });
 

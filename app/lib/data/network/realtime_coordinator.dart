@@ -7,6 +7,7 @@ import '../../domain/models/bot_model.dart';
 import '../../domain/updates/app_update_service.dart';
 import '../../features/online/online_gameplay_screen.dart';
 import '../../shared/widgets/country_flag_widget.dart';
+import '../../shared/widgets/post_game_result_modal.dart';
 import 'api_client.dart';
 
 class IncomingChallenge {
@@ -435,12 +436,12 @@ class RealtimeCoordinator extends ChangeNotifier {
       });
       _bind(sock, 'match:aborted', (data) {
         if (_disposed || data is! Map) return;
-        final mid = data['matchId']?.toString();
+        final mid = (data['matchId'] ?? data['id'])?.toString();
         if (mid != null && _recoverableMatch?['id']?.toString() == mid) {
           _recoverableMatch = null;
         }
         _lastNotice = data['abortWarning']?.toString() ??
-            'Game aborted before both players moved. No ratings or history saved.';
+            formatTerminationReason(data['terminationReason']?.toString() ?? 'aborted', isDraw: false, isWin: false, isAbort: true);
         notifyListeners();
       });
     }

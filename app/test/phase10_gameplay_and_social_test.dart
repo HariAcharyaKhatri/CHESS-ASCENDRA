@@ -14,6 +14,12 @@ void main() {
       expect(formatTerminationReason('checkmate', isDraw: false, isWin: true), 'You won by checkmate');
       expect(formatTerminationReason('stalemate', isDraw: true, isWin: false), 'Draw by stalemate');
       expect(formatTerminationReason('threefold_repetition', isDraw: true, isWin: false), 'Draw by repetition');
+      expect(formatTerminationReason('ai_engine_unavailable', isDraw: false, isWin: false, isAbort: true),
+          'Game interrupted by server engine. No rating change.');
+      expect(formatTerminationReason('ai_engine_timeout', isDraw: false, isWin: false, isAbort: true),
+          'Game interrupted by server engine. No rating change.');
+      expect(formatTerminationReason('aborted', isDraw: false, isWin: false, isAbort: true),
+          'Game aborted. No rating change.');
       expect(formatTerminationReason('readiness_timeout', isDraw: false, isWin: false, isAbort: true),
           'Game aborted before play began');
     });

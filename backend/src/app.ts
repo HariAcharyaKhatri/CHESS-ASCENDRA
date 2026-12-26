@@ -829,6 +829,8 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
           status: 'aborted',
           outcome: 'aborted',
           terminationReason: result.abortInfo.reason,
+          mode: result.abortInfo.mode,
+          plyCount: result.abortInfo.plyCount,
           abortedByUserId: result.abortInfo.abortedByUserId,
           abortWarning: result.abortInfo.abortWarning,
           participants: result.abortInfo.participants,
@@ -896,6 +898,8 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
               status: 'aborted',
               outcome: 'aborted',
               terminationReason: aborted.reason,
+              mode: aborted.mode,
+              plyCount: aborted.plyCount,
               abortedByUserId: userId,
               participants: aborted.participants,
             };
@@ -931,6 +935,8 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
             status: 'aborted',
             outcome: 'aborted',
             terminationReason: check.abortInfo.reason,
+            mode: check.abortInfo.mode,
+            plyCount: check.abortInfo.plyCount,
             abortedByUserId: check.abortInfo.abortedByUserId,
             participants: check.abortInfo.participants,
           };

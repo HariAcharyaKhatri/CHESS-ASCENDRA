@@ -88,7 +88,7 @@ export class BotEnginePool {
     const defaultWorkers = os.cpus().length >= 4 ? 2 : 1;
     this.maxWorkers = Math.max(1, Math.min(4, opts.maxWorkers ?? (Number.isFinite(envWorkers) ? envWorkers : defaultWorkers)));
     this.maxQueue = Math.max(1, Math.min(128, opts.maxQueue ?? 24));
-    this.hardTimeoutMs = Math.max(250, Math.min(5000, opts.hardTimeoutMs ?? 1200));
+    this.hardTimeoutMs = Math.max(250, Math.min(5000, opts.hardTimeoutMs ?? 2500));
 
     const compiledPath = path.join(__dirname, 'botWorker.js');
     this.workerScriptPath = !opts.forceInProcess && fs.existsSync(compiledPath) ? compiledPath : null;
@@ -113,33 +113,35 @@ export class BotEnginePool {
     });
 
     worker.on('error', (err) => {
-      const task = slot.currentTask;
-      if (task) this.finishSlot(slot, task, { ok: false, error: err.message });
-      this.replaceSlot(slot);
+      this.retireSlot(slot, err.message);
     });
 
     worker.on('exit', (code) => {
       if (this.closed) return;
-      const task = slot.currentTask;
-      if (task && code !== 0) {
-        this.finishSlot(slot, task, { ok: false, error: `Worker exited with code ${code}` });
-      }
-      if (!this.closed) this.replaceSlot(slot);
+      this.retireSlot(slot, `Worker exited with code ${code}`);
     });
 
     worker.unref?.();
     return slot;
   }
 
-  private replaceSlot(dead: WorkerSlot): void {
+  // Replace a failed worker BEFORE pumping queued work. Marking it idle first
+  // allows a queued search to be posted to a terminating worker and lost.
+  private retireSlot(dead: WorkerSlot, reason: string): void {
     const idx = this.slots.indexOf(dead);
     if (idx === -1 || this.closed) return;
     if (dead.timer) {
       clearTimeout(dead.timer);
       dead.timer = null;
     }
+    const task = dead.currentTask;
+    dead.currentTask = null;
+    dead.busy = false;
+    if (task?.signal && task.abortHandler) task.signal.removeEventListener('abort', task.abortHandler);
     this.workerRestarts += 1;
     this.slots[idx] = this.spawnSlot();
+    void dead.worker.terminate();
+    task?.reject(new Error(reason));
     this.pump();
   }
 
@@ -192,12 +194,8 @@ export class BotEnginePool {
         slot.currentTask = task;
         slot.timer = setTimeout(() => {
           this.timeouts += 1;
-          const active = slot.currentTask;
-          if (!active) return;
-          slot.currentTask = null;
-          slot.busy = false;
-          void slot.worker.terminate();
-          active.reject(new Error('Bot search timed out'));
+          if (!slot.currentTask) return;
+          this.retireSlot(slot, 'Bot search timed out');
         }, this.hardTimeoutMs);
         slot.timer.unref?.();
         slot.worker.postMessage(

@@ -5,6 +5,7 @@ import { ACTIVE_MATCH_KEY, API_BASE_URL, apiRequest, getStoredToken } from './ap
 import { useAuth } from './authContext';
 import { runSilentBackgroundReviewPass } from './backgroundReviewWorker';
 import { useThemePrefs } from './themeContext';
+import { formatTerminationReason } from '../components/PostGameResultModal';
 
 export interface IncomingChallengeItem {
   id: string;
@@ -37,6 +38,7 @@ interface RealtimeContextValue {
   respondChallenge: (challengeId: string, accept: boolean) => Promise<void>;
   refreshChallenges: () => Promise<void>;
   lastAbortedMatchId: string | null;
+  lastAbortedMatchReason: string | null;
   clearLastAbortedMatchId: () => void;
 }
 
@@ -55,6 +57,7 @@ const RealtimeContext = createContext<RealtimeContextValue>({
   respondChallenge: async () => {},
   refreshChallenges: async () => {},
   lastAbortedMatchId: null,
+  lastAbortedMatchReason: null,
   clearLastAbortedMatchId: () => {},
 });
 
@@ -92,6 +95,7 @@ export const RealtimeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [isInActiveGame, setIsInActiveGame] = useState(false);
   const [lastNotice, setLastNotice] = useState<string | null>(null);
   const [lastAbortedMatchId, setLastAbortedMatchId] = useState<string | null>(null);
+  const [lastAbortedMatchReason, setLastAbortedMatchReason] = useState<string | null>(null);
 
   const navigatedMatchesRef = useRef<Set<string>>(new Set());
   const seenChallengeIdsRef = useRef<Set<string>>(new Set());
@@ -231,16 +235,17 @@ export const RealtimeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       if (payload?.challengeId) removeChallenge(String(payload.challengeId));
     };
     const onAborted = (payload: any) => {
-      const mid = payload?.matchId ? String(payload.matchId) : null;
+      const mid = payload?.matchId ?? payload?.id;
       if (mid) {
-        setLastAbortedMatchId(mid);
+        setLastAbortedMatchId(String(mid));
+        setLastAbortedMatchReason(payload?.terminationReason ?? 'aborted');
         try {
           if (localStorage.getItem(ACTIVE_MATCH_KEY) === mid) {
             localStorage.removeItem(ACTIVE_MATCH_KEY);
           }
         } catch {}
       }
-      setLastNotice(payload?.abortWarning || 'Game aborted before both sides completed a move. No ratings or history saved.');
+      setLastNotice(payload?.abortWarning || formatTerminationReason(payload?.terminationReason, 'aborted'));
     };
 
     s.on('connect', onConnect);
@@ -325,7 +330,8 @@ export const RealtimeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     respondChallenge,
     refreshChallenges,
     lastAbortedMatchId,
-    clearLastAbortedMatchId: () => setLastAbortedMatchId(null),
+    lastAbortedMatchReason,
+    clearLastAbortedMatchId: () => { setLastAbortedMatchId(null); setLastAbortedMatchReason(null); },
   }), [
     socket,
     connected,
@@ -338,6 +344,7 @@ export const RealtimeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     respondChallenge,
     refreshChallenges,
     lastAbortedMatchId,
+    lastAbortedMatchReason,
   ]);
 
   return <RealtimeContext.Provider value={value}>{children}</RealtimeContext.Provider>;

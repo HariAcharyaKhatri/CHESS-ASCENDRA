@@ -181,6 +181,8 @@ export function attachSocketServer(
       terminationReason: abortInfo.reason,
       abortedByUserId: abortInfo.abortedByUserId,
       abortWarning: abortInfo.abortWarning,
+      mode: abortInfo.mode,
+      plyCount: abortInfo.plyCount,
       participants: abortInfo.participants,
     };
     io.to(`match:${abortInfo.matchId}`).emit('match:aborted', payload);
@@ -256,22 +258,30 @@ export function attachSocketServer(
     };
     void (async () => {
       try {
-        // The server's calibrated engine chooses the move, not a client-provided
-        // UCI, result, FEN, or arbitrary AI selection. Bound work through the
-        // same pool used by the authoritative campaign.
-        const move = await botEngine.selectMove(expectedFen, ai.calibratedStrengthElo, undefined, controller.signal);
-        if (closed || !stillSameTurn()) return;
-        if (!move?.uci) throw new Error('AI engine returned no legal move');
-        const res = store.applyOnlineAiMove(matchId, expectedPly, move.uci.toLowerCase());
-        await applyMoveAndPublish(res);
-      } catch (err) {
-        if (!closed && stillSameTurn()) {
-          // A backend engine failure is not a player victory and must not
-          // award rating. Otherwise overloading the worker would farm Elo.
-          const aborted = store.abortOnlineMatch(matchId, 'ai_engine_unavailable', null);
-          if (aborted) emitAborted(aborted);
+        // Keep the same server-authoritative position, strength, and clock.
+        // A transient busy worker/timeout is not a reason to discard a game.
+        for (let attempt = 0; attempt < 3; attempt++) {
+          if (closed || controller.signal.aborted || !stillSameTurn()) return;
+          try {
+            const move = await botEngine.selectMove(expectedFen, ai.calibratedStrengthElo, undefined, controller.signal);
+            if (closed || controller.signal.aborted || !stillSameTurn()) return;
+            if (!move?.uci) throw new Error('AI engine returned no legal move');
+            const res = store.applyOnlineAiMove(matchId, expectedPly, move.uci.toLowerCase());
+            await applyMoveAndPublish(res);
+            return;
+          } catch (err) {
+            if (closed || controller.signal.aborted || !stillSameTurn()) return;
+            console.warn('[AI move] attempt', attempt + 1, err instanceof Error ? err.message : 'error');
+            if (attempt === 2) {
+              // Persistent infrastructure failure remains unrated, never an
+              // exploitable free win or a fabricated random bot move.
+              const aborted = store.abortOnlineMatch(matchId, 'ai_engine_unavailable', null);
+              if (aborted) emitAborted(aborted);
+              return;
+            }
+            await new Promise<void>(resolve => setTimeout(resolve, 250 * (attempt + 1)));
+          }
         }
-        if (!controller.signal.aborted && !closed) console.warn('[AI move]', err instanceof Error ? err.message : 'error');
       } finally {
         aiTurns.delete(matchId);
       }
@@ -892,6 +902,8 @@ export function attachSocketServer(
           status: 'aborted',
           outcome: 'aborted',
           terminationReason: match.terminationReason,
+          mode: match.mode,
+          plyCount: match.moves.length,
           abortedByUserId: uid,
           abortWarning: (match as { abortWarning?: string | null }).abortWarning ?? null,
           participants: store.getMatchParticipantsMeta(match),

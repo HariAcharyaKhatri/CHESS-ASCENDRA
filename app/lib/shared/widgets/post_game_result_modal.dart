@@ -10,9 +10,15 @@ String formatTerminationReason(
   bool neutral = false,
 }) {
   final r = rawReason.toLowerCase();
-  if (isAbort || r.contains('abort') || r.contains('readiness')) {
+  if (r == 'ai_engine_unavailable' || r == 'ai_engine_timeout') {
+    return 'Game interrupted by server engine. No rating change.';
+  }
+  if (r.contains('readiness') || r == 'aborted_by_player' ||
+      r == 'aborted_timeout' || r == 'disconnect_abort' ||
+      r == 'aborted_agreement') {
     return 'Game aborted before play began';
   }
+  if (isAbort || r.contains('abort')) return 'Game aborted. No rating change.';
   if (isDraw && (r.contains('timeout') || r.contains('time')) && r.contains('insufficient')) {
     return 'Draw on time · insufficient mating material';
   }
