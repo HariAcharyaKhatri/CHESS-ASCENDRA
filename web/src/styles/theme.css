@@ -62,6 +62,43 @@ code {
   background: var(--bg);
 }
 
+/* Minimal emerald ridge wallpaper (relative path works on localhost & GitHub Pages). */
+:root:is([data-theme="obsidian_emerald"], [data-theme="midnight_blue"])[data-contrast="normal"] .app-shell {
+  isolation: isolate;
+}
+:root:is([data-theme="obsidian_emerald"], [data-theme="midnight_blue"])[data-contrast="normal"] .app-shell::before {
+  content: "";
+  pointer-events: none;
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  opacity: 0.86;
+  background: url('../brand/ascendra-desktop.webp') bottom center / cover no-repeat;
+}
+@media (orientation: portrait) {
+  :root:is([data-theme="obsidian_emerald"], [data-theme="midnight_blue"])[data-contrast="normal"] .app-shell::before {
+    background-image: url('../brand/ascendra-mobile.webp');
+  }
+}
+@media (forced-colors: active) {
+  .app-shell::before { display: none; }
+}
+@keyframes asc-fade-in {
+  from { opacity: 0.01; }
+  to { opacity: 1; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="reduced"]) .app-shell {
+    animation: asc-fade-in 220ms ease-out;
+  }
+}
+.brand-crest { width: 62px; height: 32px; object-fit: contain; display: block; flex-shrink: 0; }
+.brand-symbol { object-fit: contain; display: block; flex-shrink: 0; }
+.brand-auth-crest { width: 132px; height: 56px; object-fit: contain; display: block; margin: 0 auto 8px; }
+.sidebar .brand-crest { width: 64px; height: 32px; object-fit: contain; }
+.sidebar.collapsed .brand-crest { width: 32px; height: 32px; }
+.sidebar:not(.collapsed) .brand-row { gap: 7px; padding-inline: 3px; font-size: 0.94rem; }
+
 .sidebar {
   width: var(--sidebar-w);
   flex-shrink: 0;
@@ -109,8 +146,8 @@ code {
   width: 34px;
   height: 34px;
   border-radius: 9px;
-  background: #0B0E18;
-  border: 1px solid rgba(24, 180, 212, 0.28);
+  background: #02151B;
+  border: 1px solid rgba(134, 237, 186, 0.25);
   display: grid;
   place-items: center;
   overflow: hidden;

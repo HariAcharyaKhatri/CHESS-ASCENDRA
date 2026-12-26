@@ -20,23 +20,29 @@ class AscendraLogoMark extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final assetPath = onLightSurface
-        ? 'assets/icons/ascendra_logo_light.png'
-        : 'assets/icons/ascendra_logo_mark.png';
-    return ClipRRect(
-      borderRadius: BorderRadius.circular((size * 0.22).clamp(4.0, 20.0)),
-      child: Image.asset(
-        assetPath,
+    final mark = Image.asset(
+      'assets/icons/ascendra_logo_mark.png',
+      width: size,
+      height: size,
+      fit: BoxFit.contain,
+      filterQuality: FilterQuality.medium,
+      errorBuilder: (_, _, _) => SizedBox(
         width: size,
         height: size,
-        fit: BoxFit.contain,
-        filterQuality: FilterQuality.medium,
-        errorBuilder: (_, _, _) => SizedBox(
-          width: size,
-          height: size,
-          child: CustomPaint(painter: _AscendraLogoPainter()),
-        ),
+        child: CustomPaint(painter: _AscendraLogoPainter()),
       ),
+    );
+    return ClipRRect(
+      borderRadius: BorderRadius.circular((size * 0.22).clamp(4.0, 20.0)),
+      child: onLightSurface
+          ? Container(
+              width: size,
+              height: size,
+              padding: EdgeInsets.all(size * 0.08),
+              color: const Color(0xFF02151B),
+              child: mark,
+            )
+          : mark,
     );
   }
 }

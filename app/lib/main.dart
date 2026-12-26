@@ -16,6 +16,7 @@ import 'features/onboarding/onboarding_screens.dart';
 import 'features/profile/profile_and_settings_screens.dart';
 import 'features/social/social_screens.dart';
 import 'features/updates/update_dialog.dart';
+import 'shared/widgets/ascendra_backdrop.dart';
 import 'state/app_state.dart';
 
 Future<void> main() async {
@@ -47,6 +48,7 @@ Future<void> main() async {
           ),
         ),
       );
+  runApp(const AscendraLaunch());
   final config = await AppRegistryConfig.loadFromAssets();
   final resolver = await PieceAssetResolver.fromFlutterAssetManifest(
     kingdomsPack: config.kingdomsPack,

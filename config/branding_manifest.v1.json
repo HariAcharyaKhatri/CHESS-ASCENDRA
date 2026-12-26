@@ -1,22 +1,25 @@
 {
-  "schemaVersion": "1.0.0",
+  "schemaVersion": "3.0.0",
   "brandName": "Chess Ascendra",
   "tagline": "Defeat. Unlock. Ascend.",
   "packageId": "com.haryx.chessascendra",
-  "logoStatus": "temporary_vector_placeholder",
+  "logoStatus": "emerald_king",
+  "containsTextInSymbol": false,
   "palette": {
-    "charcoal": "#0B0D11",
-    "midnightSurface": "#13171F",
-    "royalGold": "#C9A646",
-    "champagneGold": "#E5CC7A",
+    "deepObsidian": "#02151B",
+    "midnightSurface": "#12161C",
+    "emeraldAccent": "#3C936B",
+    "emeraldGlow": "#86EDBA",
+    "kingdomGold": "#C8AB72",
     "ivory": "#F2EFE9"
   },
   "androidIcons": {
     "adaptiveIconXml": "app/android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml",
-    "foregroundLayer": "app/android/app/src/main/res/drawable/ic_launcher_foreground.xml",
+    "foregroundLayer": "app/android/app/src/main/res/drawable/ic_launcher_foreground_img.png",
     "backgroundLayer": "app/android/app/src/main/res/drawable/ic_launcher_background.xml",
     "monochromeLayer": "app/android/app/src/main/res/drawable/ic_launcher_monochrome.xml",
+    "launchLogo": "app/android/app/src/main/res/drawable/launch_logo.png",
     "notificationIcon": "app/android/app/src/main/res/drawable/ic_notification.xml"
   },
-  "notes": "Stylized chess King + crown + ascending geometric chevron. Replace vector XML layers and AscendraLogoMark once owner finalizes production logo."
+  "notes": "Emerald peak with an ivory chess king and gold collar. The horizontal website crest and square app icon are symbol-only."
 }

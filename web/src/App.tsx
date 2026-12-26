@@ -104,8 +104,8 @@ const AppShellInner: React.FC = () => {
       <ChallengePopup />
       {/* Mobile Compact Header */}
       <header className="mobile-bar">
-        <Link to="/" className="brand-row" style={{ padding: 0 }}>
-          <span className="brand-mark" style={{ width: 28, height: 28 }}><img src="./brand/logo-mark.png" alt="" /></span>
+        <Link to="/" className="brand-row" aria-label="Chess Ascendra" style={{ padding: 0 }}>
+          <img className="brand-symbol" src="./brand/logo-mark.png" alt="" style={{ width: 28, height: 28 }} />
           <span>ASCENDRA</span>
         </Link>
         <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
@@ -126,8 +126,8 @@ const AppShellInner: React.FC = () => {
       <div className={`mobile-drawer ${drawerOpen ? 'open' : ''}`} onClick={() => setDrawerOpen(false)}>
         <div className="mobile-drawer-inner" onClick={(e) => e.stopPropagation()}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-            <Link to="/" className="brand-row" style={{ padding: 0 }}>
-              <span className="brand-mark"><img src="./brand/logo-mark.png" alt="" /></span>
+            <Link to="/" className="brand-row" aria-label="Chess Ascendra" style={{ padding: 0 }}>
+              <img className="brand-crest" src="./brand/crest.webp" alt="" />
               <span>ASCENDRA</span>
             </Link>
             <button className="btn btn-ghost btn-icon" onClick={() => setDrawerOpen(false)} aria-label="Close menu"><X size={18} /></button>
@@ -150,8 +150,8 @@ const AppShellInner: React.FC = () => {
       {/* Desktop Shell */}
       <div className="app-shell">
         <aside className={`sidebar ${collapsed ? 'collapsed' : ''}`} aria-label="Main navigation">
-          <Link to="/" className="brand-row" title="CHESS ASCENDRA">
-            <span className="brand-mark"><img src="./brand/logo-mark.png" alt="" /></span>
+          <Link to="/" className="brand-row" aria-label="Chess Ascendra" title="CHESS ASCENDRA">
+            <img className="brand-crest" src={collapsed ? './brand/logo-mark.png' : './brand/crest.webp'} alt="" />
             <span className="brand-text">ASCENDRA</span>
           </Link>
 

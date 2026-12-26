@@ -1,7 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="108" height="108" fill="none">
-  <path d="M54 12 L92 90 L75 90 L54 47 L33 90 L16 90 Z" fill="#F1F5F9" />
-  <path d="M54 27 L58 37 L50 37 Z" fill="#0B0E18" />
-  <rect x="44" y="61" width="20" height="5" rx="1.5" fill="#0B0E18" />
-  <rect x="38" y="70" width="32" height="5" rx="1.5" fill="#0B0E18" />
-  <rect x="32" y="79" width="44" height="5" rx="1.5" fill="#0B0E18" />
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <title>Chess Ascendra</title>
+  <path fill="#fff" d="M50 4 1 90H14L50 24 86 90H99Z M47 34H53V39H58V44H53V49H47V44H42V39H47Z M39 51L50 54 61 51 57 63H43Z M44 67H56Q56 75 62 80V83H38V80Q44 75 44 67Z M32 87H68L74 94H26Z"/>
 </svg>

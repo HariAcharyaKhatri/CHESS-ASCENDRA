@@ -1,0 +1,29 @@
+{
+  "name": "Chess Ascendra",
+  "short_name": "Ascendra",
+  "description": "Defeat. Unlock. Ascend. Cross-platform online chess, 27 Kingdoms, Stockfish review, and official Android app.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#02151B",
+  "theme_color": "#02151B",
+  "icons": [
+    {
+      "src": "./brand/favicon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./brand/favicon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./brand/apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    }
+  ]
+}

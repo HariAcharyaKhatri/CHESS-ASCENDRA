@@ -61,7 +61,7 @@ export const LoginPage: React.FC = () => {
     <div style={{ maxWidth: 420, margin: '28px auto' }}>
       <div className="card">
         <div style={{ textAlign: 'center', marginBottom: 14 }}>
-          <img src="./brand/logo-dark.png" alt="" style={{ width: 68, height: 68, borderRadius: 15, margin: '0 auto 8px', display: 'block', border: '1px solid rgba(24, 180, 212, 0.28)', boxShadow: '0 6px 18px rgba(0,0,0,0.3)' }} />
+          <img src="./brand/crest.webp" alt="" className="brand-auth-crest" />
           <div style={{ fontSize: '0.72rem', fontWeight: 800, letterSpacing: '0.14em', color: 'var(--accent)', marginBottom: 4 }}>CHESS ASCENDRA</div>
           <h1 style={{ margin: 0, fontSize: '1.35rem' }}>Sign In</h1>
           <p className="secondary small" style={{ margin: '4px 0 0' }}>Same account across Android &amp; Web.</p>
@@ -150,7 +150,7 @@ export const RegisterPage: React.FC = () => {
     <div style={{ maxWidth: 460, margin: '20px auto' }}>
       <div className="card">
         <div style={{ textAlign: 'center', marginBottom: 10 }}>
-          <img src="./brand/logo-dark.png" alt="" style={{ width: 62, height: 62, borderRadius: 14, margin: '0 auto 8px', display: 'block', border: '1px solid rgba(24, 180, 212, 0.28)', boxShadow: '0 6px 16px rgba(0,0,0,0.28)' }} />
+          <img src="./brand/crest.webp" alt="" className="brand-auth-crest" style={{ height: 48 }} />
           <div style={{ fontSize: '0.7rem', fontWeight: 800, letterSpacing: '0.14em', color: 'var(--accent)', marginBottom: 2 }}>CHESS ASCENDRA</div>
           <h1 style={{ margin: 0, fontSize: '1.35rem' }}>{user?.isGuest ? 'Keep your guest progress' : 'Create Account'}</h1>
         </div>

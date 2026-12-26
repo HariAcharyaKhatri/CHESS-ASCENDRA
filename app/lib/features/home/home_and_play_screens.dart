@@ -6,6 +6,7 @@ import '../../domain/models/bot_model.dart';
 import '../../domain/models/game_history_entry.dart';
 import '../history/game_history_body.dart';
 import '../../domain/relics/relic_system.dart';
+import '../../shared/widgets/ascendra_backdrop.dart';
 import '../../shared/widgets/ascendra_logo.dart';
 import '../../shared/widgets/country_flag_widget.dart';
 import '../../state/app_state.dart';
@@ -143,10 +144,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           ),
         ],
       ),
-      body: SafeArea(
-        child: Column(
-          children: [
-            Expanded(
+      body: LobbyBackground(
+        child: SafeArea(
+          child: Column(
+            children: [
+              Expanded(
               child: RefreshIndicator(
                 onRefresh: () async {
                   await ref.read(appStateProvider.notifier).refreshServerProfile();
@@ -477,6 +479,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             ),
           ],
         ),
+        ),
       ),
     );
   }
@@ -667,10 +670,11 @@ class _PlayModeScreenState extends ConsumerState<PlayModeScreen> {
           onPressed: _matchOptionsReady ? _showMatchOptions : null,
         ),
       ]),
-      body: SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.fromLTRB(14, 4, 14, 6),
-          children: [
+      body: LobbyBackground(
+        child: SafeArea(
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(14, 4, 14, 6),
+            children: [
             // Selected Time Control button
             Material(
               color: Theme.of(context).cardTheme.color,
@@ -789,6 +793,7 @@ class _PlayModeScreenState extends ConsumerState<PlayModeScreen> {
               ),
             ),
           ],
+        ),
         ),
       ),
     );

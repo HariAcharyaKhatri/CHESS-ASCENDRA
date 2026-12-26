@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/theme/app_theme.dart';
+import '../../shared/widgets/ascendra_backdrop.dart';
 import '../../shared/widgets/ascendra_logo.dart';
 import '../../state/app_state.dart';
 import '../profile/profile_and_settings_screens.dart';
@@ -37,15 +38,16 @@ class _SplashIntroScreenState extends ConsumerState<SplashIntroScreen> {
     final animPolicy = ref.watch(appStateProvider.select((s) => s.animationPolicy));
 
     return Scaffold(
-      body: Container(
-        decoration: const BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [AscendraColors.surfaceDark, AscendraColors.bgDark],
+      body: LobbyBackground(
+        child: Container(
+          decoration: const BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [Color(0x55061B20), Color(0x8802151B)],
+            ),
           ),
-        ),
-        child: SafeArea(
+          child: SafeArea(
           child: Padding(
             padding: const EdgeInsets.all(AscendraSpace.xl),
             child: Column(
@@ -149,6 +151,7 @@ class _SplashIntroScreenState extends ConsumerState<SplashIntroScreen> {
               ],
             ),
           ),
+        ),
         ),
       ),
     );

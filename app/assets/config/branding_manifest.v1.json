@@ -1,26 +1,27 @@
 {
-  "schemaVersion": "2.0.0",
+  "schemaVersion": "3.0.0",
   "brandName": "Chess Ascendra",
   "tagline": "Defeat. Unlock. Ascend.",
   "packageId": "com.haryx.chessascendra",
-  "logoStatus": "official_symbol_only",
+  "logoStatus": "emerald_king",
   "containsTextInSymbol": false,
   "palette": {
-    "deepNavy": "#0B0E18",
-    "navigationBg": "#13171D",
-    "mainBg": "#191E25",
-    "primarySurface": "#242C35",
-    "elevatedSurface": "#2C3540",
-    "primaryAccent": "#397C59",
-    "accentHighlight": "#70B58B",
+    "deepObsidian": "#02151B",
+    "navigationBg": "#12161C",
+    "mainBg": "#171B22",
+    "primarySurface": "#222A34",
+    "elevatedSurface": "#303B48",
+    "primaryAccent": "#3C936B",
+    "accentHighlight": "#86EDBA",
     "kingdomGold": "#C8AB72",
     "ivory": "#F1F5F9"
   },
   "flutterAssets": {
     "symbolTransparent": "app/assets/icons/ascendra_logo_mark.png",
-    "symbolDark": "app/assets/icons/ascendra_logo_dark.png",
-    "symbolLight": "app/assets/icons/ascendra_logo_light.png",
-    "symbolMonochrome": "app/assets/icons/ascendra_logo_mono.png"
+    "backdropDesktop": "app/assets/icons/ascendra-desktop.webp",
+    "backdropMobile": "app/assets/icons/ascendra-mobile.webp",
+    "launchDesktop": "app/assets/icons/ascendra-launch-desktop.webp",
+    "launchMobile": "app/assets/icons/ascendra-launch-mobile.webp"
   },
   "androidIcons": {
     "adaptiveIconXml": "app/android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml",
@@ -31,14 +32,21 @@
     "notificationIcon": "app/android/app/src/main/res/drawable/ic_notification.xml"
   },
   "webAssets": {
-    "symbolMaster": "web/public/brand/symbol-master.png",
+    "crest": "web/public/brand/crest.webp",
     "symbolTransparent": "web/public/brand/logo-mark.png",
-    "symbolDark": "web/public/brand/logo-dark.png",
-    "symbolLight": "web/public/brand/logo-light.png",
-    "symbolMonochrome": "web/public/brand/logo-mono.png",
     "symbolMonoSvg": "web/public/brand/symbol-mono.svg",
-    "favicon": "web/public/brand/favicon-64.png",
-    "appleTouchIcon": "web/public/brand/apple-touch-icon.png"
+    "faviconIco": "web/public/brand/favicon.ico",
+    "favicon16": "web/public/brand/favicon-16.png",
+    "favicon32": "web/public/brand/favicon-32.png",
+    "favicon48": "web/public/brand/favicon-48.png",
+    "favicon64": "web/public/brand/favicon-64.png",
+    "favicon192": "web/public/brand/favicon-192.png",
+    "favicon512": "web/public/brand/favicon-512.png",
+    "appleTouchIcon": "web/public/brand/apple-touch-icon.png",
+    "backdropDesktop": "web/public/brand/ascendra-desktop.webp",
+    "backdropMobile": "web/public/brand/ascendra-mobile.webp",
+    "launchDesktop": "web/public/brand/ascendra-launch-desktop.webp",
+    "launchMobile": "web/public/brand/ascendra-launch-mobile.webp"
   },
-  "notes": "Symbol-only ascending triangle, chess King, stairs, and chevrons emblem (zero text inside logo). Wordmark is rendered separately via typography."
+  "notes": "Emerald peak with an ivory chess king and gold collar. Horizontal website crest and square app icon are symbol-only (zero embedded text)."
 }
