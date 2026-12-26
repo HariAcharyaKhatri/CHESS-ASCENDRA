@@ -183,6 +183,38 @@ void main() {
     expect(stripY < boardY, true);
   });
 
+  testWidgets('Online AI game keeps identity in player row without extra banners', (tester) async {
+    tester.view.physicalSize = const Size(407, 904);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final boot = _makeBoot();
+    final ai = <String, dynamic>{
+      'id': 'qa-ai', 'displayName': 'QA Opponent', 'rating': 1010,
+      'calibratedStrengthElo': 1010,
+    };
+    await tester.pumpWidget(ProviderScope(
+      overrides: [bootstrapProvider.overrideWithValue(boot)],
+      child: MaterialApp(
+        theme: AscendraTheme.dark(),
+        home: GameplayScreen(config: GameplayConfig(
+          mode: GameModeType.botPractice,
+          bot: BotEntry.forOnlineAi(ai, boot.config.bots.first),
+          onlineAiOpponent: ai,
+          forcePracticeOnly: true,
+        )),
+      ),
+    ));
+    await tester.pump();
+    expect(find.text('QA Opponent'), findsOneWidget);
+    expect(find.text('AI'), findsOneWidget);
+    expect(find.text('Rating 1010'), findsOneWidget);
+    expect(find.text('ONLINE AI PRACTICE'), findsNothing);
+    expect(find.textContaining('separate rating • no human rank'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('GameReviewScreen shows Move Classifications summary & quality badges', (tester) async {
     tester.view.physicalSize = const Size(407, 904);
     tester.view.devicePixelRatio = 1.0;
@@ -210,10 +242,10 @@ void main() {
           winPercentAfter: 52.3,
           moveAccuracy: 98.0,
           cpLoss: 0,
-          bestAlternativeUci: 'e2e4',
-          bestAlternativeSan: 'e4',
+          bestAlternativeUci: 'd2d4',
+          bestAlternativeSan: 'd4',
           alternatives: const [
-            MoveAlternative(uci: 'e2e4', san: 'e4', evalWhiteCp: 29, depth: 17, pvUci: ['e2e4', 'e7e5']),
+            MoveAlternative(uci: 'e2e4', san: 'e4', evalWhiteCp: 15, depth: 17, pvUci: ['e2e4', 'e7e5']),
             MoveAlternative(uci: 'd2d4', san: 'd4', evalWhiteCp: 20, depth: 16, pvUci: ['d2d4', 'd7d5']),
           ],
           quality: MoveQuality.great,
@@ -252,13 +284,25 @@ void main() {
     expect(find.text('Good'), findsOneWidget);
     expect(find.text('Start Review'), findsOneWidget);
 
-    // Enter move-by-move Review mode to see TopMoveStrip, coach bubble, & quality badges.
+    // Enter move-by-move Review mode to see paired move strip, coach bubble, & badges.
     await tester.tap(find.text('Start Review'));
     await tester.pumpAndSettle();
-    expect(find.byType(TopMoveStrip), findsOneWidget);
+    expect(find.byKey(const ValueKey('review-ply-0')), findsOneWidget);
     expect(find.textContaining('! GREAT'), findsOneWidget);
 
-    // Open secondary engine line on the board without altering the main move.
+    // Played position must not draw an impossible best-move arrow.
+    ChessBoardWidget boardWidget() => tester.widget<ChessBoardWidget>(find.byType(ChessBoardWidget));
+    expect(boardWidget().board.pieceAt(Square.e4)?.role, Role.pawn);
+    expect(boardWidget().arrows, isEmpty);
+    await tester.tap(find.text('Show best move'));
+    await tester.pumpAndSettle();
+    expect(boardWidget().board.pieceAt(Square.d4)?.role, Role.pawn);
+    expect(boardWidget().board.pieceAt(Square.e4), isNull);
+    await tester.tap(find.byTooltip('Return to game'));
+    await tester.pumpAndSettle();
+    expect(boardWidget().board.pieceAt(Square.e4)?.role, Role.pawn);
+
+    // Open secondary saved engine line without altering the main move.
     await tester.tap(find.byTooltip('Engine lines'));
     await tester.pumpAndSettle();
     final line2 = find.textContaining('Line 2  +0.20');
@@ -266,7 +310,6 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(line2);
     await tester.pumpAndSettle();
-    ChessBoardWidget boardWidget() => tester.widget<ChessBoardWidget>(find.byType(ChessBoardWidget));
     expect(boardWidget().board.pieceAt(Square.d4)?.role, Role.pawn);
     expect(boardWidget().board.pieceAt(Square.e4), isNull);
     await tester.tap(find.byTooltip('Next line move'));

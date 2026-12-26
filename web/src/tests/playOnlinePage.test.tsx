@@ -62,12 +62,16 @@ describe('PlayOnlinePage regressions', () => {
     setup();
     fireEvent.click(screen.getByRole('button', { name: 'Play' }));
     const aiData = { offerId: 'test-offer', aiOpponent: { id: 'ai-1', displayName: 'Test AI', rating: 1200 }, color: 'white', timeCategory: 'bullet', timeControlLabel: '1+1', initialSeconds: 60, incrementSeconds: 1 };
+    emit('matchmaking:ai_matched', aiData); // Unoffered event must be ignored
+    expect(screen.getByText('Finding an opponent')).toBeTruthy();
     emit('matchmaking:fallback_ready', aiData);
+    expect(mocks.emitter).toHaveBeenCalledWith('matchmaking:accept_ai',
+      { offerId: aiData.offerId, aiIdentityId: aiData.aiOpponent.id }, expect.any(Function));
     expect(mocks.analyze).not.toHaveBeenCalled();
-    emit('matchmaking:ai_matched', aiData); // Unaccepted event must be ignored
-    expect(screen.getByText('Play AI Opponent')).toBeTruthy();
-    fireEvent.click(screen.getByText('Play AI Opponent'));
+    expect(screen.queryByText('Play AI Opponent')).toBeNull();
+    expect(screen.getByText('Opponent found')).toBeTruthy();
     emit('matchmaking:ai_matched', aiData);
+    expect(screen.getByLabelText('AI opponent')).toBeTruthy();
     fireEvent.click(screen.getByText('e2e4'));
     await waitFor(() => expect((screen.getByText('g1f3') as HTMLButtonElement).disabled).toBe(false), { timeout: 4000 });
     fireEvent.click(screen.getByText('g1f3'));
@@ -190,23 +194,26 @@ describe('PlayOnlinePage regressions', () => {
     expect(screen.queryByTestId('result')).toBeNull();
   });
 
-  it('keeps waiting on declined offer, remembers Human Only, and ignores a stale accepted event', () => {
+  it('auto-accepts only once, ignores cancelled offers, and remembers Human only', () => {
     setup();
     const offer = { offerId: 'offer-test', aiOpponent: { id: 'ai-1', displayName: 'Test AI', rating: 1200 }, color: 'black', timeCategory: 'bullet', timeControlLabel: '1+1', initialSeconds: 60, incrementSeconds: 1 };
     fireEvent.click(screen.getByRole('button', { name: 'Play' }));
     emit('matchmaking:fallback_ready', offer);
-    fireEvent.click(screen.getByText('Continue Searching'));
-    expect(mocks.emitter).toHaveBeenCalledWith('matchmaking:decline_ai', { offerId: offer.offerId, aiIdentityId: offer.aiOpponent.id });
+    emit('matchmaking:fallback_ready', offer);
+    const acceptCalls = () => mocks.emitter.mock.calls.filter(c => c[0] === 'matchmaking:accept_ai');
+    expect(acceptCalls()).toHaveLength(1);
+    fireEvent.click(screen.getByText('Cancel Search'));
     emit('matchmaking:ai_matched', offer);
     expect(mocks.analyze).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByText('Cancel Search'));
-    fireEvent.click(screen.getByLabelText('Human Only (never offer AI)'));
+    fireEvent.click(screen.getByText('Match options'));
+    fireEvent.click(screen.getByLabelText('Human only'));
     expect(localStorage.getItem('ascendra.matchmaking.humanOnly')).toBe('1');
     cleanup(); setup();
-    expect((screen.getByLabelText('Human Only (never offer AI)') as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByLabelText('Human only') as HTMLInputElement).checked).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: 'Play' }));
     emit('matchmaking:fallback_ready', offer);
-    expect(screen.queryByText('Play AI Opponent')).toBeNull();
+    expect(acceptCalls()).toHaveLength(1);
+    expect(screen.getByText('Finding an opponent')).toBeTruthy();
     expect(mocks.emitter).toHaveBeenCalledWith('matchmaking:join', expect.objectContaining({ humanOnly: true }));
   });
 });

@@ -2263,3 +2263,19 @@ table.data-table tbody tr.me-row td { background: var(--primary-soft); }
   .gr-next-btn { min-height: 44px; font-size: 0.96rem; }
   .gr-graph-box { height: 58px; }
 }
+
+/* Review-specific loading panel and truthful position metadata. */
+.gr-preparing-card { width: min(100%, 460px); margin: clamp(18px, 7vh, 64px) auto; padding: clamp(18px, 5vw, 32px); text-align: center; display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.gr-preparing-icon { display: grid; place-items: center; width: 56px; height: 56px; border-radius: 14px; background: var(--elevated); color: var(--accent); border: 1px solid var(--border-subtle); }
+.gr-preparing-card h2, .gr-preparing-card p { margin: 0; }
+.gr-preparing-match { display: flex; gap: 10px; align-items: center; justify-content: center; flex-wrap: wrap; font-weight: 700; }
+.gr-preparing-progress { width: 100%; display: grid; gap: 6px; padding: 12px; border: 1px solid var(--border-subtle); background: var(--sidebar); border-radius: 10px; }
+.gr-preparing-progress-label { display: flex; justify-content: space-between; gap: 8px; font-size: .83rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.gr-preparing-progress progress { width: 100%; height: 8px; accent-color: var(--accent); }
+.gr-preparing-status { min-height: 2.2em; line-height: 1.4; }
+.gr-class-total { border-top: 1px solid var(--border-subtle); padding-top: 7px; font-weight: 800; }
+.gr-eval-unknown .gr-eval-fill, .gr-eval-unknown .gr-eval-horiz-fill { opacity: .25; }
+.gr-eval-unknown .gr-eval-label { color: var(--muted); top: 50%; bottom: auto; }
+.gr-wdl { display: grid; gap: 4px; }
+.gr-wdl-bar { display: flex; height: 7px; overflow: hidden; border: 1px solid var(--border-subtle); border-radius: 6px; }
+.gr-wdl-values { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px; font-variant-numeric: tabular-nums; }

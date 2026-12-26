@@ -1,0 +1,29 @@
+.match-search-status {
+  display: flex;
+  flex-direction: column;
+  text-align: center;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 245px;
+  padding: 20px 10px;
+}
+.match-search-status h2 { margin: 3px 0 0; font-size: 1.2rem; }
+.match-search-status p { margin: 0; }
+.match-search-orbit {
+  display: grid;
+  place-items: center;
+  width: 78px;
+  height: 78px;
+  border-radius: 50%;
+  border: 1px solid var(--border-subtle);
+  background: var(--elevated);
+  color: #8ab4ff;
+}
+.match-search-status svg { animation: match-search-spin 1.4s linear infinite; }
+.match-search-status.compact { min-height: 80px; padding: 12px; gap: 5px; }
+.match-options { padding: 5px 2px; }
+.match-options summary { cursor: pointer; }
+.match-options p { margin: 6px 0 0; }
+@keyframes match-search-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .match-search-status svg { animation: none; } }

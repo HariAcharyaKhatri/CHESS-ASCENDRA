@@ -48,7 +48,7 @@ void main() {
       driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
     });
 
-    testWidgets('shows board, move list, and "Reviewing move i / n" before accuracy arrives, then updates and cancels cleanly on exit',
+    testWidgets('shows a single loading state, summary, then paired review and cancels cleanly on exit',
         (tester) async {
       tester.view.physicalSize = const Size(407, 904);
       tester.view.devicePixelRatio = 1.0;
@@ -57,6 +57,7 @@ void main() {
       final boot = _makeBoot();
       final ctrl = StreamController<GameReviewProgress>();
       bool cancelled = false;
+      int analysisStarts = 0;
       ctrl.onCancel = () => cancelled = true;
 
       final match = StoredMatchSummary(
@@ -84,24 +85,27 @@ void main() {
                 required String initialFen,
                 required List<String> uciMoves,
                 required bool isActiveRankedGame,
-              }) =>
-                  ctrl.stream,
+              }) {
+                analysisStarts++;
+                return ctrl.stream;
+              },
             ),
           ),
         ),
       );
       await tester.pump();
 
-      // Immediately visible before numbers arrive: board, move list, progress text; NO accuracy text yet.
-      expect(find.byType(ChessBoardWidget), findsOneWidget);
-      expect(find.text('1. e4'), findsOneWidget);
-      expect(find.text('e5'), findsOneWidget);
+      // Loading is a dedicated state; no final board, navigation or fabricated accuracy.
+      expect(find.byType(ChessBoardWidget), findsNothing);
+      expect(find.text('Preparing Game Review'), findsOneWidget);
+      expect(find.text('Start Review'), findsNothing);
       expect(find.textContaining('White Accuracy:'), findsNothing);
-      expect(find.text('Reviewing move 1 / 2'), findsOneWidget);
+      expect(find.text('Analyzing move 1 of 1 · 0%'), findsOneWidget);
 
       ctrl.add(const GameReviewProgress(done: 1, total: 2));
       await tester.pump();
-      expect(find.text('Reviewing move 1 / 2'), findsOneWidget);
+      await tester.pump();
+      expect(find.text('Analyzing move 1 of 1 · 50%'), findsOneWidget);
       expect(find.textContaining('White Accuracy:'), findsNothing);
 
       final p0 = Chess.initial;
@@ -156,9 +160,26 @@ void main() {
       );
       await tester.pump();
 
+      await tester.pump();
       expect(find.text('White Accuracy: 95.0%'), findsOneWidget);
       expect(find.text('Black Accuracy: 92.5%'), findsOneWidget);
-      expect(find.textContaining('Reviewing move'), findsNothing);
+      expect(find.text('Preparing Game Review'), findsNothing);
+      expect(find.byType(ChessBoardWidget), findsOneWidget);
+      expect(find.text('Start Review'), findsOneWidget);
+      await tester.tap(find.text('Start Review'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('1. e4  ·  Move 1 of 1'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('review-ply-1')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('1... e5  ·  Move 1 of 1'), findsOneWidget);
+      await tester.tap(find.byTooltip('Start'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Starting position  ·  Move 0 of 1'), findsOneWidget);
+      await tester.tap(find.text('Summary'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Start Review'));
+      await tester.pumpAndSettle();
+      expect(analysisStarts, 1, reason: 'Review navigation must not restart analysis');
       await ctrl.close();
 
       // Leaving screen cancels active stream cleanly.

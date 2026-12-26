@@ -1,7 +1,8 @@
+import './matchmaking.css';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { Chess } from 'chess.js';
-import { ChevronDown, Flag, Handshake, RotateCw, SlidersHorizontal, Swords, Users } from 'lucide-react';
+import { ChevronDown, Flag, Handshake, LoaderCircle, RotateCw, SlidersHorizontal, Swords, Users } from 'lucide-react';
 import { ACTIVE_MATCH_KEY, apiRequest } from '../services/api';
 import { useAuth } from '../services/authContext';
 import { useRealtime } from '../services/realtimeContext';
@@ -165,15 +166,17 @@ export const PlayOnlinePage: React.FC = () => {
   const [customInc, setCustomInc] = useState(5);
   const [mode, setMode] = useState<'ranked' | 'casual'>(params.get('mode') === 'casual' ? 'casual' : 'ranked');
   const [humanOnly, setHumanOnly] = useState(() => params.has('humanOnly') ? params.get('humanOnly') === '1' : rememberedHumanOnly());
-  const [aiOffer, setAiOffer] = useState<AiOffer | null>(null);
   const [acceptingAi, setAcceptingAi] = useState(false);
   const [serverWaking, setServerWaking] = useState(false);
   const queueRef = useRef<QueueRequest | null>(null);
   const offerRef = useRef<AiOffer | null>(null);
   const acceptedOfferRef = useRef<string | null>(null);
+  const acceptanceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const clearOffer = () => {
     offerRef.current = null; acceptedOfferRef.current = null;
-    setAiOffer(null); setAcceptingAi(false);
+    if (acceptanceTimerRef.current !== null) clearTimeout(acceptanceTimerRef.current);
+    acceptanceTimerRef.current = null;
+    setAcceptingAi(false);
   };
   const clearQueue = () => { queueRef.current = null; clearOffer(); setServerWaking(false); };
   useEffect(() => { try { localStorage.setItem(HUMAN_ONLY_KEY, humanOnly ? '1' : '0'); } catch {} }, [humanOnly]);
@@ -606,7 +609,11 @@ export const PlayOnlinePage: React.FC = () => {
       else setErrorMsg(`Connection error: ${err.message}`);
     };
     const onErr = (err: any) => {
-      if (acceptedOfferRef.current) clearOffer();
+      if (acceptedOfferRef.current && queueRef.current) {
+        clearOffer();
+        if (s.connected) s.emit('matchmaking:join', queueRef.current);
+        return;
+      }
       setErrorMsg(err?.message ?? 'Action rejected by server.');
     };
     const onQueued = () => {
@@ -614,8 +621,24 @@ export const PlayOnlinePage: React.FC = () => {
       clearOffer(); setServerWaking(false); setStatus('queued'); setErrorMsg(null); setInfoMsg(null);
     };
     const onFallbackReady = (data: AiOffer) => {
-      if (!queueRef.current || queueRef.current.humanOnly || !data?.offerId || !data.aiOpponent?.id) return;
-      offerRef.current = data; setAiOffer(data); setAcceptingAi(false);
+      if (!queueRef.current || queueRef.current.humanOnly || !s.connected ||
+          acceptedOfferRef.current || !data?.offerId || !data.aiOpponent?.id) return;
+      offerRef.current = data;
+      acceptedOfferRef.current = data.offerId;
+      setAcceptingAi(true);
+      // Same server-owned offer/accept protocol as before. A human match that
+      // consumed the ticket first still wins. Never start from an unconfirmed offer.
+      acceptanceTimerRef.current = setTimeout(() => {
+        if (acceptedOfferRef.current !== data.offerId || !queueRef.current) return;
+        clearOffer();
+        if (s.connected) s.emit('matchmaking:join', queueRef.current);
+      }, 12000);
+      s.emit('matchmaking:accept_ai', { offerId: data.offerId, aiIdentityId: data.aiOpponent.id }, (ack: any) => {
+        if (ack?.ok === false && acceptedOfferRef.current === data.offerId && queueRef.current) {
+          clearOffer();
+          if (s.connected) s.emit('matchmaking:join', queueRef.current);
+        }
+      });
     };
     const onMatched = (data: any) => {
       clearQueue();
@@ -785,22 +808,13 @@ export const PlayOnlinePage: React.FC = () => {
   };
 
   const leaveQueue = () => { clearQueue(); if (socket?.connected) socket.emit('matchmaking:leave'); setStatus('idle'); };
-  const acceptOffer = () => {
-    const offer = offerRef.current;
-    if (!queueRef.current || !offer || !socket?.connected || acceptedOfferRef.current) return;
-    acceptedOfferRef.current = offer.offerId;
-    setAcceptingAi(true);
-    socket.emit('matchmaking:accept_ai', { offerId: offer.offerId, aiIdentityId: offer.aiOpponent.id }, (ack: any) => {
-      if (!ack?.ok && acceptedOfferRef.current === offer.offerId) {
-        clearOffer(); setErrorMsg(ack?.message ?? 'AI offer expired. Still searching for a human.');
-      }
-    });
-  };
-  const declineOffer = () => {
-    const offer = offerRef.current;
-    if (offer && socket?.connected) socket.emit('matchmaking:decline_ai', { offerId: offer.offerId, aiIdentityId: offer.aiOpponent.id });
-    clearOffer();
-  };
+  useEffect(() => () => {
+    if (acceptanceTimerRef.current !== null) clearTimeout(acceptanceTimerRef.current);
+    if (queueRef.current && socket?.connected) socket.emit('matchmaking:leave');
+    queueRef.current = null;
+    offerRef.current = null;
+    acceptedOfferRef.current = null;
+  }, [socket]);
   useEffect(() => {
     if (status !== 'queued') return;
     const timer = window.setTimeout(() => { if (!socket?.connected) setServerWaking(true); }, 8000);
@@ -905,18 +919,11 @@ export const PlayOnlinePage: React.FC = () => {
           Opponent disconnected — {opponentDiscSeconds > 0 ? `${opponentDiscSeconds}s grace remaining.` : 'adjudicating…'}
         </div>
       )}
-      {aiGame && status === 'playing_ai' && (
-        <div className="notice tiny" style={{ marginBottom: 10 }}>
-          No human opponent matched within the search window — automatically matched with{' '}
-          <strong>{aiGame.opponent.displayName}</strong> <span className="badge badge-ai">AI</span>. Affects your separate <strong>AI Competitive</strong> rating; AI opponent rating is <strong>Fixed</strong>. Official Human rating is unaffected.
-        </div>
-      )}
-
       <div className="play-layout">
         <div className="board-col">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <h1 style={{ margin: 0, fontSize: '1.3rem', fontWeight: 800 }}>
-              {match ? `${selectedPreset.label} · You play ${myColor ? (myColor[0].toUpperCase() + myColor.slice(1)) : '…'}` : 'Play Chess'}
+              {match || aiGame ? `${selectedPreset.label} · You play ${myColor ? (myColor[0].toUpperCase() + myColor.slice(1)) : '…'}` : 'Play Chess'}
             </h1>
             <span className={`badge ${connected ? 'badge-ok' : ''}`}>
               {user ? (connected ? 'Online' : 'Reconnecting…') : 'Sign in to play'}
@@ -930,7 +937,7 @@ export const PlayOnlinePage: React.FC = () => {
                 <div className="player-name" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                   <CountryFlag code={topPlayer.countryCode} width={18} height={13} />
                   <span>{topPlayer.displayName}</span>
-                  {topPlayer.isAi && <span className="badge badge-ai">AI</span>}
+                  {topPlayer.isAi && <span className="badge badge-ai" title="AI opponent · separate AI rating" aria-label="AI opponent">AI</span>}
                   {topPlayer.rating ? <span className="muted" style={{ fontWeight: 600 }}>· {Math.round(topPlayer.rating)}</span> : null}
                 </div>
                 <div className="captured-row">
@@ -966,7 +973,7 @@ export const PlayOnlinePage: React.FC = () => {
                 <div className="player-name" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                   <CountryFlag code={botPlayer.countryCode} width={18} height={13} />
                   <span>{botPlayer.displayName}</span>
-                  {botPlayer.isAi && <span className="badge badge-ai">AI</span>}
+                  {botPlayer.isAi && <span className="badge badge-ai" title="AI opponent · separate AI rating" aria-label="AI opponent">AI</span>}
                   {botPlayer.rating ? <span className="muted" style={{ fontWeight: 600 }}>· {Math.round(botPlayer.rating)}</span> : null}
                 </div>
                 <div className="captured-row">
@@ -981,14 +988,25 @@ export const PlayOnlinePage: React.FC = () => {
           </div>
         </div>
 
-        {status === 'idle' || status === 'queued' ? (
+        {status === 'queued' ? (
+          <div className="side-panel">
+            <div className="match-search-status" role="status" aria-live="polite">
+              <div className="match-search-orbit"><LoaderCircle size={42} aria-hidden="true" /></div>
+              <h2>{serverWaking ? 'Connecting to game server' : acceptingAi ? 'Opponent found' : 'Finding an opponent'}</h2>
+              <p className="tiny muted">{selectedPreset.label} · {selectedPreset.category} · {mode}</p>
+              <p className="secondary small">{serverWaking ? 'Reconnecting automatically…' : acceptingAi ? 'Getting your game ready…' : 'Searching for a suitable match…'}</p>
+              {serverWaking && <button className="btn btn-sm" onClick={() => socket?.connect()}>Retry connection</button>}
+            </div>
+            <button className="btn btn-block" onClick={leaveQueue}>Cancel Search</button>
+          </div>
+        ) : status === 'idle' ? (
           <div className="side-panel">
             <div style={{ fontSize: '1.25rem', fontWeight: 800, textAlign: 'center', marginBottom: 4 }}>New Game</div>
             <button
               className="btn btn-block"
               style={{ justifyContent: 'space-between', minHeight: 44, background: 'var(--elevated)' }}
               onClick={() => setShowPicker(!showPicker)}
-              disabled={status === 'queued'}
+
             >
               <span>{selectedPreset.label} {selectedPreset.category[0].toUpperCase() + selectedPreset.category.slice(1)}</span>
               <ChevronDown size={16} />
@@ -1008,37 +1026,22 @@ export const PlayOnlinePage: React.FC = () => {
               </div>
             )}
             <div className="tabs" style={{ width: '100%', display: 'grid', gridTemplateColumns: '1fr 1fr' }}>
-              <button className={`tab ${mode === 'ranked' ? 'active' : ''}`} onClick={() => setMode('ranked')} disabled={status === 'queued'}>Ranked</button>
-              <button className={`tab ${mode === 'casual' ? 'active' : ''}`} onClick={() => setMode('casual')} disabled={status === 'queued'}>Casual</button>
+              <button className={`tab ${mode === 'ranked' ? 'active' : ''}`} onClick={() => setMode('ranked')} >Ranked</button>
+              <button className={`tab ${mode === 'casual' ? 'active' : ''}`} onClick={() => setMode('casual')} >Casual</button>
             </div>
-            {status === 'idle' ? (
-              <button className="btn btn-primary btn-lg btn-block" onClick={joinQueue}>
-                <Swords size={18} /> {user ? 'Play' : 'Sign In & Play'}
-              </button>
-            ) : (
-              <div className="card-elevated" style={{ textAlign: 'center' }}>
-                <div style={{ fontWeight: 700, marginBottom: 4 }}>Searching {selectedPreset.label} ({mode})…</div>
-                <div className="tiny muted" style={{ marginBottom: 8 }}>
-                  {humanOnly ? 'Waiting strictly for a human opponent.' : 'Human-first queue. You may choose an AI opponent if offered.'}
-                </div>
-                {serverWaking && <div className="notice small" role="status">Server may be waking up. Retrying connection; your search starts when connected. <button className="btn btn-sm" onClick={() => socket?.connect()}>Retry connection</button></div>}
-                {aiOffer && !humanOnly && (
-                  <div className="card card-tight" role="status">
-                    <strong>AI opponent available: {aiOffer.aiOpponent.displayName} ({Math.round(aiOffer.aiOpponent.rating)})</strong>
-                    <p className="tiny muted">Affects only your AI Competitive rating. Human rating stays unchanged.</p>
-                    <button className="btn btn-primary btn-sm btn-block" disabled={acceptingAi || !connected} onClick={acceptOffer}>{acceptingAi ? 'Accepting…' : 'Play AI Opponent'}</button>
-                    <button className="btn btn-sm btn-block" disabled={acceptingAi} onClick={declineOffer}>Continue Searching</button>
-                  </div>
-                )}
-                <button className="btn btn-danger btn-sm btn-block" onClick={leaveQueue}>Cancel Search</button>
-              </div>
-            )}
-            <label className="tiny secondary" style={{ display: 'flex', gap: 7, alignItems: 'center', cursor: 'pointer' }}>
-              <input type="checkbox" checked={humanOnly} disabled={status === 'queued'} onChange={(e) => setHumanOnly(e.target.checked)} />
-              Human Only (never offer AI)
-            </label>
+            <button className="btn btn-primary btn-lg btn-block" onClick={joinQueue}>
+              <Swords size={18} /> {user ? 'Play' : 'Sign In & Play'}
+            </button>
+            <details className="match-options">
+              <summary className="tiny secondary">Match options{humanOnly ? ' · Human only' : ''}</summary>
+              <label className="tiny secondary" style={{ display: 'flex', gap: 7, alignItems: 'center', cursor: 'pointer', marginTop: 8 }}>
+                <input type="checkbox" checked={humanOnly} onChange={(e) => setHumanOnly(e.target.checked)} />
+                Human only
+              </label>
+              <p className="tiny muted">When off, an AI opponent may start automatically if no human matches. AI rating is separate.</p>
+            </details>
             <Link to="/rooms" className="btn btn-block"><Users size={16} /> Play a Friend</Link>
-            <button className="btn btn-block" disabled={status === 'queued'} onClick={() => setShowCustom(!showCustom)}>
+            <button className="btn btn-block"  onClick={() => setShowCustom(!showCustom)}>
               <SlidersHorizontal size={16} /> Custom Game
             </button>
             {showCustom && (
@@ -1064,14 +1067,14 @@ export const PlayOnlinePage: React.FC = () => {
           <div className="side-panel">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <strong>
-                {aiGame ? `${aiGame.preset.label} · vs AI` : `${selectedPreset.label} · ${match?.mode?.replace('_', ' ') ?? ''}`}
+                {aiGame ? `${aiGame.preset.label} · ${aiGame.preset.category}` : `${selectedPreset.label} · ${match?.mode?.replace('_', ' ') ?? ''}`}
               </strong>
               <button className="btn btn-sm btn-ghost" onClick={() => { const next = !flipped; setFlipped(next); setManualFlipOverride(next); }} title="Flip board">
                 <RotateCw size={15} />
               </button>
             </div>
             {status === 'waiting_opponent' && (
-              <div className="notice tiny">Waiting for opponent… Clocks are paused until both players finish initializing.</div>
+              <div className="match-search-status compact" role="status"><LoaderCircle size={22} aria-hidden="true" /><strong>Getting your game ready…</strong><span className="tiny muted">Clocks start when both players are ready.</span></div>
             )}
             {aiGame?.thinking && <div className="tiny muted">Opponent thinking…</div>}
             {status === 'ended' && aiGame?.savedNote && <div className="notice tiny">{aiGame.savedNote}</div>}

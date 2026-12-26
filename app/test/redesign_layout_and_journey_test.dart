@@ -231,6 +231,14 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      // Opponent preference is kept out of the waiting screen, but still easy to set.
+      await tester.tap(find.byTooltip('Match options'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Human only'));
+      await tester.pumpAndSettle();
+      expect(await boot.prefs.getHumanOnly(), isTrue);
+      expect(find.byTooltip('Match options · Human only'), findsOneWidget);
+
       await tester.tap(find.text('5 min (Blitz)'));
       await tester.pumpAndSettle();
       for (final p in ['1 min', '1 + 1', '2 + 1', '3 min', '3 + 2', '5 min', '5 + 3', '10 min', '10 + 5', '15 + 10', '30 min', '30 + 20', '60 min']) {

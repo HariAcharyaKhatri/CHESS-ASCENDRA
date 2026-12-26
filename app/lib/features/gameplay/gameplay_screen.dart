@@ -1259,7 +1259,9 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     return Scaffold(
       appBar: AppBar(
         title: Text(
-          widget.config.bot != null
+          widget.config.isOnlineAi
+              ? '${widget.config.timeControl.label} • Match'
+              : widget.config.bot != null
               ? '${widget.config.bot!.kingName} • $_opponentDisplayRating'
               : widget.config.isPassAndPlay
                   ? 'Pass & Play'
@@ -1276,10 +1278,8 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
               ),
               onPressed: _toggleVoicePanel,
             ),
-          if (widget.config.isOnlineAi)
-            _ModeBadge('ONLINE AI PRACTICE', AscendraColors.warning)
-          else if (widget.config.isPractice || (gate != null && gate.isPracticeOnly) ||
-              (!app.isGuest && !_serverAuthoritativeActive && !_serverStarting))
+          if (!widget.config.isOnlineAi && (widget.config.isPractice || (gate != null && gate.isPracticeOnly) ||
+              (!app.isGuest && !_serverAuthoritativeActive && !_serverStarting)))
             _ModeBadge('PRACTICE ONLY', AscendraColors.warning)
           else if (widget.config.isRewardEligibleConquest)
             _ModeBadge('CONQUEST', AscendraColors.gold),
@@ -1305,8 +1305,9 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
               subtitle: _aiThinking && topIsBot && _game.turn == topSide
                   ? 'Thinking...'
                   : (topIsBot
-                      ? widget.config.bot!.armyName
+                      ? (widget.config.isOnlineAi ? 'Rating $_opponentDisplayRating' : widget.config.bot!.armyName)
                       : (topSide == Side.white ? 'White' : 'Black')),
+              isAiOpponent: topIsBot && widget.config.isOnlineAi,
               useKingAvatar: topIsBot && !widget.config.isOnlineAi,
               avatarArmyId: topIsBot
                   ? widget.config.bot!.armyId
@@ -1325,12 +1326,6 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
               capturedArmyId: topSide == Side.white ? blackArmyId : whiteArmyId,
               capturedColor: topSide.opposite,
             ),
-            if (widget.config.isOnlineAi)
-              const Padding(
-                padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                child: Text('AI Competitive • separate rating • no human rank, XP or AP',
-                  textAlign: TextAlign.center, style: TextStyle(fontSize: 11)),
-              ),
             if (_serverStatusNote != null)
               Container(
                 width: double.infinity,
@@ -1460,8 +1455,9 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
               subtitle: _aiThinking && bottomIsBot && _game.turn == bottomSide
                   ? 'Thinking...'
                   : (bottomIsBot
-                      ? widget.config.bot!.armyName
+                      ? (widget.config.isOnlineAi ? 'Rating $_opponentDisplayRating' : widget.config.bot!.armyName)
                       : (bottomSide == Side.white ? 'White' : 'Black')),
+              isAiOpponent: bottomIsBot && widget.config.isOnlineAi,
               useKingAvatar: bottomIsBot && !widget.config.isOnlineAi,
               avatarArmyId: bottomIsBot ? widget.config.bot!.armyId : app.cosmetics.avatarArmyId,
               avatarColor: bottomIsBot ? bottomSide : app.cosmetics.avatarPieceColor,
@@ -1617,6 +1613,7 @@ class _PlayerBar extends StatelessWidget {
   final String name;
   final String subtitle;
   final bool useKingAvatar;
+  final bool isAiOpponent;
   final String avatarArmyId;
   final Side avatarColor;
   final Role avatarRole;
@@ -1634,6 +1631,7 @@ class _PlayerBar extends StatelessWidget {
     required this.name,
     required this.subtitle,
     this.useKingAvatar = false,
+    this.isAiOpponent = false,
     required this.avatarArmyId,
     required this.avatarColor,
     required this.avatarRole,
@@ -1687,6 +1685,13 @@ class _PlayerBar extends StatelessWidget {
                         style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
                       ),
                     ),
+                    if (isAiOpponent) ...[
+                      const SizedBox(width: 5),
+                      const Tooltip(
+                        message: 'AI opponent · separate AI rating',
+                        child: _ModeBadge('AI', AscendraColors.warning),
+                      ),
+                    ],
                     if (relic != null) ...[
                       const SizedBox(width: 5),
                       RelicBadgeWidget(tier: relic!, size: 16),

@@ -573,6 +573,59 @@ class PlayModeScreen extends ConsumerStatefulWidget {
 }
 
 class _PlayModeScreenState extends ConsumerState<PlayModeScreen> {
+  bool _humanOnly = false;
+  bool _matchOptionsReady = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadMatchOptions();
+  }
+
+  Future<void> _loadMatchOptions() async {
+    try {
+      final saved = await ref.read(bootstrapProvider).prefs.getHumanOnly();
+      if (mounted) setState(() => _humanOnly = saved);
+    } catch (_) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not load match options. Try again.')));
+    } finally {
+      if (mounted) setState(() => _matchOptionsReady = true);
+    }
+  }
+
+  Future<void> _changeHumanOnly(bool value) async {
+    final previous = _humanOnly;
+    setState(() { _humanOnly = value; _matchOptionsReady = false; });
+    try {
+      await ref.read(bootstrapProvider).prefs.setHumanOnly(value);
+    } catch (_) {
+      if (mounted) {
+        setState(() => _humanOnly = previous);
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not save match options. Try again.')));
+      }
+    } finally {
+      if (mounted) setState(() => _matchOptionsReady = true);
+    }
+  }
+
+  Future<void> _showMatchOptions() async {
+    final choice = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Match options'),
+        content: const Text('Automatic matching can include an AI opponent if no human is available. AI ratings are separate.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.pop(context, true),
+            child: Text(_humanOnly ? 'Human only ✓' : 'Human only')),
+          FilledButton(onPressed: () => Navigator.pop(context, false),
+            child: Text(!_humanOnly ? 'Automatic ✓' : 'Automatic')),
+        ],
+      ),
+    );
+    if (choice != null && mounted && choice != _humanOnly) await _changeHumanOnly(choice);
+  }
+
   void _startOnline(BuildContext context, TimeControlPreset tc, String mode) {
     ref.read(appStateProvider.notifier).setOnlinePreferences(mode: mode, timeControlLabel: tc.label);
     Navigator.push(
@@ -598,7 +651,13 @@ class _PlayModeScreenState extends ConsumerState<PlayModeScreen> {
     final scheme = Theme.of(context).colorScheme;
 
     return Scaffold(
-      appBar: AppBar(title: const Text('New Game')),
+      appBar: AppBar(title: const Text('New Game'), actions: [
+        IconButton(
+          tooltip: _humanOnly ? 'Match options · Human only' : 'Match options',
+          icon: Icon(_humanOnly ? Icons.person_outline : Icons.tune),
+          onPressed: _matchOptionsReady ? _showMatchOptions : null,
+        ),
+      ]),
       body: SafeArea(
         child: ListView(
           padding: const EdgeInsets.fromLTRB(14, 4, 14, 6),
@@ -680,7 +739,7 @@ class _PlayModeScreenState extends ConsumerState<PlayModeScreen> {
             SizedBox(
               height: 48,
               child: ElevatedButton(
-                onPressed: () => _startOnline(context, selectedTc, mode),
+                onPressed: _matchOptionsReady ? () => _startOnline(context, selectedTc, mode) : null,
                 child: const Text('Start Game', style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800)),
               ),
             ),

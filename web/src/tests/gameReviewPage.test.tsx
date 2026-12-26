@@ -15,6 +15,8 @@ vi.mock('../services/authContext', () => ({
 }));
 
 const apiRequestMock = vi.fn();
+const engineAnalyzeMock = vi.fn();
+const runReviewMock = vi.fn();
 vi.mock('../services/api', () => ({
   apiRequest: (...args: any[]) => apiRequestMock(...args),
 }));
@@ -33,17 +35,24 @@ vi.mock('../components/CountryFlag', () => ({
   CountryFlag: () => <span />,
 }));
 
+vi.mock('../engine/stockfishWorker', () => ({
+  StockfishWorkerClient: class { analyze = engineAnalyzeMock; dispose() {} },
+}));
+
 vi.mock('../services/reviewSync', async () => {
   const actual = await vi.importActual<any>('../services/reviewSync');
   return {
     ...actual,
     beginForegroundReview: () => () => {},
+    runPositionByPositionAnalysis: (...args: any[]) => runReviewMock(...args),
   };
 });
 
 describe('GameReviewPage Summary + Move-by-Move Chess.com flow', () => {
   beforeEach(() => {
     apiRequestMock.mockReset();
+    engineAnalyzeMock.mockReset();
+    runReviewMock.mockReset();
   });
   afterEach(() => {
     cleanup();
@@ -144,6 +153,9 @@ describe('GameReviewPage Summary + Move-by-Move Chess.com flow', () => {
     await waitFor(() => expect(screen.getByLabelText('White Accuracy')).toBeTruthy());
     expect(screen.getByLabelText('Black Accuracy')).toBeTruthy();
     expect(screen.getByText('Classification')).toBeTruthy();
+    expect(screen.getByLabelText('White moves').textContent).toBe('1');
+    expect(screen.getByLabelText('Black moves').textContent).toBe('1');
+    expect(screen.getByLabelText('Win draw loss probabilities').textContent).toContain('White 62.0%');
     expect(screen.getByRole('img', { name: /Evaluation graph/i })).toBeTruthy();
     expect(screen.queryByTestId('coach-card-gr-coach-mobile')).toBeNull();
 
@@ -156,6 +168,26 @@ describe('GameReviewPage Summary + Move-by-Move Chess.com flow', () => {
     fireEvent.click(screen.getAllByRole('button', { name: /^Next$/i })[0]);
     await waitFor(() => expect(screen.getByTestId('review-board').getAttribute('data-badge')).toBe('?!'));
 
+    // Best preview is the board and evaluation BEFORE the played move.
+    const playedFen = screen.getByTestId('review-board').getAttribute('data-fen');
+    expect(screen.getByLabelText('Evaluation +1.05')).toBeTruthy();
+    fireEvent.click(screen.getAllByRole('button', {name:'Show best move'})[0]);
+    await waitFor(()=>expect(screen.getByLabelText('Evaluation +0.28')).toBeTruthy());
+    expect(screen.queryByLabelText('Win draw loss probabilities')).toBeNull();
+    expect(screen.getByTestId('review-board').getAttribute('data-fen')).not.toBe(playedFen);
+    fireEvent.click(screen.getAllByRole('button',{name:'Show played move'})[0]);
+    expect(screen.getByTestId('review-board').getAttribute('data-fen')).toBe(playedFen);
+    // Lines are optional, target only this position, and don't rerun game analysis.
+    engineAnalyzeMock.mockResolvedValueOnce({lines:[{multipv:1,depth:10,score:{type:'cp',value:28},pv:['c7c5','g1f3']}]});
+    fireEvent.click(screen.getByRole('tab',{name:'Lines'}));
+    expect(engineAnalyzeMock).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button',{name:'More lines'}));
+    await waitFor(()=>expect(screen.getByRole('button',{name:'Explore line 1: Nf3'})).toBeTruthy());
+    fireEvent.click(screen.getByRole('button',{name:'Explore line 1: Nf3'}));
+    expect(screen.getByLabelText('Evaluation —')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button',{name:'Back to main game'}));
+    expect(screen.getByTestId('review-board').getAttribute('data-fen')).toBe(playedFen);
+    expect(runReviewMock).not.toHaveBeenCalled();
     // Moves tab shows real notation.
     fireEvent.click(screen.getByRole('tab', { name: /Moves \(2\)/i }));
     await waitFor(() => expect(screen.getByTestId('move-list')).toBeTruthy());
@@ -165,6 +197,21 @@ describe('GameReviewPage Summary + Move-by-Move Chess.com flow', () => {
     // Return to Summary cleanly.
     fireEvent.click(screen.getAllByRole('button', { name: /^Summary$/i })[0]);
     await waitFor(() => expect(screen.getByText('Classification')).toBeTruthy());
+    expect(screen.getByTestId('review-board').getAttribute('data-fen')).toBe(playedFen);
+  });
+
+  it('does not claim 100% completion while final position is still being analyzed', async () => {
+    const match = {id:'m-wait',whiteUserId:'u-white',blackUserId:'u-black',moves:[{uci:'e2e4'},{uci:'e7e5'}],
+      initialFen:'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1'};
+    apiRequestMock.mockImplementation(async (path:string) => path.endsWith('/review') ? {} : match);
+    runReviewMock.mockImplementation(async ({onProgress}:any) => {
+      onProgress('Analyzing position 3 / 3 (d8)',100);
+      return new Promise(()=>{});
+    });
+    render(<MemoryRouter initialEntries={['/review?matchId=m-wait']}><Routes><Route path="/review" element={<GameReviewPage/>}/></Routes></MemoryRouter>);
+    await waitFor(()=>expect(screen.getByText('2 of 3 positions evaluated')).toBeTruthy());
+    expect(screen.getByText('67%')).toBeTruthy();
+    expect(screen.queryByText('100%')).toBeNull();
   });
 
   it('shows error state with Retry button when match load fails', async () => {
