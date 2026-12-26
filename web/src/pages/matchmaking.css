@@ -27,3 +27,10 @@
 .match-options p { margin: 6px 0 0; }
 @keyframes match-search-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .match-search-status svg { animation: none; } }
+
+/* On a single-column screen show the lobby/search first, not an inert full board
+   that pushes the Cancel action behind the mobile navigation. */
+@media (max-width: 980px) {
+  .match-lobby-layout > .board-col { display: none; }
+  .match-lobby-layout { width: 100%; }
+}

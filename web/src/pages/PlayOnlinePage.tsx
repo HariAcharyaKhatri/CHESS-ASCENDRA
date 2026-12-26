@@ -919,7 +919,7 @@ export const PlayOnlinePage: React.FC = () => {
           Opponent disconnected — {opponentDiscSeconds > 0 ? `${opponentDiscSeconds}s grace remaining.` : 'adjudicating…'}
         </div>
       )}
-      <div className="play-layout">
+      <div className={`play-layout ${status === 'idle' || status === 'queued' ? 'match-lobby-layout' : ''}`}>
         <div className="board-col">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <h1 style={{ margin: 0, fontSize: '1.3rem', fontWeight: 800 }}>

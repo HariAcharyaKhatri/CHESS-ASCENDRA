@@ -64,6 +64,7 @@ describe('PlayOnlinePage regressions', () => {
     const aiData = { offerId: 'test-offer', aiOpponent: { id: 'ai-1', displayName: 'Test AI', rating: 1200 }, color: 'white', timeCategory: 'bullet', timeControlLabel: '1+1', initialSeconds: 60, incrementSeconds: 1 };
     emit('matchmaking:ai_matched', aiData); // Unoffered event must be ignored
     expect(screen.getByText('Finding an opponent')).toBeTruthy();
+    expect(screen.getByText('Finding an opponent').closest('.match-lobby-layout')).not.toBeNull();
     emit('matchmaking:fallback_ready', aiData);
     expect(mocks.emitter).toHaveBeenCalledWith('matchmaking:accept_ai',
       { offerId: aiData.offerId, aiIdentityId: aiData.aiOpponent.id }, expect.any(Function));
@@ -72,6 +73,7 @@ describe('PlayOnlinePage regressions', () => {
     expect(screen.getByText('Opponent found')).toBeTruthy();
     emit('matchmaking:ai_matched', aiData);
     expect(screen.getByLabelText('AI opponent')).toBeTruthy();
+    expect(screen.getByLabelText('AI opponent').closest('.match-lobby-layout')).toBeNull();
     fireEvent.click(screen.getByText('e2e4'));
     await waitFor(() => expect((screen.getByText('g1f3') as HTMLButtonElement).disabled).toBe(false), { timeout: 4000 });
     fireEvent.click(screen.getByText('g1f3'));
