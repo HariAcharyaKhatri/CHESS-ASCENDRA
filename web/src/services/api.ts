@@ -22,8 +22,9 @@ export function setStoredToken(token: string | null): void {
   }
 }
 
+export interface AccountRestrictionNotice { reasonCategory?:string; expiresAt?:string|null; message?:string|null }
 export class ApiError extends Error {
-  constructor(public status: number, message: string, public code?: string) {
+  constructor(public status: number, message: string, public code?: string, public restriction?:AccountRestrictionNotice) {
     super(message);
   }
 }
@@ -50,7 +51,12 @@ export async function apiRequest<T = any>(
     json = { error: text || 'Unexpected response' };
   }
   if (!res.ok) {
-    throw new ApiError(res.status, json?.error ?? `HTTP ${res.status}`, json?.code);
+    const restriction:AccountRestrictionNotice|undefined=json?.code==='ACCOUNT_RESTRICTION'&&json?.restriction&&typeof json.restriction==='object'
+      ? {reasonCategory:typeof json.restriction.reasonCategory==='string'?json.restriction.reasonCategory:undefined,
+         expiresAt:typeof json.restriction.expiresAt==='string'?json.restriction.expiresAt:null,
+         message:typeof json.restriction.message==='string'?json.restriction.message:null}
+      :undefined;
+    throw new ApiError(res.status, json?.error ?? `HTTP ${res.status}`, json?.code, restriction);
   }
   return json as T;
 }

@@ -252,7 +252,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
               ListView(
                 padding: const EdgeInsets.all(14),
                 children: [
-                  OverallRatingCard(rating: app.overallRating),
+                  OverallRatingCard(rating: app.displayedCompetitiveRating, category: app.displayedRatingCategory),
                   OverallCompetitiveRecord(stats: app.competitiveStats),
                   const SizedBox(height: 8),
                   OutlinedButton.icon(

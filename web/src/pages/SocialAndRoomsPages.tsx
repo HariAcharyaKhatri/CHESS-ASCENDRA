@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Check, Copy, Swords } from 'lucide-react';
+import { CATEGORY_LABEL, classifyTimeControl, matchModeIsRanked, matchModeLabel } from '../chess/timeCategory';
 import { apiRequest } from '../services/api';
 import { useAuth } from '../services/authContext';
 import { useRealtime } from '../services/realtimeContext';
@@ -14,6 +15,7 @@ const CHALLENGE_PRESETS = [
   { label: '10+0', initialSeconds: 600, incrementSeconds: 0 },
   { label: '15+10', initialSeconds: 900, incrementSeconds: 10 },
   { label: '30+0', initialSeconds: 1800, incrementSeconds: 0 },
+  { label: '60+0', initialSeconds: 3600, incrementSeconds: 0 },
 ];
 
 export const FriendsPage: React.FC = () => {
@@ -40,6 +42,7 @@ export const FriendsPage: React.FC = () => {
   const [outgoing, setOutgoing] = useState<any[]>([]);
   const [alerts, setAlerts] = useState<any[]>([]);
   const [sending, setSending] = useState<string[]>([]);
+  const [challengeMode, setChallengeMode] = useState<'ranked' | 'casual'>('casual');
   const [selectedTc, setSelectedTc] = useState(CHALLENGE_PRESETS[2]);
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<any[]>([]);
@@ -135,8 +138,11 @@ export const FriendsPage: React.FC = () => {
                 }}
               >
                 {CHALLENGE_PRESETS.map((p) => (
-                  <option key={p.label} value={p.label}>{p.label}</option>
+                  <option key={p.label} value={p.label}>{p.label} {CATEGORY_LABEL[classifyTimeControl(p.initialSeconds, p.incrementSeconds)]}</option>
                 ))}
+              </select>
+              <select className="select" aria-label="Challenge mode" style={{ width: 'auto' }} value={challengeMode} onChange={e => setChallengeMode(e.target.value === 'ranked' ? 'ranked' : 'casual')}>
+                <option value="casual">Casual</option><option value="ranked">Ranked</option>
               </select>
             </div>
             {friends.length === 0 ? (
@@ -168,9 +174,10 @@ export const FriendsPage: React.FC = () => {
                             timeControlLabel: selectedTc.label,
                             initialSeconds: selectedTc.initialSeconds,
                             incrementSeconds: selectedTc.incrementSeconds,
+                            mode: challengeMode,
                           },
                         });
-                        setMsg(`Challenge pending for ${f.username} (${result.timeControlLabel ?? selectedTc.label}). Requests expire after 30 seconds.`);
+                        setMsg(`Challenge pending for ${f.username} (${result.timeControlLabel ?? selectedTc.label} · ${matchModeLabel(result.mode ?? challengeMode)}).`);
                         await refreshChallenges();
                       } catch (e: any) {
                         setErr(e.message);
@@ -260,12 +267,12 @@ export const FriendsPage: React.FC = () => {
                       <CountryFlag code={c.challengerCountryCode} width={16} height={12} />
                       <span>{c.challengerDisplayName}</span>
                     </div>
-                    <div className="tiny muted">{c.timeControlLabel} · Rating {c.challengerRating} · Casual</div>
+                    <div className="tiny muted">{c.timeControlLabel} · Rating {c.challengerRating} · {matchModeLabel(c.mode)}</div>
                     <span className="badge badge-gold" aria-label="Challenge time remaining">{secondsLeft(c.expiresAt)}s left</span>
                   </div>
                 </div>
                 <div style={{ display: 'flex', gap: 6 }}>
-                  <button className="btn btn-primary btn-sm" onClick={() => void respondChallenge(c.id, true)}>Accept</button>
+                  <button className="btn btn-primary btn-sm" onClick={() => void respondChallenge(c.id, true, matchModeIsRanked(c.mode) ? 'ranked' : 'casual')}>{matchModeIsRanked(c.mode) ? 'Accept Ranked' : 'Accept'}</button>
                   <button className="btn btn-sm" onClick={() => void respondChallenge(c.id, false)}>Decline</button>
                 </div>
               </div>
@@ -278,7 +285,7 @@ export const FriendsPage: React.FC = () => {
               <p className="muted small">No outgoing challenges.</p>
             ) : outgoingChallenges.map((c) => (
               <div key={c.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 0', borderBottom: '1px solid var(--border-subtle)' }}>
-                <div><strong>{c.username ?? 'Friend'}</strong><div className="small muted">{c.timeControlLabel} · Waiting for acceptance</div><span className="badge badge-gold" aria-label="Challenge time remaining">{secondsLeft(c.expiresAt)}s left</span></div>
+                <div><strong>{c.username ?? 'Friend'}</strong><div className="small muted">{c.timeControlLabel} · {matchModeLabel(c.mode)} · Waiting for acceptance</div><span className="badge badge-gold" aria-label="Challenge time remaining">{secondsLeft(c.expiresAt)}s left</span></div>
                 <button className="btn btn-sm" onClick={async () => {
                   try {
                     await apiRequest(`/api/v1/friends/challenges/${c.id}/respond`, { method: 'POST', body: { accept: false } });
@@ -324,6 +331,8 @@ export const PrivateRoomsPage: React.FC = () => {
   const nav = useNavigate();
   const [room, setRoom] = useState<any | null>(null);
   const [joinCode, setJoinCode] = useState('');
+  const [roomMode, setRoomMode] = useState<'ranked' | 'casual'>('casual');
+  const [joinPreview, setJoinPreview] = useState<any | null>(null);
   const [tc, setTc] = useState({ label: '5+0', initialSeconds: 300, incrementSeconds: 0 });
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -367,20 +376,32 @@ export const PrivateRoomsPage: React.FC = () => {
       if (room?.roomCode) await apiRequest(`/api/v1/rooms/${room.roomCode}`, { method: 'DELETE' }).catch(() => {});
       const created = await apiRequest('/api/v1/rooms', {
         method: 'POST',
-        body: { timeControlLabel: tc.label, initialSeconds: tc.initialSeconds, incrementSeconds: tc.incrementSeconds },
+        body: { timeControlLabel: tc.label, initialSeconds: tc.initialSeconds, incrementSeconds: tc.incrementSeconds, mode: roomMode },
       });
       setRoom(created);
       setMsg('Room created! Share the code below.');
     } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
   };
 
-  const joinRoom = async () => {
+  const previewRoom = async () => {
     if (!joinCode.trim()) return;
+    const code = joinCode.trim().toUpperCase();
+    setBusy(true); setErr(null); setJoinPreview(null);
+    try {
+      const result = await apiRequest(`/api/v1/rooms/${encodeURIComponent(code)}`);
+      if (!result.room || result.room.roomCode !== code || result.room.status !== 'open') throw new Error('This room is not available.');
+      setJoinPreview(result.room);
+    } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
+  };
+  const joinRoom = async () => {
+    if (!joinPreview || joinPreview.roomCode !== joinCode.trim().toUpperCase()) return;
     setBusy(true); setErr(null);
     try {
-      const res = await apiRequest(`/api/v1/rooms/${encodeURIComponent(joinCode.trim().toUpperCase())}/join`, { method: 'POST' });
+      const res = await apiRequest(`/api/v1/rooms/${encodeURIComponent(joinPreview.roomCode)}/join`, { method: 'POST', body: {
+        mode: matchModeIsRanked(joinPreview.mode) ? 'ranked' : 'casual',
+      } });
       const matchId = res.match?.id ?? res.matchId;
-      if (matchId) nav(`/play?matchId=${matchId}`); else setMsg('Joined room.');
+      if (matchId) nav(`/play?matchId=${encodeURIComponent(matchId)}`); else setMsg('Joined room.');
     } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
   };
 
@@ -401,6 +422,7 @@ export const PrivateRoomsPage: React.FC = () => {
               '10+0': { label: '10+0', initialSeconds: 600, incrementSeconds: 0 },
               '15+10': { label: '15+10', initialSeconds: 900, incrementSeconds: 10 },
               '30+0': { label: '30+0', initialSeconds: 1800, incrementSeconds: 0 },
+              '60+0': { label: '60+0', initialSeconds: 3600, incrementSeconds: 0 },
             };
             setTc(map[e.target.value]);
           }}>
@@ -409,15 +431,19 @@ export const PrivateRoomsPage: React.FC = () => {
             <option value="5+0">5+0 Blitz</option>
             <option value="10+0">10+0 Rapid</option>
             <option value="15+10">15+10 Rapid</option>
-            <option value="30+0">30+0 Classical</option>
+            <option value="30+0">30+0 Rapid</option><option value="60+0">60+0 Classical</option>
+          </select>
+          <label className="label">Match type</label>
+          <select className="select" style={{ marginBottom: 10 }} aria-label="Room match type" value={roomMode} onChange={e => setRoomMode(e.target.value === 'ranked' ? 'ranked' : 'casual')}>
+            <option value="casual">Casual (unrated)</option><option value="ranked">Ranked (category Elo)</option>
           </select>
           <button className="btn btn-primary btn-block" disabled={busy} onClick={createRoom}>
             {room ? 'Generate New Room ID' : 'Create Private Room'}
           </button>
           {room?.roomCode && (
             <div className="card-elevated" style={{ marginTop: 12, textAlign: 'center' }}>
-              <div className="tiny muted">Active Room ({room.timeControlLabel}) · expires after 30 min unused</div>
-              {tc.label !== room.timeControlLabel && <p className="tiny muted">Generate a new ID to use {tc.label}.</p>}
+              <div className="tiny muted">Active Room ({room.timeControlLabel} · {matchModeLabel(room.mode)}) · expires after 30 min unused</div>
+              {(tc.label !== room.timeControlLabel || matchModeIsRanked(room.mode) !== (roomMode === 'ranked')) && <p className="tiny muted">Generate a new ID to use {tc.label} · {matchModeLabel(roomMode)}.</p>}
               <div style={{ fontSize: '1.6rem', fontWeight: 900, letterSpacing: '0.14em', margin: '6px 0', color: 'var(--accent)' }}>{room.roomCode}</div>
               <button className="btn btn-sm" onClick={() => { navigator.clipboard?.writeText(room.roomCode); setCopied(true); setTimeout(() => setCopied(false), 1500); }}>
                 {copied ? <Check size={14} /> : <Copy size={14} />} {copied ? 'Copied!' : 'Copy Code'}
@@ -428,8 +454,13 @@ export const PrivateRoomsPage: React.FC = () => {
         <div className="card">
           <h3 style={{ marginTop: 0 }}>Join a Room</h3>
           <label className="label">Room Code</label>
-          <input className="input" placeholder="e.g. A1B2C3" value={joinCode} onChange={(e) => setJoinCode(e.target.value.toUpperCase())} style={{ marginBottom: 10 }} />
-          <button className="btn btn-primary btn-block" disabled={busy || !joinCode.trim()} onClick={joinRoom}>Join Match</button>
+          <input className="input" placeholder="e.g. A1B2C3" value={joinCode} onChange={(e) => { setJoinCode(e.target.value.toUpperCase()); setJoinPreview(null); }} style={{ marginBottom: 10 }} />
+          <button className="btn btn-block" disabled={busy || !joinCode.trim()} onClick={previewRoom}>Inspect Room</button>
+          {joinPreview && <div className="card-elevated" style={{ marginTop: 10 }}>
+            <strong>{joinPreview.timeControlLabel} · {matchModeLabel(joinPreview.mode)}</strong>
+            <p className="tiny muted">{matchModeIsRanked(joinPreview.mode) ? 'This is a ranked match. Your category rating may change.' : 'Casual match; competitive rating will not change.'}</p>
+            <button className="btn btn-primary btn-block" disabled={busy} onClick={joinRoom}>Join {matchModeLabel(joinPreview.mode)} Match</button>
+          </div>}
         </div>
       </div>
     </div>

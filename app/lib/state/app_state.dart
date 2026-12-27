@@ -19,6 +19,8 @@ import '../domain/voice/voice_preferences.dart';
 
 const _uuid = Uuid();
 
+const _competitiveRatingCategories = ['bullet', 'blitz', 'rapid', 'classical'];
+
 Map<String, int> _readCompetitiveStats(dynamic raw) => {
   if (raw is Map)
     for (final key in ['games', 'wins', 'losses', 'draws'])
@@ -102,8 +104,13 @@ class AppState {
   final Set<String> claimedMatchIds;
   final SavedPlayerCounters counters;
   final Map<String, double> ratings;
-  /// Only the authoritative unified rating; legacy category values never feed this.
+  /// The historical Overall entry is retained only for older server versions.
   double? get overallRating => ratings['overall'];
+  bool get hasCategoryRatings => ratings.keys.any(_competitiveRatingCategories.contains);
+  double? get displayedCompetitiveRating => hasCategoryRatings ? ratings['rapid'] : overallRating;
+  String? get displayedRatingCategory => hasCategoryRatings ? 'Rapid' : null;
+  double? ratingForTimeCategory(TimeCategory category) =>
+      hasCategoryRatings ? ratings[category.name] : overallRating;
   final Map<String, int> competitiveStats;
   final List<StoredMatchSummary> matchHistory;
   final List<String> titles;
@@ -582,6 +589,10 @@ class AppStateNotifier extends Notifier<AppState> {
           ratings: {
             if (saved['overallRating'] is num)
               'overall': (saved['overallRating'] as num).toDouble(),
+            if (saved['categoryRatings'] is Map)
+              for (final category in _competitiveRatingCategories)
+                if ((saved['categoryRatings'] as Map)[category] is num)
+                  category: ((saved['categoryRatings'] as Map)[category] as num).toDouble(),
           },
           competitiveStats: _readCompetitiveStats(saved['competitiveStats']),
           totalXp: saved['totalXp'] as int? ?? 0,
@@ -656,6 +667,10 @@ class AppStateNotifier extends Notifier<AppState> {
         'privacySettings': state.privacySettings,
         'appPreferences': state.appPreferences,
         'overallRating': state.overallRating,
+        'categoryRatings': {
+          for (final category in _competitiveRatingCategories)
+            if (state.ratings[category] != null) category: state.ratings[category],
+        },
         'competitiveStats': state.competitiveStats,
         'totalXp': state.totalXp,
         'apBalance': state.apBalance,
@@ -1316,6 +1331,7 @@ class AppStateNotifier extends Notifier<AppState> {
 
     final profile = user['profile'] as Map<String, dynamic>;
     final ratingsRaw = user['ratings'] as Map<String, dynamic>;
+    final categoryRatings = user['ratingSystem'] == 'category_v2';
     final onlineRaw = user['onlineProgression'] as Map<String, dynamic>;
     final serverPrefs = profile['preferences'] is Map ? Map<String, dynamic>.from(profile['preferences'] as Map) : const <String, dynamic>{};
     apiClient.cachedAvatarVersion = (profile['avatarVersion'] as num?)?.toInt() ?? 0;
@@ -1345,19 +1361,38 @@ class AppStateNotifier extends Notifier<AppState> {
       equippedArmyId: profile['equippedArmyId'] as String? ?? state.equippedArmyId,
       onlineVisualMode: profile['onlineVisualMode'] as String? ?? 'classic',
       ratings: {
-        if (ratingsRaw['overall'] is Map && (ratingsRaw['overall'] as Map)['rating'] is num)
+        if (!categoryRatings && ratingsRaw['overall'] is Map &&
+            (ratingsRaw['overall'] as Map)['rating'] is num)
           'overall': ((ratingsRaw['overall'] as Map)['rating'] as num).toDouble(),
+        if (categoryRatings)
+          for (final category in _competitiveRatingCategories)
+            if (ratingsRaw[category] is Map &&
+                (ratingsRaw[category] as Map)['rating'] is num)
+              category: ((ratingsRaw[category] as Map)['rating'] as num).toDouble(),
       },
-      competitiveStats: _readCompetitiveStats(user['competitiveStats']),
+      competitiveStats: _readCompetitiveStats(categoryRatings
+          ? ((user['competitiveStatsByCategory'] as Map?)?['rapid'])
+          : user['competitiveStats']),
       counters: SavedPlayerCounters.fromJson(onlineRaw),
     );
     _persistState();
   }
 
-  /// Apply only a backend-settled unified result belonging to this account.
-  void applyConfirmedOverallRating(String owner, int rating) {
+  /// Apply only a backend-settled result belonging to this account. The
+  /// category-v2 result never overwrites an unrelated time category.
+  void applyConfirmedOverallRating(String owner, int rating, {String? category}) {
     if (_ownerKey != owner || !owner.startsWith('user:')) return;
-    state = state.copyWith(ratings: {'overall': rating.toDouble()});
+    if (category == null) {
+      if (state.hasCategoryRatings) return;
+      state = state.copyWith(ratings: {'overall': rating.toDouble()});
+    } else {
+      if (!_competitiveRatingCategories.contains(category)) return;
+      state = state.copyWith(ratings: {
+        for (final entry in state.ratings.entries)
+          if (_competitiveRatingCategories.contains(entry.key)) entry.key: entry.value,
+        category: rating.toDouble(),
+      });
+    }
     unawaited(_persistState());
   }
 

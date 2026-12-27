@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Chess, type Square } from 'chess.js';
+import { plausiblePremove, projectPremoves, type Premove } from '../chess/premove';
 
 const FILES = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
 const RANKS = ['8', '7', '6', '5', '4', '3', '2', '1'];
@@ -76,7 +77,9 @@ export interface ChessBoardProps {
   flipped?: boolean;
   interactive?: boolean;
   allowPremove?: boolean;
-  premove?: { from: string; to: string; promotion?: string } | null;
+  premove?: Premove | null;
+  premoves?: Premove[];
+  projectQueuedMoves?: boolean;
   lastMove?: { from: string; to: string } | null;
   bestMoveArrow?: { from: string; to: string } | null;
   squareBadge?: { square: string; symbol: string; color: string; title?: string; icon?: React.ReactNode } | null;
@@ -103,6 +106,8 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
   interactive = true,
   allowPremove = false,
   premove = null,
+  premoves,
+  projectQueuedMoves = false,
   lastMove,
   bestMoveArrow,
   squareBadge = null,
@@ -148,10 +153,20 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     try { return new Chess(fen); } catch { return new Chess(); }
   }, [fen]);
 
+  const queued = premoves ?? (premove ? [premove] : []);
+  const queuePresent = queued.length > 0;
+  const preview = useMemo(() => projectQueuedMoves && !interactive && allowPremove && queued.length
+    ? projectPremoves(game.fen(), queued) : null,
+    [game, projectQueuedMoves, interactive, allowPremove, queued]);
+  const boardPiece = (sq: Square) => preview ? preview.get(sq) : game.get(sq);
+
   // Clear selection when position changes out from under us
   useEffect(() => {
     if (prevFenRef.current !== fen) {
       setSelected(null);
+      setPendingPromo(null);
+      dragOriginRef.current = null;
+      setDragState(null);
       if (animateMoves && lastMove && lastMove.from && lastMove.to) {
         const landed = game.get(lastMove.to as Square);
         if (landed) {
@@ -174,13 +189,18 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     }
   }, [fen, lastMove, animateMoves, game]);
 
+  useEffect(() => {
+    if (!interactive && !allowPremove) {
+      setSelected(null); setPendingPromo(null); setDragState(null); dragOriginRef.current = null;
+    }
+  }, [interactive, allowPremove]);
   // Keyboard shortcuts: Escape cancels premove/promo/selection; q/r/b/n picks promotion
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (pendingPromo) setPendingPromo(null);
-        else if (selected) setSelected(null);
-        else if (premove) onCancelPremove?.();
+        setSelected(null);
+        if (queuePresent) onCancelPremove?.();
       } else if (pendingPromo) {
         const k = e.key.toLowerCase();
         if (k === 'q' || k === 'r' || k === 'b' || k === 'n') {
@@ -194,7 +214,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [pendingPromo, selected, premove, onCancelPremove, onMove, onPremove]);
+  }, [pendingPromo, selected, queuePresent, onCancelPremove, onMove, onPremove]);
 
   const legalTargets = useMemo(() => {
     if (!selected || !interactive) return new Map<string, { capture: boolean; promo: boolean }>();
@@ -222,15 +242,16 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
 
   const canPickForPremove = (sq: Square): boolean => {
     if (!allowPremove) return false;
-    const p = game.get(sq);
+    const p = boardPiece(sq);
     // While waiting for opponent, our color is opposite of current turn
     return Boolean(p && p.color !== game.turn());
   };
 
   const submitMoveOrPromo = (from: Square, to: Square, isPremoveMode: boolean) => {
-    const piece = game.get(from);
+    const piece = boardPiece(from);
     if (!piece) return;
     if (isPremoveMode) {
+      if (!allowPremove || !plausiblePremove(piece, {from, to})) { setSelected(null); return; }
       const isPawnPromo =
         piece.type === 'p' && ((piece.color === 'w' && to[1] === '8') || (piece.color === 'b' && to[1] === '1'));
       if (isPawnPromo && !autoQueen) {
@@ -256,11 +277,11 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     setSelected(null);
   };
 
-  const handleTap = (sq: Square) => {
+  const handleTap = (sq: Square, coarse: boolean) => {
     if (interactionMode === 'drag' || pendingPromo) return;
     if (!interactive) {
       if (!allowPremove) return;
-      if (premove && (sq === premove.from || sq === premove.to) && !selected) {
+      if (queuePresent && queued.some(m => sq === m.from || sq === m.to) && !selected && (coarse || !projectQueuedMoves)) {
         onCancelPremove?.();
         return;
       }
@@ -270,7 +291,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
         setSelected(sq);
       } else {
         setSelected(null);
-        if (premove) onCancelPremove?.();
+        if (queuePresent && coarse) onCancelPremove?.();
       }
       return;
     }
@@ -287,22 +308,22 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     if (e.button === 2) {
       // Right-click cancels premove or selection
       setSelected(null);
-      if (premove) onCancelPremove?.();
+      if (queuePresent) onCancelPremove?.();
       return;
     }
-    if (pendingPromo || !wrapRef.current || interactionMode === 'tap') return;
+    if (e.button !== 0 || pendingPromo || !wrapRef.current || interactionMode === 'tap') return;
     const rect = wrapRef.current.getBoundingClientRect();
     const sq = squareFromPoint(rect, e.clientX, e.clientY, flipped);
     if (!sq) return;
-    const piece = game.get(sq);
+    const piece = boardPiece(sq);
     const eligible = interactive
       ? Boolean(piece && piece.color === game.turn())
       : canPickForPremove(sq);
     if (!eligible || !piece) return;
 
     dragOriginRef.current = { x: e.clientX, y: e.clientY, from: sq, pointerId: e.pointerId };
-    wrapRef.current.setPointerCapture?.(e.pointerId);
-    setSelected(sq);
+    // Capturing a tap on the wrapper prevents the child's square click.
+    // Capture only after a real drag; selection for ordinary taps is handled by onClick.
     setDragState({
       from: sq,
       color: piece.color,
@@ -319,6 +340,10 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     const origin = dragOriginRef.current;
     if (!origin || origin.pointerId !== e.pointerId || !wrapRef.current) return;
     const dist = Math.hypot(e.clientX - origin.x, e.clientY - origin.y);
+    if (dist > 5 && !dragState?.startedMoving) {
+      try { wrapRef.current.setPointerCapture?.(e.pointerId); } catch { /* browser may have released pointer */ }
+      setSelected(origin.from);
+    }
     const rect = wrapRef.current.getBoundingClientRect();
     const hoverSq = squareFromPoint(rect, e.clientX, e.clientY, flipped);
     setDragState((prev) =>
@@ -329,8 +354,8 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
   const onBoardPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     const origin = dragOriginRef.current;
     if (!origin || origin.pointerId !== e.pointerId) return;
-    wrapRef.current?.releasePointerCapture?.(e.pointerId);
-    const moved = Boolean(dragState?.startedMoving);
+    try { if (wrapRef.current?.hasPointerCapture?.(e.pointerId)) wrapRef.current.releasePointerCapture(e.pointerId); } catch {}
+    const moved = Boolean(dragState?.startedMoving) || Math.hypot(e.clientX - origin.x, e.clientY - origin.y) > 5;
     const targetSq = wrapRef.current
       ? squareFromPoint(wrapRef.current.getBoundingClientRect(), e.clientX, e.clientY, flipped)
       : null;
@@ -338,7 +363,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     dragOriginRef.current = null;
     setDragState(null);
 
-    if (moved && targetSq && targetSq !== origin.from) {
+    if (moved && targetSq && targetSq !== origin.from && (interactive || allowPremove)) {
       suppressClickRef.current = true;
       setTimeout(() => { suppressClickRef.current = false; }, 120);
       submitMoveOrPromo(origin.from, targetSq, !interactive && allowPremove);
@@ -374,7 +399,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
       onContextMenu={(e) => {
         e.preventDefault();
         setSelected(null);
-        if (premove) onCancelPremove?.();
+        if (queuePresent) onCancelPremove?.();
       }}
       onPointerDown={onBoardPointerDown}
       onPointerMove={onBoardPointerMove}
@@ -385,10 +410,11 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
         {displayRanks.map((r, rIdx) =>
           displayFiles.map((f, fIdx) => {
             const sq = `${f}${r}` as Square;
-            const piece = game.get(sq);
+            const piece = boardPiece(sq);
             const isLight = (FILES.indexOf(f) + RANKS.indexOf(r)) % 2 === 0;
             const isLast = lastMove && (lastMove.from === sq || lastMove.to === sq);
-            const isPre = premove && (premove.from === sq || premove.to === sq);
+            const preIndices = queued.flatMap((m,i) => m.from === sq || m.to === sq ? [i+1] : []);
+            const isPre = preIndices.length > 0;
             const isSel = selected === sq;
             const isChk = kingInCheckSq === sq;
             const isHover = Boolean(dragState?.startedMoving && dragState.hoverSq === sq);
@@ -400,9 +426,11 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                 key={sq}
                 data-square={sq}
                 className={`sq ${isLight ? 'light' : 'dark'} ${isLast ? 'last' : ''} ${isPre ? 'premove' : ''} ${isSel ? 'selected' : ''} ${isChk ? 'check' : ''} ${isHover ? 'hover-target' : ''}`}
-                onClick={() => {
-                  if (suppressClickRef.current) return;
-                  handleTap(sq);
+                onClick={(e) => {
+                  if (suppressClickRef.current) { suppressClickRef.current = false; return; }
+                  const pointerType = (e.nativeEvent as PointerEvent).pointerType;
+                  const coarse = pointerType === 'touch' || (!pointerType && window.matchMedia?.('(pointer: coarse)').matches);
+                  handleTap(sq, Boolean(coarse));
                 }}
               >
                 {fIdx === 0 && <span className="coord-rank">{r}</span>}
@@ -415,6 +443,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                     draggable={false}
                   />
                 )}
+                {queued.length > 1 && isPre && <span className="premove-number" aria-label={`Premove ${preIndices.join(', ')}`}>{preIndices.join(',')}</span>}
                 {target && !target.capture && <span className="legal-dot" />}
                 {target && target.capture && <span className="legal-ring" />}
                 {squareBadge && squareBadge.square === sq && (

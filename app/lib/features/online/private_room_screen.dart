@@ -129,7 +129,8 @@ class _PrivateRoomScreenState extends ConsumerState<PrivateRoomScreen> {
           final increment = (room['incrementSeconds'] as num?)?.toInt() ?? 0;
           final label = room['timeControlLabel']?.toString() ?? '${base ~/ 60}+$increment';
           final serverTc = TimeControlPreset(label: label,
-            category: base <= 120 ? TimeCategory.bullet : base <= 300 ? TimeCategory.blitz : base <= 900 ? TimeCategory.rapid : TimeCategory.classical,
+            category: classifyCompetitiveTimeControl(base, increment,
+              serverCategory: room['timeCategory']?.toString()),
             initialSeconds: base, incrementSeconds: increment);
           if (_roomTc?.label != serverTc.label || _roomTc?.initialSeconds != base || _roomTc?.incrementSeconds != increment) {
             setState(() => _roomTc = serverTc);
@@ -143,7 +144,7 @@ class _PrivateRoomScreenState extends ConsumerState<PrivateRoomScreen> {
             context,
             MaterialPageRoute(
               builder: (_) => OnlineGameplayScreen(
-                mode: 'casual',
+                mode: match['mode'] == 'ranked_online' ? 'ranked' : 'casual',
                 timeControl: _roomTc ?? _selectedTc,
                 existingMatchId: match['id']?.toString(),
                 assignedColor: null,
@@ -172,7 +173,41 @@ class _PrivateRoomScreenState extends ConsumerState<PrivateRoomScreen> {
       _error = null;
     });
     try {
-      final res = await ref.read(appStateProvider.notifier).apiClient.postJson('/rooms/$code/join', {});
+      final client = ref.read(appStateProvider.notifier).apiClient;
+      // Website-created ranked rooms require explicit informed consent. Older
+      // servers may not expose a pre-join room preview; the default request is
+      // still casual and the new server rejects a ranked room without consent.
+      Map? room;
+      try {
+        final preview = await client.getJson('/rooms/$code');
+        if (preview['room'] is Map) room = preview['room'] as Map;
+      } on ApiException catch (e) {
+        if (e.statusCode != 403 && e.statusCode != 404) rethrow;
+      }
+      if (!mounted) return;
+      final ranked = room?['mode'] == 'ranked';
+      if (ranked) {
+        final tcLabel = room?['timeControlLabel']?.toString() ?? 'Timed';
+        final accepted = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Join ranked room?'),
+            content: Text('This $tcLabel match can change your competitive Elo.'),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+              FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Join ranked')),
+            ],
+          ),
+        );
+        if (!mounted) return;
+        if (accepted != true) {
+          setState(() => _joining = false);
+          return;
+        }
+      }
+      final res = await client.postJson('/rooms/$code/join', {
+        if (ranked) 'mode': 'ranked',
+      });
       final match = Map<String, dynamic>.from(res['match'] as Map);
       final participants = res['participants'] is Map
           ? Map<String, dynamic>.from(res['participants'] as Map)
@@ -184,13 +219,8 @@ class _PrivateRoomScreenState extends ConsumerState<PrivateRoomScreen> {
       final tc = presets.where((p) => p.label == label).firstOrNull ??
           TimeControlPreset(
             label: label,
-            category: initialSec <= 120
-                ? TimeCategory.bullet
-                : initialSec <= 300
-                    ? TimeCategory.blitz
-                    : initialSec <= 900
-                        ? TimeCategory.rapid
-                        : TimeCategory.classical,
+            category: classifyCompetitiveTimeControl(initialSec, incSec,
+              serverCategory: match['timeCategory']?.toString()),
             initialSeconds: initialSec,
             incrementSeconds: incSec,
           );
@@ -201,7 +231,7 @@ class _PrivateRoomScreenState extends ConsumerState<PrivateRoomScreen> {
         context,
         MaterialPageRoute(
           builder: (_) => OnlineGameplayScreen(
-            mode: 'casual',
+            mode: match['mode'] == 'ranked_online' ? 'ranked' : 'casual',
             timeControl: tc,
             existingMatchId: match['id']?.toString(),
             assignedColor: null,
@@ -366,7 +396,7 @@ class _PrivateRoomScreenState extends ConsumerState<PrivateRoomScreen> {
           ],
           const SizedBox(height: 12),
           Text(
-            'Private 1v1 rooms are casual games and do not affect ranked ratings, AP, or Veteran progress. Unused open rooms expire after 30 minutes.',
+            'Rooms created here are casual and do not affect Elo. Ranked rooms created on the website require confirmation before joining. Unused open rooms expire after 30 minutes.',
             textAlign: TextAlign.center,
             style: TextStyle(fontSize: 11.5, color: Colors.grey.shade400),
           ),

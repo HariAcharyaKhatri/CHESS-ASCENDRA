@@ -1,4 +1,9 @@
+import { manualArmyOwned, kingdomEnabled, kingdomArmyAvailable } from './admin/adminOpsState.js';
 import crypto from 'node:crypto';
+import type { Router } from 'express';
+import type { AdminSecurity } from './admin/security.js';
+import type { RuntimeMetrics } from './admin/runtimeMetrics.js';
+import { assertFeature, assertNotOwner, assertPlayerAllowed, assertRequestRestrictions, bindAdminAccess, playerRestricted, restrictionResponse } from './admin/playerAccess.js';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
@@ -38,6 +43,9 @@ interface AuthedRequest extends Request {
 }
 
 export interface AppDependencies {
+  admin?: AdminSecurity;
+  adminPublicRouter?: Router;
+  runtimeMetrics?: RuntimeMetrics;
   onMutate?: (immediate?: boolean, moveOnly?: boolean) => void;
   sendPasswordReset?: (email: string, token: string) => Promise<void>;
   ensurePersisted?: () => Promise<void>;
@@ -54,6 +62,7 @@ export interface AppDependencies {
 
 export function createApp(store: AscendraStore, config: AppConfig, deps: AppDependencies = {}) {
   const app = express();
+  if (deps.admin) bindAdminAccess(store, deps.admin);
   const isProd = config.nodeEnv === 'production';
   const botEnginePool = deps.botEnginePool ?? new BotEnginePool({ forceInProcess: config.nodeEnv === 'test' });
   const isAuthoritativeAi = (m: MatchRecord) => Boolean(m.aiIdentityId && m.verificationLevel === 'server_authoritative' &&
@@ -71,6 +80,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     }
   };
   app.set('trust proxy', 1);
+  if (deps.runtimeMetrics) app.use(deps.runtimeMetrics.observe);
   app.use(helmet());
   const allowedOrigins = new Set<string>([
     'https://hariacharyakhatri.github.io',
@@ -176,7 +186,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       const payload = verifyAccessToken(header.slice('Bearer '.length).trim(), config.jwtSecret);
       const user = store.users.get(payload.sub);
       if (!user) return { error: 'Account no longer exists' };
-      if (user.status === 'deleted' || user.status === 'banned') {
+      if (user.status === 'deleted' || user.status === 'banned' || playerRestricted(store,user.id,'account')) {
         return { error: 'Account unavailable or restricted' };
       }
       if ((payload.tv ?? 1) !== (user.tokenVersion ?? 1)) {
@@ -195,10 +205,15 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     const auth = authenticateHeader(req.headers.authorization);
     if (!auth.payload) return res.status(401).json({ error: auth.error });
     req.auth = auth.payload;
+    try { assertRequestRestrictions(store, auth.payload.sub, req); } catch (err) { return next(err); }
     return next();
   };
 
   const requireModerator = (req: AuthedRequest, res: Response, next: NextFunction) => {
+    // Runtime always supplies the owner security module; legacy moderators in
+    // isolated development tests are not an alternative production admin path.
+    if (deps.admin) return req.method === 'GET'
+      ? deps.admin.requireSession(req,res,next) : deps.admin.requireStepUp(req,res,next);
     if (!req.auth || (req.auth.role !== 'moderator' && req.auth.role !== 'admin')) {
       return res.status(403).json({ error: 'Moderator permissions required' });
     }
@@ -214,6 +229,11 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         next(err);
       }
     };
+
+  // Admin and support routes share existing CORS/JSON/error handling. Owner
+  // authorization is server-side and deny-by-default, not a viewport check.
+  if (deps.admin) app.use('/api/v1/admin', deps.admin.router);
+  if (deps.adminPublicRouter) app.use('/api/v1', deps.adminPublicRouter);
 
   // Health & versioned config (zero Redis PINGs per probe to protect free-tier quota)
   app.get('/api/v1/health', (_req, res) => {
@@ -237,7 +257,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     });
   });
 
-  app.get('/api/v1/config/registry', (_req, res) => res.json(config.registry));
+  app.get('/api/v1/config/registry', (_req, res) => res.json({...store.config.registry,bots:store.config.registry.bots.map(bot=>({...bot,enabled:kingdomEnabled(store,bot.id),armyAvailable:kingdomArmyAvailable(store,bot.id)}))}));
   app.get('/api/v1/config/economy', (_req, res) => res.json(config.economy));
   app.get('/api/v1/config/progression-gates', (_req, res) => res.json(config.gates));
 
@@ -267,6 +287,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     '/api/v1/auth/register',
     registerLimiter,
     asyncWrap(async (req, res) => {
+      assertFeature(store,'registration');
       const body = registerSchema.parse(req.body);
       const check = validateUsername(body.username);
       if (!check.valid) {
@@ -307,9 +328,11 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         (u) => u.status !== 'deleted' && u.email?.toLowerCase() === body.email.toLowerCase(),
       );
       const valid = user?.passwordHash ? await verifyPasswordAsync(body.password, user.passwordHash) : false;
-      if (!user || user.status === 'banned' || !valid) {
+      if (!user || !valid) {
         throw new DomainError(401, 'Invalid email or password', 'INVALID_CREDENTIALS');
       }
+      if (deps.admin && playerRestricted(store,user.id,'account')) return restrictionResponse(deps.admin,user.id,res);
+      if (user.status === 'banned') throw new DomainError(403,'Account access is restricted. Contact Help & Support to appeal.','ACCOUNT_RESTRICTION');
       const token = signAccessToken(
         { sub: user.id, username: user.username, role: user.role, isGuest: user.isGuest, tv: user.tokenVersion ?? 1 },
         config.jwtSecret,
@@ -426,6 +449,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     '/api/v1/auth/guest',
     guestLimiter,
     asyncWrap(async (_req, res) => {
+      assertFeature(store,'registration');
       const suffix = crypto.randomBytes(3).toString('hex').toUpperCase();
       const user = store.createUser({ username: `Guest_${suffix}`, isGuest: true });
       await deps.ensurePersisted?.();
@@ -473,7 +497,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
             countryCode: p?.privacySettings?.showCountry === false ? 'UN' : (p?.countryCode ?? 'UN'),
             avatarVersion: av,
             avatarUrl: av > 0 ? `/api/v1/profiles/${u.id}/avatar?size=thumb&v=${av}` : null,
-            rating: Math.round(store.getOverallRating(u.id).rating),
+            rating: Math.round(store.getCategoryRating(u.id, 'rapid').rating),
             online: presence.online,
             presenceStatus: presence.status,
             lastSeenAt: presence.lastSeenAt,
@@ -738,7 +762,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       const profile = store.profiles.get(req.auth!.sub)!;
       if (armyId !== 'standard') {
         const ownership = store.armyOwnership.get(req.auth!.sub)!.get(armyId);
-        if (!ownership || ownership.revoked) {
+        if ((!ownership || ownership.revoked) && !manualArmyOwned(store, req.auth!.sub, armyId)) {
           throw new DomainError(403, 'You do not own this army', 'ARMY_NOT_OWNED');
         }
       }
@@ -786,7 +810,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       const m = store.matches.get(String(req.params.matchId));
       if (!m) throw new DomainError(404, 'Match not found');
       const isParticipant = m.whiteUserId === req.auth!.sub || m.blackUserId === req.auth!.sub;
-      const isStaff = req.auth!.role === 'moderator' || req.auth!.role === 'admin';
+      const isStaff = !deps.admin && (req.auth!.role === 'moderator' || req.auth!.role === 'admin');
       if (!isParticipant && !isStaff) {
         if (m.status !== 'completed') {
           throw new DomainError(403, 'Not authorized to view this private match');
@@ -820,9 +844,9 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     '/api/v1/matches/:matchId/move',
     requireAuth,
     asyncWrap(async (req, res) => {
-      const schema = z.object({ uci: z.string().min(4).max(5) });
+      const schema = z.object({ uci: z.string().min(4).max(5), expectedPly:z.number().int().nonnegative().max(1000000).optional() });
       const body = schema.parse(req.body);
-      const result = store.applyOnlineMove(String(req.params.matchId), req.auth!.sub, body.uci);
+      const result = store.applyOnlineMove(String(req.params.matchId), req.auth!.sub, body.uci,body.expectedPly);
       if ('aborted' in result && result.aborted && result.abortInfo) {
         const payload = {
           matchId: result.abortInfo.matchId,
@@ -992,7 +1016,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
             countryCode: p?.privacySettings?.showCountry === false ? 'UN' : (p?.countryCode ?? 'UN'),
             avatarVersion: av,
             avatarUrl: av > 0 ? `/api/v1/profiles/${u.id}/avatar?size=thumb&v=${av}` : null,
-            rating: Math.round(store.getOverallRating(u.id).rating),
+            rating: Math.round(store.getCategoryRating(u.id, 'rapid').rating),
             online: presence.online,
             presenceStatus: presence.status,
             lastSeenAt: presence.lastSeenAt,
@@ -1016,6 +1040,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     asyncWrap((req, res) => {
       const schema = z.object({ receiverId: z.string().uuid() });
       const { receiverId } = schema.parse(req.body);
+      if (playerRestricted(store,receiverId,'social')) throw new DomainError(403,'This player is not accepting requests.');
       if (receiverId === req.auth!.sub) throw new DomainError(400, 'Cannot add yourself');
       const receiver = store.users.get(receiverId);
       if (!receiver || receiver.status !== 'active' || store.users.get(req.auth!.sub)?.status !== 'active') {
@@ -1084,7 +1109,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       const fr = store.friendRequests.get(String(req.params.requestId));
       if (!fr || fr.receiverId !== req.auth!.sub) throw new DomainError(404, 'Request not found');
       if (fr.status !== 'pending') throw new DomainError(409, 'Already responded');
-      if (accept && (store.areUsersBlocked(fr.senderId, fr.receiverId) ||
+      if (accept && (playerRestricted(store,fr.senderId,'social') || store.areUsersBlocked(fr.senderId, fr.receiverId) ||
           store.users.get(fr.senderId)?.status !== 'active' || store.users.get(fr.receiverId)?.status !== 'active')) {
         fr.status = 'cancelled';
         fr.respondedAt = new Date().toISOString();
@@ -1165,6 +1190,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         timeControlLabel: z.string().default('5+0'),
         initialSeconds: z.number().int().min(30).max(7200).default(300),
         incrementSeconds: z.number().int().min(0).max(120).default(0),
+        mode: z.enum(['ranked', 'casual']).default('casual'),
       });
       const body = schema.parse(req.body ?? {});
       const room = store.createPrivateRoom(
@@ -1172,6 +1198,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         body.timeControlLabel,
         body.initialSeconds,
         body.incrementSeconds,
+        body.mode,
       );
       res.status(201).json(room);
     }),
@@ -1193,6 +1220,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         timeControlLabel: z.string().min(1).max(16).default('5+0'),
         initialSeconds: z.number().int().min(30).max(7200).default(300),
         incrementSeconds: z.number().int().min(0).max(120).default(0),
+        mode: z.enum(['ranked', 'casual']).default('casual'),
       });
       const body = schema.parse(req.body ?? {});
       const challenge = store.createFriendChallenge(
@@ -1201,6 +1229,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         body.timeControlLabel,
         body.initialSeconds,
         body.incrementSeconds,
+        body.mode,
       );
       res.status(201).json(challenge);
     }),
@@ -1213,11 +1242,12 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       const schema = z.object({
         accept: z.boolean().optional(),
         action: z.enum(['accept', 'decline', 'cancel']).optional(),
+        mode: z.enum(['ranked', 'casual']).default('casual'),
       });
       const parsed = schema.parse(req.body ?? {});
       const accept = typeof parsed.accept === 'boolean' ? parsed.accept : parsed.action === 'accept';
       res.json(
-        store.respondToFriendChallenge(String(req.params.challengeId), req.auth!.sub, accept),
+        store.respondToFriendChallenge(String(req.params.challengeId), req.auth!.sub, accept, parsed.mode),
       );
     }),
   );
@@ -1236,6 +1266,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
             timeControlLabel: room.timeControlLabel,
             initialSeconds: room.initialSeconds,
             incrementSeconds: room.incrementSeconds,
+            mode: room.mode ?? 'casual',
             status: room.status,
           },
           match: null,
@@ -1259,7 +1290,8 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     '/api/v1/rooms/:code/join',
     requireAuth,
     asyncWrap((req, res) => {
-      res.json(store.joinPrivateRoom(String(req.params.code), req.auth!.sub));
+      const body = z.object({mode:z.enum(['ranked','casual']).default('casual')}).parse(req.body ?? {});
+      res.json(store.joinPrivateRoom(String(req.params.code), req.auth!.sub, body.mode));
     }),
   );
 
@@ -1336,7 +1368,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       const schema = z.object({
         reportedUserId: z.string().uuid(),
         matchId: z.string().uuid().optional().nullable(),
-        category: z.enum(['engine_assistance', 'collusion', 'sandbagging', 'abuse', 'other']),
+        category: z.enum(['engine_assistance', 'collusion', 'sandbagging', 'abuse', 'harassment', 'spam', 'inappropriate_username', 'inappropriate_avatar', 'rating_farming', 'technical_match_problem', 'other']),
         details: z.string().max(1000).default(''),
       });
       const body = schema.parse(req.body);
@@ -1346,6 +1378,11 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       const reportedUser = store.users.get(body.reportedUserId);
       if (!reportedUser || reportedUser.status === 'deleted') {
         throw new DomainError(404, 'Reported user not found');
+      }
+      if (body.matchId) {
+        const match=store.matches.get(body.matchId);
+        const participants=[match?.whiteUserId,match?.blackUserId];
+        if(!match||!participants.includes(req.auth!.sub)||!participants.includes(body.reportedUserId))throw new DomainError(400,'Report match must include both players');
       }
       const id = crypto.randomUUID();
       const report = {
@@ -1376,15 +1413,34 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     '/api/v1/fair-play/investigations/:id/resolve',
     requireAuth,
     requireModerator,
-    asyncWrap((req, res) => {
+    asyncWrap(async (req, res) => {
       const schema = z.object({
         decision: z.enum(['cleared', 'sanctioned']),
         notes: z.string().min(3).max(1000),
       });
       const body = schema.parse(req.body);
-      res.json(
-        store.resolveInvestigation(req.auth!.sub, String(req.params.id), body.decision, body.notes),
-      );
+      const investigation = store.investigations.get(String(req.params.id));
+      if (investigation) {
+        assertNotOwner(store,investigation.userId);
+        const associated = investigation.matchId ? store.matches.get(investigation.matchId) : undefined;
+        if (deps.admin?.isOwner(associated?.whiteUserId) || deps.admin?.isOwner(associated?.blackUserId)) {
+          throw new DomainError(403,'Cannot manage an investigation involving your own match.','ADMIN_CONFLICT');
+        }
+      }
+      const resolveAction = async () => {
+        const before = investigation ? { ...investigation } : null;
+        const result=store.resolveInvestigation(req.auth!.sub, String(req.params.id), body.decision, body.notes);
+        const sanctioned=body.decision==='sanctioned'&&investigation&&before?.status!=='sanctioned'
+          ?store.users.get(investigation.userId):undefined;
+        if(sanctioned)sanctioned.tokenVersion=(sanctioned.tokenVersion??1)+1;
+        await deps.ensurePersisted?.();
+        if(sanctioned)deps.admin?.notifySessionRevocation(sanctioned.id,sanctioned.tokenVersion??1);
+        if(deps.admin)await deps.admin.audit(req,{action:'investigation_resolved',targetUserId:investigation?.userId,reason:body.notes,before,after:result,reference:String(req.params.id)});
+        return result;
+      };
+      res.json(deps.admin&&investigation
+        ?await deps.admin.withTargetMutation(investigation.userId,resolveAction)
+        :await resolveAction());
     }),
   );
 
@@ -1502,6 +1558,8 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         animationSpeed: z.number().min(0.5).max(2.0).optional(),
         interactionMode: z.enum(['both', 'tap', 'drag']).optional(),
         enablePremoves: z.boolean().optional(),
+        premoveLimit: z.union([z.literal(1),z.literal(5)]).optional(),
+        vibration: z.boolean().optional(),
         autoQueen: z.boolean().optional(),
         showPlayerRatings: z.boolean().optional(),
         showRelicBadges: z.boolean().optional(),
@@ -1559,7 +1617,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
             countryCode: p.privacySettings?.showCountry === false ? 'UN' : (p.countryCode ?? 'UN'),
             avatarVersion: av,
             avatarUrl: av > 0 ? `/api/v1/profiles/${u.id}/avatar?size=thumb&v=${av}` : null,
-            rating: Math.round(store.getOverallRating(u.id).rating),
+            rating: Math.round(store.getCategoryRating(u.id, 'rapid').rating),
             online: presence.online,
             presenceStatus: presence.status,
             lastSeenAt: presence.lastSeenAt,
@@ -1730,7 +1788,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         throw new DomainError(409, 'Game Review is strictly unavailable while a match is active.', 'MATCH_ACTIVE');
       }
       const isParticipant = match.whiteUserId === req.auth!.sub || match.blackUserId === req.auth!.sub;
-      if (!isParticipant && req.auth!.role !== 'moderator' && req.auth!.role !== 'admin') {
+      if (!isParticipant && (deps.admin || (req.auth!.role !== 'moderator' && req.auth!.role !== 'admin'))) {
         throw new DomainError(403, 'Not authorized to access this match review');
       }
       const policy = evaluateReviewAccessPolicy({
@@ -1757,7 +1815,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         throw new DomainError(409, 'Analysis jobs can only be created for completed matches.', 'MATCH_ACTIVE');
       }
       const isParticipant = match.whiteUserId === req.auth!.sub || match.blackUserId === req.auth!.sub;
-      if (!isParticipant && req.auth!.role !== 'moderator' && req.auth!.role !== 'admin') {
+      if (!isParticipant && (deps.admin || (req.auth!.role !== 'moderator' && req.auth!.role !== 'admin'))) {
         throw new DomainError(403, 'Not authorized to schedule review for this match');
       }
       const access = evaluateReviewAccessPolicy({
@@ -1783,7 +1841,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         throw new DomainError(409, 'Reviews cannot be submitted for active matches.', 'MATCH_ACTIVE');
       }
       const isParticipant = match.whiteUserId === req.auth!.sub || match.blackUserId === req.auth!.sub;
-      const isStaff = req.auth!.role === 'moderator' || req.auth!.role === 'admin';
+      const isStaff = !deps.admin && (req.auth!.role === 'moderator' || req.auth!.role === 'admin');
       if (!isParticipant && !isStaff) {
         throw new DomainError(403, 'Not authorized to submit review for this match');
       }
@@ -1936,6 +1994,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     const body = schema.parse(req.body ?? {});
     const user = store.users.get(req.auth!.sub);
     if (!user) throw new DomainError(404, 'User not found');
+    assertNotOwner(store,user.id);
     if (body.confirmText !== 'DELETE') {
       throw new DomainError(400, 'Please type DELETE to confirm account deletion', 'CONFIRM_REQUIRED');
     }

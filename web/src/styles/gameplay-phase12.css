@@ -1,0 +1,45 @@
+/* Category ratings and compact, out-of-layout gameplay settings */
+.category-rating-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.category-rating-card{min-width:0;padding:16px;border:1px solid var(--border);background:var(--surface);border-radius:14px;display:grid;gap:8px}
+.category-rating-heading{display:flex;justify-content:space-between;align-items:center;gap:6px}
+.category-rating-heading h3{font-size:1rem;margin:0}
+.category-rating-value{font-size:2rem;font-weight:850;line-height:1.15;font-variant-numeric:tabular-nums;letter-spacing:-.04em}
+.category-rating-tile{display:grid;gap:3px;padding:12px;border:1px solid var(--border);background:var(--surface);border-radius:9px;color:var(--text);text-decoration:none}
+.category-rating-tile:hover{border-color:var(--accent)}
+.category-rating-tile strong{font-size:1.25rem;font-weight:800;font-variant-numeric:tabular-nums}
+.category-rating-grid.compact{gap:7px}
+.compact-record{padding:4px 0;gap:5px}
+.compact-record div{min-width:0;padding:4px 0}
+.compact-record div strong{font-size:1rem}
+.category-tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));max-width:510px}
+.category-tabs .tab{padding:8px 4px;min-width:0}
+.game-settings-menu{position:relative;z-index:10;flex-shrink:0}
+.game-settings-popover{position:absolute;right:0;top:calc(100% + 5px);width:264px;background:var(--surface);color:var(--text);border:1px solid var(--border);padding:10px;box-shadow:0px 18px 50px rgba(0,0,0,.34);border-radius:14px;z-index:110}
+.game-settings-popover header{display:flex;justify-content:space-between;align-items:center;gap:6px;padding:3px 4px 10px;font-size:.9rem}
+.game-setting-row{width:100%;display:flex;gap:10px;align-items:center;text-align:left;border:0;background:transparent;color:var(--text);padding:12px 7px;border-radius:8px;font:inherit;cursor:pointer}
+.game-setting-row:not(:disabled):hover,.game-setting-row:focus-visible{background:var(--elevated)}
+.game-setting-row:disabled{opacity:.5;cursor:not-allowed}
+.game-setting-row>svg{flex-shrink:0;color:var(--text-secondary)}
+.game-setting-row>span{display:grid;gap:2px;flex:1;min-width:0}
+.game-setting-row strong{font-size:.875rem;font-weight:700}
+.game-setting-row small{font-size:.68rem;line-height:1.35;color:var(--text-secondary)}
+.game-switch{width:33px;height:18px;border-radius:20px;background:var(--border);border:1px solid var(--border);position:relative;flex-shrink:0}
+.game-switch:before{content:'';position:absolute;left:2px;top:2px;width:12px;height:12px;border-radius:50%;background:#fff;transition:transform .15s}
+.game-switch.on{background:var(--accent);border-color:var(--accent)}
+.game-switch.on:before{transform:translateX(14px);background:#16332a}
+.voice-game-status{display:grid;gap:4px;border:1px solid var(--border);padding:9px 10px;border-radius:9px;color:var(--text-secondary);font-size:.78rem;overflow-wrap:anywhere}
+.voice-game-status strong{color:var(--text);font-size:.86rem}
+.voice-game-status small{font-size:.75rem}
+.chess-board-grid .sq.premove{background-image:linear-gradient(rgba(204,91,204,.45),rgba(204,91,204,.45))}
+.sq.premove .premove-number{position:absolute;z-index:4;top:3px;right:3px;font-size:.62rem;line-height:1.1;font-weight:800;background:#713f8f;color:#fff;border-radius:4px;padding:2px 3px;pointer-events:none}
+@media(max-width:620px){
+  .category-rating-grid{gap:8px}
+  .category-rating-card{padding:10px}
+  .category-rating-value{font-size:1.55rem}
+  .category-rating-heading h3{font-size:.88rem}
+  .category-rating-heading{flex-wrap:wrap}
+  .category-rating-card .btn{white-space:normal;font-size:.72rem;padding:6px}
+  .game-settings-menu{z-index:70}
+  .game-settings-popover{position:fixed;top:auto;left:0;right:0;bottom:var(--bottom-nav-h,60px);width:100%;z-index:110;max-height:65dvh;overflow:auto;padding:14px 18px max(16px,env(safe-area-inset-bottom));border-radius:16px 16px 0 0;box-shadow:0 -10px 55px rgba(0,0,0,.42)}
+}
+.gh-tc .gh-category-label{font-size:.62rem;color:var(--muted);line-height:1.05}

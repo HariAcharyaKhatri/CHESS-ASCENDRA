@@ -48,13 +48,6 @@ class _TimeControlSelectionScreenState extends State<TimeControlSelectionScreen>
     return '${p.initialSeconds ~/ 60} + ${p.incrementSeconds}';
   }
 
-  TimeCategory _catForSeconds(int sec) {
-    if (sec <= 120) return TimeCategory.bullet;
-    if (sec <= 300) return TimeCategory.blitz;
-    if (sec <= 900) return TimeCategory.rapid;
-    return TimeCategory.classical;
-  }
-
   Widget _buildSection(BuildContext context, String title, IconData icon, Color iconColor, List<TimeControlPreset> items) {
     if (items.isEmpty) return const SizedBox.shrink();
     final scheme = Theme.of(context).colorScheme;
@@ -183,7 +176,7 @@ class _TimeControlSelectionScreenState extends State<TimeControlSelectionScreen>
                           context,
                           TimeControlPreset(
                             label: '$_customMinutes+$_customIncrement',
-                            category: _catForSeconds(initSec),
+                            category: classifyCompetitiveTimeControl(initSec, _customIncrement),
                             initialSeconds: initSec,
                             incrementSeconds: _customIncrement,
                           ),

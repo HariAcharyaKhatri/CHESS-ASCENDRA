@@ -2,6 +2,7 @@ import React from 'react';
 import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 import { ArrowRight, Ban, Check, Copy, Download, Handshake, ShieldAlert, Share2, Crown, X } from 'lucide-react';
+import { CATEGORY_LABEL, type RatedCategory } from '../chess/timeCategory';
 import { CountryFlag } from './CountryFlag';
 import { PlayerAvatar } from './PlayerAvatar';
 
@@ -95,6 +96,7 @@ export interface PostGameResultProps {
   blackMeta?: ResultPlayerMeta;
   timeControlLabel?: string;
   ratingScopeLabel?: string;
+  ratingCategory?: RatedCategory;
   ratingDelta?: number | null;
   ratingBefore?: number | null;
   ratingAfter?: number | null;
@@ -131,6 +133,7 @@ export const PostGameResultModal: React.FC<PostGameResultProps> = ({
   blackMeta,
   timeControlLabel,
   ratingScopeLabel,
+  ratingCategory,
   ratingDelta,
   ratingBefore,
   ratingAfter,
@@ -230,7 +233,7 @@ export const PostGameResultModal: React.FC<PostGameResultProps> = ({
 
   const showRating = typeof ratingDelta === 'number' && Number.isFinite(ratingDelta) && (
     ratingDelta !== 0 || (ratingBefore != null && ratingAfter != null)
-  ) && !/unrated|practice|casual|friend|pending/i.test(ratingScopeLabel ?? '');
+  ) && !/unrated|practice|casual|pending/i.test(ratingScopeLabel ?? '');
   const rewards = [
     typeof xpAwarded === 'number' && xpAwarded > 0 ? { value: xpAwarded, label: 'XP' } : null,
     typeof apAwarded === 'number' && apAwarded > 0 ? { value: apAwarded, label: 'AP' } : null,
@@ -290,7 +293,7 @@ export const PostGameResultModal: React.FC<PostGameResultProps> = ({
 
             {showRating && (
               <div className="phase11-rating-change">
-                <span className="rating-eyebrow">OVERALL ELO</span>
+                <span className="rating-eyebrow">{ratingCategory ? `${CATEGORY_LABEL[ratingCategory].toUpperCase()} ELO` : 'RATING CHANGE'}</span>
                 {ratingBefore != null && ratingAfter != null ? (
                   <div className="result-rating-transition"><span>{Math.round(ratingBefore).toLocaleString()}</span><ArrowRight size={19}/><strong>{Math.round(ratingAfter).toLocaleString()}</strong></div>
                 ) : ratingAfter != null ? <div className="result-rating-transition"><strong>{Math.round(ratingAfter).toLocaleString()}</strong></div> : null}

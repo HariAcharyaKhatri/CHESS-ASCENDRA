@@ -8,6 +8,8 @@ import type { MatchRecord, MatchMoveRecord, ReportRecord, TournamentRecord, User
 import type { AvatarStorageProvider, StoredAvatarRecord } from '../modules/avatars/avatarService.js';
 import { buildPgPoolConfig } from './postgresConfig.js';
 import { loadLegalCatalog } from '../modules/legal/legalService.js';
+import { captureOnlineRewardTier } from '../modules/economy/onlineRewardPolicy.js';
+import { CATEGORY_RATING_SYSTEM, RATING_CATEGORIES, classifyTimeControl, migrateCategoryRatings, type CategoryRatingMigrationBackup, type CategoryRatingPoint } from '../modules/ratings/categoryRatings.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -49,7 +51,8 @@ export class PostgresPersistence implements AvatarStorageProvider {
   private lastFlushError: string | null = null;
   private flushDebounceMs = 2000;
   private needsFullSnapshot = true;
-  private readonly persistedOverallSettlementIds = new Set<string>();
+  private readonly persistedCategorySettlementIds = new Set<string>();
+  private migrationPointsFlushed = false;
   private readonly persistedCompletedMatchIds = new Set<string>();
   private readonly persistedMatchMoveCounts = new Map<string, number>();
   private readonly persistedBotMoveIdempKeys = new Set<string>();
@@ -65,6 +68,9 @@ export class PostgresPersistence implements AvatarStorageProvider {
       console.error('[PostgresPersistence] idle pool error:', err.message);
     });
   }
+
+  /** Shared restricted administration modules reuse the existing bounded pool. */
+  public get adminPool(): pg.Pool { return this.pool; }
 
   public get isConnected(): boolean {
     return this.connected;
@@ -277,6 +283,8 @@ export class PostgresPersistence implements AvatarStorageProvider {
     const res = await this.pool.query<{ payload: PersistedStorePayload }>(
       `SELECT payload FROM runtime_state_sync WHERE state_key = 'primary' LIMIT 1`,
     );
+    this.migrationPointsFlushed = res.rows[0]?.payload?.ratingArchitectureVersion === 2;
+    const migrationNeeded = res.rows.length > 0 && res.rows[0].payload?.ratingArchitectureVersion !== 2;
     if (res.rows.length > 0 && res.rows[0].payload) {
       hydrateStoreFromPayload(store, res.rows[0].payload);
       // Hydration has already reconciled the fictional roster country flags without resetting ratings.
@@ -284,7 +292,7 @@ export class PostgresPersistence implements AvatarStorageProvider {
       for (const m of store.matches.values()) {
         if (m.status === 'completed') {
           this.persistedCompletedMatchIds.add(m.id);
-          if (m.ratingSystem === 'overall_v1' && m.ratingScope === 'human_competitive') this.persistedOverallSettlementIds.add(m.id);
+          if (m.ratingSystem === CATEGORY_RATING_SYSTEM && m.ratingScope === 'human_competitive') this.persistedCategorySettlementIds.add(m.id);
         }
       }
       for (const cl of store.rewardClaims.values()) this.persistedRewardClaimIds.add(cl.id);
@@ -302,6 +310,10 @@ export class PostgresPersistence implements AvatarStorageProvider {
     await this.syncLegalDocumentsTable();
 
     rebaseRecoveredOnlineClocks(store, Date.now());
+    // Persist the migrated rating snapshot, backups and reconstructed settlement ledger
+    // atomically before clients can enter matchmaking. Re-running from the same old
+    // snapshot after a failed transaction produces the same result.
+    if (migrationNeeded) await this.flush(store);
     this.connected = true;
   }
 
@@ -635,7 +647,6 @@ export class PostgresPersistence implements AvatarStorageProvider {
     // Freeze canonical state before ANY await. A move may finish while SQL is
     // running; that later result is persisted by the next dirty flush, not
     // leaked into this snapshot's rating/ledger rows.
-    if (writeFullSnapshot) for (const uid of store.ratings.keys()) store.getOverallRating(uid);
     const snapshotJson = writeFullSnapshot ? JSON.stringify(serializeStorePayload(store)) : null;
     const frozen = snapshotJson ? JSON.parse(snapshotJson) as PersistedStorePayload : null;
     const frozenRatings = frozen ? new Map(frozen.ratings) : null;
@@ -800,28 +811,24 @@ export class PostgresPersistence implements AvatarStorageProvider {
         }
 
         if (userRatings) {
-          const overall = userRatings.overall!;
-          const source = (['rapid','blitz','bullet','classical'] as const)
-            .map(cat => ({ cat, rating: userRatings[cat] }))
-            .sort((a,b) => b.rating.gamesPlayed - a.rating.gamesPlayed || a.rating.rd - b.rating.rd)[0];
-          await client.query(
-            `INSERT INTO overall_ratings
-             (user_id,rating,rating_deviation,volatility,games_played,provisional,source_time_category)
-             VALUES ($1,$2,$3,$4,$5,$6,$7)
-             ON CONFLICT (user_id) DO UPDATE SET rating=EXCLUDED.rating,rating_deviation=EXCLUDED.rating_deviation,
-                volatility=EXCLUDED.volatility,games_played=EXCLUDED.games_played,provisional=EXCLUDED.provisional,updated_at=NOW()`,
-            [user.id, overall.rating, overall.rd, overall.volatility, overall.gamesPlayed, overall.provisional,
-             source.rating.gamesPlayed ? source.cat : 'initial'],
-          );
-          // Existing normalized legacy category records are never overwritten.
-          for (const cat of ['bullet', 'blitz', 'rapid', 'classical'] as const) {
+          for (const cat of RATING_CATEGORIES) {
             const r = userRatings[cat];
             await client.query(
-              `INSERT INTO ratings (user_id, time_category, rating, rating_deviation, volatility, games_played, provisional, peak_rating, updated_at)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NOW())
-               ON CONFLICT (user_id, time_category) DO NOTHING`,
-              [user.id, cat, r.rating, r.rd, r.volatility, r.gamesPlayed, r.provisional, r.rating],
-            );
+              `INSERT INTO category_ratings (user_id,time_category,rating,rating_deviation,volatility,games_played,provisional,peak_rating)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+               ON CONFLICT (user_id,time_category) DO UPDATE SET
+                rating=EXCLUDED.rating,rating_deviation=EXCLUDED.rating_deviation,volatility=EXCLUDED.volatility,
+                games_played=EXCLUDED.games_played,provisional=EXCLUDED.provisional,
+                peak_rating=GREATEST(category_ratings.peak_rating,EXCLUDED.peak_rating),updated_at=NOW()`,
+              [user.id,cat,r.rating,r.rd,r.volatility,r.gamesPlayed,r.provisional,r.peakRating ?? r.rating]);
+          }
+          // Never update old normalized rating tables. They retain pre-Phase12 state.
+          const backup = frozen?.categoryRatingMigrationBackups?.find(b => b.userId === user.id);
+          if (backup) {
+            await client.query(
+              `INSERT INTO category_rating_migration_backups(user_id,archived_ratings,replayed_games,fallback_category)
+               VALUES($1,$2::jsonb,$3,$4) ON CONFLICT(user_id) DO NOTHING`,
+              [user.id,JSON.stringify(backup.original),backup.reconstructed,backup.fallbackCategory ?? null]);
           }
         }
 
@@ -900,12 +907,12 @@ export class PostgresPersistence implements AvatarStorageProvider {
 
       // Mirror active or newly-completed matches (skip aborted, waiting_for_players, and already-persisted completed history!)
       const newlyCompletedIds: string[] = [];
-      const newOverallSettlementIds: string[] = [];
+      const newCategorySettlementIds: string[] = [];
       const updatedMoveCounts = new Map<string, number>();
       for (const source of frozenMatchRows ?? store.matches.values()) {
         if (source.status === 'aborted' || source.status === 'waiting_for_players') continue;
         if (source.status === 'completed' && this.persistedCompletedMatchIds.has(source.id) &&
-            !(source.ratingSystem === 'overall_v1' && !this.persistedOverallSettlementIds.has(source.id))) continue;
+            !(source.ratingSystem === CATEGORY_RATING_SYSTEM && !this.persistedCategorySettlementIds.has(source.id))) continue;
         // Completed games and reward changes must be written with the full
         // snapshot. A newly completed game will be picked up by the next flush.
         if (!writeFullSnapshot && source.status !== 'active') continue;
@@ -919,10 +926,12 @@ export class PostgresPersistence implements AvatarStorageProvider {
             white_user_id, black_user_id, bot_id, player_color, initial_fen, current_fen,
             pgn, white_time_ms, black_time_ms, last_move_at, status, outcome,
             termination_reason, is_reward_eligible, is_custom_position, verification_level, fair_play_status, created_at, completed_at,
-            ai_identity_id, match_classification, rating_scope, rating_system, pgn_hash, duration_seconds, total_plies
-          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32)
+            ai_identity_id, match_classification, rating_scope, rating_system, pgn_hash, duration_seconds, total_plies, origin, online_reward_tier_snapshot
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34)
           ON CONFLICT (id) DO UPDATE SET
             current_fen = EXCLUDED.current_fen,
+            time_category = EXCLUDED.time_category, origin = EXCLUDED.origin,
+            online_reward_tier_snapshot = COALESCE(matches.online_reward_tier_snapshot, EXCLUDED.online_reward_tier_snapshot),
             pgn = EXCLUDED.pgn,
             white_time_ms = EXCLUDED.white_time_ms,
             black_time_ms = EXCLUDED.black_time_ms,
@@ -965,7 +974,8 @@ export class PostgresPersistence implements AvatarStorageProvider {
             m.createdAt,
             m.completedAt,
             m.aiIdentityId ?? null, m.matchClassification ?? null, m.ratingScope ?? null,
-            m.ratingSystem ?? null, m.pgnHash ?? null, m.durationSeconds ?? null, m.moves.length,
+            m.ratingSystem ?? null, m.pgnHash ?? null, m.durationSeconds ?? null, m.moves.length, m.origin ?? null,
+            m.onlineRewardTierSnapshot ? JSON.stringify(m.onlineRewardTierSnapshot) : null,
           ],
         );
 
@@ -996,17 +1006,17 @@ export class PostgresPersistence implements AvatarStorageProvider {
               m.whiteRatingBefore ?? null,m.whiteRatingAfter ?? null,m.blackRatingBefore ?? null,m.blackRatingAfter ?? null,
             ],
           );
-          if (m.ratingSystem === 'overall_v1' && m.ratingScope === 'human_competitive') {
-            newOverallSettlementIds.push(m.id);
+          if (m.ratingSystem === CATEGORY_RATING_SYSTEM && m.ratingScope === 'human_competitive' && m.timeCategory !== 'untimed') {
+            newCategorySettlementIds.push(m.id);
             for (const [uid,before,after,delta] of [
               [m.whiteUserId,m.whiteRatingBefore,m.whiteRatingAfter,m.ratingDeltaWhite],
               [m.blackUserId,m.blackRatingBefore,m.blackRatingAfter,m.ratingDeltaBlack],
             ] as const) {
               if (!uid || before == null || after == null || delta == null) continue;
               await client.query(
-                `INSERT INTO overall_rating_settlements(match_id,user_id,rating_before,rating_after,rating_delta)
-                 VALUES($1,$2,$3,$4,$5) ON CONFLICT(match_id,user_id) DO NOTHING`,
-                [m.id,uid,before,after,delta],
+                `INSERT INTO category_rating_settlements(match_id,user_id,time_category,rating_before,rating_after,rating_delta,source)
+                 VALUES($1,$2,$3,$4,$5,$6,'category_v2') ON CONFLICT(match_id,user_id) DO NOTHING`,
+                [m.id,uid,m.timeCategory,before,after,delta],
               );
             }
           }
@@ -1223,12 +1233,20 @@ export class PostgresPersistence implements AvatarStorageProvider {
         newApIds.push(tx.id);
       }
 
+      const flushMigrationPoints = writeFullSnapshot && !this.migrationPointsFlushed;
+      if (flushMigrationPoints) for (const point of frozen?.migratedCategoryRatingPoints ?? []) {
+        await client.query(
+          `INSERT INTO category_rating_settlements(match_id,user_id,time_category,rating_before,rating_after,rating_delta,source,settled_at)
+           VALUES($1,$2,$3,$4,$5,$6,'phase11_replay',$7) ON CONFLICT(match_id,user_id) DO NOTHING`,
+          [point.matchId,point.userId,point.timeCategory,point.before,point.rating,point.delta,point.timestamp]);
+      }
       await client.query('COMMIT');
+      if (flushMigrationPoints) this.migrationPointsFlushed = true;
       for (const [uid, h] of updatedUserHashes.entries()) this.userFlushHashes.set(uid, h);
       for (const [mid, cnt] of updatedMoveCounts.entries()) this.persistedMatchMoveCounts.set(mid, cnt);
       for (const k of newIdempKeys) this.persistedBotMoveIdempKeys.add(k);
       for (const id of newlyCompletedIds) this.persistedCompletedMatchIds.add(id);
-      for (const id of newOverallSettlementIds) this.persistedOverallSettlementIds.add(id);
+      for (const id of newCategorySettlementIds) this.persistedCategorySettlementIds.add(id);
       for (const id of idsToDelete) store.abortedMatchIdsToDelete.delete(id);
       for (const id of newClaimIds) this.persistedRewardClaimIds.add(id);
       for (const id of newXpIds) this.persistedXpTxIds.add(id);
@@ -1296,6 +1314,9 @@ export function rebaseRecoveredOnlineClocks(store: AscendraStore, now: number): 
 }
 
 export interface PersistedStorePayload {
+  ratingArchitectureVersion?: 2;
+  categoryRatingMigrationBackups?: CategoryRatingMigrationBackup[];
+  migratedCategoryRatingPoints?: CategoryRatingPoint[];
   users: Array<[string, ReturnType<AscendraStore['users']['get']> extends infer T ? Exclude<T, undefined> : never]>;
   profiles: Array<[string, Record<string, unknown>]>;
   ratings: Array<[string, UserRatingsMap]>;
@@ -1334,6 +1355,9 @@ export interface PersistedStorePayload {
 
 export function serializeStorePayload(store: AscendraStore): PersistedStorePayload {
   return {
+    ratingArchitectureVersion: 2,
+    categoryRatingMigrationBackups: [...store.categoryRatingMigrationBackups.values()],
+    migratedCategoryRatingPoints: [...store.migratedCategoryRatingPoints],
     users: [...store.users.entries()],
     profiles: [...store.profiles.entries()].map(([id, p]) => [
       id,
@@ -1400,8 +1424,7 @@ export function hydrateStoreFromPayload(store: AscendraStore, data: PersistedSto
 
   store.ratings.clear();
   for (const [k, v] of data.ratings) {
-    store.ratings.set(k, { ...v });
-    store.getOverallRating(k);
+    store.ratings.set(k, structuredClone(v));
   }
 
   store.onlineProgression.clear();
@@ -1433,6 +1456,29 @@ export function hydrateStoreFromPayload(store: AscendraStore, data: PersistedSto
 
   store.matches.clear();
   for (const [k, v] of data.matches) store.matches.set(k, v as never);
+  store.categoryRatingMigrationBackups.clear();
+  store.migratedCategoryRatingPoints.length = 0;
+  if (data.ratingArchitectureVersion === 2) {
+    for (const backup of data.categoryRatingMigrationBackups ?? []) store.categoryRatingMigrationBackups.set(backup.userId, backup);
+    store.migratedCategoryRatingPoints.push(...(data.migratedCategoryRatingPoints ?? []));
+  } else {
+    const migration = migrateCategoryRatings(store.ratings, store.matches.values());
+    for (const backup of migration.backups) store.categoryRatingMigrationBackups.set(backup.userId, backup);
+    store.migratedCategoryRatingPoints.push(...migration.points);
+  }
+  // Existing games without a settlement enter the new category once when resumed/cleared.
+  for (const m of store.matches.values()) {
+    if (m.timeCategory !== 'untimed' && (m.status === 'active' || m.status === 'waiting_for_players' ||
+        (m.status === 'completed' && m.fairPlayStatus === 'pending_verification' && m.ratingScope !== 'human_competitive'))) {
+      // Preserve the original packaged reward tier for legacy in-flight/held
+      // human matches before any Phase12 time-category reclassification.
+      if (m.mode === 'ranked_online' && m.whiteUserId && m.blackUserId && !m.aiIdentityId && !m.onlineRewardTierSnapshot) {
+        m.onlineRewardTierSnapshot = captureOnlineRewardTier(store.config.economy, m.timeCategory);
+      }
+      m.timeCategory = classifyTimeControl(m.initialSeconds, m.incrementSeconds);
+      m.disconnectGraceSeconds = store.getDisconnectGraceSeconds(m.timeCategory, m.initialSeconds);
+    }
+  }
 
   store.friendRequests.clear();
   for (const [k, v] of data.friendRequests) store.friendRequests.set(k, v as never);

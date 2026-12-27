@@ -23,6 +23,7 @@ class IncomingChallenge {
   final int initialSeconds;
   final int incrementSeconds;
   final DateTime expiresAt;
+  final bool ranked;
 
   const IncomingChallenge({
     required this.id,
@@ -37,6 +38,7 @@ class IncomingChallenge {
     required this.initialSeconds,
     required this.incrementSeconds,
     required this.expiresAt,
+    this.ranked = false,
   });
 
   static IncomingChallenge? tryParse(dynamic raw) {
@@ -63,6 +65,7 @@ class IncomingChallenge {
       initialSeconds: (raw['initialSeconds'] as num?)?.toInt() ?? 300,
       incrementSeconds: (raw['incrementSeconds'] as num?)?.toInt() ?? 0,
       expiresAt: exp,
+      ranked: raw['mode'] == 'ranked',
     );
   }
 }
@@ -604,13 +607,8 @@ class RealtimeCoordinator extends ChangeNotifier {
         return p;
       }
     }
-    final cat = initSec <= 120
-        ? TimeCategory.bullet
-        : initSec <= 300
-            ? TimeCategory.blitz
-            : initSec <= 900
-                ? TimeCategory.rapid
-                : TimeCategory.classical;
+    final cat = classifyCompetitiveTimeControl(initSec, incSec,
+      serverCategory: match['timeCategory']?.toString());
     return TimeControlPreset(
       label: label,
       category: cat,
@@ -648,11 +646,11 @@ class RealtimeCoordinator extends ChangeNotifier {
     );
   }
 
-  Future<void> respondChallenge(String challengeId, bool accept) async {
+  Future<void> respondChallenge(String challengeId, bool accept, {bool ranked = false}) async {
     try {
       final res = await apiClient.postJson(
         '/friends/challenges/$challengeId/respond',
-        {'accept': accept},
+        {'accept': accept, if (accept && ranked) 'mode': 'ranked'},
       );
       _removeChallenge(challengeId);
       if (accept && res['match'] is Map) {
@@ -815,7 +813,7 @@ class ChallengePopupOverlay extends StatelessWidget {
                                 style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5),
                               ),
                               Text(
-                                'Rating ${ch.rating} • ${ch.timeControlLabel} • Casual 1v1',
+                                'Rating ${ch.rating} • ${ch.timeControlLabel} • ${ch.ranked ? 'Ranked (Elo may change)' : 'Casual 1v1'}',
                                 style: const TextStyle(fontSize: 11.5, color: Color(0xFFA8B3C0)),
                               ),
                             ],
@@ -833,8 +831,8 @@ class ChallengePopupOverlay extends StatelessWidget {
                       children: [
                         Expanded(
                           child: ElevatedButton(
-                            onPressed: () => coordinator.respondChallenge(ch.id, true),
-                            child: const Text('Accept'),
+                            onPressed: () => coordinator.respondChallenge(ch.id, true, ranked: ch.ranked),
+                            child: Text(ch.ranked ? 'Accept ranked' : 'Accept'),
                           ),
                         ),
                         const SizedBox(width: 8),

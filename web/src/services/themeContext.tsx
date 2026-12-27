@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { apiRequest } from './api';
 import { useAuth } from './authContext';
+import { hydrateGameplayPrefs } from '../utils/gameplayPrefs';
 import { soundService } from './soundService';
 import {
   DEFAULT_UI_PREFS,
@@ -46,6 +47,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   useEffect(() => {
     if (!user) return;
     const serverPrefs = (user.profile as { preferences?: Partial<UserUiPreferences> }).preferences;
+    hydrateGameplayPrefs(user.profile.preferences);
     if (serverPrefs && Object.keys(serverPrefs).length > 0) {
       const merged = normalizeUiPrefs({ ...loadUiPrefs(), ...serverPrefs });
       setPrefs(merged);

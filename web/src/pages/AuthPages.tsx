@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { apiRequest } from '../services/api';
+import { ApiError, apiRequest, type AccountRestrictionNotice } from '../services/api';
 import { useAuth } from '../services/authContext';
 
 function buildReturnUrl(params: URLSearchParams): string {
@@ -23,6 +23,7 @@ export const LoginPage: React.FC = () => {
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [restriction,setRestriction]=useState<AccountRestrictionNotice|null>(null);
   const [forgotMsg, setForgotMsg] = useState<string | null>(null);
   const [resetOpen, setResetOpen] = useState(false);
   const [resetToken, setResetToken] = useState('');
@@ -38,12 +39,12 @@ export const LoginPage: React.FC = () => {
   const registerHref = params.toString() ? `/register?${params.toString()}` : '/register';
 
   const submit = async (e: React.FormEvent) => {
-    e.preventDefault(); setErr(null); setBusy(true);
+    e.preventDefault(); setErr(null); setRestriction(null); setBusy(true);
     try {
       const data = await apiRequest('/api/v1/auth/login', { method: 'POST', auth: false, body: { email: email.trim(), password } });
       setSession(data.token, data.user);
       nav(buildReturnUrl(params));
-    } catch (e: any) { setErr(e.message || 'Sign in failed.'); } finally { setBusy(false); }
+    } catch (e: unknown) { if(e instanceof ApiError && e.code==='ACCOUNT_RESTRICTION')setRestriction(e.restriction??{}); setErr(e instanceof Error?e.message:'Sign in failed.'); } finally { setBusy(false); }
   };
 
   const handleForgot = async () => {
@@ -66,8 +67,15 @@ export const LoginPage: React.FC = () => {
           <h1 style={{ margin: 0, fontSize: '1.35rem' }}>Sign In</h1>
           <p className="secondary small" style={{ margin: '4px 0 0' }}>Same account across Android &amp; Web.</p>
         </div>
-        {err && <div className="notice notice-error" style={{ marginBottom: 12 }}>{err}</div>}
+        {params.get('emailChanged')==='1' && <div className="notice" style={{ marginBottom: 12 }}>Email verified and changed. Sign in with your new address.{params.get('noticeUnavailable')==='1'?' Notification to the previous email could not be delivered.':''}</div>}
+        {restriction?<div className="notice notice-error" role="alert" style={{marginBottom:12}}>
+          <strong>Account restricted</strong><p>{restriction.message||err||'Account access is currently restricted.'}</p>
+          {restriction.reasonCategory&&<p>Reason: {restriction.reasonCategory.replaceAll('_',' ')}</p>}
+          {restriction.expiresAt===null&&restriction.reasonCategory?<p>Duration: Until revoked</p>:restriction.expiresAt&&<p>Until: {new Date(restriction.expiresAt).toLocaleString()}</p>}
+          <Link to="/support">Submit an appeal</Link>
+        </div>:err&&<div className="notice notice-error" style={{marginBottom:12}}>{err}</div>}
         {forgotMsg && <div className="notice" style={{ marginBottom: 12 }}>{forgotMsg}</div>}
+        <p className="secondary small"><Link to="/support">Need help or appeal an account restriction?</Link></p>
         <form onSubmit={submit} className="grid">
           <div>
             <label className="label">Email</label>

@@ -1,4 +1,5 @@
 import React from 'react';
+import { Chess } from 'chess.js';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -36,6 +37,7 @@ vi.mock('../components/ChessBoard', () => ({
   ChessBoard: (props: any) => <div>
     <div data-testid="fen">{props.fen}</div>
     {['e2e4', 'e7e5', 'g1f3', 'f1b5', 'f3g1'].map(u => <button key={u} disabled={!props.interactive} onClick={() => props.onMove(u.slice(0, 2), u.slice(2, 4))}>{u}</button>)}
+    {props.onPremove&&<><button disabled={!props.allowPremove} onClick={()=>props.onPremove('g1','f3')}>Queue Nf3</button><button disabled={!props.allowPremove} onClick={()=>props.onPremove('f3','g1')}>Queue Ng1</button></>}
   </div>,
   computeCapturedMaterial: () => ({ whiteCaptured: [], blackCaptured: [], whiteAdv: 0, blackAdv: 0 }),
   pieceUrl: () => '',
@@ -54,7 +56,7 @@ function emit(event: string, data: any) { act(() => { mocks.handlers.get(event)?
 describe('PlayOnlinePage regressions', () => {
   beforeEach(() => { vi.clearAllMocks(); mocks.handlers.clear(); localStorage.clear(); });
   afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
-  it('uses only server-authoritative AI moves and one persisted overall result', async () => {
+  it('uses only server-authoritative AI moves and one persisted category result', async () => {
     setup();
     fireEvent.click(screen.getByRole('button', { name: 'Play' }));
     expect(mocks.emitter).toHaveBeenCalledWith('matchmaking:join', expect.objectContaining({ serverAi: true }));
@@ -81,7 +83,7 @@ describe('PlayOnlinePage regressions', () => {
     expect(mocks.emitter).toHaveBeenCalledWith('match:ready', { matchId: 'server-ai', revision: 1 });
     emit('match:started', { match: { ...base, status: 'active', revision: 2 } });
     fireEvent.click(screen.getByText('e2e4'));
-    expect(mocks.emitter).toHaveBeenCalledWith('match:move', { matchId: 'server-ai', uci: 'e2e4' });
+    expect(mocks.emitter).toHaveBeenCalledWith('match:move', { matchId: 'server-ai', expectedPly:0, uci: 'e2e4' }, expect.any(Function));
     expect(screen.getByTestId('fen').textContent).toBe(initialFen);
     const afterWhite = 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1';
     const afterBlack = 'rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2';
@@ -94,7 +96,7 @@ describe('PlayOnlinePage regressions', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Resign' }));
     fireEvent.click(screen.getByRole('button', { name: 'Resign Match' }));
     expect(mocks.emitter).toHaveBeenCalledWith('match:resign', { matchId: 'server-ai' });
-    const ended = { ...latest, status: 'completed', outcome: 'black_win', terminationReason: 'resignation', ratingSystem: 'overall_v1', ratingScope: 'human_competitive', whiteRatingBefore: 1240, whiteRatingAfter: 1220, ratingDeltaWhite: -20, pgn: '1. e4 e5 0-1', revision: 5 };
+    const ended = { ...latest, status: 'completed', outcome: 'black_win', terminationReason: 'resignation', ratingSystem: 'category_v2', timeCategory: 'bullet', ratingScope: 'human_competitive', whiteRatingBefore: 1240, whiteRatingAfter: 1220, ratingDeltaWhite: -20, pgn: '1. e4 e5 0-1', revision: 5 };
     emit('match:ended', { match: ended });
     expect(screen.getByText('Review').getAttribute('href')).toBe('/review?matchId=server-ai');
     expect(screen.getByTestId('result').getAttribute('data-rating-delta')).toBe('-20');
@@ -105,6 +107,47 @@ describe('PlayOnlinePage regressions', () => {
     expect(mocks.apiRequest).not.toHaveBeenCalled();
     expect(mocks.refreshUser).toHaveBeenCalledTimes(1);
   });
+  it('consumes multi-premove intents exactly once after each server-confirmed opponent move, never on resync', () => {
+    localStorage.setItem('ascendra_gameplay_prefs_v1',JSON.stringify({enablePremoves:true,premoveLimit:5}));
+    setup();
+    const game=new Chess();
+    const base={id:'pm-match',whiteUserId:'human',blackUserId:'opponent',status:'active',initialSeconds:180,incrementSeconds:2,whiteTimeMs:180000,blackTimeMs:180000,mode:'ranked_online'};
+    const snapshot=(rev:number)=>({...base,revision:rev,currentFen:game.fen(),moves:game.history({verbose:true}).map(m=>({san:m.san,uci:m.from+m.to+(m.promotion??'')}))});
+    emit('match:state',snapshot(1));
+    fireEvent.click(screen.getByText('e2e4'));
+    fireEvent.click(screen.getByText('e2e4')); // disabled while authoritative move pending
+    game.move('e4');emit('match:moved',{match:snapshot(2)});
+    fireEvent.click(screen.getByText('Queue Nf3'));
+    fireEvent.click(screen.getByText('Queue Ng1'));
+    expect(screen.getByText(/Premoves \(2\/5\)/)).toBeTruthy();
+    game.move('e5');emit('match:moved',{match:snapshot(3)});
+    emit('match:moved',{match:snapshot(3)}); // duplicate event
+    expect(mocks.emitter.mock.calls.filter(c=>c[0]==='match:move').map(c=>c[1].uci)).toEqual(['e2e4','g1f3']);
+    game.move('Nf3');emit('match:moved',{match:snapshot(4)});
+    game.move('Nc6');emit('match:moved',{match:snapshot(5)});
+    expect(mocks.emitter.mock.calls.filter(c=>c[0]==='match:move').map(c=>c[1].uci)).toEqual(['e2e4','g1f3','f3g1']);
+    game.move('Ng1');emit('match:moved',{match:snapshot(6)});
+    fireEvent.click(screen.getByText('Queue Nf3'));
+    game.move('Nf6');emit('match:state',snapshot(7)); // reconnect snapshot, not move
+    expect(screen.queryByText(/Premoves \(1\/5\)/)).toBeNull();
+    expect(mocks.emitter.mock.calls.filter(c=>c[0]==='match:move')).toHaveLength(3);
+    expect(mocks.emitter.mock.calls.filter(c=>c[0]==='match:move').map(c=>c[1].expectedPly)).toEqual([0,2,4]);
+  });
+
+  it('keeps settings to the five primary controls and clears premoves on disable',()=>{
+    setup();
+    const game=new Chess();game.move('e4');
+    emit('match:state',{id:'pm-menu',whiteUserId:'human',blackUserId:'other',status:'active',currentFen:game.fen(),initialSeconds:180,incrementSeconds:2,moves:[{uci:'e2e4',san:'e4'}],revision:2});
+    fireEvent.click(screen.getByText('Queue Nf3'));
+    fireEvent.click(screen.getByRole('button',{name:'Game settings'}));
+    expect(screen.getByRole('switch',{name:'Sound'}).getAttribute('aria-checked')).toBe('true');
+    expect((screen.getByRole('switch',{name:'Voice Chess'}) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByRole('switch',{name:'Auto Queen'}).getAttribute('aria-checked')).toBe('false');
+    expect(screen.getAllByRole('switch').length).toBeLessThanOrEqual(5);
+    fireEvent.click(screen.getByRole('switch',{name:'Premove'}));
+    expect(screen.queryByText(/Premoves \(1\/1\)/)).toBeNull();
+  });
+
   it('never starts local fallback even when an old server acknowledges a legacy offer', () => {
     setup();
     fireEvent.click(screen.getByRole('button', { name: 'Play' }));
@@ -187,6 +230,7 @@ describe('PlayOnlinePage regressions', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Play White' }));
     fireEvent.click(screen.getByText('e2e4'));
     fireEvent.click(screen.getByRole('button', { name: 'Resign' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Resign Match' }));
     expect(screen.getByTestId('result-pgn').textContent).toContain('1. e4 0-1');
     fireEvent.click(screen.getByRole('button', { name: 'Rematch' }));
     await act(async () => { finish({ bestMove: 'e7e5', lines: [] }); });

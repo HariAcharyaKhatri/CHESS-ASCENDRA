@@ -22,13 +22,14 @@ import {
 import { apiRequest } from '../services/api';
 import { useAuth } from '../services/authContext';
 import { useThemePrefs } from '../services/themeContext';
+import { vibrationSupported } from '../utils/useGameControls';
 import { soundService } from '../services/soundService';
 import { ChessBoard } from '../components/ChessBoard';
 import { CountryFlag } from '../components/CountryFlag';
 import { PlayerAvatar } from '../components/PlayerAvatar';
 import { AvatarUploadModal } from '../components/AvatarUploadModal';
 import { suggestCountryFromLocale } from '../utils/countrySuggest';
-import { loadGameplayPrefs, saveGameplayPrefs, type GameplayPrefs } from '../utils/gameplayPrefs';
+import { loadGameplayPrefs, saveGameplayPrefs, GAMEPLAY_PREFS_EVENT, type GameplayPrefs } from '../utils/gameplayPrefs';
 import { APP_THEMES, BOARD_THEMES, SOUND_PACKS } from '../utils/themeSystem';
 
 type SectionId =
@@ -88,6 +89,7 @@ export const SettingsPage: React.FC = () => {
   const [showDelete, setShowDelete] = useState(false);
   const [avatarOpen, setAvatarOpen] = useState(false);
   const [gPrefs, setGPrefs] = useState<GameplayPrefs>(() => loadGameplayPrefs());
+  useEffect(()=>{const refresh=()=>setGPrefs(loadGameplayPrefs());window.addEventListener(GAMEPLAY_PREFS_EVENT,refresh);return()=>window.removeEventListener(GAMEPLAY_PREFS_EVENT,refresh)},[]);
   const [countrySuggestion, setCountrySuggestion] = useState<{ code: string; name: string } | null>(() => suggestCountryFromLocale());
 
   const updateGPrefs = (patch: Partial<GameplayPrefs>) => {
@@ -386,17 +388,23 @@ export const SettingsPage: React.FC = () => {
                 </select>
               </div>
               <label className="settings-toggle-row">
-                <span>Enable Single Premove while waiting for opponent</span>
+                <span>Enable premoves while waiting for opponent</span>
                 <input type="checkbox" checked={gPrefs.enablePremoves} onChange={(e) => updateGPrefs({ enablePremoves: e.target.checked })} />
               </label>
+              <div>
+                <label className="label">Premove queue</label>
+                <select className="select" aria-label="Premove queue size" value={gPrefs.premoveLimit} disabled={!gPrefs.enablePremoves} onChange={e => updateGPrefs({ premoveLimit: e.target.value === '5' ? 5 : 1 })}>
+                  <option value={1}>Single premove</option><option value={5}>Multiple premoves (up to five)</option>
+                </select>
+              </div>
+              {vibrationSupported() && <label className="settings-toggle-row">
+                <span>Vibration on move</span><input type="checkbox" checked={gPrefs.vibration} onChange={e => updateGPrefs({ vibration: e.target.checked })}/>
+              </label>}
               <label className="settings-toggle-row">
                 <span>Auto-Queen on pawn promotion</span>
                 <input type="checkbox" checked={gPrefs.autoQueen} onChange={(e) => updateGPrefs({ autoQueen: e.target.checked })} />
               </label>
-              <label className="settings-toggle-row">
-                <span>Smooth piece move animations</span>
-                <input type="checkbox" checked={gPrefs.animateMoves} onChange={(e) => updateGPrefs({ animateMoves: e.target.checked })} />
-              </label>
+              <div className="tiny muted">Move highlighting and animations are automatic; reduced motion remains available in Accessibility.</div>
               <div>
                 <label className="label">Animation Speed ({prefs.animationSpeed.toFixed(1)}×)</label>
                 <input
@@ -504,7 +512,7 @@ export const SettingsPage: React.FC = () => {
               </label>
               <label className="settings-toggle-row">
                 <span>Low-time warnings</span>
-                <input type="checkbox" checked={prefs.notifyLowTime} onChange={(e) => void updateImmediate({ notifyLowTime: e.target.checked })} />
+                <input type="checkbox" checked disabled aria-label="Low time warning is always enabled" />
               </label>
             </div>
           )}
@@ -606,7 +614,7 @@ export const SettingsPage: React.FC = () => {
               </label>
               <label className="settings-toggle-row">
                 <span>Show Legal Move Highlights</span>
-                <input type="checkbox" checked={prefs.showLegalHighlights} onChange={(e) => void updateImmediate({ showLegalHighlights: e.target.checked })} />
+                <input type="checkbox" checked disabled aria-label="Legal move indicators always enabled" />
               </label>
             </div>
           )}

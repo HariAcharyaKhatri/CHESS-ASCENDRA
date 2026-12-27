@@ -305,10 +305,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     ),
 
                     const SizedBox(height: 18),
-                    _SectionHeader(title: 'Overall Elo', actionText: 'View history',
+                    _SectionHeader(title: app.hasCategoryRatings ? 'Rapid Elo' : 'Overall Elo', actionText: 'View history',
                       onAction: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const RatingsStatsScreen()))),
                     const SizedBox(height: 8),
-                    OverallRatingCard(rating: app.overallRating,
+                    OverallRatingCard(rating: app.displayedCompetitiveRating, category: app.displayedRatingCategory,
                       onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const RatingsStatsScreen()))),
                     const SizedBox(height: 18),
                     // Friends row with live presence

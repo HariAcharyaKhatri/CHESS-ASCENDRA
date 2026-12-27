@@ -1,6 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import { Chess } from 'chess.js';
 import { Flag, Handshake, RefreshCw, X } from 'lucide-react';
+import { GameSettingsMenu } from './GameSettingsMenu';
+import { ConfirmResign } from './ConfirmResign';
+import { useGameControls, vibrateMove } from '../utils/useGameControls';
 import { ChessBoard, computeCapturedMaterial, pieceUrl } from './ChessBoard';
 import { PostGameResultModal } from './PostGameResultModal';
 import { kingdomAvatar, kingdomSheet } from '../utils/kingdomArt';
@@ -52,6 +55,7 @@ export const CampaignPlayPanel: React.FC<Props> = ({
   } | null>(null);
   const [completion, setCompletion] = useState<CampaignMoveResponse['completion']>(null);
   const [resultOpen, setResultOpen] = useState(false);
+  const [resignPrompt,setResignPrompt]=useState(false);
 
   const playerColor = match.playerColor === 'black' ? 'b' : 'w';
   const flipped = playerColor === 'b';
@@ -86,6 +90,7 @@ export const CampaignPlayPanel: React.FC<Props> = ({
       });
       setPendingRetry(null);
       setMatch(res.match);
+      vibrateMove(controls.prefs.vibration);
       onMatchUpdated(res.match);
       if (res.botMove?.san?.includes('+')) soundService.playCheck();
       else if (res.botMove?.san?.includes('O-O')) soundService.playCastle();
@@ -121,7 +126,7 @@ export const CampaignPlayPanel: React.FC<Props> = ({
   const handlePlayerMove = (from: string, to: string, promotion?: string) => {
     if (busy || pendingRetry || match.status !== 'active' || game.turn() !== playerColor) return false;
     const probe = new Chess(match.currentFen);
-    const mv = probe.move({ from, to, promotion: promotion ?? undefined });
+    let mv;try{mv=probe.move({from,to,promotion})}catch{return false}
     if (!mv) return false;
     const uci = `${mv.from}${mv.to}${mv.promotion ?? ''}`;
     const expectedPly = match.moves.length;
@@ -131,6 +136,8 @@ export const CampaignPlayPanel: React.FC<Props> = ({
     return true;
   };
 
+  const controls=useGameControls({sessionKey:match.id,active:match.status==='active',voiceEligible:false,
+    canMove:!busy&&!pendingRetry&&match.status==='active'&&game.turn()===playerColor,fen:match.currentFen,move:handlePlayerMove});
   const handleResign = async () => {
     if (busy || match.status !== 'active') return;
     setBusy(true);
@@ -193,7 +200,7 @@ export const CampaignPlayPanel: React.FC<Props> = ({
                 : 'Practice Only'}
           </span>
         </div>
-        <button className="btn btn-sm btn-ghost" onClick={onClose} title="Close board"><X size={15} /></button>
+        <div style={{display:'flex',gap:6}}>{match.status==='active'&&<GameSettingsMenu controls={controls} premovesSupported={false}/>}<button className="btn btn-sm btn-ghost" onClick={onClose} title="Close board"><X size={15}/></button></div>
       </div>
 
       {statusNote && (
@@ -234,6 +241,7 @@ export const CampaignPlayPanel: React.FC<Props> = ({
             interactive={!busy && !pendingRetry && match.status === 'active' && game.turn() === playerColor}
             lastMove={lastMove}
             onMove={handlePlayerMove}
+            interactionMode={controls.prefs.interactionMode} autoQueen={controls.prefs.autoQueen} animateMoves={true}
           />
 
           <div className="player-bar">
@@ -260,7 +268,7 @@ export const CampaignPlayPanel: React.FC<Props> = ({
             <button className="btn btn-sm" disabled={busy || match.status !== 'active'} onClick={() => void handleOfferDraw()}>
               <Handshake size={14} /> Offer Draw
             </button>
-            <button className="btn btn-danger btn-sm" disabled={busy || match.status !== 'active'} onClick={() => void handleResign()}>
+            <button className="btn btn-danger btn-sm" disabled={busy || match.status !== 'active'} onClick={()=>setResignPrompt(true)}>
               <Flag size={14} /> Resign
             </button>
             {match.status !== 'active' && (
@@ -273,6 +281,7 @@ export const CampaignPlayPanel: React.FC<Props> = ({
         </div>
       </div>
 
+      <ConfirmResign open={resignPrompt} onCancel={()=>setResignPrompt(false)} onConfirm={()=>void handleResign()}/>
       <PostGameResultModal
         open={resultOpen && match.status !== 'active'}
         onClose={() => setResultOpen(false)}

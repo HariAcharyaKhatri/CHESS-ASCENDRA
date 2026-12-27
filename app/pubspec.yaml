@@ -50,6 +50,7 @@ flutter:
     - assets/manifests/
     - assets/boards/
     - assets/icons/
+    - assets/results/
     - assets/flags/
     - assets/audio/
     - assets/audio/standard/

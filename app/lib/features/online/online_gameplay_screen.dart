@@ -225,13 +225,8 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     final incSec = (matchMap['incrementSeconds'] as num?)?.toInt();
     final tcLabel = matchMap['timeControlLabel']?.toString();
     if (initSec != null && initSec >= 0) {
-      final cat = initSec <= 120
-          ? TimeCategory.bullet
-          : initSec <= 300
-              ? TimeCategory.blitz
-              : initSec <= 900
-                  ? TimeCategory.rapid
-                  : TimeCategory.classical;
+      final cat = classifyCompetitiveTimeControl(initSec, incSec ?? 0,
+        serverCategory: matchMap['timeCategory']?.toString());
       _activeTc = TimeControlPreset(
         label: (tcLabel != null && tcLabel.isNotEmpty) ? tcLabel : '${initSec ~/ 60}+${incSec ?? 0}',
         category: cat,
@@ -963,7 +958,10 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     final myWin = (_mySide == Side.white && whiteWon) || (_mySide == Side.black && (outcome == 'black_win' || outcome == '0-1'));
     final score = isAbort ? '*' : isDraw ? '1/2-1/2' : (whiteWon ? '1-0' : '0-1');
 
-    final settledRating = !isAbort && data['ratingScope'] == 'human_competitive' && data['ratingSystem'] == 'overall_v1';
+    final isCategoryRating = data['ratingSystem'] == 'category_v2';
+    final resultCategory = data['timeCategory']?.toString() ?? _activeTc.category.name;
+    final settledRating = !isAbort && data['ratingScope'] == 'human_competitive' &&
+        (isCategoryRating || data['ratingSystem'] == 'overall_v1');
     _ratingDeltaWhite = settledRating ? (data['ratingDeltaWhite'] as num?)?.toDouble() : null;
     _ratingDeltaBlack = settledRating ? (data['ratingDeltaBlack'] as num?)?.toDouble() : null;
     _xpAwardedMe = ((_mySide == Side.white ? data['xpAwardedWhite'] : data['xpAwardedBlack']) as num?)?.toInt() ?? 0;
@@ -1045,6 +1043,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       isDraw: isDraw,
       ratingBefore: ratingBefore,
       ratingAfter: ratingAfter,
+      ratingCategory: isCategoryRating ? resultCategory : null,
       ratingPending: !isAbort && data['fairPlayStatus'] == 'pending_verification',
       xpAwarded: isAbort ? 0 : _xpAwardedMe,
       apAwarded: isAbort ? 0 : _apAwardedMe,
@@ -1069,11 +1068,11 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       blackArmyId: _mySide == Side.black ? app.cosmetics.equippedPieceSetId : app.cosmetics.opponentPieceSetId,
       xpDelta: _xpAwardedMe,
       apDelta: _apAwardedMe,
-      isVerifiedServer: data['verificationLevel'] == 'human_online_authoritative' || data['verificationLevel'] == 'server_authoritative' || data['ratingSystem'] == 'overall_v1',
+      isVerifiedServer: data['verificationLevel'] == 'human_online_authoritative' || data['verificationLevel'] == 'server_authoritative' || data['ratingSystem'] == 'overall_v1' || isCategoryRating,
       historyMetadata: {
         'playerColor': _mySide == Side.white ? 'white' : 'black',
         'timeControlLabel': _activeTc.label,
-        'timeCategory': _activeTc.category.name,
+        'timeCategory': resultCategory,
         if (data['ratingSystem'] != null) 'ratingSystem': data['ratingSystem'],
         if (data['ratingScope'] != null) 'ratingScope': data['ratingScope'],
         'openingName': opening,
@@ -1103,7 +1102,11 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     });
 
     if (!isAbort) unawaited(ref.read(appStateProvider.notifier).recordCompletedOnlineHistory(_historyOwner, summary).catchError((_) {}));
-    if (ratingAfter != null) ref.read(appStateProvider.notifier).applyConfirmedOverallRating(_historyOwner, ratingAfter);
+    if (ratingAfter != null) {
+      ref.read(appStateProvider.notifier).applyConfirmedOverallRating(
+        _historyOwner, ratingAfter, category: isCategoryRating ? resultCategory : null,
+      );
+    }
     unawaited(ref.read(appStateProvider.notifier).refreshServerProfile());
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _openResultModal();
@@ -1416,8 +1419,9 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     final name = participant?.displayName ??
         (isCurrentPlayer ? app.username : 'Loading player...');
     final flagCode = participant?.countryCode ?? (isCurrentPlayer ? app.countryCode : 'UN');
-    final rating = (_endedBanner != null && isCurrentPlayer ? app.overallRating?.round() : null) ?? participant?.rating ??
-        (isCurrentPlayer ? app.overallRating?.round() : null);
+    final currentRating = app.ratingForTimeCategory(_activeTc.category)?.round();
+    final rating = (_endedBanner != null && isCurrentPlayer ? currentRating : null) ?? participant?.rating ??
+        (isCurrentPlayer ? currentRating : null);
     final isTurn = _game.turn == side && _endedBanner == null;
     final matDiff = _materialScore(side) - _materialScore(side.opposite);
     final captured = _game.capturedPiecesBy(side);
@@ -1573,7 +1577,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       appBar: AppBar(
         toolbarHeight: 46,
         title: Text(
-          '${widget.mode == 'ranked' ? 'Ranked' : 'Casual'} • ${_activeTc.label}',
+          '${(_serverMatchMode == 'ranked_online' || (_serverMatchMode == null && widget.mode == 'ranked')) ? 'Ranked' : 'Casual'} • ${_activeTc.label}',
           style: const TextStyle(
             fontFamily: AscendraTypography.sansFamily,
             fontSize: 16,

@@ -166,7 +166,7 @@ export interface AppConfig {
   gates: ProgressionGatesConfig;
 }
 
-function resolveConfigDir(): string {
+export function resolveConfigDir(): string {
   const candidates = [
     process.env.CONFIG_DIR,
     path.resolve(process.cwd(), '../config'),

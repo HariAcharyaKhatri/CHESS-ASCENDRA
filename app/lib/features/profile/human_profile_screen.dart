@@ -69,6 +69,10 @@ class _HumanProfileScreenState extends ConsumerState<HumanProfileScreen> {
     final p = _profile;
     final profileMap = p?['profile'] as Map<String, dynamic>?;
     final ratings = p?['ratings'] as Map<String, dynamic>?;
+    final categoryRatings = p?['ratingSystem'] == 'category_v2';
+    final record = categoryRatings
+        ? ((p?['competitiveStatsByCategory'] as Map?)?['rapid'])
+        : p?['competitiveStats'];
     final prog = p?['onlineProgression'] as Map<String, dynamic>?;
     final country = CountryInfo.byCode(profileMap?['countryCode']?.toString());
     final displayName = profileMap?['displayName']?.toString() ??
@@ -302,9 +306,12 @@ class _HumanProfileScreenState extends ConsumerState<HumanProfileScreen> {
                   ),
                   const SizedBox(height: 12),
                 ],
-                OverallRatingCard(rating: (ratings?['overall'] as Map?)?['rating'] as num?),
-                if (p?['competitiveStats'] is Map) OverallCompetitiveRecord(stats: {
-                  for (final e in (p!['competitiveStats'] as Map).entries)
+                OverallRatingCard(
+                  rating: (ratings?[categoryRatings ? 'rapid' : 'overall'] as Map?)?['rating'] as num?,
+                  category: categoryRatings ? 'Rapid' : null,
+                ),
+                if (record is Map) OverallCompetitiveRecord(stats: {
+                  for (final e in record.entries)
                     if (e.value is num) e.key.toString(): (e.value as num).toInt(),
                 }),
 

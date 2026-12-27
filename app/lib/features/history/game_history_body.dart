@@ -302,7 +302,10 @@ class GameHistoryCard extends StatelessWidget {
     final stamp =
         '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')} ${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}';
     final delta = entry.ratingDelta;
-    final ratingLabel = match.historyMetadata['ratingSystem'] == 'overall_v1' ? 'Elo' : 'Historical rating';
+    final ratingSystem = match.historyMetadata['ratingSystem'];
+    final ratingLabel = ratingSystem == 'category_v2'
+        ? '${entry.timeCategory ?? 'Category'} Elo'
+        : ratingSystem == 'overall_v1' ? 'Elo' : 'Historical rating';
     return Card(
       margin: const EdgeInsets.only(bottom: 8),
       child: InkWell(

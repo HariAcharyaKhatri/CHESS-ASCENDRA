@@ -1,3 +1,4 @@
+import '../styles/gameplay-phase12.css';
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
@@ -14,6 +15,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { Chess } from 'chess.js';
+import { CATEGORY_LABEL, RATED_CATEGORIES } from '../chess/timeCategory';
 import { ACTIVE_MATCH_KEY, apiRequest } from '../services/api';
 import { useAuth } from '../services/authContext';
 import { useRealtime } from '../services/realtimeContext';
@@ -123,7 +125,7 @@ export const HomePage: React.FC = () => {
             <PlayerAvatar userId={user.id} avatarVersion={user.profile.avatarVersion} displayName={user.profile.displayName} size={34} isMe />
             <CountryFlag code={user.profile.countryCode} width={18} height={13} />
             <span className="dash-username">{user.profile.displayName}</span>
-            {user.ratings.overall && <span className="tiny secondary">Elo {Math.round(user.ratings.overall.rating)}</span>}
+            {user.ratings.rapid && <span className="tiny secondary">Rapid {Math.round(user.ratings.rapid.rating)}</span>}
             <span className="badge badge-gold"><Award size={11} /> {relic.name}</span>
           </Link>
         ) : (
@@ -281,12 +283,13 @@ export const HomePage: React.FC = () => {
               <span>Stats</span>
               <Link to={user ? `/profile/${user.id}` : '/login'} className="tiny">Profile →</Link>
             </div>
-            <div className="overall-rating home-overall-rating">
-              <span className="rating-eyebrow">OVERALL ELO</span>
-              <strong>{user?.ratings?.overall ? Math.round(user.ratings.overall.rating).toLocaleString() : '—'}</strong>
-              <span className="tiny muted">All ranked time controls</span>
-              <Link to="/ranks" className="btn btn-sm btn-block">Leaderboard</Link>
+            <div className="category-rating-grid compact">
+              {RATED_CATEGORIES.map(cat => <Link key={cat} to={`/ranks?category=${cat}`} className="category-rating-tile">
+                <span className="tiny secondary">{CATEGORY_LABEL[cat]}</span>
+                <strong>{user?.ratings?.[cat] ? Math.round(user.ratings[cat]!.rating).toLocaleString() : '—'}</strong>
+              </Link>)}
             </div>
+            <Link to="/ranks" className="btn btn-sm btn-block" style={{marginTop:8}}>Leaderboards</Link>
           </div>
 
           {/* Friends & Pending Challenges */}

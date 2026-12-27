@@ -1,3 +1,4 @@
+import { CATEGORY_LABEL, validCategory } from '../chess/timeCategory';
 import React from 'react';
 import { Link } from 'react-router-dom';
 import { BarChart3, Clock, Flame, Hourglass, Zap } from 'lucide-react';
@@ -96,9 +97,10 @@ export const GameHistoryTable: React.FC<GameHistoryTableProps> = ({
         return (
           <div key={m.id} className="gh-row">
             <div className="gh-players">
-              <div className="gh-tc" title={m.timeControlLabel ?? m.timeCategory ?? 'Match'}>
+              <div className="gh-tc" title={`${m.timeControlLabel??'Untimed'} · ${validCategory(m.timeCategory)?CATEGORY_LABEL[m.timeCategory]:'Match'}`}>
                 {tcIcon(m.timeCategory)}
                 <span>{m.timeControlLabel ?? '–'}</span>
+                {validCategory(m.timeCategory)&&<span className="gh-category-label">{CATEGORY_LABEL[m.timeCategory]}</span>}
               </div>
               <div className="gh-pair">
                 <div className="gh-player-line">
@@ -125,11 +127,11 @@ export const GameHistoryTable: React.FC<GameHistoryTableProps> = ({
                 <span>{wScore}</span>
                 <span>{bScore}</span>
               </div>
-              <span className={`gh-outcome-box ${badgeCls}`} title={myDelta != null ? `${m.ratingSystem === 'overall_v1' ? 'Overall Elo' : 'Historical rating'}: ${myDelta >= 0 ? '+' : ''}${Math.round(myDelta)}` : undefined}>
+              <span className={`gh-outcome-box ${badgeCls}`} title={myDelta != null ? `${m.ratingSystem === 'category_v2' && validCategory(m.timeCategory) ? `${CATEGORY_LABEL[m.timeCategory]} Elo` : 'Historical rating'}: ${myDelta >= 0 ? '+' : ''}${Math.round(myDelta)}` : undefined}>
                 {badgeSym}
               </span>
               {!compact && myDelta != null && myDelta !== 0 && (
-                <span title={m.ratingSystem === 'overall_v1' ? 'Overall Elo change' : 'Historical rating change'} className={`tiny ${myDelta > 0 ? 'gh-delta-pos' : 'gh-delta-neg'}`}>
+                <span title={m.ratingSystem === 'category_v2' && validCategory(m.timeCategory) ? `${CATEGORY_LABEL[m.timeCategory]} Elo change` : 'Historical rating change'} className={`tiny ${myDelta > 0 ? 'gh-delta-pos' : 'gh-delta-neg'}`}>
                   {myDelta > 0 ? `+${Math.round(myDelta)}` : Math.round(myDelta)}
                 </span>
               )}

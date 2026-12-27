@@ -1,3 +1,6 @@
+import { assertEmailNotReserved, assertNoEmailChangeInProgress } from '../admin/emailReservation.js';
+import { manualArmyIds, manualArmyOwned, manualKingdomIds, manualKingdomUnlocked, kingdomEnabled, kingdomArmyAvailable, kingdomChanging, aiOpponentChanging, getAdminRemoteConfig, grantedRelics } from '../admin/adminOpsState.js';
+import { assertFeature, assertNotOwner, assertPlayerAllowed, playerRestricted, assertNoAdminPairConflict } from '../admin/playerAccess.js';
 import crypto from 'node:crypto';
 import type { AppConfig, TimeCategory } from '../config/index.js';
 import {
@@ -10,7 +13,9 @@ import {
   verifyPassword,
 } from '../auth/authService.js';
 import { calculatePlayerLevel, computeBotReward, computeOnlineReward } from '../modules/economy/economyService.js';
-import { createInitialRating, updateGlicko2 } from '../modules/ratings/glicko2.js';
+import { captureOnlineRewardTier, economyWithOnlineRewardTier } from '../modules/economy/onlineRewardPolicy.js';
+import { createInitialRating } from '../modules/ratings/glicko2.js';
+import { CATEGORY_RATING_SYSTEM, RATING_CATEGORIES, categoryRatingAfter, classifyTimeControl, scoreForMatch, type CategoryRatingPoint, type CategoryRatingMigrationBackup } from '../modules/ratings/categoryRatings.js';
 import { evaluateArmyUnlock, evaluateOnlineGate, resolveAetherionTitles } from '../modules/armies/unlockEvaluator.js';
 import { replayAndValidateMoves, validateAndApplyMove, adjudicateTimeout, validateFenString, isStandardStartFen, STANDARD_START_FEN } from '../modules/chess/chessRules.js';
 import { selectBotMove } from '../modules/chess/botEngine.js';
@@ -134,6 +139,8 @@ export class AscendraStore {
   public readonly users = new Map<string, UserRecord>();
   public readonly profiles = new Map<string, ProfileRecord>();
   public readonly ratings = new Map<string, UserRatingsMap>();
+  public readonly categoryRatingMigrationBackups = new Map<string, CategoryRatingMigrationBackup>();
+  public readonly migratedCategoryRatingPoints: CategoryRatingPoint[] = [];
   public readonly onlineProgression = new Map<string, OnlineProgressionRecord>();
   public readonly botProgress = new Map<string, Map<string, BotProgressRecord>>();
   public readonly armyOwnership = new Map<string, Map<string, ArmyOwnershipRecord>>();
@@ -185,9 +192,9 @@ export class AscendraStore {
   }
 
   public getDisconnectGraceSeconds(timeCategory: TimeCategory | 'untimed', initialSeconds: number): number {
-    if (timeCategory === 'bullet' || (initialSeconds > 0 && initialSeconds <= 120)) return 10;
-    if (timeCategory === 'blitz' || (initialSeconds > 120 && initialSeconds <= 300)) return 20;
-    if (timeCategory === 'rapid' || (initialSeconds > 300 && initialSeconds <= 900)) return 30;
+    if (timeCategory === 'bullet') return 10;
+    if (timeCategory === 'blitz') return 20;
+    if (timeCategory === 'rapid') return 30;
     return 60;
   }
 
@@ -219,6 +226,7 @@ export class AscendraStore {
   }
 
   constructor(public readonly config: AppConfig) {
+    this.config={...config,registry:structuredClone(config.registry),gates:structuredClone(config.gates)};
     this.seedInitialTournament();
     this.seedAiPopulation();
   }
@@ -285,6 +293,7 @@ export class AscendraStore {
     const check = validateUsername(params.username);
     if (!check.valid) throw new DomainError(400, check.error ?? 'Invalid username', 'INVALID_USERNAME');
     const email = params.email.trim().toLowerCase();
+    assertEmailNotReserved(this,email,userId);
     for (const other of this.users.values()) {
       if (other.id === userId) continue;
       if (other.username.toLowerCase() === check.normalized.toLowerCase()) {
@@ -319,6 +328,7 @@ export class AscendraStore {
       throw new DomainError(400, check.error ?? 'Invalid username', 'INVALID_USERNAME');
     }
     const normalizedUsername = params.username.trim();
+    assertEmailNotReserved(this,params.email);
     for (const u of this.users.values()) {
       if (u.username.toLowerCase() === normalizedUsername.toLowerCase()) {
         throw new DomainError(409, 'Username already taken', 'USERNAME_EXISTS');
@@ -369,7 +379,6 @@ export class AscendraStore {
     });
 
     this.ratings.set(id, {
-      overall: createInitialRating(),
       bullet: createInitialRating(),
       blitz: createInitialRating(),
       rapid: createInitialRating(),
@@ -413,32 +422,65 @@ export class AscendraStore {
     return user;
   }
 
-  /** Freeze old official time-control pools; initialise overall exactly once.
-   * Never source this value from a practice rating. Stable ties prefer rapid,
-   * blitz, bullet, then classical. The full old records remain archived.
-   */
-  public getOverallRating(userId: string): NonNullable<UserRatingsMap['overall']> {
+  public getCategoryRating(userId: string, category: TimeCategory): UserRatingsMap[TimeCategory] {
     const map = this.ratings.get(userId);
     if (!map) throw new DomainError(404, 'Rating not found');
-    if (!map.overall) {
-      const order = ['rapid', 'blitz', 'bullet', 'classical'] as const;
-      const candidates = order.map((cat) => map[cat]).filter(Boolean);
-      const source = candidates.sort((a,b) => b.gamesPlayed - a.gamesPlayed || a.rd - b.rd)[0];
-      map.overall = { ...(source ?? createInitialRating()) };
-    }
-    return map.overall;
+    return map[category];
   }
 
-  public getCompetitiveStats(userId: string) {
+  /** Legacy read-only compatibility endpoint alias. Never use this in rating calculations. */
+  public getOverallRating(userId: string): NonNullable<UserRatingsMap['overall']> {
+    return this.getCategoryRating(userId, 'rapid');
+  }
+
+  private matchRatingCategory(match: MatchRecord): TimeCategory | 'untimed' {
+    return match.ratingSystem === 'overall_v1' && match.timeCategory !== 'untimed'
+      ? classifyTimeControl(match.initialSeconds, match.incrementSeconds) : match.timeCategory;
+  }
+
+  public getCompetitiveStats(userId: string, category?: TimeCategory) {
     let wins = 0, draws = 0, losses = 0;
+    const replayed = new Set(this.migratedCategoryRatingPoints.filter(p => p.userId === userId).map(p => p.matchId));
     for (const m of this.matches.values()) {
-      if (m.status !== 'completed' || m.ratingScope !== 'human_competitive' ||
+      if (m.status !== 'completed' ||
           (m.whiteUserId !== userId && m.blackUserId !== userId)) continue;
+      const delta = m.whiteUserId === userId ? m.ratingDeltaWhite : m.ratingDeltaBlack;
+      const legacyHumanRated = !m.ratingSystem && m.mode === 'ranked_online' && m.whiteUserId && m.blackUserId &&
+          m.fairPlayStatus === 'clear' && delta != null;
+      if (m.ratingScope !== 'human_competitive' && !legacyHumanRated) continue;
+      if (category && this.matchRatingCategory(m) !== category) continue;
+      if (m.ratingSystem === 'overall_v1' && !replayed.has(m.id)) continue;
       if (m.outcome === 'draw') draws++;
       else if (m.outcome === (m.whiteUserId === userId ? 'white_win' : 'black_win')) wins++;
       else if (m.outcome === 'white_win' || m.outcome === 'black_win') losses++;
     }
     return { games: wins + draws + losses, wins, draws, losses };
+  }
+
+  public getCompetitiveStatsByCategory(userId: string) {
+    return Object.fromEntries(RATING_CATEGORIES.map(cat => [cat, this.getCompetitiveStats(userId, cat)])) as Record<TimeCategory, ReturnType<AscendraStore['getCompetitiveStats']>>;
+  }
+
+  public getHighestRatings(userId: string): Record<TimeCategory, number> {
+    const map = this.ratings.get(userId);
+    if (!map) throw new DomainError(404, 'Rating not found');
+    const peaks = Object.fromEntries(RATING_CATEGORIES.map(cat => [cat, Math.max(map[cat].rating, map[cat].peakRating ?? map[cat].rating)])) as Record<TimeCategory, number>;
+    for (const m of this.matches.values()) {
+      if (m.status !== 'completed' || !m.ratingSystem && m.mode !== 'ranked_online' ||
+          m.ratingSystem === 'overall_v1' || m.timeCategory === 'untimed' ||
+          (m.whiteUserId !== userId && m.blackUserId !== userId)) continue;
+      const white = m.whiteUserId === userId;
+      const delta = white ? m.ratingDeltaWhite : m.ratingDeltaBlack;
+      if (m.ratingScope !== 'human_competitive' && !(m.mode === 'ranked_online' && m.whiteUserId && m.blackUserId && delta != null && m.fairPlayStatus === 'clear')) continue;
+      const before = white ? m.whiteRatingBefore : m.blackRatingBefore;
+      const after = white ? m.whiteRatingAfter : m.blackRatingAfter;
+      peaks[m.timeCategory] = Math.max(peaks[m.timeCategory], before ?? 0, after ?? 0);
+    }
+    for (const p of this.migratedCategoryRatingPoints) {
+      if (p.userId === userId && this.matches.get(p.matchId)?.status === 'completed') peaks[p.timeCategory] = Math.max(peaks[p.timeCategory], p.before, p.rating);
+    }
+    for (const cat of RATING_CATEGORIES) peaks[cat] = Math.round(peaks[cat]);
+    return peaks;
   }
 
   public getUserSummary(userId: string) {
@@ -449,9 +491,10 @@ export class AscendraStore {
     if (!user || !profile || !ratings || !online) {
       throw new DomainError(404, 'User not found');
     }
-    const overall = this.getOverallRating(userId);
+    const publicRatings = { bullet: ratings.bullet, blitz: ratings.blitz, rapid: ratings.rapid, classical: ratings.classical };
+    const legacyRapid = publicRatings.rapid;
     const ownership = this.armyOwnership.get(userId)!;
-    const ownedArmyIds = [...ownership.values()].filter((a) => !a.revoked).map((a) => a.armyId);
+    const ownedArmyIds = [...new Set([...ownership.values()].filter((a) => !a.revoked).map((a) => a.armyId).concat(manualArmyIds(this, userId)))];
     const winRateInfo =
       online.verifiedRankedGames > 0
         ? Math.round((online.verifiedRankedWins / online.verifiedRankedGames) * 1000) / 10
@@ -501,15 +544,19 @@ export class AscendraStore {
         },
         preferences: profile.preferences ?? {},
         // Deprecated compatibility fields are aliases, not active AI ratings.
-        aiPracticeRatings: { bullet: overall, blitz: overall, rapid: overall, classical: overall },
+        aiPracticeRatings: publicRatings,
       },
-      ratings: { overall, bullet: overall, blitz: overall, rapid: overall, classical: overall },
+      ratings: { ...publicRatings, overall: legacyRapid },
+      highestRatings: this.getHighestRatings(userId),
+      competitiveStatsByCategory: this.getCompetitiveStatsByCategory(userId),
+      ratingSystem: CATEGORY_RATING_SYSTEM,
       competitiveStats: this.getCompetitiveStats(userId),
       onlineProgression: {
         ...online,
         informationalWinRatePercent: winRateInfo,
       },
       ownedArmyIds,
+      grantedRelics: grantedRelics(this,userId),
       titles: (this.userTitles.get(userId) ?? []).filter((t) => !t.revoked),
     };
   }
@@ -594,13 +641,13 @@ export class AscendraStore {
     if (!user || !profile || !online || !botMap || !ownership) {
       throw new DomainError(404, 'User not found');
     }
-    const reachedBotIds = new Set<string>();
+    const reachedBotIds = new Set<string>(manualKingdomIds(this, userId));
     const botConquestWins: Record<string, number> = {};
     for (const [botId, rec] of botMap.entries()) {
       if (rec.unlocked) reachedBotIds.add(botId);
       botConquestWins[botId] = rec.conquestWins;
     }
-    const ownedArmyIds = new Set<string>();
+    const ownedArmyIds = new Set<string>(manualArmyIds(this, userId));
     for (const [armyId, rec] of ownership.entries()) {
       if (!rec.revoked) ownedArmyIds.add(armyId);
     }
@@ -625,20 +672,27 @@ export class AscendraStore {
       const progress = botMap.get(bot.id)!;
       const gate = evaluateOnlineGate(bot, this.config.gates, online.verifiedRankedGames);
       const owned = ownership.get(bot.armyId);
+      const manuallyUnlocked = manualKingdomUnlocked(this, userId, bot.id);
+      const manuallyOwned = manualArmyOwned(this, userId, bot.armyId);
+      const available=kingdomEnabled(this,bot.id);
       return {
         ...bot,
+        enabled:available,
+        armyAvailable:kingdomArmyAvailable(this,bot.id),
         progress: {
-          unlocked: progress.unlocked,
+          unlocked: progress.unlocked || manuallyUnlocked,
+          manualUnlock: manuallyUnlocked,
           defeatedOnce: progress.defeatedOnce,
           conquestWins: progress.conquestWins,
           drawCount: progress.drawCount,
           lossCount: progress.lossCount,
           practiceGames: progress.practiceGames,
           bestPerformance: progress.bestPerformance,
-          armyOwned: Boolean(owned && !owned.revoked),
+          armyOwned: Boolean(owned && !owned.revoked) || manuallyOwned,
+          manualArmyGrant: manuallyOwned,
         },
         gate,
-        playModeAllowed: progress.unlocked
+        playModeAllowed: available && (progress.unlocked || manuallyUnlocked)
           ? gate.isGateSatisfied
             ? 'campaign_and_practice'
             : 'practice_only'
@@ -653,7 +707,10 @@ export class AscendraStore {
     const ownership = this.armyOwnership.get(userId)!;
     return this.config.registry.bots.map((bot) => {
       const evalResult = evaluateArmyUnlock(bot, this.config.gates, snapshot);
+      const armyAvailable=kingdomArmyAvailable(this,bot.id);
+      if(!armyAvailable){evalResult.conquest.eligible=false;evalResult.currency.eligible=false;evalResult.veteran.eligible=false;evalResult.canUnlockAnyPath=false;}
       const ownedRecord = ownership.get(bot.armyId);
+      const manuallyOwned = manualArmyOwned(this, userId, bot.armyId);
       return {
         armyId: bot.armyId,
         armyName: bot.armyName,
@@ -662,7 +719,9 @@ export class AscendraStore {
         targetElo: bot.targetElo,
         difficultyTier: bot.difficultyTier,
         pieceDirectory: bot.assets.pieceDirectory,
-        owned: Boolean(ownedRecord && !ownedRecord.revoked),
+        available:armyAvailable,
+        owned: Boolean(ownedRecord && !ownedRecord.revoked) || manuallyOwned,
+        manualGrant: manuallyOwned,
         ownershipDetails: ownedRecord && !ownedRecord.revoked ? ownedRecord : null,
         equipped: profile.equippedArmyId === bot.armyId,
         favorite: profile.favoriteArmyIds.has(bot.armyId),
@@ -727,6 +786,7 @@ export class AscendraStore {
     }
     const bot = this.getBotByArmyId(armyId);
     if (!bot) throw new DomainError(404, 'Army not found');
+    if (!kingdomArmyAvailable(this,bot.id) || kingdomChanging(this,bot.id)) throw new DomainError(409,'Army is temporarily unavailable for new unlocks','ARMY_UNAVAILABLE');
     const snapshot = this.getSnapshot(userId);
     if (snapshot.ownedArmyIds.has(armyId)) {
       throw new DomainError(409, 'Army already owned', 'ALREADY_OWNED');
@@ -774,6 +834,7 @@ export class AscendraStore {
   public unlockArmyByVeteran(userId: string, armyId: string) {
     const bot = this.getBotByArmyId(armyId);
     if (!bot) throw new DomainError(404, 'Army not found');
+    if (!kingdomArmyAvailable(this,bot.id) || kingdomChanging(this,bot.id)) throw new DomainError(409,'Army is temporarily unavailable for new unlocks','ARMY_UNAVAILABLE');
     const snapshot = this.getSnapshot(userId);
     if (snapshot.ownedArmyIds.has(armyId)) {
       throw new DomainError(409, 'Army already owned', 'ALREADY_OWNED');
@@ -877,11 +938,12 @@ export class AscendraStore {
     this.expireIdleBotMatches();
     const bot = this.getBotById(botId);
     if (!bot) throw new DomainError(404, 'Bot not found');
+    if (!kingdomEnabled(this,bot.id) || kingdomChanging(this,bot.id)) throw new DomainError(409,'Kingdom is temporarily unavailable','KINGDOM_UNAVAILABLE');
     const botMap = this.botProgress.get(userId)!;
     const progress = botMap.get(botId)!;
     const online = this.onlineProgression.get(userId)!;
 
-    if (!progress.unlocked) {
+    if (!progress.unlocked && !manualKingdomUnlocked(this, userId, botId)) {
       throw new DomainError(403, `Defeat the previous campaign opponent to reach ${bot.kingName}.`, 'BOT_LOCKED');
     }
 
@@ -1661,10 +1723,10 @@ export class AscendraStore {
         }
       }
 
-      if (!alreadyOwns && progress.conquestWins >= bot.requiredConquestWins) {
+      if (kingdomArmyAvailable(this,bot.id) && !alreadyOwns && progress.conquestWins >= bot.requiredConquestWins) {
         this.grantArmyOwnership(userId, bot.armyId, 'conquest');
         armyUnlocked = true;
-      } else if (bot.isFinalBoss && progress.conquestWins >= bot.requiredConquestWins) {
+      } else if (kingdomArmyAvailable(this,bot.id) && bot.isFinalBoss && progress.conquestWins >= bot.requiredConquestWins) {
         this.grantArmyOwnership(userId, bot.armyId, 'conquest');
       }
     } else if (derivedResult === 'draw') {
@@ -1724,14 +1786,26 @@ export class AscendraStore {
     whiteUserId: string;
     blackUserId: string;
     requireReadiness?: boolean;
+    origin?: 'matchmaking' | 'friend_challenge' | 'private_room';
   }): MatchRecord {
+    const feature = params.origin === 'friend_challenge' ? 'friend' : params.origin === 'private_room' ? 'room' : 'matchmaking';
+    assertFeature(this,feature);
+    for (const id of [params.whiteUserId,params.blackUserId]) {
+      assertPlayerAllowed(this,id,'account');
+      if (params.mode === 'ranked_online') assertPlayerAllowed(this,id,'ranked');
+      if (feature !== 'matchmaking') assertPlayerAllowed(this,id,'friend');
+      if (feature === 'friend') assertPlayerAllowed(this,id,'social');
+    }
+    if(params.mode==='ranked_online') assertNoAdminPairConflict(this,params.whiteUserId,params.blackUserId);
     this.assertHumanMatchAvailable(params.whiteUserId, params.blackUserId);
     const now = Date.now();
     const waitReady = Boolean(params.requireReadiness);
+    const timeCategory = classifyTimeControl(params.initialSeconds, params.incrementSeconds);
     const match: MatchRecord = {
       id: crypto.randomUUID(),
       mode: params.mode,
-      timeCategory: params.timeCategory,
+      origin: params.origin ?? 'matchmaking',
+      timeCategory,
       timeControlLabel: params.timeControlLabel,
       initialSeconds: params.initialSeconds,
       incrementSeconds: params.incrementSeconds,
@@ -1752,12 +1826,15 @@ export class AscendraStore {
       revision: 1,
       disconnectedWhiteAtMs: null,
       disconnectedBlackAtMs: null,
-      disconnectGraceSeconds: this.getDisconnectGraceSeconds(params.timeCategory, params.initialSeconds),
+      disconnectGraceSeconds: this.getDisconnectGraceSeconds(classifyTimeControl(params.initialSeconds, params.incrementSeconds), params.initialSeconds),
       abortedByUserId: null,
       status: waitReady ? 'waiting_for_players' : 'active',
       outcome: null,
       terminationReason: null,
       isRewardEligible: params.mode === 'ranked_online',
+      onlineRewardTierSnapshot: params.mode === 'ranked_online'
+        ? captureOnlineRewardTier(this.config.economy, timeCategory, getAdminRemoteConfig(this).onlineRewardOverrides)
+        : undefined,
       isCustomPosition: false,
       verificationLevel: 'human_online_authoritative',
       fairPlayStatus: 'clear',
@@ -1800,7 +1877,11 @@ export class AscendraStore {
     humanUserId: string; aiIdentityId: string; color: 'white' | 'black'; requireReadiness?: boolean;
   }): MatchRecord {
     const uid = params.humanUserId;
+    assertFeature(this,'ai');
+    assertPlayerAllowed(this,uid,'account');
+    if (params.mode === 'ranked_online') assertPlayerAllowed(this,uid,'ranked');
     const ai = this.aiIdentities.get(params.aiIdentityId);
+    if (aiOpponentChanging(this,params.aiIdentityId)) throw new DomainError(409,'AI configuration updating','AI_OFFER_EXPIRED');
     if (this.users.get(uid)?.status !== 'active') throw new DomainError(403, 'Account unavailable');
     if (!ai?.active) throw new DomainError(404, 'AI opponent not available');
     if (this.getActiveCompetitiveMatchForUser(uid)) throw new DomainError(409, 'Already in an active match', 'ALREADY_IN_MATCH');
@@ -1808,7 +1889,7 @@ export class AscendraStore {
     const now = Date.now();
     const waiting = Boolean(params.requireReadiness);
     const match: MatchRecord = {
-      id: crypto.randomUUID(), mode: params.mode, timeCategory: params.timeCategory,
+      id: crypto.randomUUID(), mode: params.mode, origin: 'matchmaking', timeCategory: classifyTimeControl(params.initialSeconds, params.incrementSeconds),
       timeControlLabel: params.timeControlLabel, initialSeconds: params.initialSeconds,
       incrementSeconds: params.incrementSeconds,
       whiteUserId: params.color === 'white' ? uid : null,
@@ -1820,7 +1901,7 @@ export class AscendraStore {
       readinessDeadlineMs: waiting ? now + 15_000 : null,
       readyWhite: !waiting || params.color === 'black', readyBlack: !waiting || params.color === 'white',
       revision: 1, disconnectedWhiteAtMs: null, disconnectedBlackAtMs: null,
-      disconnectGraceSeconds: this.getDisconnectGraceSeconds(params.timeCategory, params.initialSeconds),
+      disconnectGraceSeconds: this.getDisconnectGraceSeconds(classifyTimeControl(params.initialSeconds, params.incrementSeconds), params.initialSeconds),
       status: waiting ? 'waiting_for_players' : 'active', outcome: null, terminationReason: null,
       isRewardEligible: params.mode === 'ranked_online', isCustomPosition: false,
       verificationLevel: 'server_authoritative', fairPlayStatus: 'clear', drawOfferedBy: null,
@@ -1949,8 +2030,15 @@ export class AscendraStore {
     };
   }
 
-  public applyOnlineMove(matchId: string, userId: string, uci: string) {
+  public applyOnlineMove(matchId: string, userId: string, uci: string, expectedPly?: number) {
     if (!userId) throw new DomainError(403, 'Not a participant');
+    if (expectedPly !== undefined) {
+      const match = this.matches.get(matchId);
+      if (!match || (match.whiteUserId !== userId && match.blackUserId !== userId)) {
+        throw new DomainError(403,'Not a participant','NOT_PARTICIPANT');
+      }
+      if (match.moves.length !== expectedPly) throw new DomainError(409,'Position changed; resynchronize before moving.','STALE_MOVE');
+    }
     return this.applyOnlineMoveInternal(matchId, userId, uci);
   }
 
@@ -2156,8 +2244,11 @@ export class AscendraStore {
       return;
     }
 
-    // Casual & friend matches NEVER affect competitive ratings or Veteran counters!
-    if (match.mode !== 'ranked_online' || match.timeCategory === 'untimed') {
+    // Casual (including friend/private) matches never affect rating. Explicitly ranked
+    // challenges and private rooms use the same anti-farming screening as matchmaking.
+    if (match.mode !== 'ranked_online' || match.timeCategory === 'untimed' || match.moves.length < 2 ||
+        match.isCustomPosition || !isStandardStartFen(match.initialFen)) {
+      match.ratingScope = 'unrated';
       return;
     }
 
@@ -2223,7 +2314,8 @@ export class AscendraStore {
     const { whiteUserId: wId, blackUserId: bId, outcome } = match;
     if (match.mode !== 'ranked_online' || match.timeCategory === 'untimed' ||
         match.status !== 'completed' || match.fairPlayStatus !== 'clear' ||
-        !match.isRewardEligible || !wId || !bId || wId === bId ||
+        !match.isRewardEligible || !wId || !bId || wId === bId || match.moves.length < 2 ||
+        match.isCustomPosition || !isStandardStartFen(match.initialFen) ||
         (outcome !== 'white_win' && outcome !== 'black_win' && outcome !== 'draw') ||
         match.ratingScope === 'human_competitive' || match.ratingDeltaWhite != null ||
         match.ratingDeltaBlack != null) return false;
@@ -2231,28 +2323,37 @@ export class AscendraStore {
     const bProg = this.onlineProgression.get(bId)!;
     const cat = match.timeCategory as TimeCategory;
 
-    // Verified Ranked Game! Update Glicko-2 ratings
+    const cutoff = Date.now() - this.config.economy.antiFarming.sameOpponentCollusionWindowHours * 3_600_000;
+    const previouslyRated = [...this.matches.values()].filter(m => m.id !== match.id && m.status === 'completed' &&
+      m.ratingScope === 'human_competitive' && ((m.whiteUserId === wId && m.blackUserId === bId) ||
+      (m.whiteUserId === bId && m.blackUserId === wId)) && Date.parse(m.completedAt ?? m.createdAt) >= cutoff).length;
+    if (previouslyRated >= this.config.economy.antiFarming.sameOpponentRankedGamesThreshold) {
+      match.ratingScope = 'unrated';
+      match.isRewardEligible = false;
+      return false;
+    }
+    // Verified Ranked Game! Update only the server-classified Glicko-2 category.
     const wRatingMap = this.ratings.get(wId)!;
     const bRatingMap = this.ratings.get(bId)!;
-    const wBefore = this.getOverallRating(wId);
-    const bBefore = this.getOverallRating(bId);
+    const wBefore = this.getCategoryRating(wId, cat);
+    const bBefore = this.getCategoryRating(bId, cat);
 
     const wScore: 0 | 0.5 | 1 = outcome === 'white_win' ? 1 : outcome === 'draw' ? 0.5 : 0;
     const bScore: 0 | 0.5 | 1 = outcome === 'black_win' ? 1 : outcome === 'draw' ? 0.5 : 0;
 
-    const wAfter = updateGlicko2(wBefore, bBefore, wScore);
-    const bAfter = updateGlicko2(bBefore, wBefore, bScore);
+    const wAfter = categoryRatingAfter(wBefore, bBefore, wScore);
+    const bAfter = categoryRatingAfter(bBefore, wBefore, bScore);
 
-    wRatingMap.overall = wAfter;
-    bRatingMap.overall = bAfter;
-    match.ratingSystem = 'overall_v1';
+    wRatingMap[cat] = wAfter;
+    bRatingMap[cat] = bAfter;
+    match.ratingSystem = CATEGORY_RATING_SYSTEM;
 
     match.ratingDeltaWhite = Math.round((wAfter.rating - wBefore.rating) * 100) / 100;
     match.ratingDeltaBlack = Math.round((bAfter.rating - bBefore.rating) * 100) / 100;
-    match.whiteRatingBefore = Math.round(wBefore.rating);
-    match.whiteRatingAfter = Math.round(wAfter.rating);
-    match.blackRatingBefore = Math.round(bBefore.rating);
-    match.blackRatingAfter = Math.round(bAfter.rating);
+    match.whiteRatingBefore = wBefore.rating;
+    match.whiteRatingAfter = wAfter.rating;
+    match.blackRatingBefore = bBefore.rating;
+    match.blackRatingAfter = bAfter.rating;
     match.ratingScope = 'human_competitive';
     match.opponentFixedRating = false;
 
@@ -2270,7 +2371,8 @@ export class AscendraStore {
       bProg.draws += 1;
     }
 
-    const wReward = computeOnlineReward(this.config.economy, {
+    const rewardEconomy = economyWithOnlineRewardTier(this.config.economy, cat, match.onlineRewardTierSnapshot);
+    const wReward = computeOnlineReward(rewardEconomy, {
       timeCategory: cat,
       result: wScore === 1 ? 'win' : wScore === 0.5 ? 'draw' : 'loss',
       plyCount: match.moves.length,
@@ -2280,7 +2382,7 @@ export class AscendraStore {
       isLegitimateCompletion: true,
       isRewardEligible: true,
     });
-    const bReward = computeOnlineReward(this.config.economy, {
+    const bReward = computeOnlineReward(rewardEconomy, {
       timeCategory: cat,
       result: bScore === 1 ? 'win' : bScore === 0.5 ? 'draw' : 'loss',
       plyCount: match.moves.length,
@@ -2307,7 +2409,7 @@ export class AscendraStore {
     const cutoff = Date.now() - this.config.economy.antiFarming.sameOpponentCollusionWindowHours * 3_600_000;
     return [...this.matches.values()].filter(m => m.id !== match.id &&
       m.aiIdentityId === match.aiIdentityId && (m.whiteUserId === uid || m.blackUserId === uid) &&
-      m.ratingSystem === 'overall_v1' && m.status === 'completed' && Date.parse(m.completedAt ?? m.createdAt) >= cutoff).length;
+      (m.ratingSystem === 'overall_v1' || m.ratingSystem === CATEGORY_RATING_SYSTEM) && m.status === 'completed' && Date.parse(m.completedAt ?? m.createdAt) >= cutoff).length;
   }
 
   private finalizeOnlineAiResult(match: MatchRecord): void {
@@ -2373,21 +2475,21 @@ export class AscendraStore {
       match.ratingScope = 'unrated';
       return false;
     }
-    const before = this.getOverallRating(uid);
     const cat = match.timeCategory as TimeCategory;
+    const before = this.getCategoryRating(uid, cat);
     const fixed = { ...ai.ratings[cat], rating: ai.calibratedStrengthElo };
     const humanWhite = match.playerColor === 'white';
     const result: 0 | 0.5 | 1 = match.outcome === 'draw' ? 0.5 :
       match.outcome === (humanWhite ? 'white_win' : 'black_win') ? 1 : 0;
-    const after = updateGlicko2(before, fixed, result);
-    this.ratings.get(uid)!.overall = after;
+    const after = categoryRatingAfter(before, fixed, result);
+    this.ratings.get(uid)![cat] = after;
     const delta = Math.round((after.rating - before.rating) * 100) / 100;
     match.ratingScope = 'human_competitive';
-    match.ratingSystem = 'overall_v1';
-    match.whiteRatingBefore = humanWhite ? Math.round(before.rating) : Math.round(fixed.rating);
-    match.whiteRatingAfter = humanWhite ? Math.round(after.rating) : Math.round(fixed.rating);
-    match.blackRatingBefore = humanWhite ? Math.round(fixed.rating) : Math.round(before.rating);
-    match.blackRatingAfter = humanWhite ? Math.round(fixed.rating) : Math.round(after.rating);
+    match.ratingSystem = CATEGORY_RATING_SYSTEM;
+    match.whiteRatingBefore = humanWhite ? before.rating : fixed.rating;
+    match.whiteRatingAfter = humanWhite ? after.rating : fixed.rating;
+    match.blackRatingBefore = humanWhite ? fixed.rating : before.rating;
+    match.blackRatingAfter = humanWhite ? fixed.rating : after.rating;
     match.ratingDeltaWhite = humanWhite ? delta : 0;
     match.ratingDeltaBlack = humanWhite ? 0 : delta;
     const stats = ai.statsByTimeControl[cat];
@@ -2459,7 +2561,7 @@ export class AscendraStore {
   private countReportsAgainst(userId: string): number {
     const uniqueReporters = new Set<string>();
     for (const r of this.reports.values()) {
-      if (r.reportedUserId === userId && r.status !== 'dismissed' && r.reporterId !== userId) uniqueReporters.add(r.reporterId);
+      if (r.reportedUserId === userId && !['dismissed','rejected'].includes(r.status) && ['engine_assistance','collusion','sandbagging','rating_farming'].includes(r.category) && r.reporterId !== userId) uniqueReporters.add(r.reporterId);
     }
     return uniqueReporters.size;
   }
@@ -2491,6 +2593,7 @@ export class AscendraStore {
       return { investigation: inv, ...(sanction ? { sanction } : {}) };
     }
 
+    assertNotOwner(this,inv.userId);
     const user = this.users.get(inv.userId);
     const profile = this.profiles.get(inv.userId);
     if (decision === 'sanctioned' && (!user || !profile)) throw new DomainError(404, 'Target user not found');
@@ -2543,16 +2646,27 @@ export class AscendraStore {
 
         const isCheaterWhite = m.whiteUserId === user.id;
         const opponentId = isCheaterWhite ? m.blackUserId : m.whiteUserId;
-        const oppDelta = isCheaterWhite ? m.ratingDeltaBlack : m.ratingDeltaWhite;
-        if (opponentId && oppDelta !== null && oppDelta < 0 && m.timeCategory !== 'untimed' && m.ratingSystem === 'overall_v1') {
-          const oppRating = this.ratings.has(opponentId) ? this.getOverallRating(opponentId) : undefined;
+        const migratedPoint = m.ratingSystem === 'overall_v1'
+          ? this.migratedCategoryRatingPoints.find(p => p.matchId === m.id && p.userId === opponentId) : undefined;
+        const oppDelta = m.ratingSystem === 'overall_v1' ? migratedPoint?.delta : isCheaterWhite ? m.ratingDeltaBlack : m.ratingDeltaWhite;
+        const category = migratedPoint?.timeCategory ?? m.timeCategory;
+        if (opponentId && oppDelta != null && oppDelta < 0 && category !== 'untimed' &&
+            (m.ratingSystem === CATEGORY_RATING_SYSTEM || migratedPoint)) {
+          const oppRating = this.ratings.has(opponentId) ? this.getCategoryRating(opponentId, category) : undefined;
           if (oppRating) {
-            oppRating.rating = Math.round((oppRating.rating + Math.abs(oppDelta)) * 100) / 100;
+            const manualCompensation=this.auditLogs.filter(a=>a.entityId===opponentId&&a.details.matchId===m.id&&a.details.timeCategory===category&&['rating_refund_admin','rating_refund_admin_reversed'].includes(a.action))
+              .reduce((sum,a)=>sum+Number(a.details.delta??0),0);
+            const refund=Math.max(0,Math.abs(oppDelta)-Math.max(0,manualCompensation));
+            if(refund<=0)continue; // already compensated through a separate audited administrative refund
+            const previous = oppRating.rating;
+            oppRating.rating = Math.round((oppRating.rating + refund) * 100) / 100;
+            oppRating.peakRating = Math.max(oppRating.peakRating ?? previous, oppRating.rating);
+            this.logAudit(actorUserId, 'rating_refund_fair_play', 'user', opponentId, {matchId:m.id,timeCategory:category,previous,updated:oppRating.rating,delta:refund});
             this.pushNotification(
               opponentId,
               'fair_play_compensation',
               'Rating Adjusted — Fair Play',
-              `We restored ${Math.abs(oppDelta).toFixed(1)} rating points from a sanctioned opponent.`,
+              `We restored ${refund.toFixed(1)} ${category} rating points from a sanctioned opponent.`,
             );
           }
         }
@@ -2581,7 +2695,8 @@ export class AscendraStore {
     return { investigation: inv, sanction };
   }
 
-  public getLeaderboard(_timeCategory: TimeCategory | 'overall') {
+  public getLeaderboard(timeCategory: TimeCategory | 'overall') {
+    const cat: TimeCategory = timeCategory === 'overall' ? 'rapid' : timeCategory;
     const entries: Array<{
       userId: string;
       username: string;
@@ -2594,8 +2709,8 @@ export class AscendraStore {
 
     for (const user of this.users.values()) {
       // Banned or deleted accounts are strictly excluded from competitive leaderboards
-      if (user.status === 'banned' || user.status === 'deleted') continue;
-      const r = this.ratings.has(user.id) ? this.getOverallRating(user.id) : undefined;
+      if (user.status === 'banned' || user.status === 'deleted' || playerRestricted(this,user.id,'leaderboard')) continue;
+      const r = this.ratings.has(user.id) ? this.getCategoryRating(user.id, cat) : undefined;
       if (!r || r.gamesPlayed === 0) continue;
       entries.push({
         userId: user.id,
@@ -2660,14 +2775,14 @@ export class AscendraStore {
 
     if (category === 'humans' || category === 'all') {
       for (const user of this.users.values()) {
-        if (user.status === 'banned' || user.status === 'deleted') continue;
-        const r = this.ratings.has(user.id) ? this.getOverallRating(user.id) : undefined;
+        if (user.status === 'banned' || user.status === 'deleted' || playerRestricted(this,user.id,'leaderboard')) continue;
+        const r = this.ratings.has(user.id) ? this.getCategoryRating(user.id, cat) : undefined;
         if (!r || r.gamesPlayed === 0) continue;
         const prof = this.profiles.get(user.id);
         const showCountry = prof?.privacySettings?.showCountry ?? true;
         const cc = showCountry ? (prof?.countryCode ?? 'UN') : 'UN';
         const cInfo = getCountryByCode(cc);
-        const {wins, losses, draws} = this.getCompetitiveStats(user.id);
+        const {wins, losses, draws} = this.getCompetitiveStats(user.id, cat);
         raw.push({
           id: user.id,
           userId: user.id,
@@ -2775,14 +2890,8 @@ export class AscendraStore {
     };
   }
 
-  public timeCategoryForSeconds(initialSeconds: number): TimeCategory {
-    return initialSeconds <= 120
-      ? 'bullet'
-      : initialSeconds <= 300
-        ? 'blitz'
-        : initialSeconds <= 900
-          ? 'rapid'
-          : 'classical';
+  public timeCategoryForSeconds(initialSeconds: number, incrementSeconds = 0): TimeCategory {
+    return classifyTimeControl(initialSeconds, incrementSeconds);
   }
 
   public listFriendRequests(userId: string) {
@@ -2867,7 +2976,14 @@ export class AscendraStore {
     timeControlLabel: string,
     initialSeconds: number,
     incrementSeconds: number,
+    mode: 'ranked' | 'casual' = 'casual',
   ) {
+    assertFeature(this,'friend');
+    for (const id of [challengerId,opponentId]) {
+      assertPlayerAllowed(this,id,'friend');
+      assertPlayerAllowed(this,id,'social');
+      if (mode === 'ranked') assertPlayerAllowed(this,id,'ranked');
+    }
     this.expirePendingChallenges();
     if (challengerId === opponentId) throw new DomainError(400, 'Cannot challenge yourself');
     const challenger = this.users.get(challengerId);
@@ -2922,6 +3038,7 @@ export class AscendraStore {
       timeControlLabel,
       initialSeconds,
       incrementSeconds,
+      mode,
       status: 'pending',
       matchId: null,
       createdAt: new Date(now).toISOString(),
@@ -2930,15 +3047,15 @@ export class AscendraStore {
     };
     this.friendChallenges.set(challenge.id, challenge);
     const cProfile = this.profiles.get(challengerId);
-    const cat = this.timeCategoryForSeconds(initialSeconds);
-    const cRating = Math.round(this.getOverallRating(challengerId).rating ?? 1200);
+    const cat = this.timeCategoryForSeconds(initialSeconds, incrementSeconds);
+    const cRating = Math.round(this.getCategoryRating(challengerId, cat).rating ?? 1200);
     const cCountry = cProfile?.privacySettings?.showCountry !== false ? (cProfile?.countryCode ?? 'UN') : 'UN';
 
     this.pushNotification(
       opponentId,
       'friend_challenge',
       'Friend Challenge',
-      `${challenger.username} challenged you to a casual ${timeControlLabel} match.`,
+      `${challenger.username} challenged you to a ${mode} ${timeControlLabel} match.`,
     );
     this.logLifecycle('challenge:created', {
       challengeId: challenge.id,
@@ -2961,7 +3078,7 @@ export class AscendraStore {
       challengerCountryCode: cCountry,
       challengerAvatarVersion,
       challengerAvatarUrl,
-      mode: 'friend_online',
+      mode,
     });
     return challenge;
   }
@@ -2999,7 +3116,7 @@ export class AscendraStore {
         const sender = this.users.get(ch.challengerId);
         if (sender) {
           const sp = this.profiles.get(sender.id);
-          const cat = this.timeCategoryForSeconds(ch.initialSeconds);
+          const cat = this.timeCategoryForSeconds(ch.initialSeconds, ch.incrementSeconds);
           const av = sp?.avatarVersion ?? 0;
           incoming.push({
             ...ch,
@@ -3010,7 +3127,7 @@ export class AscendraStore {
             countryCode: sp?.privacySettings?.showCountry !== false ? (sp?.countryCode ?? 'UN') : 'UN',
             avatarVersion: av,
             avatarUrl: av > 0 ? `/api/v1/profiles/${sender.id}/avatar?size=thumb&v=${av}` : null,
-            rating: Math.round(this.getOverallRating(sender.id).rating ?? 1200),
+            rating: Math.round(this.getCategoryRating(sender.id, cat).rating ?? 1200),
             online: this.onlinePresence.has(sender.id),
           });
         }
@@ -3029,7 +3146,7 @@ export class AscendraStore {
     return { incoming, outgoing, recentlyAccepted };
   }
 
-  public respondToFriendChallenge(challengeId: string, userId: string, accept: boolean) {
+  public respondToFriendChallenge(challengeId: string, userId: string, accept: boolean, mode: 'ranked' | 'casual' = 'casual') {
     this.expirePendingChallenges();
     const ch = this.friendChallenges.get(challengeId);
     if (!ch || (ch.opponentId !== userId && ch.challengerId !== userId)) {
@@ -3067,6 +3184,9 @@ export class AscendraStore {
       return { challenge: ch, match: null, color: null };
     }
 
+    if ((ch.mode ?? 'casual') !== mode) {
+      throw new DomainError(409, 'Confirm the challenge mode before accepting', 'RANKED_CONFIRMATION_REQUIRED');
+    }
     // Re-verify mutual friendship, blocks, active status, and no concurrent match at accept time
     const challenger = this.users.get(ch.challengerId);
     const opponent = this.users.get(ch.opponentId);
@@ -3089,8 +3209,9 @@ export class AscendraStore {
     }
 
     const match = this.createOnlineMatch({
-      mode: 'friend_online',
-      timeCategory: this.timeCategoryForSeconds(ch.initialSeconds),
+      mode: ch.mode === 'ranked' ? 'ranked_online' : 'friend_online',
+      origin: 'friend_challenge',
+      timeCategory: this.timeCategoryForSeconds(ch.initialSeconds, ch.incrementSeconds),
       timeControlLabel: ch.timeControlLabel,
       initialSeconds: ch.initialSeconds,
       incrementSeconds: ch.incrementSeconds,
@@ -3152,6 +3273,7 @@ export class AscendraStore {
     newPassword: string,
     opts?: { skipSyncVerify?: boolean; newPasswordHashOverride?: string },
   ): UserRecord {
+    assertNoEmailChangeInProgress(this,userId);
     const user = this.users.get(userId);
     if (!user || !user.passwordHash) {
       throw new DomainError(400, 'Password change is only available for email/password accounts.');
@@ -3186,6 +3308,9 @@ export class AscendraStore {
     if (!user || !user.passwordHash) {
       return { issued: false };
     }
+    // Do not issue a code to the previous mailbox while its verified change
+    // transaction is committing. Keep forgot-password enumeration resistance.
+    try { assertNoEmailChangeInProgress(this,user.id); } catch { return { issued:false }; }
     // Cap active unused reset tokens per account at 3 (invalidate oldest).
     const activeForUser = [...this.passwordResetTokens.values()]
       .filter((t) => t.userId === user.id && !t.usedAt && Date.parse(t.expiresAt) > now)
@@ -3226,6 +3351,7 @@ export class AscendraStore {
     if (!user || user.status === 'deleted') {
       throw new DomainError(404, 'Account no longer exists.');
     }
+    assertNoEmailChangeInProgress(this,user.id);
     const nowIso = new Date().toISOString();
     record.usedAt = nowIso;
     user.passwordHash = newPasswordHashOverride ?? hashPassword(newPassword);
@@ -3296,7 +3422,7 @@ export class AscendraStore {
         displayName: p.displayName || u.username,
         countryCode,
         countryFlag: getCountryByCode(countryCode).flag,
-        rating: Math.round(r ? this.getOverallRating(uid).rating : 1200),
+        rating: Math.round(r ? this.getCategoryRating(uid, cat).rating : 1200),
         avatarVersion,
         avatarUrl,
         isAi: false,
@@ -3346,7 +3472,10 @@ export class AscendraStore {
     return room;
   }
 
-  public createPrivateRoom(hostUserId: string, timeControlLabel: string, initialSeconds: number, incrementSeconds: number) {
+  public createPrivateRoom(hostUserId: string, timeControlLabel: string, initialSeconds: number, incrementSeconds: number, mode: 'ranked' | 'casual' = 'casual') {
+    assertFeature(this,'room');
+    assertPlayerAllowed(this,hostUserId,'friend');
+    if (mode === 'ranked') assertPlayerAllowed(this,hostUserId,'ranked');
     // Expire unused open rooms older than 30 minutes without touching active matches.
     const cutoff = Date.now() - 30 * 60 * 1000;
     for (const [k, r] of this.privateRooms.entries()) {
@@ -3363,6 +3492,7 @@ export class AscendraStore {
       timeControlLabel,
       initialSeconds,
       incrementSeconds,
+      mode,
       matchId: null,
       status: 'open',
       createdAt: new Date().toISOString(),
@@ -3386,16 +3516,19 @@ export class AscendraStore {
     return true;
   }
 
-  public joinPrivateRoom(roomCode: string, guestUserId: string) {
+  public joinPrivateRoom(roomCode: string, guestUserId: string, mode: 'ranked' | 'casual' = 'casual') {
     const room = this.getPrivateRoom(roomCode);
     if (!room) throw new DomainError(404, 'Room not found');
     if (room.status !== 'open') throw new DomainError(409, 'Room is no longer open');
     if (room.hostUserId === guestUserId) throw new DomainError(400, 'Cannot join your own room');
 
-    // Friend/private rooms are CASUAL by default (never farmable for ranked rewards!)
+    if ((room.mode ?? 'casual') !== mode) {
+      throw new DomainError(409, 'Confirm the room mode before joining', 'RANKED_CONFIRMATION_REQUIRED');
+    }
     const match = this.createOnlineMatch({
-      mode: 'friend_online',
-      timeCategory: this.timeCategoryForSeconds(room.initialSeconds),
+      mode: room.mode === 'ranked' ? 'ranked_online' : 'friend_online',
+      origin: 'private_room',
+      timeCategory: this.timeCategoryForSeconds(room.initialSeconds, room.incrementSeconds),
       timeControlLabel: room.timeControlLabel,
       initialSeconds: room.initialSeconds,
       incrementSeconds: room.incrementSeconds,
@@ -3579,36 +3712,34 @@ export class AscendraStore {
   }
 
   public getRatingHistoryForUser(userId: string) {
-    const summary = this.getUserSummary(userId);
-    type Point = { matchId: string; timestamp: string; rating: number; delta: number; outcome: string };
-    const overall: Point[] = [];
-    const completed = [...this.matches.values()]
-      .filter((m) => (m.whiteUserId === userId || m.blackUserId === userId) && m.status === 'completed')
-      .sort((a, b) => (a.completedAt ?? a.createdAt).localeCompare(b.completedAt ?? b.createdAt));
-
-    for (const m of completed) {
+    const ratings = this.ratings.get(userId);
+    if (!ratings) throw new DomainError(404, 'Rating not found');
+    type Point = { matchId: string; timestamp: string; rating: number; delta: number; outcome: string; source?: string };
+    const series: Record<TimeCategory, Point[]> = { bullet: [], blitz: [], rapid: [], classical: [] };
+    for (const m of this.matches.values()) {
+      if ((m.whiteUserId !== userId && m.blackUserId !== userId) || m.status !== 'completed' ||
+          m.timeCategory === 'untimed' || m.ratingSystem === 'overall_v1') continue;
       const isWhite = m.whiteUserId === userId;
       const ratingAfter = isWhite ? m.whiteRatingAfter : m.blackRatingAfter;
       const delta = isWhite ? m.ratingDeltaWhite : m.ratingDeltaBlack;
-      if (ratingAfter == null || !Number.isFinite(ratingAfter)) continue;
-      const isWin = (isWhite && m.outcome === 'white_win') || (!isWhite && m.outcome === 'black_win');
-      const isDraw = m.outcome === 'draw';
-      const outcome = isWin ? 'win' : isDraw ? 'draw' : 'loss';
-      const point = {
-        matchId: m.id,
-        timestamp: m.completedAt ?? m.createdAt,
-        rating: Math.round(ratingAfter),
-        delta: Math.round(delta ?? 0),
-        outcome,
-      };
-      if (m.ratingSystem === 'overall_v1' && m.ratingScope === 'human_competitive') overall.push(point);
+      if (ratingAfter == null || !Number.isFinite(ratingAfter) || delta == null || !Number.isFinite(delta)) continue;
+      const legacyRated = !m.ratingSystem && m.mode === 'ranked_online' && m.whiteUserId && m.blackUserId && m.fairPlayStatus === 'clear';
+      if (m.ratingScope !== 'human_competitive' && !legacyRated) continue;
+      const score = scoreForMatch(m, isWhite);
+      series[m.timeCategory].push({ matchId:m.id,timestamp:m.completedAt ?? m.createdAt,
+        rating:Math.round(ratingAfter),delta:Math.round(delta),outcome:score===1?'win':score===0.5?'draw':'loss',
+        source:m.ratingSystem ?? 'legacy_category' });
     }
-    const rating = Math.round(summary.ratings.overall.rating);
-    return {
-      userId,
-      currentRatings: { overall: rating, bullet: rating, blitz: rating, rapid: rating, classical: rating },
-      series: { overall, bullet: overall, blitz: overall, rapid: overall, classical: overall },
-    };
+    for (const p of this.migratedCategoryRatingPoints) {
+      if (p.userId !== userId || this.matches.get(p.matchId)?.status !== 'completed') continue;
+      series[p.timeCategory].push({matchId:p.matchId,timestamp:p.timestamp,rating:Math.round(p.rating),
+        delta:Math.round(p.delta),outcome:p.outcome,source:'phase11_replay'});
+    }
+    for (const cat of RATING_CATEGORIES) series[cat].sort((a,b) => a.timestamp.localeCompare(b.timestamp) || a.matchId.localeCompare(b.matchId));
+    const currentRatings = Object.fromEntries(RATING_CATEGORIES.map(cat => [cat, Math.round(ratings[cat].rating)])) as Record<TimeCategory,number>;
+    return { userId, ratingSystem: CATEGORY_RATING_SYSTEM, highestRatings:this.getHighestRatings(userId),
+      currentRatings: { ...currentRatings, overall:currentRatings.rapid },
+      series: { ...series, overall:series.rapid } };
   }
 
   public getPublicHumanProfile(userId: string, viewerId?: string | null) {
@@ -3668,6 +3799,7 @@ export class AscendraStore {
       playerLevel: summary.profile.playerLevel,
       favoriteOpening: summary.profile.favoriteOpening,
       equippedRelic,
+      grantedRelics: summary.grantedRelics,
       isAi: false,
       createdAt: summary.createdAt,
       online: presence.online,
@@ -3692,6 +3824,9 @@ export class AscendraStore {
       },
       ratings: summary.ratings,
       competitiveStats: summary.competitiveStats,
+      competitiveStatsByCategory: summary.competitiveStatsByCategory,
+      highestRatings: summary.highestRatings,
+      ratingSystem: CATEGORY_RATING_SYSTEM,
       onlineProgression: summary.onlineProgression,
       aiPracticeStats: {
         games: aiMatches.length,
@@ -3751,8 +3886,8 @@ export class AscendraStore {
         );
         if (filters.opponentType === 'ai' && !isAiMatch) return false;
         if (filters.opponentType === 'human' && isAiMatch) return false;
-        if (filters.timeCategory && m.timeCategory !== filters.timeCategory) return false;
-        const isRated = m.ratingScope === 'human_competitive' || m.ratingScope === 'ai_competitive';
+        if (filters.timeCategory && this.matchRatingCategory(m) !== filters.timeCategory) return false;
+        const isRated = m.ratingScope === 'human_competitive' || (!m.ratingSystem && m.mode === 'ranked_online' && m.whiteUserId && m.blackUserId && m.ratingDeltaWhite != null && m.ratingDeltaBlack != null);
         if (typeof filters.rated === 'boolean' && isRated !== filters.rated) return false;
         if (filters.result) {
           const isWhite = m.whiteUserId === userId;
@@ -3766,6 +3901,8 @@ export class AscendraStore {
     const start = (safePage - 1) * safeLimit;
     const sliced = all.slice(start, start + safeLimit).map((m) => ({
       ...this.enrichMatchPayload(m),
+      timeCategory: this.matchRatingCategory(m),
+      ...(m.ratingSystem === 'overall_v1' ? { historicalTimeCategory: m.timeCategory } : {}),
       totalPlies: m.moves.length,
       reviewStatus: this.getReviewStatusForMatch(m.id, viewerId),
     }));
@@ -3932,7 +4069,7 @@ export class AscendraStore {
       outcome = checked.outcome;
     }
 
-    const cat = this.timeCategoryForSeconds(payload.initialSeconds);
+    const cat = this.timeCategoryForSeconds(payload.initialSeconds, payload.incrementSeconds);
     const eligible = !isCustomPosition && payload.uciMoves.length >= 4 && payload.terminationReason !== 'aborted';
     const matchId = crypto.randomUUID();
     const nowIso = new Date().toISOString();
@@ -4011,7 +4148,7 @@ export class AscendraStore {
     return {
       duplicate: false,
       match,
-      humanAiPracticeRating: this.getOverallRating(userId),
+      humanAiPracticeRating: this.getCategoryRating(userId, cat),
       humanRatingDelta,
       aiOpponent: {
         id: ai.id,
@@ -4316,6 +4453,8 @@ export class AscendraStore {
     payload: { password?: string; confirmText: string; reason?: string | null },
     opts?: { skipSyncPasswordVerify?: boolean },
   ): AccountDeletionRequestRecord {
+    assertNotOwner(this,userId);
+    assertNoEmailChangeInProgress(this,userId);
     const user = this.users.get(userId);
     if (!user) throw new DomainError(404, 'User not found');
     if (user.status === 'deleted') {

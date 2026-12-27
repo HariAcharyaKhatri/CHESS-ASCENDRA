@@ -1,6 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import '../styles/gameplay-phase12.css';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { Award, Clock, Cpu, Crown, Edit3, Flame, Hourglass, Lock, Sparkles, Swords, UserPlus, Zap } from 'lucide-react';
+import { CATEGORY_LABEL, RATED_CATEGORIES, type RatedCategory } from '../chess/timeCategory';
 import { apiRequest } from '../services/api';
 import { useAuth } from '../services/authContext';
 import { CountryFlag } from '../components/CountryFlag';
@@ -25,6 +27,20 @@ const RELIC_TIERS = [
   { id: 'ascendant', name: 'Ascendant Relic', minWins: 500 },
 ];
 
+type GrantedRelic = { id: string; name: string; colorHex?: string; provenance: 'admin_granted' };
+function adminGrantedRelics(value: unknown): GrantedRelic[] {
+  if (!Array.isArray(value)) return [];
+  const unique = new Map<string, GrantedRelic>();
+  for (const item of value) {
+    if (!item || item.provenance !== 'admin_granted' || typeof item.id !== 'string'
+      || !item.id.trim() || typeof item.name !== 'string' || !item.name.trim()
+      || unique.has(item.id)) continue;
+    unique.set(item.id, { id: item.id, name: item.name, provenance: item.provenance,
+      colorHex: typeof item.colorHex === 'string' && /^#[0-9a-f]{6}$/i.test(item.colorHex) ? item.colorHex : undefined });
+  }
+  return [...unique.values()];
+}
+
 type ProfileTab = 'overview' | 'games' | 'stats' | 'friends' | 'awards' | 'kingdoms';
 
 export const HumanProfilePage: React.FC = () => {
@@ -35,6 +51,7 @@ export const HumanProfilePage: React.FC = () => {
   const [friends, setFriends] = useState<Array<{ id: string; username: string; displayName: string; countryCode: string; avatarVersion: number; online: boolean }>>([]);
   const [friendsPrivate, setFriendsPrivate] = useState(false);
   const [ratingSeries, setRatingSeries] = useState<Record<string, RatingPoint[]>>({});
+  const [challengeMode, setChallengeMode] = useState<'ranked' | 'casual'>('casual');
   const [tab, setTab] = useState<ProfileTab>('overview');
   const [editOpen, setEditOpen] = useState(false);
   const [avatarOpen, setAvatarOpen] = useState(false);
@@ -49,29 +66,33 @@ export const HumanProfilePage: React.FC = () => {
   const [err, setErr] = useState<string | null>(null);
 
   const isMe = Boolean(user && user.id === userId);
+  const profileGeneration=useRef(0);
 
   const load = async () => {
+    const generation=++profileGeneration.current;
+    const current=()=>profileGeneration.current===generation;
     try {
       const p = await apiRequest<any>(`/api/v1/profiles/${userId}`);
+      if(!current())return;
       setData(p);
       setDispName(p.displayName ?? p.username ?? '');
       setBio(p.bio ?? p.profile?.bio ?? '');
       setCountryCode(p.countryCode ?? 'UN');
       apiRequest<{ series?: Record<string, RatingPoint[]> }>(`/api/v1/profiles/${userId}/rating-history`, { auth: false })
-        .then((rh) => setRatingSeries(rh.series ?? {}))
+        .then((rh) => {if(current())setRatingSeries(rh.series ?? {})})
         .catch(() => {});
       apiRequest<{ friends?: any[]; private?: boolean }>(`/api/v1/profiles/${userId}/friends`)
-        .then((fl) => { setFriends(fl.friends ?? []); setFriendsPrivate(Boolean(fl.private)); })
+        .then((fl) => { if(current()){setFriends(fl.friends ?? []); setFriendsPrivate(Boolean(fl.private));} })
         .catch(() => {});
       if (p.canViewRecentGames) {
         apiRequest<{ matches?: HistoryMatchRow[] }>(`/api/v1/profiles/${userId}/matches?page=1&limit=25`)
-          .then((mh) => setMatches(mh.matches ?? []))
+          .then((mh) => {if(current())setMatches(mh.matches ?? [])})
           .catch(() => {});
       }
-    } catch (e: any) { setErr(e.message); }
+    } catch (e: any) { if(current())setErr(e.message); }
   };
 
-  useEffect(() => { setErr(null); setNotice(null); setTab('overview'); setFriends([]); setFriendsPrivate(false); void load(); }, [userId, user?.id]);
+  useEffect(() => { setErr(null); setNotice(null); setTab('overview'); setChallengeMode('casual'); setData(null);setRatingSeries({});setMatches([]);setFriends([]); setFriendsPrivate(false); void load(); return()=>{profileGeneration.current++}; }, [userId, user?.id]);
 
   if (err) return <div className="notice notice-error">{err}</div>;
   if (!data) return <div className="card"><div className="skeleton" style={{ width: '55%' }} /></div>;
@@ -83,6 +104,7 @@ export const HumanProfilePage: React.FC = () => {
   const losses = Number(data.competitiveStats?.losses ?? 0);
   const draws = Number(data.competitiveStats?.draws ?? 0);
   const winPct = totalGames > 0 ? Math.round((wins / totalGames) * 1000) / 10 : 0;
+  const grantedRelics = adminGrantedRelics(data.grantedRelics);
   const equippedRelicName = data.equippedRelic?.name ?? RELIC_TIERS.slice().reverse().find((r) => humanWins >= r.minWins)?.name ?? 'Unranked';
   const memberSince = data.createdAt ? new Date(data.createdAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : '';
 
@@ -106,10 +128,15 @@ export const HumanProfilePage: React.FC = () => {
     finally { setSaving(false); }
   };
 
-  const overall = data.ratings?.overall;
-  const overallPoints = ratingSeries.overall ?? [];
-  const displayRating = typeof overall?.rating === 'number' ? Math.round(overall.rating) : null;
-  const lastDelta = overallPoints[overallPoints.length - 1]?.delta;
+  const categoryRatings = RATED_CATEGORIES.map(category => {
+    const rating = data.ratings?.[category];
+    const points = (ratingSeries[category] ?? []).filter(point => Number.isFinite(point.rating));
+    const current = Number.isFinite(rating?.rating) ? Math.round(rating.rating) : null;
+    const highest = Number.isFinite(data.highestRatings?.[category])
+      ? Math.round(data.highestRatings[category])
+      : current == null ? null : Math.round(Math.max(current, ...points.map(point => point.rating)));
+    return { category, rating, points, current, highest, stats: data.competitiveStatsByCategory?.[category] };
+  });
 
   return (
     <div>
@@ -166,17 +193,21 @@ export const HumanProfilePage: React.FC = () => {
               </button>
             </>
           ) : data.isFriend ? (
+            <>
+            <select className="select" aria-label="Profile challenge mode" style={{ width: 'auto' }} value={challengeMode} onChange={e => setChallengeMode(e.target.value === 'ranked' ? 'ranked' : 'casual')}>
+              <option value="casual">Casual</option><option value="ranked">Ranked (Blitz)</option>
+            </select>
             <button className="btn btn-primary btn-sm" onClick={async () => {
               try {
                 await apiRequest(`/api/v1/friends/${userId}/challenge`, {
                   method: 'POST',
-                  body: { timeControlLabel: '5+0', initialSeconds: 300, incrementSeconds: 0 },
+                  body: { timeControlLabel: '5+0', initialSeconds: 300, incrementSeconds: 0, mode: challengeMode },
                 });
-                setNotice(`Casual challenge sent to ${data.displayName} (5+0).`);
+                setNotice(`${challengeMode === 'ranked' ? 'Ranked' : 'Casual'} challenge sent to ${data.displayName} (5+0).`);
               } catch (e: any) { setErr(e.message); }
             }}>
-              <Swords size={14} /> Casual Challenge
-            </button>
+              <Swords size={14} /> Send Challenge
+            </button></>
           ) : user && !data.hasPendingRequest && !data.isBlocked ? (
             <button className="btn btn-primary btn-sm" onClick={async () => {
               try {
@@ -214,28 +245,25 @@ export const HumanProfilePage: React.FC = () => {
       {tab === 'overview' && (
         <div className="grid" style={{ gap: 14 }}>
           <div className="section-title-row">
-            <h2>Overall Elo</h2><span className="badge badge-ok">Ranked</span>
+            <h2>Competitive Ratings</h2><span className="badge badge-ok">Ranked</span>
           </div>
-          <div className="overall-rating">
-            <span className="rating-eyebrow">COMPETITIVE RATING</span>
-            <strong>{displayRating != null ? displayRating.toLocaleString() : '—'}</strong>
-            {lastDelta != null && lastDelta !== 0 && <span className={lastDelta > 0 ? 'gh-delta-pos' : 'gh-delta-neg'}>{lastDelta > 0 ? '+' : ''}{Math.round(lastDelta)} last match</span>}
-            <span className="tiny muted">All ranked time controls</span>
-            {overall?.provisional && <span className="tiny muted">Provisional rating</span>}
+          <div className="category-rating-grid">
+            {categoryRatings.map(({ category, current, highest, rating, points, stats }) => (
+              <section key={category} className="category-rating-card" aria-label={`${CATEGORY_LABEL[category]} rating`}>
+                <div className="category-rating-heading"><h3>{CATEGORY_LABEL[category]}</h3>{rating?.provisional && <span className="tiny muted">Provisional</span>}</div>
+                <strong className="category-rating-value">{current == null ? '—' : current.toLocaleString()}</strong>
+                <div className="tiny secondary">Highest {highest == null ? '—' : highest.toLocaleString()}</div>
+                {current != null && <RatingSparkline points={points} currentRating={current} height={62} />}
+                {points.length < 2 && <div className="tiny muted">Insufficient rating history</div>}
+                <div className="competitive-record compact-record" aria-label={`${CATEGORY_LABEL[category]} record`}>
+                  <div><strong>{stats?.wins ?? '—'}</strong><span>Wins</span></div>
+                  <div><strong>{stats?.losses ?? '—'}</strong><span>Losses</span></div>
+                  <div><strong>{stats?.draws ?? '—'}</strong><span>Draws</span></div>
+                </div>
+                <Link to={`/ranks?category=${category}`} className="btn btn-sm btn-block">{CATEGORY_LABEL[category]} leaderboard</Link>
+              </section>
+            ))}
           </div>
-          {displayRating != null && (
-            <div className="card card-tight">
-              <div className="section-title-row"><h3>Overall Elo performance</h3></div>
-              <RatingSparkline points={overallPoints} currentRating={displayRating} height={92} />
-              {overallPoints.length < 2 && <div className="tiny muted">Play ranked games to establish your rating trend.</div>}
-            </div>
-          )}
-          <div className="competitive-record" aria-label="Ranked record">
-            <div><strong>{wins}</strong><span>Wins</span></div>
-            <div><strong>{losses}</strong><span>Losses</span></div>
-            <div><strong>{draws}</strong><span>Draws</span></div>
-          </div>
-          <Link to="/ranks" className="btn btn-block">Leaderboard</Link>
 
           <div className="card card-tight">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
@@ -266,12 +294,18 @@ export const HumanProfilePage: React.FC = () => {
           <div className="card">
             <h3 style={{ marginTop: 0 }}>Ranked Record</h3>
             <div className="dash-stat-list">
-              <div className="dash-stat-row"><span>Overall Ranked Games</span><strong>{totalGames}</strong></div>
+              <div className="dash-stat-row"><span>Total Ranked Games</span><strong>{totalGames}</strong></div>
               <div className="dash-stat-row"><span>Wins</span><strong>{wins}</strong></div>
               <div className="dash-stat-row"><span>Draws</span><strong>{draws}</strong></div>
               <div className="dash-stat-row"><span>Losses</span><strong>{losses}</strong></div>
               <div className="dash-stat-row"><span>Win Rate</span><strong>{winPct}%</strong></div>
             </div>
+          </div>
+          <div className="card">
+            <h3 style={{ marginTop: 0 }}>Record by category</h3>
+            {categoryRatings.map(({ category, stats }) => <div key={category} className="dash-stat-row">
+              <span>{CATEGORY_LABEL[category]}</span><strong>{stats ? `${stats.wins}W · ${stats.draws}D · ${stats.losses}L` : '—'}</strong>
+            </div>)}
           </div>
           <div className="card">
             <h3 style={{ marginTop: 0 }}>Color Breakdown</h3>
@@ -307,7 +341,8 @@ export const HumanProfilePage: React.FC = () => {
       )}
 
       {tab === 'awards' && (
-        <div className="grid grid-3">
+        <div className="grid" style={{ gap: 16 }}>
+          <section aria-label="Earned relic tiers" className="grid grid-3">
           {RELIC_TIERS.map((tier) => {
             const unlocked = humanWins >= tier.minWins;
             return (
@@ -322,11 +357,31 @@ export const HumanProfilePage: React.FC = () => {
                   </div>
                 </div>
                 <div className="tiny" style={{ marginTop: 8, color: unlocked ? 'var(--accent)' : 'var(--muted)', fontWeight: 700 }}>
-                  {unlocked ? '✓ Earned' : `${Math.max(0, tier.minWins - wins)} wins remaining`}
+                  {unlocked ? '✓ Earned' : `${Math.max(0, tier.minWins - humanWins)} wins remaining`}
                 </div>
               </div>
             );
           })}
+          </section>
+          {grantedRelics.length > 0 && (
+            <section aria-label="Admin-granted relics">
+              <h3 style={{ margin: '0 0 8px' }}>Admin-granted relics</h3>
+              <p className="small muted" style={{ margin: '0 0 10px' }}>Cosmetic grants, separate from verified ranked wins and earned relics.</p>
+              <div className="grid grid-3">
+                {grantedRelics.map((relic) => (
+                  <div key={relic.id} className="card card-tight">
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                      <div className="dash-relic-icon"><Award size={18} style={{ color: relic.colorHex ?? 'var(--gold)' }} /></div>
+                      <div>
+                        <div style={{ fontWeight: 800, fontSize: '0.92rem' }}>{relic.name}</div>
+                        <span className="badge">Admin-granted</span>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
         </div>
       )}
 

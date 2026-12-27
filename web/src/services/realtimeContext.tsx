@@ -35,7 +35,7 @@ interface RealtimeContextValue {
   clearLastNotice: () => void;
   dismissPopup: (challengeId: string) => void;
   activePopup: IncomingChallengeItem | null;
-  respondChallenge: (challengeId: string, accept: boolean) => Promise<void>;
+  respondChallenge: (challengeId: string, accept: boolean, mode?: 'ranked' | 'casual') => Promise<void>;
   refreshChallenges: () => Promise<void>;
   lastAbortedMatchId: string | null;
   lastAbortedMatchReason: string | null;
@@ -287,11 +287,11 @@ export const RealtimeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setPopupQueue((prev) => prev.filter((id) => id !== challengeId));
   }, []);
 
-  const respondChallenge = useCallback(async (challengeId: string, accept: boolean) => {
+  const respondChallenge = useCallback(async (challengeId: string, accept: boolean, mode: 'ranked' | 'casual' = 'casual') => {
     try {
       const res = await apiRequest<{ match?: { id?: string } }>(`/api/v1/friends/challenges/${challengeId}/respond`, {
         method: 'POST',
-        body: { accept },
+        body: accept ? { accept, mode } : { accept },
       });
       removeChallenge(challengeId);
       if (accept && res?.match?.id) {

@@ -2,6 +2,7 @@ import { type SoundPackId } from '../utils/themeSystem';
 
 // Lightweight synthesized Web Audio chess cues (zero extra asset downloads, user-mutable).
 const MUTE_KEY = 'ascendra_web_muted';
+export const SOUND_PREFS_EVENT = 'ascendra:sound-preference';
 const PACK_KEY = 'ascendra_web_sound_pack';
 
 class WebSoundService {
@@ -12,7 +13,7 @@ class WebSoundService {
   }
 
   setMuted(muted: boolean): void {
-    try { localStorage.setItem(MUTE_KEY, muted ? '1' : '0'); } catch {}
+    try { localStorage.setItem(MUTE_KEY, muted ? '1' : '0'); window.dispatchEvent(new CustomEvent(SOUND_PREFS_EVENT)); } catch {}
   }
 
   getPack(): SoundPackId {
@@ -26,7 +27,7 @@ class WebSoundService {
   }
 
   setPack(pack: SoundPackId): void {
-    try { localStorage.setItem(PACK_KEY, pack); } catch {}
+    try { localStorage.setItem(PACK_KEY, pack); window.dispatchEvent(new CustomEvent(SOUND_PREFS_EVENT)); } catch {}
   }
 
   private ensureCtx(): AudioContext | null {
@@ -73,6 +74,7 @@ class WebSoundService {
     else if (p === 'soft') { this.tone(260, 65, 'sine', 0.06); }
     else { this.tone(240, 75, 'sawtooth', 0.08); this.tone(180, 60, 'triangle', 0.06, 25); }
   }
+  playLowTime() { this.tone(540, 65, 'sine', 0.055, 0); this.tone(540, 65, 'sine', 0.055, 100); }
   playCastle() { this.tone(340, 50, 'triangle', 0.07); this.tone(440, 60, 'triangle', 0.07, 70); }
   playCheck() { this.tone(620, 95, 'sine', 0.09); this.tone(760, 95, 'sine', 0.06, 75); }
   playGameEnd() {

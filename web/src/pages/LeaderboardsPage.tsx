@@ -1,8 +1,10 @@
+import '../styles/gameplay-phase12.css';
 import React, { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { Search } from 'lucide-react';
 import { apiRequest } from '../services/api';
 import { useAuth } from '../services/authContext';
+import { CATEGORY_LABEL, RATED_CATEGORIES, validCategory, type RatedCategory } from '../chess/timeCategory';
 import { CountryFlag } from '../components/CountryFlag';
 
 interface LeaderboardRow {
@@ -24,6 +26,10 @@ interface LeaderboardRow {
 
 export const LeaderboardsPage: React.FC = () => {
   const { user } = useAuth();
+  const [params, setParams] = useSearchParams();
+  const initialCategory = params.get('category');
+  const category: RatedCategory = validCategory(initialCategory) ? initialCategory : 'rapid';
+  const setCategory = (next: RatedCategory) => { const updated = new URLSearchParams(params); updated.set('category', next); setParams(updated); };
   const [search, setSearch] = useState('');
   const [country, setCountry] = useState('');
   const [page, setPage] = useState(1);
@@ -48,18 +54,21 @@ export const LeaderboardsPage: React.FC = () => {
     if (search.trim()) qs.set('q', search.trim());
     if (country.trim()) qs.set('country', country.trim().toUpperCase());
 
-    apiRequest(`/api/v1/leaderboards/overall?${qs.toString()}`)
-      .then((d) => setData(d))
-      .catch((e: any) => { setData(null); setErr(e?.message || 'Failed to load leaderboard.'); })
-      .finally(() => setLoading(false));
-  }, [search, country, page]);
+    let cancelled = false;
+    setData(null);
+    apiRequest(`/api/v1/leaderboards/${category}?${qs.toString()}`)
+      .then((d) => { if (!cancelled) setData(d); })
+      .catch((e: any) => { if (!cancelled) { setData(null); setErr(e?.message || 'Failed to load leaderboard.'); } })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [category, search, country, page]);
 
   return (
     <div>
       <div className="page-header">
         <div>
           <h1>Leaderboard</h1>
-          <div className="page-sub">Overall Elo across all ranked time controls</div>
+          <div className="page-sub">Separate rankings for each of the four timed formats</div>
         </div>
         {data?.currentUserRank && (
           <span className="badge badge-gold">Your Rank #{data.currentUserRank.rank} · {data.currentUserRank.rating}</span>
@@ -68,9 +77,12 @@ export const LeaderboardsPage: React.FC = () => {
 
       <div className="card" style={{ marginBottom: 14 }}>
         <div className="leader-summary"><span className="rating-eyebrow">GLOBAL RANKING</span>
-          <strong>Overall Elo</strong><span className="tiny muted">All ranked time controls</span>
+          <strong>{CATEGORY_LABEL[category]} Elo</strong><span className="tiny muted">Human and online AI ranked games share this rating</span>
         </div>
 
+        <div className="tabs category-tabs" role="group" aria-label="Leaderboard time category" style={{ marginBottom: 12 }}>
+          {RATED_CATEGORIES.map(cat => <button key={cat} type="button" className={`tab ${category === cat ? 'active' : ''}`} aria-pressed={category === cat} onClick={() => { setCategory(cat); setPage(1); }}>{CATEGORY_LABEL[cat]}</button>)}
+        </div>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
           <div style={{ position: 'relative', flex: '1 1 200px', maxWidth: 280 }}>
             <Search size={14} style={{ position: 'absolute', left: 10, top: 11, color: 'var(--muted)' }} />
@@ -90,7 +102,7 @@ export const LeaderboardsPage: React.FC = () => {
             <tr>
               <th>Rank</th>
               <th>Player</th>
-              <th>Overall Elo</th>
+              <th>{CATEGORY_LABEL[category]} Elo</th>
               <th className="leader-extra">Games</th>
               <th className="leader-extra">W / L / D</th>
               <th className="leader-extra">Action</th>

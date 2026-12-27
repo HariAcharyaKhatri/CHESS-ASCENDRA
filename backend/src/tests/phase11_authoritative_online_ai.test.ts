@@ -114,7 +114,7 @@ describe('Phase 11 server-authoritative online AI transport', () => {
 
   it('only the offered AI starts one server match; bot moves and final Elo are authoritative and settlement precedes result', async () => {
     const offer = await offerRanked();
-    const original = store.getOverallRating(userId).rating;
+    const original = store.getCategoryRating(userId, 'bullet').rating;
     const ai = store.aiIdentities.get(offer.aiOpponent.id)!;
     const fixed = ai.calibratedStrengthElo;
     const wrong = [...store.aiIdentities.keys()].find(id => id !== ai.id)!;
@@ -180,11 +180,11 @@ describe('Phase 11 server-authoritative online AI transport', () => {
     expect(end.outcome).toBe('white_win');
     expect(end.terminationReason).toBe('checkmate');
     expect(end.moves.map((m: any) => m.uci)).toEqual(['e2e4', 'e7e5', 'f1c4', 'b8c6', 'd1h5', 'g8f6', 'h5f7']);
-    expect(end.ratingSystem).toBe('overall_v1');
+    expect(end.ratingSystem).toBe('category_v2');
     expect(end.ratingScope).toBe('human_competitive');
-    expect(store.getOverallRating(userId).rating).toBeGreaterThan(original);
+    expect(store.getCategoryRating(userId, 'bullet').rating).toBeGreaterThan(original);
     expect(store.aiIdentities.get(ai.id)?.calibratedStrengthElo).toBe(fixed);
-    const after = store.getOverallRating(userId).rating;
+    const after = store.getCategoryRating(userId, 'bullet').rating;
     // A forged client replay and a retried terminal action cannot grant Elo.
     await request(app).post('/api/v1/ai/matches/complete')
       .set('Authorization', 'Bearer ' + token).send({
@@ -194,8 +194,39 @@ describe('Phase 11 server-authoritative online AI transport', () => {
         declaredResult: 'win', terminationReason: 'checkmate', idempotencyKey: 'forged-client-replay-123',
       }).expect(201);
     expect((await ack(socket, 'match:resign', {matchId: id})).ok).toBe(true);
-    expect(store.getOverallRating(userId).rating).toBe(after);
+    expect(store.getCategoryRating(userId, 'bullet').rating).toBe(after);
   }, 20_000);
+
+  it('matches online AI against the chosen category rating, not Rapid or an overall alias', async () => {
+    store.getCategoryRating(userId, 'bullet').rating = 2025;
+    store.getCategoryRating(userId, 'rapid').rating = 1050;
+    const offered = await offerRanked();
+    expect(Math.abs(offered.aiOpponent.calibratedStrengthElo - 2025)).toBeLessThanOrEqual(350);
+    expect(Math.abs(offered.aiOpponent.calibratedStrengthElo - 1050)).toBeGreaterThan(350);
+    expect((await ack(socket, 'matchmaking:leave', {})).ok).toBe(true);
+  }, 12000);
+
+  it('legacy base-only hint routes to the actual estimated time category and pairs equal controls', async () => {
+    const cfg = store.config;
+    const other = store.createUser({username:'Phase12PairUser',email:'phase12-pair@test.com',password:'Password123!'});
+    store.getCategoryRating(userId,'blitz').rating=1700;
+    store.getCategoryRating(other.id,'blitz').rating=1701;
+    store.getCategoryRating(userId,'rapid').rating=1300;
+    store.getCategoryRating(other.id,'rapid').rating=2500;
+    const tok=signAccessToken({sub:other.id,username:other.username,role:'player',isGuest:false},cfg.jwtSecret);
+    const second=ioClient('http://127.0.0.1:'+port,{auth:{token:tok},transports:['websocket']});
+    try {
+      await waitFor(second,'connect');
+      const request={mode:'ranked',timeCategory:'bullet',timeControlLabel:'2+2',initialSeconds:120,incrementSeconds:2,humanOnly:true,serverAi:true};
+      expect((await ack(socket,'matchmaking:join',request)).ok).toBe(true);
+      const matched=waitFor(socket,'matchmaking:matched');
+      const reply=await ack(second,'matchmaking:join',{...request,timeCategory:'blitz',timeControlLabel:'120s+2'});
+      expect(reply.ok).toBe(true);
+      const event=await matched;
+      expect(event.match.timeCategory).toBe('blitz');
+      expect([event.participants.white.rating,event.participants.black.rating].sort()).toEqual([1700,1701]);
+    } finally {second.disconnect();}
+  }, 8000);
 
   it('a real engine moves first when the human plays Black and reconnect restores the same server position', async () => {
     vi.mocked(Math.random).mockReturnValue(0.9);
@@ -225,9 +256,9 @@ describe('Phase 11 server-authoritative online AI transport', () => {
     expect(resumed.currentFen).toBe(played.currentFen);
     expect(resumed.moves.length).toBe(1);
     expect(resumed.participants.white.isAi).toBe(true);
-    const original = store.getOverallRating(userId).rating;
+    const original = store.getCategoryRating(userId, 'bullet').rating;
     await ack(socket, 'match:resign', {matchId});
-    expect(store.getOverallRating(userId).rating).toBe(original);
+    expect(store.getCategoryRating(userId, 'bullet').rating).toBe(original);
   }, 15_000);
 
   it('a transient engine failure after seven full moves retries without aborting or changing Elo', async () => {
@@ -244,7 +275,7 @@ describe('Phase 11 server-authoritative online AI transport', () => {
       else store.applyOnlineMove(match.id, userId, uci);
     }
     expect(match.moves).toHaveLength(14);
-    const beforeRating = store.getOverallRating(userId).rating;
+    const beforeRating = store.getCategoryRating(userId, 'blitz').rating;
     let attempts = 0;
     engineOverride = async () => {
       if (++attempts === 1) throw new Error('Bot search timed out');
@@ -261,7 +292,7 @@ describe('Phase 11 server-authoritative online AI transport', () => {
     expect(resumed.match.moves[14].uci).toBe('d3c4');
     expect(attempts).toBe(2);
     expect(match.status).toBe('active');
-    expect(store.getOverallRating(userId).rating).toBe(beforeRating);
+    expect(store.getCategoryRating(userId, 'blitz').rating).toBe(beforeRating);
     expect(calls.every(c => c.elo === ai.calibratedStrengthElo)).toBe(true);
   }, 8000);
 
@@ -275,7 +306,7 @@ describe('Phase 11 server-authoritative online AI transport', () => {
     store.applyOnlineMove(match.id, userId, 'e2e4');
     store.applyOnlineAiMove(match.id, 1, 'e7e5');
     store.applyOnlineMove(match.id, userId, 'g1f3');
-    const original = store.getOverallRating(userId).rating;
+    const original = store.getCategoryRating(userId, 'blitz').rating;
     engineOverride = async () => { throw new Error('Engine unavailable'); };
     const aborted = waitFor(socket, 'match:aborted');
     await ack(socket, 'match:join', { matchId: match.id });
@@ -285,7 +316,7 @@ describe('Phase 11 server-authoritative online AI transport', () => {
     expect(result.mode).toBe('ranked_online');
     expect(result.plyCount).toBe(3);
     expect(store.matches.has(match.id)).toBe(false);
-    expect(store.getOverallRating(userId).rating).toBe(original);
+    expect(store.getCategoryRating(userId, 'blitz').rating).toBe(original);
   }, 8000);
 
   it('a client disconnect or abort while a bot search is in flight cannot award rating', async () => {
@@ -298,13 +329,13 @@ describe('Phase 11 server-authoritative online AI transport', () => {
     await ack(socket, 'match:ready', {matchId});
     await ack(socket, 'match:move', {matchId, uci: 'e2e4'});
     expect(calls.length).toBe(1);
-    const original = store.getOverallRating(userId).rating;
+    const original = store.getCategoryRating(userId, 'bullet').rating;
     const aborted = waitFor(socket, 'match:aborted');
     expect((await ack(socket, 'match:resign', {matchId})).ok).toBe(true);
     expect((await aborted).status).toBe('aborted');
     releaseFirstBot();
     await new Promise(r => setTimeout(r, 100));
     expect(store.matches.has(matchId)).toBe(false);
-    expect(store.getOverallRating(userId).rating).toBe(original);
+    expect(store.getCategoryRating(userId, 'bullet').rating).toBe(original);
   }, 15_000);
 });

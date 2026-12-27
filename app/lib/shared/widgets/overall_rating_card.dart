@@ -1,11 +1,13 @@
 import 'package:material_ui/material_ui.dart';
 
-/// One rating across ranked formats. Unknown values stay unknown until the server confirms them.
+/// Server-confirmed competitive rating. Category mode uses a named category;
+/// legacy deployments retain their historical Overall label.
 class OverallRatingCard extends StatelessWidget {
   final num? rating;
   final bool isAi;
+  final String? category;
   final VoidCallback? onTap;
-  const OverallRatingCard({super.key, required this.rating, this.isAi = false, this.onTap});
+  const OverallRatingCard({super.key, required this.rating, this.isAi = false, this.category, this.onTap});
   @override
   Widget build(BuildContext context) {
     final s = Theme.of(context).colorScheme;
@@ -23,7 +25,7 @@ class OverallRatingCard extends StatelessWidget {
               const SizedBox(height: 6),
               Text(v == null ? '—' : '$v', style: TextStyle(fontSize: 34, height: 1, fontWeight: FontWeight.w800, color: s.primary)),
               const SizedBox(height: 7),
-              Text(isAi ? 'Elo' : 'Overall Elo · All ranked time controls', style: TextStyle(fontSize: 12, color: s.onSurfaceVariant)),
+              Text(isAi ? 'Elo' : category != null ? '$category Elo · Ranked Human & AI' : 'Overall Elo · All ranked time controls', style: TextStyle(fontSize: 12, color: s.onSurfaceVariant)),
             ])),
             if (onTap != null) Icon(Icons.show_chart_rounded, color: s.primary, size: 30)
             else Icon(isAi ? Icons.smart_toy_outlined : Icons.leaderboard_outlined, color: s.primary, size: 30),
@@ -34,7 +36,7 @@ class OverallRatingCard extends StatelessWidget {
   }
 }
 
-/// Don't mix verified progression wins or old AI category games into unified totals.
+/// Display only the record corresponding to the current rating card.
 class OverallCompetitiveRecord extends StatelessWidget {
   final Map<String, int> stats;
   const OverallCompetitiveRecord({super.key, required this.stats});

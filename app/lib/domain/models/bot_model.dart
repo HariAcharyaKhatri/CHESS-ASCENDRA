@@ -13,6 +13,20 @@ enum GameModeType {
 
 enum TimeCategory { bullet, blitz, rapid, classical, untimed }
 
+/// Same clock classification as the category-v2 server. Use its authoritative
+/// value when present and this estimate only for locally constructed controls.
+TimeCategory classifyCompetitiveTimeControl(int base, int increment, {String? serverCategory}) {
+  for (final value in TimeCategory.values) {
+    if (value.name == serverCategory) return value;
+  }
+  if (base <= 0) return TimeCategory.untimed;
+  final estimated = base + 40 * increment;
+  if (estimated < 180) return TimeCategory.bullet;
+  if (estimated < 600) return TimeCategory.blitz;
+  if (estimated < 3600) return TimeCategory.rapid;
+  return TimeCategory.classical;
+}
+
 class TimeControlPreset {
   final String label;
   final TimeCategory category;

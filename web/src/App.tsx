@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { Link, NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import {
   Bell,
@@ -13,6 +13,7 @@ import {
   Menu,
   Scale,
   Settings,
+  Shield,
   Swords,
   Trophy,
   User,
@@ -24,7 +25,7 @@ import {
 import { useAuth } from './services/authContext';
 import { RealtimeProvider, useRealtime } from './services/realtimeContext';
 import { ChallengePopup } from './components/ChallengePopup';
-import { soundService } from './services/soundService';
+import { soundService, SOUND_PREFS_EVENT } from './services/soundService';
 import { PlayerAvatar } from './components/PlayerAvatar';
 import { HomePage } from './pages/HomePage';
 import { LoginPage, RegisterPage } from './pages/AuthPages';
@@ -38,6 +39,11 @@ import { AiProfilePage, CampaignPage, GameHistoryPage, HumanProfilePage } from '
 import { SettingsPage } from './pages/SettingsPage';
 import { DownloadPage } from './pages/DownloadPage';
 import { HelpPage, LegalPage } from './pages/LegalPage';
+import { HelpSupportPage } from './pages/HelpSupportPage';
+import { Phase12Notice } from './components/Phase12Notice';
+import { useAdminAccess } from './services/adminAccess';
+
+const AdminConsole = lazy(() => import('./admin/AdminConsole'));
 
 const SIDEBAR_KEY = 'ascendra_sidebar_collapsed';
 
@@ -66,6 +72,7 @@ const DrawerSecondaryNav: React.FC<{ onNavigate?: () => void }> = ({ onNavigate 
       <NavLink to="/review" className={cls} onClick={onNavigate}><BookOpen size={16} /><span className="nav-label">Game Review</span></NavLink>
       <NavLink to="/download" className={cls} onClick={onNavigate}><Download size={16} /><span className="nav-label">Android App</span></NavLink>
       <NavLink to="/help" className={cls} onClick={onNavigate}><HelpCircle size={16} /><span className="nav-label">Help</span></NavLink>
+      <NavLink to="/support" className={cls} onClick={onNavigate}><HelpCircle size={16} /><span className="nav-label">Help &amp; Support</span></NavLink>
       <NavLink to="/legal/terms_of_service" className={cls} onClick={onNavigate}><Scale size={16} /><span className="nav-label">Legal</span></NavLink>
     </>
   );
@@ -75,11 +82,19 @@ const AppShellInner: React.FC = () => {
   const { user, token, loading, sessionError, refreshUser, logout } = useAuth();
   const { incomingChallenges } = useRealtime();
   const loc = useLocation();
+  const adminAccess = useAdminAccess();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [collapsed, setCollapsed] = useState<boolean>(() => {
     try { return localStorage.getItem(SIDEBAR_KEY) === '1'; } catch { return false; }
   });
-  const [muted, setMuted] = useState<boolean>(() => soundService.isMuted());
+  const effectiveMute=()=>soundService.isMuted()||soundService.getPack()==='silent';
+  const [muted, setMuted] = useState<boolean>(effectiveMute);
+  useEffect(()=>{
+    const synchronize=()=>setMuted(effectiveMute());
+    window.addEventListener(SOUND_PREFS_EVENT,synchronize);
+    window.addEventListener('storage',synchronize);
+    return ()=>{window.removeEventListener(SOUND_PREFS_EVENT,synchronize);window.removeEventListener('storage',synchronize);};
+  },[]);
 
   useEffect(() => {
     setDrawerOpen(false);
@@ -93,11 +108,24 @@ const AppShellInner: React.FC = () => {
 
   const toggleMute = () => {
     const next = !muted;
+    if (!next && soundService.getPack()==='silent') soundService.setPack('classic');
     soundService.setMuted(next);
     setMuted(next);
   };
 
   const mCls = ({ isActive }: { isActive: boolean }) => `mobile-nav-item ${isActive ? 'active' : ''}`;
+
+  // Presentation is desktop-only. Actual authorization is independently
+  // enforced by the server's immutable owner identity and privileged session.
+  if (loc.pathname === '/admin' || loc.pathname.startsWith('/admin/')) {
+    if (!adminAccess.desktop || user?.isGuest) return <Navigate to="/" replace />;
+    if (adminAccess.eligible && user && token) {
+      return <Suspense fallback={<div className="card" role="status">Opening owner console…</div>}><AdminConsole key={user.id + token} bearer={token} ownerId={user.id} ownerName={user.profile.displayName || user.username} configured={adminAccess.configured} /></Suspense>;
+    }
+    if (loading || adminAccess.checking || (token && !user)) return <div className="card" role="status">Verifying access…</div>;
+    if (adminAccess.failed) return <div className="card" role="alert"><p>Could not verify owner access.</p><button className="btn" onClick={adminAccess.retry}>Retry</button> <Link to="/">Return Home</Link></div>;
+    return <Navigate to="/" replace />;
+  }
 
   return (
     <div>
@@ -157,6 +185,8 @@ const AppShellInner: React.FC = () => {
 
           <nav className="sidebar-nav" aria-label="Primary">
             <PrimaryNav userId={user?.id} />
+            <NavLink to="/support" className="nav-link" title="Help & Support"><HelpCircle size={18}/><span className="nav-label">Help &amp; Support</span></NavLink>
+            {adminAccess.eligible && <NavLink to="/admin" className="nav-link" title="Admin Console"><Shield size={18} /><span className="nav-label">Admin Console</span></NavLink>}
           </nav>
 
           <div className="sidebar-footer">
@@ -190,6 +220,7 @@ const AppShellInner: React.FC = () => {
         </aside>
 
         <main className="main-content">
+          <Phase12Notice />
           {sessionError && (
             <div className="notice" role="alert" style={{ marginBottom: 12, display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
               <span style={{ flex: 1 }}>{sessionError}</span>
@@ -222,6 +253,7 @@ const AppShellInner: React.FC = () => {
             <Route path="/download" element={<DownloadPage />} />
             <Route path="/legal/:docType" element={<LegalPage />} />
             <Route path="/help" element={<HelpPage />} />
+            <Route path="/support" element={<HelpSupportPage />} />
             <Route path="/login" element={<LoginPage />} />
             <Route path="/register" element={<RegisterPage />} />
             <Route path="*" element={

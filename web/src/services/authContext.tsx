@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import type { RatedCategory, CategoryRating, CategoryStats } from '../chess/timeCategory';
 import { ApiError, apiRequest, getStoredToken, setStoredToken, TOKEN_KEY } from './api';
 
 export interface UserSummary {
@@ -27,7 +28,9 @@ export interface UserSummary {
     preferences?: Record<string, unknown>;
     privacySettings: { showCountry: boolean; showRecentGames: boolean; allowChallenges: boolean };
   };
-  ratings: { overall?: { rating: number; rd: number; gamesPlayed: number; provisional: boolean } };
+  ratings: Partial<Record<RatedCategory | 'overall', CategoryRating>>;
+  competitiveStatsByCategory?: Partial<Record<RatedCategory, CategoryStats>>;
+  highestRatings?: Partial<Record<RatedCategory, number>>;
   competitiveStats?: { games: number; wins: number; draws: number; losses: number };
   onlineProgression: {
     totalRecordedGames: number;

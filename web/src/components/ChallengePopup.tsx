@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Swords, X } from 'lucide-react';
 import { useRealtime } from '../services/realtimeContext';
+import { matchModeIsRanked, matchModeLabel } from '../chess/timeCategory';
 import { CountryFlag } from './CountryFlag';
 import { PlayerAvatar } from './PlayerAvatar';
 
@@ -93,7 +94,7 @@ export const ChallengePopup: React.FC = () => {
                 </span>
               </div>
               <div className="tiny secondary">
-                Rating {activePopup.challengerRating} · <strong>{activePopup.timeControlLabel}</strong> · Casual 1v1
+                Rating {activePopup.challengerRating} · <strong>{activePopup.timeControlLabel}</strong> · {matchModeLabel(activePopup.mode)} 1v1
               </div>
             </div>
           </div>
@@ -109,10 +110,10 @@ export const ChallengePopup: React.FC = () => {
               disabled={busy}
               onClick={async () => {
                 setBusy(true);
-                await respondChallenge(activePopup.id, true);
+                await respondChallenge(activePopup.id, true, matchModeIsRanked(activePopup.mode) ? 'ranked' : 'casual');
               }}
             >
-              Accept
+              {matchModeIsRanked(activePopup.mode) ? 'Accept Ranked' : 'Accept'}
             </button>
             <button
               className="btn btn-sm"

@@ -12,10 +12,14 @@ import { CountryFlag } from '../components/CountryFlag';
 import { MoveList } from '../components/MoveList';
 import { PlayerAvatar } from '../components/PlayerAvatar';
 import { PostGameResultModal, formatTerminationReason } from '../components/PostGameResultModal';
-import { loadGameplayPrefs } from '../utils/gameplayPrefs';
+import { CATEGORY_LABEL, classifyTimeControl, validCategory, type RatedCategory } from '../chess/timeCategory';
+import { resolvePremove } from '../chess/premove';
+import { usePremoveQueue } from '../utils/usePremoveQueue';
+import { useGameControls, vibrateMove } from '../utils/useGameControls';
+import { GameSettingsMenu, VoiceChessStatus } from '../components/GameSettingsMenu';
 import { readClock, type RunningClock } from '../chess/onlineAiGame';
 
-type TimeCat = 'bullet' | 'blitz' | 'rapid' | 'classical';
+type TimeCat = RatedCategory;
 type PageState =
   | 'idle'
   | 'queued'
@@ -42,7 +46,7 @@ const PRESETS: TimePreset[] = [
   { label: '5+5', category: 'blitz', initialSeconds: 300, incrementSeconds: 5 },
   { label: '10+0', category: 'rapid', initialSeconds: 600, incrementSeconds: 0 },
   { label: '15+10', category: 'rapid', initialSeconds: 900, incrementSeconds: 10 },
-  { label: '30+0', category: 'classical', initialSeconds: 1800, incrementSeconds: 0 },
+  { label: '30+0', category: 'rapid', initialSeconds: 1800, incrementSeconds: 0 },
   { label: '60+0', category: 'classical', initialSeconds: 3600, incrementSeconds: 0 },
 ];
 
@@ -52,20 +56,17 @@ function fmtClock(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
-function catForSeconds(sec: number): TimeCat {
-  return sec <= 120 ? 'bullet' : sec <= 300 ? 'blitz' : sec <= 900 ? 'rapid' : 'classical';
-}
 function presetFromMatch(m: any): TimePreset {
   const initSec = Number(m?.initialSeconds ?? 0);
   const incSec = Number(m?.incrementSeconds ?? 0);
   const label = String(m?.timeControlLabel || `${Math.floor(initSec / 60)}+${incSec}`);
   const hit = PRESETS.find((p) => p.label === label && p.initialSeconds === initSec && p.incrementSeconds === incSec);
-  if (hit) return hit;
+  if (hit && !validCategory(m?.timeCategory)) return hit;
   return {
     label,
     category: (m?.timeCategory && ['bullet', 'blitz', 'rapid', 'classical'].includes(m.timeCategory)
       ? m.timeCategory
-      : catForSeconds(initSec)) as TimeCat,
+      : classifyTimeControl(initSec, incSec)) as TimeCat,
     initialSeconds: initSec,
     incrementSeconds: incSec,
   };
@@ -129,7 +130,7 @@ export const PlayOnlinePage: React.FC = () => {
       if (m) {
         const min = Math.max(1, Math.min(120, Number(m[1])));
         const inc = Math.max(0, Math.min(120, Number(m[2])));
-        return { label: `${min}+${inc}`, category: catForSeconds(min * 60), initialSeconds: min * 60, incrementSeconds: inc };
+        return { label: `${min}+${inc}`, category: classifyTimeControl(min * 60, inc), initialSeconds: min * 60, incrementSeconds: inc };
       }
     }
     if (routeHint && requestedMatchId && (routeHint.id === requestedMatchId || routeHint.matchId === requestedMatchId)) {
@@ -177,10 +178,22 @@ export const PlayOnlinePage: React.FC = () => {
   const [drawSent, setDrawSent] = useState(false);
   const [whiteMs, setWhiteMs] = useState(initialPreset.initialSeconds * 1000);
   const [blackMs, setBlackMs] = useState(initialPreset.initialSeconds * 1000);
+  const lowTimeWarningRef=useRef<string|null>(null);
   const [resignPrompt, setResignPrompt] = useState(false);
   const [resultOpen, setResultOpen] = useState(false);
-  const [premove, setPremove] = useState<{ from: string; to: string; promotion?: string } | null>(null);
-  const gPrefs = useMemo(() => loadGameplayPrefs(), []);
+  const premoves = usePremoveQueue();
+  const [pendingMove, setPendingMove] = useState(false);
+  const pendingRef = useRef<{ key: string; timer: ReturnType<typeof setTimeout> | null } | null>(null);
+  const confirmedRef = useRef<{ id: string; fen: string; ply: number; active: boolean } | null>(null);
+  const readyPremoveRef = useRef<string | null>(null);
+  const confirmKey = (state: {id:string;fen:string;ply:number}) => `${state.id}:${state.ply}:${state.fen}`;
+  const clearPending = useCallback(() => {
+    if (pendingRef.current?.timer) clearTimeout(pendingRef.current.timer);
+    pendingRef.current = null; setPendingMove(false);
+  }, []);
+  const resetQueuedMoves = useCallback(() => { readyPremoveRef.current = null; premoves.clear(); }, [premoves.clear]);
+  useEffect(() => () => { if (pendingRef.current?.timer) clearTimeout(pendingRef.current.timer); }, []);
+  const moveHandlerRef = useRef<(f:string,t:string,p?:string)=>boolean>(()=>false);
 
   useEffect(() => {
     if (!requestedMatchId) setSelectedPreset(initialPreset);
@@ -189,6 +202,24 @@ export const PlayOnlinePage: React.FC = () => {
   // Derive local player color STRICTLY from server whitePlayerId/blackPlayerId vs authenticated user.id.
   // NEVER default to 'white' when participant data is missing!
   const myColor = useMemo(() => deriveColor(match, user?.id), [match, user?.id]);
+  const controlFen = match?.currentFen || START_FEN;
+  const controls = useGameControls({
+    sessionKey: match?.id ?? requestedMatchId, active: status === 'active' && connected,
+    voiceEligible: selectedPreset.initialSeconds >= 600, canMove: Boolean(myColor) && status === 'active' && connected && !pendingMove &&
+      ((controlFen.split(' ')[1] === 'w') === (myColor === 'white')), fen: controlFen,
+    move: (f,t,p) => moveHandlerRef.current(f,t,p),
+  });
+  const gPrefs = controls.prefs;
+
+  useEffect(()=>{
+    if(status!=='active'||!match?.id||!myColor)return;
+    const myMs=myColor==='white'?whiteMs:blackMs;
+    if(myMs>0&&myMs<=20000&&lowTimeWarningRef.current!==match.id){
+      lowTimeWarningRef.current=match.id;
+      soundService.playLowTime?.();
+      vibrateMove(gPrefs.vibration);
+    }
+  },[status,match?.id,myColor,whiteMs,blackMs,gPrefs.vibration]);
 
   // Synchronize board orientation with confirmed assigned color unless user clicked Flip
   useEffect(() => {
@@ -197,7 +228,7 @@ export const PlayOnlinePage: React.FC = () => {
     }
   }, [myColor, manualFlipOverride]);
 
-  const applyAuthoritativeMatch = useCallback((payload: any, endedFlag = false) => {
+  const applyAuthoritativeMatch = useCallback((payload: any, endedFlag = false, source: 'state' | 'move' | 'other' = 'other') => {
     const m = payload?.match ?? payload;
     const mid = m?.id ?? m?.matchId;
     if (!mid || !user?.id) return;
@@ -227,6 +258,26 @@ export const PlayOnlinePage: React.FC = () => {
       id: mid,
       participants: payload.participants ?? m.participants,
     };
+    const nextFen = merged.currentFen || START_FEN;
+    const previous = confirmedRef.current;
+    if (previous && previous.id === mid && incomingPly < previous.ply) return;
+    const nextConfirmed = { id: mid, fen: nextFen, ply: incomingPly, active: merged.status === 'active' };
+    confirmedRef.current = nextConfirmed;
+    const positionChanged = !previous || previous.id !== mid || previous.fen !== nextFen || previous.ply !== incomingPly;
+    if (source === 'state' || previous?.id !== mid || !nextConfirmed.active || endedFlag) {
+      resetQueuedMoves(); clearPending();
+    } else if (positionChanged) {
+      clearPending();
+      // Only a confirmed move event, advancing the same position by one
+      // opponent ply, can unlock a queued intent. Snapshot/resync never can.
+      if (source === 'move' && previous && incomingPly === previous.ply + 1 &&
+          (nextFen.split(' ')[1] === 'w') === (assigned === 'white')) {
+        readyPremoveRef.current = confirmKey(nextConfirmed);
+      } else {
+        readyPremoveRef.current = null;
+        if (previous && incomingPly !== previous.ply + 1) resetQueuedMoves();
+      }
+    }
 
     if (incomingPly > prevPlyRef.current) {
       const lastSan = String(m.moves?.[incomingPly - 1]?.san ?? '');
@@ -235,6 +286,7 @@ export const PlayOnlinePage: React.FC = () => {
       else if (lastSan.includes('O-O')) soundService.playCastle();
       else if (lastSan.includes('x')) soundService.playCapture();
       else soundService.playMove();
+      if (source === 'move') vibrateMove(gPrefs.vibration);
       prevPlyRef.current = incomingPly;
     }
     const offeredBy = merged.drawOfferedBy;
@@ -269,7 +321,7 @@ export const PlayOnlinePage: React.FC = () => {
       setOpponentDiscSeconds(null);
       setDrawIncoming(false);
       setDrawSent(false);
-      setPremove(null);
+      resetQueuedMoves();
       setResultOpen(false);
       setInfoMsg(formatTerminationReason(merged.terminationReason, 'aborted'));
       try { localStorage.removeItem(ACTIVE_MATCH_KEY); } catch {}
@@ -282,7 +334,7 @@ export const PlayOnlinePage: React.FC = () => {
       setOpponentDiscSeconds(null);
       setDrawIncoming(false);
       setDrawSent(false);
-      setPremove(null);
+      resetQueuedMoves();
       if (!alreadyHandled) {
         endedHandledRef.current = mid;
         setResultOpen(true);
@@ -314,7 +366,7 @@ export const PlayOnlinePage: React.FC = () => {
     if (Number(merged.initialSeconds ?? 0) >= 600) {
       try { localStorage.setItem(ACTIVE_MATCH_KEY, mid); } catch {}
     }
-  }, [user?.id, requestedMatchId, status, socket]);
+  }, [user?.id, requestedMatchId, status, socket, resetQueuedMoves, clearPending, gPrefs.vibration]);
 
   const showClocks = (clock: { white: number; black: number }) => {
     setWhiteMs(clock.white);
@@ -345,6 +397,7 @@ export const PlayOnlinePage: React.FC = () => {
     prevPlyRef.current = 0;
     readySentKeyRef.current = null;
     endedHandledRef.current = null;
+    confirmedRef.current = null; resetQueuedMoves(); clearPending();
     setManualFlipOverride(null);
     setErrorMsg(null);
     if (!match || match.id !== requestedMatchId) {
@@ -366,7 +419,7 @@ export const PlayOnlinePage: React.FC = () => {
     let cancelled = false;
     apiRequest<any>(`/api/v1/matches/${encodeURIComponent(requestedMatchId)}`)
       .then((res) => {
-        if (!cancelled && res?.id) applyMatchRef.current(res, res.status === 'completed');
+        if (!cancelled && res?.id) applyMatchRef.current(res, res.status === 'completed', 'state');
       })
       .catch((e: any) => {
         if (!cancelled) {
@@ -387,6 +440,7 @@ export const PlayOnlinePage: React.FC = () => {
   useEffect(() => {
     if (!lastAbortedMatchId) return;
     if (match?.id === lastAbortedMatchId || requestedMatchId === lastAbortedMatchId) {
+      resetQueuedMoves(); clearPending(); confirmedRef.current = null;
       setMatch(null);
       setStatus('idle');
       setOpponentDiscSeconds(null);
@@ -414,11 +468,13 @@ export const PlayOnlinePage: React.FC = () => {
 
     const onConnect = () => {
       setErrorMsg(null);
+      resetQueuedMoves(); clearPending();
       readySentKeyRef.current = null;
       joinIfNeeded();
       if (queueRef.current && !requestedMatchId) s.emit('matchmaking:join', queueRef.current);
     };
     const onDisconnect = () => {
+      resetQueuedMoves(); clearPending();
       if (queueRef.current) { clearOffer(); setServerWaking(true); }
     };
     const onConnectErr = (err: Error) => {
@@ -486,8 +542,8 @@ export const PlayOnlinePage: React.FC = () => {
       setStatus('idle');
       setErrorMsg('The game server does not yet support online AI. Try Human only or retry later.');
     };
-    const onState = (data: any) => applyMatchRef.current(data);
-    const onMoved = (data: any) => applyMatchRef.current(data);
+    const onState = (data: any) => applyMatchRef.current(data, false, 'state');
+    const onMoved = (data: any) => applyMatchRef.current(data, false, 'move');
     const onEnded = (data: any) => applyMatchRef.current(data, true);
     const onDrawOffered = (data: any) => { if (data.by !== user.id) setDrawIncoming(true); };
     const onDrawDeclined = () => { setDrawIncoming(false); setDrawSent(false); };
@@ -538,24 +594,62 @@ export const PlayOnlinePage: React.FC = () => {
     };
   }, [user?.id, socket, requestedMatchId]);
 
-  // Execute premove (active human online game only; auto-cancels if illegal or terminated)
-  useEffect(() => {
-    if (status !== 'active' || !match || !premove || !myColor) return;
-    const fen = match.currentFen || START_FEN;
-    const turn = fen.split(' ')[1] === 'b' ? 'black' : 'white';
-    if (turn !== myColor) return;
-    try {
-      const g = new Chess(fen);
-      const mv = g.move({ from: premove.from, to: premove.to, promotion: premove.promotion ?? (gPrefs.autoQueen ? 'q' : 'q') });
-      if (mv) socket?.emit('match:move', { matchId: match.id, uci: `${mv.from}${mv.to}${mv.promotion ?? ''}` });
-    } catch {}
-    setPremove(null);
-  }, [status, match, premove, myColor, socket, gPrefs.autoQueen]);
+  const submitConfirmedMove = (from: string, to: string, promotion?:string) => {
+    const state = confirmedRef.current;
+    if (status !== 'active' || !state?.active || !socket?.connected || !connected || !myColor ||
+        !match || state.id !== match.id || pendingRef.current) return false;
+    const mv = resolvePremove(state.fen, {from,to,promotion}, myColor === 'white' ? 'w' : 'b');
+    if (!mv) return false;
+    const key = confirmKey(state);
+    const pending = {key, timer: null as ReturnType<typeof setTimeout> | null};
+    pendingRef.current = pending;
+    setPendingMove(true);
+    pending.timer = setTimeout(() => {
+      if (pendingRef.current !== pending) return;
+      // Never resend an unacknowledged intent (it may already have executed).
+      resetQueuedMoves();
+      setInfoMsg('Syncing the server position…');
+      socket?.emit('match:join', {matchId: state.id});
+      // A lost socket result can still be recovered through the authoritative REST
+      // snapshot. Never blindly replay the locally sent intent.
+      void apiRequest<any>(`/api/v1/matches/${encodeURIComponent(state.id)}`).then(snapshot=>{
+        if(pendingRef.current===pending&&snapshot?.id===state.id)applyMatchRef.current(snapshot,snapshot.status==='completed','state');
+      }).catch(()=>{if(pendingRef.current===pending)setErrorMsg('Could not confirm the move yet. Reconnect to sync the board.');});
+    }, 5000);
+    socket.emit('match:move', { matchId: state.id, expectedPly: state.ply, uci: `${mv.from}${mv.to}${mv.promotion ?? ''}` }, (ack: any) => {
+      if (pendingRef.current !== pending) return;
+      if (ack?.ok === false) {
+        clearPending(); resetQueuedMoves();
+        setErrorMsg(ack?.message ?? 'Move rejected. Syncing position.');
+        socket?.emit('match:join', {matchId: state.id});
+      }
+    });
+    return true;
+  };
+  const submitMoveRef = useRef(submitConfirmedMove);
+  submitMoveRef.current = submitConfirmedMove;
 
-  // Clear queued premove on disconnect, termination, or switching matches
+  // Consume exactly one queued intent after an actual opponent move confirms
+  // our turn; the next intent waits for the next opponent confirmation.
   useEffect(() => {
-    if (status !== 'active' || !connected) setPremove(null);
-  }, [status, connected, requestedMatchId]);
+    const state = confirmedRef.current;
+    if (!state || status !== 'active' || !connected || !gPrefs.enablePremoves || !myColor ||
+        readyPremoveRef.current !== confirmKey(state)) return;
+    if (pendingRef.current) return;
+    readyPremoveRef.current = null;
+    const intent = premoves.queueRef.current[0];
+    if (!intent) return;
+    const mv = resolvePremove(state.fen,intent,myColor === 'white' ? 'w' : 'b');
+    if (!mv) { resetQueuedMoves(); return; }
+    premoves.consume();
+    if (!submitMoveRef.current(mv.from,mv.to,mv.promotion)) resetQueuedMoves();
+  }, [status,match,myColor,connected,gPrefs.enablePremoves,premoves.queueRef,premoves.consume,resetQueuedMoves]);
+
+  // Explicitly clear intents on disconnect, terminal transitions, resync and
+  // preference disable; match change never carries any old intents.
+  useEffect(() => {
+    if (status !== 'active' || !connected || !gPrefs.enablePremoves) resetQueuedMoves();
+  }, [status, connected, requestedMatchId, gPrefs.enablePremoves, resetQueuedMoves]);
 
   // Countdown opponent disconnect grace period
   useEffect(() => {
@@ -593,7 +687,7 @@ export const PlayOnlinePage: React.FC = () => {
     }
     setErrorMsg(null);
     setInfoMsg(null);
-    currentMatchIdRef.current = null;
+    currentMatchIdRef.current = null; confirmedRef.current = null; resetQueuedMoves(); clearPending();
     lastRevisionRef.current = 0; prevPlyRef.current = 0; readySentKeyRef.current = null; endedHandledRef.current = null;
     setDrawSent(false); setDrawIncoming(false);
     setShowPicker(false);
@@ -628,14 +722,16 @@ export const PlayOnlinePage: React.FC = () => {
 
 
   const handleMove = (from: string, to: string, promotion?: string) => {
-    if (status === 'active' && match && myColor) {
-      socket?.emit('match:move', { matchId: match.id, uci: `${from}${to}${promotion ?? ''}` });
-    }
+    const accepted = submitMoveRef.current(from,to,promotion);
+    if (accepted) resetQueuedMoves(); // manually moving replaces dependent premoves
+    return accepted;
   };
+  moveHandlerRef.current = handleMove;
 
   const fen = match?.currentFen || START_FEN;
   const turn: 'white' | 'black' = fen.split(' ')[1] === 'b' ? 'black' : 'white';
   const myTurn = status === 'active' && myColor !== null && turn === myColor;
+  const canMove = myTurn && connected && !pendingMove;
   const mat = useMemo(() => computeCapturedMaterial(fen), [fen]);
   const lastMove = useMemo(() => {
     const moves = match?.moves ?? [];
@@ -677,14 +773,14 @@ export const PlayOnlinePage: React.FC = () => {
     avatarVersion: (user?.profile as any)?.avatarVersion ?? 0,
     displayName: user?.profile.displayName ?? 'Your profile',
     countryCode: user?.profile.countryCode ?? 'UN',
-    rating: user?.ratings?.overall?.rating ?? null,
+    rating: user?.ratings?.[selectedPreset.category]?.rating ?? null,
     isAi: false,
   };
   const pWhite = match?.participants?.white ?? (status === 'idle' || status === 'queued' ? meMeta : { displayName: 'Loading…', countryCode: 'UN', rating: 0, avatarVersion: 0, isAi: false });
   const pBlack = match?.participants?.black ?? { displayName: status === 'idle' || status === 'queued' ? 'Opponent' : 'Loading…', countryCode: 'UN', rating: 0, avatarVersion: 0, isAi: false };
   const aiOpponent = match && (myColor === 'white' ? pBlack : pWhite);
   const isAiMatch = Boolean(aiOpponent?.isAi || match?.aiIdentityId || match?.isAi);
-  const isOverallRated = match?.ratingSystem === 'overall_v1' && match?.ratingScope === 'human_competitive';
+  const isCategoryRated = match?.ratingSystem === 'category_v2' && match?.ratingScope === 'human_competitive';
 
   const topSide: 'white' | 'black' = flipped ? 'white' : 'black';
   const botSide: 'white' | 'black' = flipped ? 'black' : 'white';
@@ -715,9 +811,9 @@ export const PlayOnlinePage: React.FC = () => {
             <h1 style={{ margin: 0, fontSize: '1.3rem', fontWeight: 800 }}>
               {match ? `${selectedPreset.label} · You play ${myColor ? (myColor[0].toUpperCase() + myColor.slice(1)) : '…'}` : 'Play Chess'}
             </h1>
-            <span className={`badge ${connected ? 'badge-ok' : ''}`}>
+            <div style={{display:'flex', alignItems:'center',gap:8}}><span className={`badge ${connected ? 'badge-ok' : ''}`}>
               {user ? (connected ? 'Online' : 'Reconnecting…') : 'Sign in to play'}
-            </span>
+            </span>{status === 'active' && <GameSettingsMenu controls={controls}/>}</div>
           </div>
 
           <div className="player-bar">
@@ -744,16 +840,21 @@ export const PlayOnlinePage: React.FC = () => {
           <ChessBoard
             fen={fen}
             flipped={flipped}
-            interactive={myTurn}
-            allowPremove={gPrefs.enablePremoves && status === 'active' && !myTurn && Boolean(myColor)}
-            premove={premove}
+            interactive={canMove}
+            allowPremove={gPrefs.enablePremoves && status === 'active' && connected && !myTurn && Boolean(myColor)}
+            premoves={premoves.queue}
+            projectQueuedMoves={gPrefs.premoveLimit > 1}
             lastMove={lastMove}
             interactionMode={gPrefs.interactionMode}
             autoQueen={gPrefs.autoQueen}
-            animateMoves={gPrefs.animateMoves}
+            animateMoves={true}
             onMove={handleMove}
-            onPremove={(f, t, promo) => setPremove({ from: f, to: t, promotion: promo })}
-            onCancelPremove={() => setPremove(null)}
+            onPremove={(f,t,promotion) => {
+              if (myColor && !myTurn && connected && gPrefs.enablePremoves && confirmedRef.current?.active) {
+                premoves.enqueue(confirmedRef.current.fen,{from:f,to:t,promotion},myColor === 'white' ? 'w' : 'b',gPrefs.premoveLimit);
+              }
+            }}
+            onCancelPremove={resetQueuedMoves}
           />
 
           <div className="player-bar">
@@ -828,7 +929,7 @@ export const PlayOnlinePage: React.FC = () => {
                 <input type="checkbox" checked={humanOnly} onChange={(e) => setHumanOnly(e.target.checked)} />
                 Human only
               </label>
-              <p className="tiny muted">When off, the server may match you with an AI opponent. Ranked games update Overall Elo; casual games do not.</p>
+              <p className="tiny muted">When off, the server may match you with an AI opponent. Ranked games update the selected time category Elo; casual games do not.</p>
             </details>
             <Link to="/rooms" className="btn btn-block"><Users size={16} /> Play a Friend</Link>
             <button className="btn btn-block"  onClick={() => setShowCustom(!showCustom)}>
@@ -843,8 +944,9 @@ export const PlayOnlinePage: React.FC = () => {
                 <button
                   className="btn btn-primary btn-sm"
                   onClick={() => {
-                    const sec = customMin * 60;
-                    setSelectedPreset({ label: `${customMin}+${customInc}`, category: catForSeconds(sec), initialSeconds: sec, incrementSeconds: customInc });
+                    const min=Math.max(1,Math.min(120,Math.round(customMin)||1)), inc=Math.max(0,Math.min(120,Math.round(customInc)||0));
+                    const sec = min * 60;
+                    setSelectedPreset({ label: `${min}+${inc}`, category: classifyTimeControl(sec, inc), initialSeconds: sec, incrementSeconds: inc });
                     setShowCustom(false);
                   }}
                 >
@@ -867,15 +969,16 @@ export const PlayOnlinePage: React.FC = () => {
               <div className="match-search-status compact" role="status"><LoaderCircle size={22} aria-hidden="true" /><strong>Getting your game ready…</strong><span className="tiny muted">Clocks start when both players are ready.</span></div>
             )}
             {isPlaying && <div className={`online-turn-status ${myTurn ? 'is-my-turn' : ''}`} role="status">
-              <span aria-hidden="true" /> {myTurn ? 'Your turn' : isAiMatch ? 'Opponent thinking…' : 'Opponent turn'}
+              <span aria-hidden="true" /> {pendingMove ? 'Move sent · syncing' : myTurn ? 'Your turn' : isAiMatch ? 'Opponent thinking…' : 'Opponent turn'}
             </div>}
             {status === 'ended' && (
               <button className="btn btn-primary btn-block" onClick={() => setResultOpen(true)}>View Result ({scoreLabel})</button>
             )}
-            {premove && (
-              <div className="notice tiny" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span>Premove queued: {premove.from}→{premove.to}</span>
-                <button className="btn btn-sm btn-ghost" onClick={() => setPremove(null)}>Clear</button>
+            <VoiceChessStatus controls={controls}/>
+            {premoves.queue.length > 0 && (
+              <div className="notice tiny" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap:6 }}>
+                <span>Premoves ({premoves.queue.length}/{gPrefs.premoveLimit}): {premoves.queue.map(p=>p.from+'→'+p.to+(p.promotion??'')).join(' · ')}</span>
+                <button className="btn btn-sm btn-ghost" onClick={resetQueuedMoves}>Cancel All</button>
               </div>
             )}
             {!isAiMatch && drawIncoming && status === 'active' && (
@@ -968,11 +1071,12 @@ export const PlayOnlinePage: React.FC = () => {
             ? 'Rating pending fair-play verification'
             : match?.fairPlayStatus === 'invalidated' || match?.status === 'invalidated'
               ? 'Unrated — fair-play invalidation'
-              : isOverallRated
-                ? 'Ranked'
+              : isCategoryRated
+                ? `Ranked · ${CATEGORY_LABEL[selectedPreset.category]}`
                 : match?.ratingScope === 'human_competitive' ? 'Historical rated game' : 'Unrated'
         }
-        ratingDelta={isOverallRated ? (myColor === 'white' ? match?.ratingDeltaWhite : match?.ratingDeltaBlack) : null}
+        ratingCategory={isCategoryRated ? selectedPreset.category : undefined}
+        ratingDelta={isCategoryRated ? (myColor === 'white' ? match?.ratingDeltaWhite : match?.ratingDeltaBlack) : null}
         ratingBefore={myColor === 'white' ? match?.whiteRatingBefore : match?.blackRatingBefore}
         ratingAfter={myColor === 'white' ? match?.whiteRatingAfter : match?.blackRatingAfter}
         xpAwarded={myColor === 'white' ? match?.xpAwardedWhite : match?.xpAwardedBlack}

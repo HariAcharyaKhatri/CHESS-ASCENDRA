@@ -220,6 +220,7 @@ class LeaderboardScreen extends ConsumerStatefulWidget {
 
 class _LeaderboardScreenState extends ConsumerState<LeaderboardScreen> {
   List<Map<String, dynamic>> _entries = [];
+  bool _rapid = false;
   bool _loading = true;
   String? _error;
 
@@ -235,13 +236,15 @@ class _LeaderboardScreenState extends ConsumerState<LeaderboardScreen> {
       _error = null;
     });
     try {
+      final category = ref.read(appStateProvider).hasCategoryRatings ? 'rapid' : 'overall';
       final res = await ref
           .read(appStateProvider.notifier)
           .apiClient
-          .getJson('/leaderboards/overall?category=humans');
+          .getJson('/leaderboards/$category?category=humans');
       if (!mounted) return;
       setState(() {
         _entries = (res['entries'] as List<dynamic>? ?? const []).cast<Map<String, dynamic>>();
+        _rapid = category == 'rapid' || res['timeCategory'] == 'rapid' || res['ratingSystem'] == 'category_v2';
         _loading = false;
       });
     } catch (_) {
@@ -271,8 +274,8 @@ class _LeaderboardScreenState extends ConsumerState<LeaderboardScreen> {
               Icon(Icons.leaderboard_outlined, size: 28, color: scheme.primary),
               const SizedBox(width: 12),
               Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text('Overall Elo', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800, color: scheme.onSurface)),
-                Text('Global ranking · All ranked time controls', style: TextStyle(color: scheme.onSurfaceVariant)),
+                Text(_rapid ? 'Rapid Elo' : 'Overall Elo', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800, color: scheme.onSurface)),
+                Text(_rapid ? 'Global ranking · Rapid' : 'Global ranking · All ranked time controls', style: TextStyle(color: scheme.onSurfaceVariant)),
               ])),
             ]),
           ),
@@ -292,7 +295,7 @@ class _LeaderboardScreenState extends ConsumerState<LeaderboardScreen> {
                               final rank = e['rank'] ?? (idx + 1);
                               final isAi = e['isAi'] == true;
                               final name = e['displayName']?.toString() ?? e['username']?.toString() ?? 'Player';
-                              final rating = (e['rating'] as num?)?.round() ?? 1200;
+                              final rating = (e['rating'] as num?)?.round();
                               final cc = e['countryCode']?.toString() ?? 'UN';
                               return Card(
                                 child: ListTile(
@@ -325,7 +328,7 @@ class _LeaderboardScreenState extends ConsumerState<LeaderboardScreen> {
                                         ),
                                     ],
                                   ),
-                                  trailing: Text('$rating', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: scheme.primary)),
+                                  trailing: Text(rating?.toString() ?? '—', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: scheme.primary)),
                                   onTap: () {
                                     final id = e['id']?.toString() ?? e['userId']?.toString() ?? e['aiId']?.toString() ?? '';
                                     if (id.isEmpty) return;

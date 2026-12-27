@@ -116,7 +116,7 @@ export const LegalPage: React.FC = () => {
 
 export const HelpPage: React.FC = () => (
   <div>
-    <div className="page-header"><h1>Help &amp; Support</h1></div>
+    <div className="page-header"><h1>Help &amp; Support</h1><Link to="/support" className="btn btn-primary">Open support ticket</Link></div>
     <div className="grid grid-2">
       <div className="card">
         <h3 style={{ marginTop: 0 }}>Account &amp; Cross-Platform Play</h3>

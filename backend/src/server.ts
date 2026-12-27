@@ -7,6 +7,11 @@ import { PostgresPersistence } from './database/postgresPersistence.js';
 import { RedisCoordinator } from './database/redisCoordinator.js';
 import { createRecoveryEmailSender } from './modules/auth/recoveryEmail.js';
 import { BotEnginePool } from './modules/chess/botEnginePool.js';
+import { createAdminSecurity } from './admin/security.js';
+import { registerAdminOperations } from './admin/operations.js';
+import { bindAdminAccess } from './admin/playerAccess.js';
+import { RuntimeMetrics } from './admin/runtimeMetrics.js';
+import { createEmailRecoveryMailer } from './admin/emailRecovery.js';
 
 async function bootstrap() {
   const config = loadConfig();
@@ -40,30 +45,34 @@ async function bootstrap() {
     postgres?.markDirty(store, immediate, moveOnly);
   };
 
+  const ensurePersisted = postgres ? () => postgres.flushNow(store) : undefined;
+  const sendPasswordReset = createRecoveryEmailSender(process.env.RESEND_API_KEY, process.env.PASSWORD_RESET_FROM);
+  const getHealthStatus = () => {
+    const persistence = postgres ? postgres.healthStatus : 'in_memory_dev_mode';
+    const realtime = redis.healthStatus;
+    const healthy = isProd ? persistence === 'postgresql_connected' && realtime === 'redis_connected' : true;
+    return { persistence, realtime, healthy };
+  };
+  const getStorageStats = postgres ? () => postgres.getStorageStats() : undefined;
+  const runtimeMetrics = new RuntimeMetrics();
+  let websocketConnections:()=>number|null=()=>null;
+  const admin = createAdminSecurity({store,config,pool:postgres?.adminPool ?? null,ensurePersisted});
+  await admin.initialize();
+  bindAdminAccess(store,admin);
+  const adminOps = registerAdminOperations(admin,store,{ensurePersisted,sendPasswordReset,emailRecoveryMailer:createEmailRecoveryMailer(process.env.RESEND_API_KEY,process.env.PASSWORD_RESET_FROM),getHealthStatus,getStorageStats,botEnginePool,redis,avatarStorage:postgres??undefined,getRuntimeMetrics:()=>runtimeMetrics.snapshot(websocketConnections())});
+  await adminOps.ready;
   const app = createApp(store, config, {
-    onMutate: onPersist,
-    sendPasswordReset: createRecoveryEmailSender(process.env.RESEND_API_KEY, process.env.PASSWORD_RESET_FROM),
-    ensurePersisted: postgres ? () => postgres.flushNow(store) : undefined,
-    botEnginePool,
-    redis,
-    getHealthStatus: () => {
-      const persistence = postgres ? postgres.healthStatus : 'in_memory_dev_mode';
-      const realtime = redis.healthStatus;
-      const healthy = isProd
-        ? persistence === 'postgresql_connected' && realtime === 'redis_connected'
-        : true;
-      return { persistence, realtime, healthy };
-    },
-    getStorageStats: postgres ? () => postgres.getStorageStats() : undefined,
-    avatarStorage: postgres ?? undefined,
+    onMutate: onPersist, sendPasswordReset, ensurePersisted, botEnginePool, redis,
+    getHealthStatus, getStorageStats, avatarStorage: postgres ?? undefined,
+    admin, adminPublicRouter:adminOps.publicRouter, runtimeMetrics,
   });
-
   const server = http.createServer(app);
   const realtimeShutdown = new AbortController();
-  attachSocketServer(server, store, config, {
-    redis, onPersist, botEnginePool, shutdownSignal: realtimeShutdown.signal,
-    ensurePersisted: postgres ? () => postgres.flushNow(store) : undefined,
+  const io = attachSocketServer(server, store, config, {
+    redis, onPersist, botEnginePool, shutdownSignal: realtimeShutdown.signal, ensurePersisted,
   });
+  websocketConnections = () => io.sockets.sockets.size;
+  admin.onAccountRevoked = userId => io.in(`user:${userId}`).disconnectSockets(true);
 
   let shuttingDown = false;
   const shutdown = async () => {
@@ -73,6 +82,7 @@ async function bootstrap() {
     server.close();
     try {
       await botEnginePool.close();
+      await admin.close();
       if (postgres) await postgres.close(store);
     } finally {
       await redis.close();

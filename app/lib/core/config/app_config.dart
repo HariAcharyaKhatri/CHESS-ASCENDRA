@@ -92,17 +92,11 @@ class AppRegistryConfig {
     final tcRaw = econ['timeControlCategories'] as Map<String, dynamic>;
     final presets = <TimeControlPreset>[];
     for (final cat in ['bullet', 'blitz', 'rapid', 'classical']) {
-      final enumCat = switch (cat) {
-        'bullet' => TimeCategory.bullet,
-        'blitz' => TimeCategory.blitz,
-        'rapid' => TimeCategory.rapid,
-        _ => TimeCategory.classical,
-      };
       for (final item in (tcRaw[cat] as List<dynamic>)) {
         final m = item as Map<String, dynamic>;
         presets.add(TimeControlPreset(
           label: m['label'] as String,
-          category: enumCat,
+          category: classifyCompetitiveTimeControl(m['initialSeconds'] as int, m['incrementSeconds'] as int),
           initialSeconds: m['initialSeconds'] as int,
           incrementSeconds: m['incrementSeconds'] as int,
         ));

@@ -1,3 +1,4 @@
+import { adminPairConflict, assertFeature, assertPlayerAllowed, fallbackWaitSeconds, featureEnabled, playerRestricted } from '../admin/playerAccess.js';
 import type { Server as HttpServer } from 'node:http';
 import { Server, type Socket } from 'socket.io';
 import { z } from 'zod';
@@ -9,6 +10,7 @@ import { BotEnginePool } from '../modules/chess/botEnginePool.js';
 import { SocketEventLimiter } from '../security/rateLimiter.js';
 import { DomainError, type AscendraStore } from '../store/inMemoryStore.js';
 import type { MatchRecord } from '../store/types.js';
+import { legacyTimeCategory } from '../modules/ratings/categoryRatings.js';
 
 export const AI_FALLBACK_SECONDS: Record<TimeCategory, number> = {
   bullet: 5,
@@ -100,6 +102,7 @@ const matchIdSchema = z.object({
 
 const matchMoveSchema = z.object({
   matchId: z.string().uuid(),
+  expectedPly: z.number().int().nonnegative().max(1000000).optional(),
   uci: z
     .string()
     .trim()
@@ -352,9 +355,16 @@ export function attachSocketServer(
     for (const [key, list] of queues.entries()) {
       for (let i = list.length - 1; i >= 0; i--) {
         const ticket = list[i];
-        if (ticket.humanOnly || ticket.fallbackEmitted) continue;
+        if (!featureEnabled(store,'matchmaking') || playerRestricted(store,ticket.userId,'account') ||
+            (ticket.mode === 'ranked' && playerRestricted(store,ticket.userId,'ranked'))) {
+          io.to(ticket.socketId).emit('error',{code:'FEATURE_UNAVAILABLE',message:'Matchmaking is temporarily unavailable.'});
+          list.splice(i,1);
+          if (!list.length) queues.delete(key);
+          continue;
+        }
+        if (!featureEnabled(store,'ai') || ticket.humanOnly || ticket.fallbackEmitted) continue;
         const waitSec = (now - ticket.joinedAt) / 1000;
-        const threshold = AI_FALLBACK_SECONDS[ticket.timeCategory] ?? 10;
+        const threshold = fallbackWaitSeconds(store,AI_FALLBACK_SECONDS[ticket.timeCategory] ?? 10);
         if (waitSec >= threshold) {
           // Explicit offer only: keep the human ticket available until a valid acceptance.
           if (!io.sockets.sockets.has(ticket.socketId) || store.users.get(ticket.userId)?.status !== 'active' ||
@@ -372,7 +382,7 @@ export function attachSocketServer(
               .slice(0, 5)
               .map((m) => m.aiIdentityId as string),
           );
-          const rating = store.getOverallRating(ticket.userId).rating;
+          const rating = store.getCategoryRating(ticket.userId, ticket.timeCategory).rating;
           const active = [...store.aiIdentities.values()].filter(a => a.active);
           const eligible = active.filter(a => !(ticket.serverAi && ticket.mode === 'ranked') ||
             Math.abs(a.calibratedStrengthElo - rating) <= MAX_RANKED_AI_RATING_DIFF);
@@ -415,7 +425,7 @@ export function attachSocketServer(
     try {
       const payload = verifyAccessToken(raw, config.jwtSecret);
       const user = store.users.get(payload.sub);
-      if (!user || user.status === 'deleted' || user.status === 'banned') {
+      if (!user || user.status === 'deleted' || user.status === 'banned' || playerRestricted(store,user.id,'account')) {
         return next(new Error('Account unavailable or restricted'));
       }
       if ((payload.tv ?? 1) !== (user.tokenVersion ?? 1)) {
@@ -434,7 +444,7 @@ export function attachSocketServer(
     const userId = socket.data?.userId;
     if (typeof userId !== 'string' || !userId) return null;
     const user = store.users.get(userId);
-    if (!user || user.status === 'deleted' || user.status === 'banned') return null;
+    if (!user || user.status === 'deleted' || user.status === 'banned' || playerRestricted(store,userId,'account')) return null;
     if ((socket.data.tokenVersion ?? 1) !== (user.tokenVersion ?? 1)) return null;
     return userId;
   };
@@ -602,6 +612,9 @@ export function attachSocketServer(
     });
 
     bindSafe(socket, 'matchmaking:join', matchmakingJoinSchema, ({ userId: uid, payload, ack }) => {
+      assertFeature(store,'matchmaking');
+      assertPlayerAllowed(store,uid,'account');
+      if (payload.mode === 'ranked') assertPlayerAllowed(store,uid,'ranked');
       if (store.users.get(uid)?.status !== 'active') {
         throw new DomainError(403, 'Account unavailable', 'ACCOUNT_UNAVAILABLE');
       }
@@ -609,9 +622,11 @@ export function attachSocketServer(
         throw new DomainError(409, 'Finish your active match before joining matchmaking.', 'ALREADY_IN_MATCH');
       }
 
-      // Always derive timeCategory authoritatively from initialSeconds — never trust client category!
-      const derivedCategory = store.timeCategoryForSeconds(payload.initialSeconds);
-      if (payload.timeCategory && payload.timeCategory !== derivedCategory) {
+      // Derive category from base + 40 increments. Accept the old base-only hint
+      // for pre-Phase12 clients but never choose a rating pool from client input.
+      const derivedCategory = store.timeCategoryForSeconds(payload.initialSeconds, payload.incrementSeconds);
+      if (payload.timeCategory && payload.timeCategory !== derivedCategory &&
+          payload.timeCategory !== legacyTimeCategory(payload.initialSeconds)) {
         // Silently reject mismatched classification to prevent rating-pool manipulation.
         throw new DomainError(
           400,
@@ -619,27 +634,28 @@ export function attachSocketServer(
           'INVALID_TIME_CATEGORY',
         );
       }
-      const label =
-        payload.timeControlLabel?.trim() ||
-        `${Math.floor(payload.initialSeconds / 60)}+${payload.incrementSeconds}`;
+      const label = payload.timeControlLabel?.trim() ||
+        `${payload.initialSeconds / 60}+${payload.incrementSeconds}`;
 
       // Atomic cleanup prevents duplicate queue entries across tabs/controls!
       removeFromAllQueues(uid);
-      const key = `${payload.mode}:${derivedCategory}:${label}:${payload.initialSeconds}:${payload.incrementSeconds}`;
+      const key = `${payload.mode}:${derivedCategory}:${payload.initialSeconds}:${payload.incrementSeconds}`;
       const list = queues.get(key) ?? [];
-      const rating = store.getOverallRating(uid).rating;
+      const rating = store.getCategoryRating(uid, derivedCategory).rating;
 
       const filtered = list.filter((t) => t.userId !== uid && io.sockets.sockets.has(t.socketId) &&
-        store.users.get(t.userId)?.status === 'active' && !store.getActiveCompetitiveMatchForUser(t.userId));
+        store.users.get(t.userId)?.status === 'active' && !playerRestricted(store,t.userId,'account') &&
+        (t.mode !== 'ranked' || !playerRestricted(store,t.userId,'ranked')) && !store.getActiveCompetitiveMatchForUser(t.userId));
       let matchIdx = -1;
       let bestDiff = Number.POSITIVE_INFINITY;
       const now = Date.now();
       for (let i = 0; i < filtered.length; i++) {
         const candidate = filtered[i];
         if (store.areUsersBlocked(uid, candidate.userId)) continue;
+        if (payload.mode === 'ranked' && adminPairConflict(store,uid,candidate.userId)) continue;
         const waitSec = (now - candidate.joinedAt) / 1000;
         const tolerance = 150 + waitSec * 15;
-        const diff = Math.abs(candidate.rating - rating);
+        const diff = Math.abs(store.getCategoryRating(candidate.userId, derivedCategory).rating - rating);
         if (diff <= tolerance && diff < bestDiff) {
           bestDiff = diff;
           matchIdx = i;
@@ -717,7 +733,7 @@ export function attachSocketServer(
         const queued = {
           key,
           position: filtered.length,
-          fallbackAfterSeconds: payload.humanOnly ? null : (AI_FALLBACK_SECONDS[derivedCategory] ?? 10),
+          fallbackAfterSeconds: payload.humanOnly || !featureEnabled(store,'ai') ? null : fallbackWaitSeconds(store,AI_FALLBACK_SECONDS[derivedCategory] ?? 10),
           ratingRange: 150,
         };
         socket.emit('matchmaking:queued', queued);
@@ -743,11 +759,13 @@ export function attachSocketServer(
     };
 
     bindSafe(socket, 'matchmaking:accept_ai', acceptAiSchema, async ({ userId: uid, payload, ack }) => {
+      assertFeature(store,'ai');
       const { key, list, index, ticket, offer } = findOfferedTicket(uid, payload);
+      if(ticket.mode === 'ranked') assertPlayerAllowed(store,uid,'ranked');
       const ai = store.aiIdentities.get(payload.aiIdentityId);
       if (!ai?.active) throw new DomainError(409, 'AI opponent unavailable', 'AI_OFFER_EXPIRED');
       if (ticket.serverAi && ticket.mode === 'ranked' &&
-          Math.abs(ai.calibratedStrengthElo - store.getOverallRating(uid).rating) > MAX_RANKED_AI_RATING_DIFF) {
+          Math.abs(ai.calibratedStrengthElo - store.getCategoryRating(uid, ticket.timeCategory).rating) > MAX_RANKED_AI_RATING_DIFF) {
         throw new DomainError(409, 'AI opponent outside current rating range', 'AI_OFFER_EXPIRED');
       }
       if (!ticket.serverAi) {
@@ -875,7 +893,7 @@ export function attachSocketServer(
 
     bindSafe(socket, 'match:move', matchMoveSchema, async ({ userId: uid, payload, ack }) => {
       requireParticipantMatch(payload.matchId, uid);
-      const res = store.applyOnlineMove(payload.matchId, uid, payload.uci.toLowerCase());
+      const res = store.applyOnlineMove(payload.matchId, uid, payload.uci.toLowerCase(), payload.expectedPly);
       await applyMoveAndPublish(res);
       ack?.({ ok: true, status: res.match.status, ply: res.match.moves.length });
       scheduleAiTurn(payload.matchId);

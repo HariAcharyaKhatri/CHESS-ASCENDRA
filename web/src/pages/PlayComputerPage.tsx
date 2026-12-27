@@ -5,6 +5,11 @@ import { Flag, RotateCw, Search } from 'lucide-react';
 import { apiRequest } from '../services/api';
 import { useAuth } from '../services/authContext';
 import { soundService } from '../services/soundService';
+import { GameSettingsMenu, VoiceChessStatus } from '../components/GameSettingsMenu';
+import { ConfirmResign } from '../components/ConfirmResign';
+import { useGameControls, vibrateMove } from '../utils/useGameControls';
+import { usePremoveQueue } from '../utils/usePremoveQueue';
+import { resolvePremove } from '../chess/premove';
 import { ChessBoard, computeCapturedMaterial, pieceUrl } from '../components/ChessBoard';
 import { PostGameResultModal } from '../components/PostGameResultModal';
 import { StockfishWorkerClient } from '../engine/stockfishWorker';
@@ -60,16 +65,27 @@ export const PlayComputerPage: React.FC = () => {
   const [resultOpen, setResultOpen] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [savedMatchId, setSavedMatchId] = useState<string | null>(null);
+  const [resignPrompt,setResignPrompt]=useState(false);
+  const premoves=usePremoveQueue();
+  const botReplyRef=useRef<string|null>(null);
+  const moveHandlerRef=useRef<(f:string,t:string,p?:string,queued?:boolean)=>boolean>(()=>false);
   const sfRef = useRef<StockfishWorkerClient | null>(null);
   type Session = { key: string; color: 'w' | 'b'; opponent: AiOpp; ply: number; finished: boolean };
   const sessionRef = useRef<Session | null>(null);
   const invalidateSession = () => {
     sessionRef.current = null;
+    botReplyRef.current=null; premoves.clear();
     sfRef.current?.dispose();
     sfRef.current = null;
   };
   const isCurrent = (session: Session, ply: number) =>
     sessionRef.current === session && !session.finished && session.ply === ply;
+  const controls=useGameControls({
+    sessionKey:sessionRef.current?.key??null,active:playing,voiceEligible:false,
+    canMove:playing&&!thinking&&game.turn()===playerColor,fen:game.fen(),
+    move:(f,t,p)=>moveHandlerRef.current(f,t,p),
+  });
+  const gPrefs=controls.prefs;
 
   const fetchOpponents = () => {
     setLoadingOpps(true);
@@ -145,7 +161,7 @@ export const PlayComputerPage: React.FC = () => {
       });
       if (sessionRef.current === session) {
         if (saved?.match?.id) setSavedMatchId(saved.match.id);
-        setSavedNotice('Practice game saved. Overall Elo unchanged.');
+        setSavedNotice('Practice game saved. Competitive ratings unchanged.');
       }
     } catch (e: any) {
       if (sessionRef.current === session) setSavedNotice(`Match could not be saved: ${e.message}`);
@@ -156,6 +172,7 @@ export const PlayComputerPage: React.FC = () => {
     const terminal = boardTermination(g);
     if (!terminal || !isCurrent(session, ucis.length)) return false;
     session.finished = true;
+    botReplyRef.current=null;premoves.clear();
     const result = terminal.outcome === 'draw' ? 'draw' : ((terminal.outcome === 'white_win') === (session.color === 'w') ? 'win' : 'loss');
     const score = terminal.outcome === 'draw' ? '1/2-1/2' : terminal.outcome === 'white_win' ? '1-0' : '0-1';
     g.setHeader('Result', score);
@@ -226,7 +243,8 @@ export const PlayComputerPage: React.FC = () => {
         const ns = [...curSans, mv.san];
         session.ply = nu.length;
         setGame(next); setUciHistory(nu); setSanHistory(ns);
-        finalizeIfOver(session, next, nu);
+        vibrateMove(gPrefs.vibration);
+        if (!finalizeIfOver(session, next, nu)) botReplyRef.current=`${session.key}:${nu.length}`;
       }
     } catch {
       if (!isCurrent(session, curUcis.length)) return;
@@ -239,7 +257,8 @@ export const PlayComputerPage: React.FC = () => {
         const ns = [...curSans, pick.san];
         session.ply = nu.length;
         setGame(next); setUciHistory(nu); setSanHistory(ns);
-        finalizeIfOver(session, next, nu);
+        vibrateMove(gPrefs.vibration);
+        if (!finalizeIfOver(session, next, nu)) botReplyRef.current=`${session.key}:${nu.length}`;
       }
       setEngineNote('Fallback legal mover (Stockfish WASM unavailable)');
     } finally {
@@ -261,13 +280,14 @@ export const PlayComputerPage: React.FC = () => {
     if (color === 'b') void makeAiMove(session, g.fen(), [], []);
   };
 
-  const onPlayerMove = (from: string, to: string, promotion?: string) => {
+  const onPlayerMove = (from: string, to: string, promotion?: string, queued=false): boolean => {
     const session = sessionRef.current;
-    if (!session || !isCurrent(session, uciHistory.length) || !playing || thinking || game.turn() !== session.color) return;
+    if (!session || !isCurrent(session, uciHistory.length) || !playing || thinking || game.turn() !== session.color) return false;
     const next = replayOnlineAiMoves(uciHistory);
     let mv;
-    try { mv = next.move({ from, to, promotion: promotion ?? 'q' }); } catch { return; }
-    if (!mv) return;
+    try { mv = next.move({ from, to, promotion }); } catch { return false; }
+    if (!mv) return false;
+    if (!queued) premoves.clear();
     if (mv.san.includes('+')) soundService.playCheck();
     else if (mv.san.includes('O-O')) soundService.playCastle();
     else if (mv.captured) soundService.playCapture();
@@ -276,8 +296,24 @@ export const PlayComputerPage: React.FC = () => {
     const ns = [...sanHistory, mv.san];
     session.ply = nu.length;
     setGame(next); setUciHistory(nu); setSanHistory(ns);
+    vibrateMove(gPrefs.vibration);
     if (!finalizeIfOver(session, next, nu)) void makeAiMove(session, next.fen(), nu, ns);
+    return true;
   };
+  moveHandlerRef.current=onPlayerMove;
+  useEffect(()=>{
+    const session=sessionRef.current;
+    if(!playing||thinking||!gPrefs.enablePremoves||!session||game.turn()!==playerColor||
+      botReplyRef.current!==`${session.key}:${uciHistory.length}`)return;
+    botReplyRef.current=null;
+    const first=premoves.queueRef.current[0];
+    if(!first)return;
+    const mv=resolvePremove(game.fen(),first,playerColor);
+    if(!mv){premoves.clear();return}
+    premoves.consume();
+    if(!moveHandlerRef.current(mv.from,mv.to,mv.promotion,true))premoves.clear();
+  },[playing,thinking,game,playerColor,uciHistory.length,gPrefs.enablePremoves,premoves.clear,premoves.consume,premoves.queueRef]);
+  useEffect(()=>{if(!playing||!gPrefs.enablePremoves){premoves.clear();botReplyRef.current=null}},[playing,gPrefs.enablePremoves,premoves.clear]);
 
   const mat = useMemo(() => computeCapturedMaterial(game.fen()), [game]);
   const lastMove = uciHistory.length ? { from: uciHistory[uciHistory.length - 1].slice(0, 2), to: uciHistory[uciHistory.length - 1].slice(2, 4) } : null;
@@ -290,7 +326,7 @@ export const PlayComputerPage: React.FC = () => {
         <div className="board-col">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <h1 style={{ margin: 0, fontSize: '1.3rem', fontWeight: 800 }}>Play Computer</h1>
-            <button className="btn btn-sm btn-ghost" onClick={() => setFlipped(!flipped)} title="Flip board"><RotateCw size={15} /></button>
+            <div style={{display:'flex',gap:6}}><button className="btn btn-sm btn-ghost" onClick={() => setFlipped(!flipped)} title="Flip board"><RotateCw size={15} /></button>{playing&&<GameSettingsMenu controls={controls}/>}</div>
           </div>
 
           <div className="player-bar">
@@ -309,7 +345,12 @@ export const PlayComputerPage: React.FC = () => {
             <span className="tiny muted">{thinking ? 'Thinking…' : selected?.personality}</span>
           </div>
 
-          <ChessBoard fen={game.fen()} flipped={flipped} interactive={playing && !thinking && game.turn() === playerColor} lastMove={lastMove} onMove={onPlayerMove} />
+          <ChessBoard fen={game.fen()} flipped={flipped} interactive={playing && !thinking && game.turn() === playerColor} lastMove={lastMove} onMove={onPlayerMove}
+            interactionMode={gPrefs.interactionMode} autoQueen={gPrefs.autoQueen} animateMoves={true}
+            allowPremove={playing&&gPrefs.enablePremoves&&game.turn()!==playerColor}
+            premoves={premoves.queue} projectQueuedMoves={gPrefs.premoveLimit>1}
+            onPremove={(f,t,p)=>{if(playing&&game.turn()!==playerColor&&gPrefs.enablePremoves)premoves.enqueue(game.fen(),{from:f,to:t,promotion:p},playerColor,gPrefs.premoveLimit)}}
+            onCancelPremove={premoves.clear}/>
 
           <div className="player-bar">
             <div className="player-meta">
@@ -348,18 +389,10 @@ export const PlayComputerPage: React.FC = () => {
               <button className="btn" disabled={!selected} onClick={() => startGame('b')}>Play Black</button>
             </div>
             {playing && (
-              <button className="btn btn-danger btn-sm" onClick={() => {
-                const session = sessionRef.current;
-                if (!session || !isCurrent(session, uciHistory.length)) return;
-                session.finished = true;
-                sfRef.current?.dispose(); sfRef.current = null;
-                game.setHeader('Result', session.color === 'w' ? '0-1' : '1-0');
-                setPlaying(false); setThinking(false); soundService.playGameEnd();
-                setResultMeta({ title: 'Defeat', subtitle: 'Resignation', score: playerColor === 'w' ? '0 – 1' : '1 – 0' });
-                setResultOpen(true);
-                void persistCompletion(session, uciHistory, 'loss', 'resignation');
-              }}><Flag size={14} /> Resign</button>
+              <button className="btn btn-danger btn-sm" onClick={()=>setResignPrompt(true)}><Flag size={14}/> Resign</button>
             )}
+            <VoiceChessStatus controls={controls}/>
+            {premoves.queue.length>0&&<div className="notice tiny">Premoves: {premoves.queue.map(p=>p.from+'→'+p.to).join(' · ')} <button className="btn btn-sm" onClick={premoves.clear}>Cancel All</button></div>}
             {resultMeta && <button className="btn btn-sm" onClick={() => setResultOpen(true)}>View Result ({resultMeta.score})</button>}
             {savedNotice && <div className="tiny secondary">{savedNotice}</div>}
             <div className="tiny muted">{engineNote}</div>
@@ -430,6 +463,17 @@ export const PlayComputerPage: React.FC = () => {
         </div>
       </div>
 
+      <ConfirmResign open={resignPrompt} onCancel={()=>setResignPrompt(false)} onConfirm={()=>{
+                const session = sessionRef.current;
+                if (!session || !isCurrent(session, uciHistory.length)) return;
+                session.finished = true; botReplyRef.current=null;premoves.clear();
+                sfRef.current?.dispose(); sfRef.current = null;
+                game.setHeader('Result', session.color === 'w' ? '0-1' : '1-0');
+                setPlaying(false); setThinking(false); soundService.playGameEnd();
+                setResultMeta({ title: 'Defeat', subtitle: 'Resignation', score: playerColor === 'w' ? '0 – 1' : '1 – 0' });
+                setResultOpen(true);
+                void persistCompletion(session, uciHistory, 'loss', 'resignation');
+              }}/>
       <PostGameResultModal
         open={resultOpen && Boolean(resultMeta)}
         onClose={() => setResultOpen(false)}

@@ -9,6 +9,8 @@ export interface Glicko2Rating {
   volatility: number;
   gamesPlayed: number;
   provisional: boolean;
+  /** Optional known career peak; active category settlement maintains it. */
+  peakRating?: number;
 }
 
 const SCALE = 173.7178;

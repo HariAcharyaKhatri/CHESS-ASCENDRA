@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useId } from 'react';
 
 export interface RatingPoint {
   matchId?: string;
@@ -25,6 +25,7 @@ export const RatingSparkline: React.FC<RatingSparklineProps> = ({
   color = 'var(--accent)',
   height = 56,
 }) => {
+  const graphId=useId().replace(/:/g,'');
   const width = 220;
   const padX = 4;
   const padY = 6;
@@ -36,7 +37,8 @@ export const RatingSparkline: React.FC<RatingSparklineProps> = ({
     return (
       <svg
         viewBox={`0 0 ${width} ${height}`}
-        className="rating-sparkline"
+        preserveAspectRatio="none"
+      className="rating-sparkline"
         style={{ width: '100%', height, display: 'block' }}
         role="img"
         aria-label={`Rating graph: ${currentRating} (insufficient rated games)`}
@@ -67,11 +69,12 @@ export const RatingSparkline: React.FC<RatingSparklineProps> = ({
     .join(' ');
   const areaPath = `${linePath} L ${toX(points.length - 1).toFixed(1)} ${height - 2} L ${toX(0).toFixed(1)} ${height - 2} Z`;
   const last = points[points.length - 1];
-  const gradId = `rg-${currentRating}-${points.length}`;
+  const gradId = `rg-${graphId}`;
 
   return (
     <svg
       viewBox={`0 0 ${width} ${height}`}
+      preserveAspectRatio="none"
       className="rating-sparkline"
       style={{ width: '100%', height, display: 'block' }}
       role="img"

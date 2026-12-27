@@ -28,7 +28,7 @@ class _SplashIntroScreenState extends ConsumerState<SplashIntroScreen> {
     ),
     (
       'Relics & Fair Competitive Play',
-      'Earn Relics through verified ranked wins and climb the Overall Elo leaderboard.',
+      'Earn Relics through verified ranked wins and climb the competitive Elo leaderboard.',
     ),
   ];
 

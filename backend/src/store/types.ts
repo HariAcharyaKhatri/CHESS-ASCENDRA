@@ -1,4 +1,4 @@
-import type { TimeCategory } from '../config/index.js';
+import type { TimeCategory, OnlineRewardTier } from '../config/index.js';
 import type { Glicko2Rating } from '../modules/ratings/glicko2.js';
 
 export type UserRole = 'player' | 'moderator' | 'admin';
@@ -166,8 +166,11 @@ export interface MatchRecord {
   blackRatingBefore?: number | null;
   blackRatingAfter?: number | null;
   ratingScope?: 'human_competitive' | 'ai_competitive' | 'unrated';
-  ratingSystem?: 'overall_v1';
+  ratingSystem?: 'overall_v1' | 'category_v2';
+  origin?: 'matchmaking' | 'friend_challenge' | 'private_room';
   opponentFixedRating?: boolean;
+  /** Server-captured effective tier at ranked human match creation. */
+  onlineRewardTierSnapshot?: OnlineRewardTier;
   xpAwardedWhite: number;
   xpAwardedBlack: number;
   apAwardedWhite: number;
@@ -239,6 +242,7 @@ export interface FriendChallengeRecord {
   timeControlLabel: string;
   initialSeconds: number;
   incrementSeconds: number;
+  mode?: 'ranked' | 'casual';
   status: 'pending' | 'accepted' | 'declined' | 'cancelled' | 'expired';
   matchId: string | null;
   createdAt: string;
@@ -254,6 +258,7 @@ export interface PrivateRoomRecord {
   timeControlLabel: string;
   initialSeconds: number;
   incrementSeconds: number;
+  mode?: 'ranked' | 'casual';
   matchId: string | null;
   status: 'open' | 'started' | 'closed' | 'expired';
   createdAt: string;
@@ -264,9 +269,9 @@ export interface ReportRecord {
   reporterId: string;
   reportedUserId: string;
   matchId: string | null;
-  category: 'engine_assistance' | 'collusion' | 'sandbagging' | 'abuse' | 'other';
+  category: 'engine_assistance' | 'collusion' | 'sandbagging' | 'abuse' | 'harassment' | 'spam' | 'inappropriate_username' | 'inappropriate_avatar' | 'rating_farming' | 'technical_match_problem' | 'other';
   details: string;
-  status: 'open' | 'reviewed' | 'dismissed' | 'escalated';
+  status: 'open' | 'reviewed' | 'dismissed' | 'escalated' | 'under_review' | 'action_required' | 'resolved' | 'rejected' | 'appealed';
   createdAt: string;
 }
 
@@ -340,7 +345,7 @@ export interface AuditLogRecord {
 }
 
 export interface UserRatingsMap {
-  // Legacy categories are retained as archived records and never updated by Phase 11.
+  // Categories are canonical. The former overall value is retained only as an immutable archive.
   overall?: Glicko2Rating;
   bullet: Glicko2Rating;
   blitz: Glicko2Rating;

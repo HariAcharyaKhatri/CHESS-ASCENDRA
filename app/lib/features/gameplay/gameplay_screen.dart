@@ -1093,6 +1093,20 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     final myAvatarUrl = app.isGuest
         ? null
         : api.avatarUrlForUser(api.authenticatedUserId, api.cachedAvatarVersion, thumb: false);
+    // The unlocked opponent and the army earned from the defeated opponent
+    // are separate entitlements. Never use the defeated bot's art to depict
+    // the newly unlocked king, or fabricate an unlock on a practice game.
+    final boot = ref.read(bootstrapProvider);
+    final nextBot = unlockedBotBanner == null ? null : boot.config.bots
+        .where((bot) => bot.id == serverCompletion?['nextBotUnlocked']?.toString())
+        .firstOrNull;
+    Widget? resultBotAvatar() {
+      final bot = widget.config.bot;
+      if (bot == null || widget.config.isOnlineAi) return null;
+      return KingAvatarWidget(resolver: boot.resolver, armyId: bot.armyId, size: 58);
+    }
+    final unlockArmyId = nextBot?.armyId ??
+        (unlockedArmyBanner == null ? null : widget.config.bot?.armyId);
     final resultData = PostGameResultData(
       title: title,
       score: _game.resultString(),
@@ -1118,10 +1132,8 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
           : null,
       whiteIsAi: widget.config.bot != null && _playerSide == Side.black,
       blackIsAi: widget.config.bot != null && _playerSide == Side.white,
-      whiteAvatar: widget.config.bot != null && _playerSide == Side.black && !widget.config.isOnlineAi
-          ? KingAvatarWidget(resolver: ref.read(bootstrapProvider).resolver, armyId: widget.config.bot!.armyId) : null,
-      blackAvatar: widget.config.bot != null && _playerSide == Side.white && !widget.config.isOnlineAi
-          ? KingAvatarWidget(resolver: ref.read(bootstrapProvider).resolver, armyId: widget.config.bot!.armyId) : null,
+      whiteAvatar: _playerSide == Side.black ? resultBotAvatar() : null,
+      blackAvatar: _playerSide == Side.white ? resultBotAvatar() : null,
       isVictory: isWinRes,
       isDraw: isDrawRes,
       neutral: widget.config.isPassAndPlay,
@@ -1133,9 +1145,10 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       totalMoves: (_game.moves.length / 2).ceil(),
       pgn: pgn,
       unlockedArmyName: unlockedArmyBanner,
-      unlockedOpponentName: unlockedBotBanner,
-      unlockArtwork: unlockedArmyBanner == null ? null : KingAvatarWidget(
-        resolver: ref.read(bootstrapProvider).resolver, armyId: widget.config.bot!.armyId, size: 62),
+      unlockedOpponentName: nextBot?.kingName ?? unlockedBotBanner,
+      unlockedOpponentRating: nextBot?.targetElo,
+      unlockArtwork: unlockArmyId == null ? null : KingAvatarWidget(
+        resolver: boot.resolver, armyId: unlockArmyId, size: 74),
       progression: unlockedArmyBanner != null ? 1.0 : null,
       progressionLabel: widget.config.isRewardEligibleConquest ? 'Conquest progress' : null,
     );

@@ -9,13 +9,6 @@ import '../../state/app_state.dart';
 import '../online/online_gameplay_screen.dart';
 import '../profile/human_profile_screen.dart';
 
-TimeCategory _timeCategoryFromSeconds(int initialSeconds) {
-  if (initialSeconds <= 120) return TimeCategory.bullet;
-  if (initialSeconds <= 300) return TimeCategory.blitz;
-  if (initialSeconds <= 900) return TimeCategory.rapid;
-  return TimeCategory.classical;
-}
-
 TimeControlPreset _presetFromMatchJson(Map<String, dynamic> match, List<TimeControlPreset> catalog) {
   final initialSeconds = (match['initialSeconds'] as num?)?.toInt() ?? 300;
   final incrementSeconds = (match['incrementSeconds'] as num?)?.toInt() ?? 0;
@@ -27,7 +20,8 @@ TimeControlPreset _presetFromMatchJson(Map<String, dynamic> match, List<TimeCont
   }
   return TimeControlPreset(
     label: label,
-    category: _timeCategoryFromSeconds(initialSeconds),
+    category: classifyCompetitiveTimeControl(initialSeconds, incrementSeconds,
+      serverCategory: match['timeCategory']?.toString()),
     initialSeconds: initialSeconds,
     incrementSeconds: incrementSeconds,
   );
@@ -169,7 +163,7 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
         context,
         MaterialPageRoute(
           builder: (_) => OnlineGameplayScreen(
-            mode: 'casual',
+            mode: match['mode'] == 'ranked_online' ? 'ranked' : 'casual',
             timeControl: tc,
             existingMatchId: matchId,
             assignedColor: null,
@@ -361,7 +355,7 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
     try {
       final res = await ref.read(appStateProvider.notifier).apiClient.postJson(
         '/friends/challenges/${challenge['id']}/respond',
-        {'accept': accept},
+        {'accept': accept, if (accept && challenge['mode'] == 'ranked') 'mode': 'ranked'},
       );
       if (!mounted) return;
       if (accept && res['match'] is Map<String, dynamic>) {
@@ -371,7 +365,7 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
           context,
           MaterialPageRoute(
             builder: (_) => OnlineGameplayScreen(
-              mode: 'casual',
+              mode: match['mode'] == 'ranked_online' ? 'ranked' : 'casual',
               timeControl: tc,
               existingMatchId: match['id']?.toString(),
               assignedColor: null,
@@ -758,6 +752,7 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
                 else ...[
                   ..._incomingChallenges.map((ch) {
                     final secs = _remainingSeconds(ch);
+                    final ranked = ch['mode'] == 'ranked';
                     return Card(
                       margin: const EdgeInsets.only(bottom: 8),
                       child: Padding(
@@ -777,7 +772,7 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
                                     style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13),
                                   ),
                                   Text(
-                                    'Incoming • Casual • ${secs}s left',
+                                    'Incoming • ${ranked ? 'Ranked · Elo may change' : 'Casual'} • ${secs}s left',
                                     style: TextStyle(fontSize: 11, color: secs <= 8 ? AscendraColors.warning : AscendraColors.slate),
                                   ),
                                 ],
@@ -797,7 +792,8 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
                                 foregroundColor: Theme.of(context).colorScheme.onPrimary,
                               ),
                               onPressed: () => _respondChallenge(ch, true, presets),
-                              child: const Text('Accept', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                              child: Text(ranked ? 'Play ranked' : 'Accept',
+                                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
                             ),
                           ],
                         ),
@@ -824,7 +820,7 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
                                     overflow: TextOverflow.ellipsis,
                                     style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
                                   ),
-                                  Text('Waiting • ${secs}s left', style: const TextStyle(fontSize: 11, color: AscendraColors.slate)),
+                                  Text('Waiting • ${ch['mode'] == 'ranked' ? 'Ranked' : 'Casual'} • ${secs}s left', style: const TextStyle(fontSize: 11, color: AscendraColors.slate)),
                                 ],
                               ),
                             ),

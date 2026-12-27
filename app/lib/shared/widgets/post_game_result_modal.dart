@@ -1,5 +1,6 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+
 import 'country_flag_widget.dart';
 
 String formatTerminationReason(
@@ -13,31 +14,59 @@ String formatTerminationReason(
   if (r == 'ai_engine_unavailable' || r == 'ai_engine_timeout') {
     return 'Game interrupted by server engine. No rating change.';
   }
-  if (r.contains('readiness') || r == 'aborted_by_player' ||
-      r == 'aborted_timeout' || r == 'disconnect_abort' ||
+  if (r.contains('readiness') ||
+      r == 'aborted_by_player' ||
+      r == 'aborted_timeout' ||
+      r == 'disconnect_abort' ||
       r == 'aborted_agreement') {
     return 'Game aborted before play began';
   }
   if (isAbort || r.contains('abort')) return 'Game aborted. No rating change.';
-  if (isDraw && (r.contains('timeout') || r.contains('time')) && r.contains('insufficient')) {
+  if (isDraw &&
+      (r.contains('timeout') || r.contains('time')) &&
+      r.contains('insufficient')) {
     return 'Draw on time · insufficient mating material';
   }
   if (r.contains('checkmate') || r == 'mate') {
-    return neutral ? 'Checkmate' : isWin ? 'You won by checkmate' : 'You lost by checkmate';
+    return neutral
+        ? 'Checkmate'
+        : isWin
+        ? 'You won by checkmate'
+        : 'You lost by checkmate';
   }
   if (r.contains('timeout') || r.contains('time')) {
-    return isDraw ? 'Draw on time' : neutral ? 'Time expired' : isWin ? 'You won on time' : 'You lost on time';
+    return isDraw
+        ? 'Draw on time'
+        : neutral
+        ? 'Time expired'
+        : isWin
+        ? 'You won on time'
+        : 'You lost on time';
   }
   if (r.contains('resign')) {
-    return neutral ? 'Resignation' : isWin ? 'Your opponent resigned' : 'You resigned';
+    return neutral
+        ? 'Resignation'
+        : isWin
+        ? 'Your opponent resigned'
+        : 'You resigned';
   }
   if (r.contains('disconnect')) {
-    return neutral ? 'Disconnection' : isWin ? 'Opponent disconnected' : 'Lost due to disconnection';
+    return neutral
+        ? 'Disconnection'
+        : isWin
+        ? 'Opponent disconnected'
+        : 'Lost due to disconnection';
   }
   if (r.contains('stalemate')) return 'Draw by stalemate';
-  if (r.contains('repetition') || r.contains('threefold') || r.contains('fivefold')) return 'Draw by repetition';
+  if (r.contains('repetition') ||
+      r.contains('threefold') ||
+      r.contains('fivefold')) {
+    return 'Draw by repetition';
+  }
   if (r.contains('insufficient')) return 'Draw by insufficient material';
-  if (r.contains('50') || r.contains('75') || r.contains('fifty')) return 'Draw by move rule';
+  if (r.contains('50') || r.contains('75') || r.contains('fifty')) {
+    return 'Draw by move rule';
+  }
   if (isDraw || r.contains('agreement')) return 'Draw by agreement';
   return 'Game completed';
 }
@@ -45,35 +74,80 @@ String formatTerminationReason(
 /// Structured data: unconfirmed ratings and rewards never render as an award.
 class PostGameResultData {
   final String title, score, terminationReason, matchClassification;
-  final String whiteName, blackName, whiteFlag, blackFlag, whiteCountryCode, blackCountryCode;
-  final String? whiteAvatarUrl, blackAvatarUrl, whiteRatingText, blackRatingText;
+  final String whiteName,
+      blackName,
+      whiteFlag,
+      blackFlag,
+      whiteCountryCode,
+      blackCountryCode;
+  final String? whiteAvatarUrl,
+      blackAvatarUrl,
+      whiteRatingText,
+      blackRatingText;
   final Widget? whiteAvatar, blackAvatar, unlockArtwork;
-  final bool opponentIsAi, whiteIsAi, blackIsAi, isAbort, isCampaign, neutral, reducedMotion;
+  final bool opponentIsAi,
+      whiteIsAi,
+      blackIsAi,
+      isAbort,
+      isCampaign,
+      neutral,
+      reducedMotion;
   final bool? isVictory, isDraw;
-  final int? ratingBefore, ratingAfter;
+  final int? ratingBefore, ratingAfter, unlockedOpponentRating;
+  final String? ratingCategory;
   final int xpAwarded, apAwarded;
   final bool ratingPending;
-  final String? openingName, durationText, unlockedArmyName, unlockedOpponentName;
+  final String? openingName,
+      durationText,
+      unlockedArmyName,
+      unlockedOpponentName;
   final double? progression;
   final String? progressionLabel;
   final int totalMoves;
   final String pgn;
 
   const PostGameResultData({
-    required this.title, required this.score, required this.terminationReason,
-    required this.matchClassification, required this.whiteName, required this.blackName,
-    this.whiteFlag = '🏳️', this.blackFlag = '🏳️',
-    this.whiteCountryCode = 'UN', this.blackCountryCode = 'UN',
-    this.whiteAvatarUrl, this.blackAvatarUrl, this.whiteAvatar, this.blackAvatar,
-    this.whiteRatingText, this.blackRatingText, this.opponentIsAi = false,
-    this.whiteIsAi = false, this.blackIsAi = false,
-    this.isVictory, this.isDraw, this.isAbort = false, this.neutral = false,
-    this.isCampaign = false, this.reducedMotion = false,
-    this.ratingBefore, this.ratingAfter, this.ratingPending = false,
-    this.xpAwarded = 0, this.apAwarded = 0, this.openingName,
-    required this.totalMoves, this.durationText, required this.pgn,
-    this.unlockedArmyName, this.unlockedOpponentName, this.unlockArtwork,
-    this.progression, this.progressionLabel,
+    required this.title,
+    required this.score,
+    required this.terminationReason,
+    required this.matchClassification,
+    required this.whiteName,
+    required this.blackName,
+    this.whiteFlag = '🏳️',
+    this.blackFlag = '🏳️',
+    this.whiteCountryCode = 'UN',
+    this.blackCountryCode = 'UN',
+    this.whiteAvatarUrl,
+    this.blackAvatarUrl,
+    this.whiteAvatar,
+    this.blackAvatar,
+    this.whiteRatingText,
+    this.blackRatingText,
+    this.opponentIsAi = false,
+    this.whiteIsAi = false,
+    this.blackIsAi = false,
+    this.isVictory,
+    this.isDraw,
+    this.isAbort = false,
+    this.neutral = false,
+    this.isCampaign = false,
+    this.reducedMotion = false,
+    this.ratingBefore,
+    this.ratingAfter,
+    this.ratingCategory,
+    this.ratingPending = false,
+    this.xpAwarded = 0,
+    this.apAwarded = 0,
+    this.openingName,
+    required this.totalMoves,
+    this.durationText,
+    required this.pgn,
+    this.unlockedArmyName,
+    this.unlockedOpponentName,
+    this.unlockedOpponentRating,
+    this.unlockArtwork,
+    this.progression,
+    this.progressionLabel,
   });
 }
 
@@ -90,7 +164,10 @@ Future<void> showPostGameResultModal(
   String continueLabel = 'Continue',
   bool skipAnimation = false,
 }) {
-  final reduce = skipAnimation || data.reducedMotion || MediaQuery.maybeOf(context)?.disableAnimations == true;
+  final reduce =
+      skipAnimation ||
+      data.reducedMotion ||
+      MediaQuery.maybeOf(context)?.disableAnimations == true;
   return showDialog<void>(
     context: context,
     animationStyle: reduce ? AnimationStyle.noAnimation : null,
@@ -99,107 +176,372 @@ Future<void> showPostGameResultModal(
       final s = Theme.of(ctx).colorScheme;
       final draw = data.isDraw ?? data.title.toLowerCase().contains('draw');
       final abort = data.isAbort || data.title.toLowerCase().contains('abort');
-      final victory = !draw && !abort && (data.isVictory ?? data.title.toLowerCase().contains('vict'));
+      final victory =
+          !draw &&
+          !abort &&
+          (data.isVictory ?? data.title.toLowerCase().contains('vict'));
       final positive = victory || data.neutral;
-      final accent = abort || draw ? s.onSurfaceVariant : positive
-          ? (s.brightness == Brightness.dark ? const Color(0xFF62E5AD) : const Color(0xFF24704F))
-          : (s.brightness == Brightness.dark ? const Color(0xFFE56873) : const Color(0xFFA12C39));
-      final gold = s.brightness == Brightness.dark ? const Color(0xFFD9B76C) : const Color(0xFF806018);
-      final hasUnlock = data.unlockedArmyName != null || data.unlockedOpponentName != null;
-      final hasRating = !abort && data.ratingBefore != null && data.ratingAfter != null;
-      final score = abort ? '—' : data.score == '1/2-1/2' ? '½ – ½' : data.score.replaceAll('-', ' – ');
-      void run(VoidCallback cb) { Navigator.pop(ctx); cb(); }
+      final accent = abort || draw
+          ? s.onSurfaceVariant
+          : positive
+          ? (s.brightness == Brightness.dark
+                ? const Color(0xFF62E5AD)
+                : const Color(0xFF24704F))
+          : (s.brightness == Brightness.dark
+                ? const Color(0xFFE56873)
+                : const Color(0xFFA12C39));
+      final gold = s.brightness == Brightness.dark
+          ? const Color(0xFFD9B76C)
+          : const Color(0xFF806018);
+      final hasUnlock =
+          data.unlockedArmyName != null || data.unlockedOpponentName != null;
+      final hasRating =
+          !abort && data.ratingBefore != null && data.ratingAfter != null;
+      final score = abort
+          ? '—'
+          : data.score == '1/2-1/2'
+          ? '½ – ½'
+          : data.score.replaceAll('-', ' – ');
+      void run(VoidCallback cb) {
+        Navigator.pop(ctx);
+        cb();
+      }
+
+      void copyPgn() {
+        Clipboard.setData(ClipboardData(text: data.pgn));
+        ScaffoldMessenger.maybeOf(context)
+            ?.showSnackBar(const SnackBar(content: Text('PGN copied')));
+      }
+
+      // Victory celebrates a completed game using live match data and dedicated
+      // illustration assets. Other outcomes retain their truthful neutral /
+      // negative presentation instead of receiving a victory crown.
+      if (victory) {
+        return Dialog(
+          key: const ValueKey('victory-result-dialog'),
+          insetPadding: const EdgeInsets.symmetric(
+            horizontal: 14,
+            vertical: 18,
+          ),
+          backgroundColor: _victorySurface,
+          clipBehavior: Clip.antiAlias,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(22),
+          ),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: 410,
+              maxHeight: MediaQuery.sizeOf(ctx).height * 0.89,
+            ),
+            child: SingleChildScrollView(
+              child: TweenAnimationBuilder<double>(
+                tween: Tween(begin: reduce ? 1 : .96, end: 1),
+                duration: reduce
+                    ? Duration.zero
+                    : const Duration(milliseconds: 260),
+                curve: Curves.easeOutCubic,
+                child: _VictoryResultBody(
+                  data: data,
+                  reduce: reduce,
+                  score: score,
+                  onClose: () => Navigator.pop(ctx),
+                  onGameReview: () => run(onGameReview),
+                  onRematch: onRematch == null ? null : () => run(onRematch),
+                  rematchLabel: rematchLabel,
+                  onNewGame: () => run(onNewGame),
+                  onReturnHome: () => run(onReturnHome),
+                  onContinue: onContinue == null ? null : () => run(onContinue),
+                  continueLabel: continueLabel,
+                  onViewOpponentProfile: onViewOpponentProfile == null
+                      ? null
+                      : () => run(onViewOpponentProfile),
+                  onCopyPgn: copyPgn,
+                ),
+                builder: (_, value, child) =>
+                    Transform.scale(scale: value, child: child),
+              ),
+            ),
+          ),
+        );
+      }
+
       final body = Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Align(alignment: Alignment.centerRight, child: IconButton(
-            onPressed: () => Navigator.pop(ctx), icon: const Icon(Icons.close_rounded), tooltip: 'Close result')),
-          Center(child: SizedBox(width: 94, height: 74, child: CustomPaint(
-            painter: _OutcomeArtwork(accent: accent, gold: gold, victory: positive, draw: draw, abort: abort)))),
-          Text(data.title, textAlign: TextAlign.center,
-            style: TextStyle(fontSize: 28, height: 1.15, fontWeight: FontWeight.w800, color: accent)),
+          Align(
+            alignment: Alignment.centerRight,
+            child: IconButton(
+              onPressed: () => Navigator.pop(ctx),
+              icon: const Icon(Icons.close_rounded),
+              tooltip: 'Close result',
+            ),
+          ),
+          Center(
+            child: SizedBox(
+              width: 94,
+              height: 74,
+              child: CustomPaint(
+                painter: _OutcomeArtwork(
+                  accent: accent,
+                  gold: gold,
+                  victory: positive,
+                  draw: draw,
+                  abort: abort,
+                ),
+              ),
+            ),
+          ),
+          Text(
+            data.title,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 28,
+              height: 1.15,
+              fontWeight: FontWeight.w800,
+              color: accent,
+            ),
+          ),
           const SizedBox(height: 5),
-          Text(data.terminationReason, textAlign: TextAlign.center,
-            style: TextStyle(color: s.onSurfaceVariant, fontSize: 13)),
+          Text(
+            data.terminationReason,
+            textAlign: TextAlign.center,
+            style: TextStyle(color: s.onSurfaceVariant, fontSize: 13),
+          ),
           const SizedBox(height: 16),
-          Row(children: [
-            Expanded(child: _ResultPlayerCell(name: data.whiteName, countryCode: data.whiteCountryCode,
-              avatar: data.whiteAvatar, avatarUrl: data.whiteAvatarUrl,
-              ratingText: data.whiteRatingText, isAi: data.whiteIsAi)),
-            Padding(padding: const EdgeInsets.symmetric(horizontal: 8),
-              child: Text(score, style: TextStyle(fontSize: 23, fontWeight: FontWeight.w900,
-                color: s.onSurface, fontFeatures: const [FontFeature.tabularFigures()]))),
-            Expanded(child: _ResultPlayerCell(name: data.blackName, countryCode: data.blackCountryCode,
-              avatar: data.blackAvatar, avatarUrl: data.blackAvatarUrl,
-              ratingText: data.blackRatingText, isAi: data.blackIsAi || (data.opponentIsAi && !data.whiteIsAi))),
-          ]),
-          const SizedBox(height: 12),
-          Wrap(alignment: WrapAlignment.center, spacing: 9, runSpacing: 5,
+          Row(
             children: [
-              Text('${data.totalMoves} moves', style: TextStyle(color: s.onSurfaceVariant, fontSize: 11)),
-              Text(data.matchClassification, style: TextStyle(color: s.onSurfaceVariant, fontSize: 11)),
-              if (data.durationText != null) Text(data.durationText!, style: TextStyle(color: s.onSurfaceVariant, fontSize: 11)),
+              Expanded(
+                child: _ResultPlayerCell(
+                  name: data.whiteName,
+                  countryCode: data.whiteCountryCode,
+                  avatar: data.whiteAvatar,
+                  avatarUrl: data.whiteAvatarUrl,
+                  ratingText: data.whiteRatingText,
+                  isAi: data.whiteIsAi,
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                child: Text(
+                  score,
+                  style: TextStyle(
+                    fontSize: 23,
+                    fontWeight: FontWeight.w900,
+                    color: s.onSurface,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+              Expanded(
+                child: _ResultPlayerCell(
+                  name: data.blackName,
+                  countryCode: data.blackCountryCode,
+                  avatar: data.blackAvatar,
+                  avatarUrl: data.blackAvatarUrl,
+                  ratingText: data.blackRatingText,
+                  isAi:
+                      data.blackIsAi || (data.opponentIsAi && !data.whiteIsAi),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            alignment: WrapAlignment.center,
+            spacing: 9,
+            runSpacing: 5,
+            children: [
+              Text(
+                '${data.totalMoves} moves',
+                style: TextStyle(color: s.onSurfaceVariant, fontSize: 11),
+              ),
+              Text(
+                data.matchClassification,
+                style: TextStyle(color: s.onSurfaceVariant, fontSize: 11),
+              ),
+              if (data.durationText != null)
+                Text(
+                  data.durationText!,
+                  style: TextStyle(color: s.onSurfaceVariant, fontSize: 11),
+                ),
               if (data.openingName != null && data.openingName!.isNotEmpty)
-                Text(data.openingName!, style: TextStyle(color: s.onSurfaceVariant, fontSize: 11)),
-            ]),
-          if (hasRating || data.ratingPending || (!abort && (data.xpAwarded > 0 || data.apAwarded > 0))) ...[
+                Text(
+                  data.openingName!,
+                  style: TextStyle(color: s.onSurfaceVariant, fontSize: 11),
+                ),
+            ],
+          ),
+          if (hasRating ||
+              data.ratingPending ||
+              (!abort && (data.xpAwarded > 0 || data.apAwarded > 0))) ...[
             const Divider(height: 25),
             if (hasRating)
-              _RatingTransition(before: data.ratingBefore!, after: data.ratingAfter!, reduce: reduce)
+              _RatingTransition(
+                before: data.ratingBefore!,
+                after: data.ratingAfter!,
+                category: data.ratingCategory,
+                reduce: reduce,
+              )
             else if (data.ratingPending && !abort)
-              Text('Rating pending', textAlign: TextAlign.center, style: TextStyle(color: s.onSurfaceVariant)),
+              Text(
+                'Rating pending',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: s.onSurfaceVariant),
+              ),
             if (!abort && (data.xpAwarded > 0 || data.apAwarded > 0))
-              Wrap(alignment: WrapAlignment.center, spacing: 26, runSpacing: 10, children: [
-                if (data.xpAwarded > 0) _RewardNumber(label: 'XP', value: data.xpAwarded, color: accent, reduce: reduce),
-                if (data.apAwarded > 0) _RewardNumber(label: 'AP', value: data.apAwarded, color: gold, reduce: reduce),
-              ]),
+              Wrap(
+                alignment: WrapAlignment.center,
+                spacing: 26,
+                runSpacing: 10,
+                children: [
+                  if (data.xpAwarded > 0)
+                    _RewardNumber(
+                      label: 'XP',
+                      value: data.xpAwarded,
+                      color: accent,
+                      reduce: reduce,
+                    ),
+                  if (data.apAwarded > 0)
+                    _RewardNumber(
+                      label: 'AP',
+                      value: data.apAwarded,
+                      color: gold,
+                      reduce: reduce,
+                    ),
+                ],
+              ),
           ],
           if (!abort && (hasUnlock || data.progression != null)) ...[
             const Divider(height: 24),
             if (hasUnlock)
-              Row(children: [
-                if (data.unlockArtwork != null) ...[data.unlockArtwork!, const SizedBox(width: 12)],
-                Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text('KINGDOM UNLOCKED', style: TextStyle(fontSize: 10, letterSpacing: 1, color: gold, fontWeight: FontWeight.w800)),
-                  if (data.unlockedArmyName != null) Text(data.unlockedArmyName!, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
-                  if (data.unlockedOpponentName != null) Text('Next: ${data.unlockedOpponentName}', style: TextStyle(color: s.onSurfaceVariant)),
-                ])),
-              ]),
+              Row(
+                children: [
+                  if (data.unlockArtwork != null) ...[
+                    data.unlockArtwork!,
+                    const SizedBox(width: 12),
+                  ],
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'KINGDOM UNLOCKED',
+                          style: TextStyle(
+                            fontSize: 10,
+                            letterSpacing: 1,
+                            color: gold,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        if (data.unlockedArmyName != null)
+                          Text(
+                            data.unlockedArmyName!,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w800,
+                              fontSize: 16,
+                            ),
+                          ),
+                        if (data.unlockedOpponentName != null)
+                          Text(
+                            'Next: ${data.unlockedOpponentName}',
+                            style: TextStyle(color: s.onSurfaceVariant),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
             if (data.progression != null) ...[
               const SizedBox(height: 10),
-              Text(data.progressionLabel ?? 'Kingdom progress', style: TextStyle(color: s.onSurfaceVariant, fontSize: 11)),
+              Text(
+                data.progressionLabel ?? 'Kingdom progress',
+                style: TextStyle(color: s.onSurfaceVariant, fontSize: 11),
+              ),
               const SizedBox(height: 6),
-              TweenAnimationBuilder<double>(tween: Tween(begin: reduce ? data.progression! : 0, end: data.progression!),
-                duration: reduce ? Duration.zero : const Duration(milliseconds: 450),
-                builder: (_, v, _) => LinearProgressIndicator(value: v.clamp(0.0, 1.0).toDouble(), color: gold)),
+              TweenAnimationBuilder<double>(
+                tween: Tween(
+                  begin: reduce ? data.progression! : 0,
+                  end: data.progression!,
+                ),
+                duration: reduce
+                    ? Duration.zero
+                    : const Duration(milliseconds: 450),
+                builder: (_, v, _) => LinearProgressIndicator(
+                  value: v.clamp(0.0, 1.0).toDouble(),
+                  color: gold,
+                ),
+              ),
             ],
           ],
           const SizedBox(height: 20),
           FilledButton.icon(
-            icon: Icon(data.isCampaign && onContinue != null ? Icons.arrow_forward_rounded : Icons.auto_graph_rounded),
-            label: Text(data.isCampaign && onContinue != null ? continueLabel : abort ? 'New Game' : 'Game Review'),
-            style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
-            onPressed: () => run(data.isCampaign && onContinue != null ? onContinue : abort ? onNewGame : onGameReview)),
+            icon: Icon(
+              data.isCampaign && onContinue != null
+                  ? Icons.arrow_forward_rounded
+                  : Icons.auto_graph_rounded,
+            ),
+            label: Text(
+              data.isCampaign && onContinue != null
+                  ? continueLabel
+                  : abort
+                  ? 'New Game'
+                  : 'Game Review',
+            ),
+            style: FilledButton.styleFrom(
+              minimumSize: const Size.fromHeight(48),
+            ),
+            onPressed: () => run(
+              data.isCampaign && onContinue != null
+                  ? onContinue
+                  : abort
+                  ? onNewGame
+                  : onGameReview,
+            ),
+          ),
           const SizedBox(height: 8),
-          Wrap(spacing: 10, runSpacing: 4, alignment: WrapAlignment.center, children: [
-            if (data.isCampaign && !abort) OutlinedButton(onPressed: () => run(onGameReview), child: const Text('Game Review')),
-            if (!abort && onRematch != null)
-              OutlinedButton(onPressed: () => run(onRematch), child: Text(rematchLabel)),
-            if (!data.isCampaign && !abort)
-              OutlinedButton(onPressed: () => run(onNewGame), child: const Text('New Game')),
-            TextButton(onPressed: () => run(onReturnHome), child: const Text('Home')),
-          ]),
+          Wrap(
+            spacing: 10,
+            runSpacing: 4,
+            alignment: WrapAlignment.center,
+            children: [
+              if (data.isCampaign && !abort)
+                OutlinedButton(
+                  onPressed: () => run(onGameReview),
+                  child: const Text('Game Review'),
+                ),
+              if (!abort && onRematch != null)
+                OutlinedButton(
+                  onPressed: () => run(onRematch),
+                  child: Text(rematchLabel),
+                ),
+              if (!data.isCampaign && !abort)
+                OutlinedButton(
+                  onPressed: () => run(onNewGame),
+                  child: const Text('New Game'),
+                ),
+              TextButton(
+                onPressed: () => run(onReturnHome),
+                child: const Text('Home'),
+              ),
+            ],
+          ),
           if (!abort && data.pgn.isNotEmpty)
-            Wrap(alignment: WrapAlignment.center, children: [
-              TextButton.icon(icon: const Icon(Icons.copy, size: 15), label: const Text('Copy PGN'),
-                onPressed: () {
-                  Clipboard.setData(ClipboardData(text: data.pgn));
-                  ScaffoldMessenger.of(ctx).showSnackBar(const SnackBar(content: Text('PGN copied')));
-                }),
-              if (onViewOpponentProfile != null)
-                TextButton(onPressed: () => run(onViewOpponentProfile), child: const Text('Opponent')),
-            ]),
+            Wrap(
+              alignment: WrapAlignment.center,
+              children: [
+                TextButton.icon(
+                  icon: const Icon(Icons.copy, size: 15),
+                  label: const Text('Copy PGN'),
+                  onPressed: copyPgn,
+                ),
+                if (onViewOpponentProfile != null)
+                  TextButton(
+                    onPressed: () => run(onViewOpponentProfile),
+                    child: const Text('Opponent'),
+                  ),
+              ],
+            ),
         ],
       );
       return Dialog(
@@ -207,14 +549,22 @@ Future<void> showPostGameResultModal(
         backgroundColor: s.surface,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
         child: ConstrainedBox(
-          constraints: BoxConstraints(maxWidth: 410, maxHeight: MediaQuery.sizeOf(ctx).height * 0.86),
+          constraints: BoxConstraints(
+            maxWidth: 410,
+            maxHeight: MediaQuery.sizeOf(ctx).height * 0.86,
+          ),
           child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(20, 4, 20, 16),
-            child: TweenAnimationBuilder<double>(tween: Tween(begin: reduce ? 1 : .94, end: 1),
-              duration: reduce ? Duration.zero : const Duration(milliseconds: 260),
+            child: TweenAnimationBuilder<double>(
+              tween: Tween(begin: reduce ? 1 : .94, end: 1),
+              duration: reduce
+                  ? Duration.zero
+                  : const Duration(milliseconds: 260),
               curve: Curves.easeOutCubic,
               child: body,
-              builder: (_, value, child) => Transform.scale(scale: value, child: child)),
+              builder: (_, value, child) =>
+                  Transform.scale(scale: value, child: child),
+            ),
           ),
         ),
       );
@@ -222,86 +572,1062 @@ Future<void> showPostGameResultModal(
   );
 }
 
-class _RatingTransition extends StatelessWidget {
-  final int before, after;
+const _victorySurface = Color(0xFF062625);
+const _victoryCream = Color(0xFFFFF5E4);
+const _victoryMuted = Color(0xFFB9CFCA);
+const _victoryMint = Color(0xFF64F2B7);
+const _victoryGold = Color(0xFFFFD581);
+
+/// Dedicated mobile victory composition. No identity, game score, reward or
+/// unlock text exists inside the illustration assets.
+class _VictoryResultBody extends StatelessWidget {
+  final PostGameResultData data;
   final bool reduce;
-  const _RatingTransition({required this.before, required this.after, required this.reduce});
-  @override Widget build(BuildContext context) {
-    final s = Theme.of(context).colorScheme;
-    final delta = after - before;
-    final color = delta > 0 ? (s.brightness == Brightness.dark ? const Color(0xFF62E5AD) : const Color(0xFF24704F))
-      : delta < 0 ? (s.brightness == Brightness.dark ? const Color(0xFFE56873) : const Color(0xFFA12C39)) : s.onSurfaceVariant;
-    return Column(children: [
-      Text('OVERALL ELO', style: TextStyle(color: s.onSurfaceVariant, fontSize: 10, letterSpacing: 1, fontWeight: FontWeight.w700)),
-      const SizedBox(height: 3),
-      TweenAnimationBuilder<double>(tween: Tween(begin: reduce ? after.toDouble() : before.toDouble(), end: after.toDouble()),
-        duration: reduce ? Duration.zero : const Duration(milliseconds: 450),
-        builder: (_, value, _) => Text('$before → ${value.round()}', style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w800, fontFeatures: [FontFeature.tabularFigures()]))),
-      if (delta != 0) Text(delta > 0 ? '+$delta' : '−${delta.abs()}', style: TextStyle(color: color, fontWeight: FontWeight.w800)),
-      if (delta == 0) Text('Unchanged', style: TextStyle(color: color, fontSize: 12)),
-    ]);
+  final String score, rematchLabel, continueLabel;
+  final VoidCallback onClose, onGameReview, onNewGame, onReturnHome, onCopyPgn;
+  final VoidCallback? onContinue, onRematch, onViewOpponentProfile;
+
+  const _VictoryResultBody({
+    required this.data,
+    required this.reduce,
+    required this.score,
+    required this.onClose,
+    required this.onGameReview,
+    required this.onNewGame,
+    required this.onReturnHome,
+    required this.onCopyPgn,
+    required this.rematchLabel,
+    required this.continueLabel,
+    this.onContinue,
+    this.onRematch,
+    this.onViewOpponentProfile,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final campaignContinue = data.isCampaign && onContinue != null;
+    final hasRating = data.ratingBefore != null && data.ratingAfter != null;
+    final hasRewards = data.xpAwarded > 0 || data.apAwarded > 0;
+    final hasUnlock =
+        data.unlockedArmyName != null || data.unlockedOpponentName != null;
+    final whiteWon = data.score == '1-0';
+    final blackWon = data.score == '0-1';
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _VictoryHeader(
+          title: data.title,
+          reason: data.terminationReason,
+          onClose: onClose,
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(11, 2, 11, 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: _VictoryPlayer(
+                      name: data.whiteName,
+                      countryCode: data.whiteCountryCode,
+                      avatar: data.whiteAvatar,
+                      avatarUrl: data.whiteAvatarUrl,
+                      ratingText: data.whiteRatingText,
+                      isAi: data.whiteIsAi,
+                      won: whiteWon,
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.only(top: 15, left: 2, right: 2),
+                    child: Text.rich(
+                      TextSpan(
+                        style: const TextStyle(
+                          fontSize: 29,
+                          height: 1.1,
+                          fontWeight: FontWeight.w900,
+                          color: _victoryCream,
+                          fontFeatures: [FontFeature.tabularFigures()],
+                        ),
+                        children: (whiteWon || blackWon)
+                            ? [
+                                TextSpan(
+                                  text: whiteWon ? '1' : '0',
+                                  style: TextStyle(
+                                    color: whiteWon
+                                        ? _victoryMint
+                                        : _victoryCream,
+                                  ),
+                                ),
+                                const TextSpan(text: ' – '),
+                                TextSpan(
+                                  text: blackWon ? '1' : '0',
+                                  style: TextStyle(
+                                    color: blackWon
+                                        ? _victoryMint
+                                        : _victoryCream,
+                                  ),
+                                ),
+                              ]
+                            : [TextSpan(text: score)],
+                      ),
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
+                  Expanded(
+                    child: _VictoryPlayer(
+                      name: data.blackName,
+                      countryCode: data.blackCountryCode,
+                      avatar: data.blackAvatar,
+                      avatarUrl: data.blackAvatarUrl,
+                      ratingText: data.blackRatingText,
+                      isAi:
+                          data.blackIsAi ||
+                          (data.opponentIsAi && !data.whiteIsAi),
+                      won: blackWon,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                alignment: WrapAlignment.center,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 7,
+                runSpacing: 3,
+                children: [
+                  const Icon(
+                    Icons.person_rounded,
+                    size: 14,
+                    color: _victoryMuted,
+                  ),
+                  Text(
+                    '${data.totalMoves} moves',
+                    style: const TextStyle(
+                      fontSize: 10.5,
+                      height: 1.1,
+                      color: _victoryMuted,
+                    ),
+                  ),
+                  if (!data.isCampaign &&
+                      data.matchClassification.isNotEmpty) ...[
+                    const Text('·', style: TextStyle(color: _victoryMuted)),
+                    Text(
+                      data.matchClassification,
+                      style: const TextStyle(
+                        fontSize: 11,
+                        color: _victoryMuted,
+                      ),
+                    ),
+                  ],
+                  if (data.openingName?.isNotEmpty == true) ...[
+                    const Text('·', style: TextStyle(color: _victoryMuted)),
+                    Text(
+                      data.openingName!,
+                      style: const TextStyle(
+                        fontSize: 11,
+                        color: _victoryCream,
+                      ),
+                    ),
+                  ],
+                  if (data.durationText != null) ...[
+                    const Text('·', style: TextStyle(color: _victoryMuted)),
+                    Text(
+                      data.durationText!,
+                      style: const TextStyle(
+                        fontSize: 11,
+                        color: _victoryMuted,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              if (hasRating || data.ratingPending) ...[
+                const Divider(height: 22, color: Color(0xFF547872)),
+                if (hasRating)
+                  _RatingTransition(
+                    before: data.ratingBefore!,
+                    after: data.ratingAfter!,
+                    category: data.ratingCategory,
+                    reduce: reduce,
+                    victoryStyle: true,
+                  )
+                else
+                  const Text(
+                    'Rating pending',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: _victoryMuted),
+                  ),
+              ],
+              if (hasRewards) ...[
+                const Divider(height: 12, color: Color(0xFF547872)),
+                Row(
+                  children: [
+                    if (data.xpAwarded > 0)
+                      Expanded(
+                        child: _VictoryReward(
+                          label: 'XP',
+                          value: data.xpAwarded,
+                          color: _victoryMint,
+                          reduce: reduce,
+                        ),
+                      ),
+                    if (data.xpAwarded > 0 && data.apAwarded > 0)
+                      Container(
+                        width: 1,
+                        height: 20,
+                        color: const Color(0xFF547872),
+                      ),
+                    if (data.apAwarded > 0)
+                      Expanded(
+                        child: _VictoryReward(
+                          label: 'AP',
+                          value: data.apAwarded,
+                          color: _victoryGold,
+                          reduce: reduce,
+                        ),
+                      ),
+                  ],
+                ),
+                const Divider(height: 12, color: Color(0xFF547872)),
+              ],
+              if (hasUnlock) ...[
+                if (!hasRewards) const SizedBox(height: 12),
+                _KingdomUnlockBanner(data: data),
+              ] else if (data.progression != null) ...[
+                const SizedBox(height: 12),
+                Text(
+                  data.progressionLabel ?? 'Kingdom progress',
+                  style: const TextStyle(color: _victoryMuted, fontSize: 11),
+                ),
+                const SizedBox(height: 5),
+                TweenAnimationBuilder<double>(
+                  tween: Tween(
+                    begin: reduce ? data.progression! : 0,
+                    end: data.progression!,
+                  ),
+                  duration: reduce
+                      ? Duration.zero
+                      : const Duration(milliseconds: 450),
+                  builder: (_, value, _) => LinearProgressIndicator(
+                    value: value.clamp(0.0, 1.0).toDouble(),
+                    color: _victoryGold,
+                    backgroundColor: const Color(0xFF234D47),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 12),
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(15),
+                  boxShadow: const [
+                    BoxShadow(color: Color(0xFF087652), offset: Offset(0, 4)),
+                  ],
+                ),
+                child: FilledButton(
+                  style: FilledButton.styleFrom(
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(15),
+                    ),
+                    backgroundColor: _victoryMint,
+                    foregroundColor: const Color(0xFF04251B),
+                    minimumSize: const Size.fromHeight(44),
+                    padding: const EdgeInsets.symmetric(
+                      vertical: 8,
+                      horizontal: 12,
+                    ),
+                  ),
+                  onPressed: campaignContinue ? onContinue : onGameReview,
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Flexible(
+                        child: Text(
+                          campaignContinue ? continueLabel : 'Game Review',
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      const Icon(Icons.arrow_forward_rounded, size: 23),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (campaignContinue)
+                    Expanded(
+                      child: _VictoryAction(
+                        icon: Icons.bar_chart_rounded,
+                        label: 'Game Review',
+                        onPressed: onGameReview,
+                      ),
+                    ),
+                  if (onRematch != null)
+                    Expanded(
+                      child: _VictoryAction(
+                        icon: Icons.autorenew_rounded,
+                        label: rematchLabel,
+                        onPressed: onRematch!,
+                      ),
+                    ),
+                  if (!campaignContinue)
+                    Expanded(
+                      child: _VictoryAction(
+                        icon: Icons.add_circle_outline_rounded,
+                        label: 'New Game',
+                        onPressed: onNewGame,
+                      ),
+                    ),
+                  Expanded(
+                    child: _VictoryAction(
+                      icon: Icons.home_outlined,
+                      label: 'Home',
+                      onPressed: onReturnHome,
+                    ),
+                  ),
+                  if (data.pgn.isNotEmpty)
+                    Expanded(
+                      child: _VictoryAction(
+                        icon: Icons.copy_rounded,
+                        label: 'Copy PGN',
+                        onPressed: onCopyPgn,
+                      ),
+                    ),
+                ],
+              ),
+              if (onViewOpponentProfile != null)
+                TextButton(
+                  onPressed: onViewOpponentProfile,
+                  style: TextButton.styleFrom(foregroundColor: _victoryMint),
+                  child: const Text('Opponent profile'),
+                ),
+            ],
+          ),
+        ),
+      ],
+    );
   }
 }
+
+class _VictoryHeader extends StatelessWidget {
+  final String title, reason;
+  final VoidCallback onClose;
+  const _VictoryHeader({
+    required this.title,
+    required this.reason,
+    required this.onClose,
+  });
+
+  @override
+  Widget build(BuildContext context) => Stack(
+    children: [
+      Positioned.fill(
+        child: Image.asset(
+          'assets/results/victory_hero.webp',
+          key: const ValueKey('victory-hero-art'),
+          fit: BoxFit.fitWidth,
+          alignment: Alignment.topCenter,
+          errorBuilder: (_, _, _) => const ColoredBox(color: _victorySurface),
+        ),
+      ),
+      Positioned.fill(
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [
+                Colors.transparent,
+                const Color(0x33062625),
+                _victorySurface,
+              ],
+              stops: const [.44, .62, 1],
+            ),
+          ),
+        ),
+      ),
+      SizedBox(
+        width: double.infinity,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 74, 12, 4),
+          child: Column(
+            children: [
+              Text(
+                title,
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  color: _victoryCream,
+                  fontFamily: 'Fraunces',
+                  fontSize: 38,
+                  height: 1.05,
+                  letterSpacing: -1,
+                  fontWeight: FontWeight.w800,
+                  shadows: [Shadow(color: Colors.black54, blurRadius: 5)],
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                reason,
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  color: _victoryMint,
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                  height: 1.15,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+      Positioned(
+        top: 0,
+        right: 1,
+        child: IconButton(
+          onPressed: onClose,
+          color: _victoryCream,
+          icon: const Icon(Icons.close_rounded, size: 23),
+          tooltip: 'Close result',
+        ),
+      ),
+    ],
+  );
+}
+
+class _VictoryPlayer extends StatelessWidget {
+  final String name, countryCode;
+  final String? avatarUrl, ratingText;
+  final Widget? avatar;
+  final bool isAi, won;
+  const _VictoryPlayer({
+    required this.name,
+    required this.countryCode,
+    this.avatarUrl,
+    this.avatar,
+    this.ratingText,
+    required this.isAi,
+    required this.won,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final hasFlag = countryCode.isNotEmpty && countryCode.toUpperCase() != 'UN';
+    final fallback = Icon(
+      isAi ? Icons.smart_toy_outlined : Icons.person_outline,
+      size: 30,
+      color: _victoryCream,
+    );
+    return Column(
+      children: [
+        Stack(
+          alignment: Alignment.bottomCenter,
+          clipBehavior: Clip.none,
+          children: [
+            Container(
+              width: 55,
+              height: 55,
+              padding: const EdgeInsets.all(2),
+              decoration: BoxDecoration(
+                color: const Color(0xFF224943),
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: won ? _victoryMint : _victoryGold,
+                  width: 2,
+                ),
+              ),
+              child: ClipOval(
+                child:
+                    avatar ??
+                    (avatarUrl != null && avatarUrl!.isNotEmpty
+                        ? Image.network(
+                            avatarUrl!,
+                            fit: BoxFit.cover,
+                            errorBuilder: (_, _, _) => Center(child: fallback),
+                          )
+                        : Center(child: fallback)),
+              ),
+            ),
+            if (hasFlag)
+              Positioned(
+                bottom: -3,
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: _victorySurface,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: _victorySurface, width: 1),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: CountryFlagWidget(
+                    countryCode: countryCode,
+                    width: 22,
+                    height: 14,
+                  ),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 5),
+        Text(
+          name,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          textAlign: TextAlign.center,
+          style: const TextStyle(
+            fontSize: 11.5,
+            height: 1.1,
+            color: _victoryCream,
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+        if (ratingText != null || isAi)
+          Wrap(
+            alignment: WrapAlignment.center,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 4,
+            children: [
+              if (ratingText != null)
+                Text(
+                  ratingText!,
+                  style: const TextStyle(
+                    fontSize: 10.5,
+                    height: 1.1,
+                    color: _victoryMuted,
+                  ),
+                ),
+              if (isAi)
+                const Text(
+                  'AI',
+                  style: TextStyle(
+                    fontSize: 10,
+                    height: 1.1,
+                    color: _victoryMint,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+            ],
+          ),
+      ],
+    );
+  }
+}
+
+class _VictoryReward extends StatelessWidget {
+  final String label;
+  final int value;
+  final Color color;
+  final bool reduce;
+  const _VictoryReward({
+    required this.label,
+    required this.value,
+    required this.color,
+    required this.reduce,
+  });
+
+  @override
+  Widget build(BuildContext context) => FittedBox(
+    fit: BoxFit.scaleDown,
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (label == 'XP')
+          const Icon(Icons.bolt_rounded, color: _victoryMint, size: 22)
+        else
+          Container(
+            width: 22,
+            height: 22,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              gradient: const LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  Color(0xFFFFE8B5),
+                  Color(0xFFE4A83D),
+                  Color(0xFF90601C),
+                ],
+              ),
+              border: Border.all(color: _victoryGold, width: 1),
+            ),
+            child: const Icon(
+              Icons.star_rounded,
+              color: Color(0xFFFFF2CE),
+              size: 16,
+            ),
+          ),
+        const SizedBox(width: 5),
+        _RewardNumber(
+          label: label,
+          value: value,
+          color: color,
+          reduce: reduce,
+          fontSize: 18.5,
+        ),
+      ],
+    ),
+  );
+}
+
+class _KingdomUnlockBanner extends StatelessWidget {
+  final PostGameResultData data;
+  const _KingdomUnlockBanner({required this.data});
+
+  @override
+  Widget build(BuildContext context) {
+    final next = data.unlockedOpponentName;
+    final name = next ?? data.unlockedArmyName!;
+    final hasArtwork = data.unlockArtwork != null;
+    return Container(
+      key: const ValueKey('kingdom-unlock-banner'),
+      padding: const EdgeInsets.all(1),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFF527A74)),
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(13),
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: Image.asset(
+                'assets/results/kingdom_landscape.webp',
+                fit: BoxFit.cover,
+                alignment: Alignment.centerRight,
+                errorBuilder: (_, _, _) =>
+                    const ColoredBox(color: _victorySurface),
+              ),
+            ),
+            Positioned.fill(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    colors: [
+                      const Color(0xF9062625),
+                      const Color(0xC7062625),
+                      const Color(0x27062625),
+                    ],
+                    stops: [0, .48, 1],
+                  ),
+                ),
+              ),
+            ),
+            Padding(
+              padding: EdgeInsets.fromLTRB(12, 6, hasArtwork ? 105 : 12, 6),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 65),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(
+                          Icons.lock_open_rounded,
+                          color: _victoryGold,
+                          size: 17,
+                        ),
+                        const SizedBox(width: 5),
+                        Expanded(
+                          child: Text(
+                            next != null ? 'KINGDOM UNLOCKED' : 'ARMY UNLOCKED',
+                            style: const TextStyle(
+                              color: _victoryGold,
+                              fontWeight: FontWeight.w800,
+                              fontSize: 10,
+                              letterSpacing: .8,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      name,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: _victoryCream,
+                        fontFamily: 'Fraunces',
+                        fontWeight: FontWeight.w800,
+                        fontSize: 24,
+                        height: 1.05,
+                      ),
+                    ),
+                    if (data.unlockedOpponentRating != null)
+                      Text(
+                        '${data.unlockedOpponentRating} Elo',
+                        style: const TextStyle(
+                          color: _victoryMuted,
+                          fontSize: 12.5,
+                          height: 1.1,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    if (next != null && data.unlockedArmyName != null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Text(
+                          data.unlockedArmyName!,
+                          style: const TextStyle(
+                            color: _victoryMuted,
+                            fontSize: 10,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            if (hasArtwork)
+              Positioned(
+                right: 0,
+                top: 0,
+                bottom: 0,
+                width: 108,
+                child: Center(
+                  key: const ValueKey('kingdom-unlock-portrait'),
+                  child: data.unlockArtwork,
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _VictoryAction extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final VoidCallback onPressed;
+  const _VictoryAction({
+    required this.icon,
+    required this.label,
+    required this.onPressed,
+  });
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    button: true,
+    label: label,
+    excludeSemantics: true,
+    onTap: onPressed,
+    child: InkWell(
+      onTap: onPressed,
+      borderRadius: BorderRadius.circular(10),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 48),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 1, vertical: 4),
+          child: Column(
+            children: [
+              Icon(icon, color: _victoryCream, size: 20),
+              const SizedBox(height: 3),
+              Text(
+                label,
+                maxLines: 2,
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  color: _victoryCream,
+                  fontSize: 10.5,
+                  letterSpacing: -.2,
+                  height: 1.1,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+class _RatingTransition extends StatelessWidget {
+  final int before, after;
+  final String? category;
+  final bool reduce;
+  final bool victoryStyle;
+  const _RatingTransition({
+    required this.before,
+    required this.after,
+    required this.reduce,
+    this.category,
+    this.victoryStyle = false,
+  });
+  @override
+  Widget build(BuildContext context) {
+    final s = Theme.of(context).colorScheme;
+    final delta = after - before;
+    final dark = victoryStyle || s.brightness == Brightness.dark;
+    final color = delta > 0
+        ? (dark ? const Color(0xFF62E5AD) : const Color(0xFF24704F))
+        : delta < 0
+        ? (dark ? const Color(0xFFE56873) : const Color(0xFFA12C39))
+        : victoryStyle
+        ? _victoryMuted
+        : s.onSurfaceVariant;
+    return Column(
+      children: [
+        Text(
+          category == null ? 'OVERALL ELO' : '${category!.toUpperCase()} ELO',
+          style: TextStyle(
+            color: victoryStyle ? _victoryMuted : s.onSurfaceVariant,
+            fontSize: 10,
+            letterSpacing: 1,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        const SizedBox(height: 3),
+        TweenAnimationBuilder<double>(
+          tween: Tween(
+            begin: reduce ? after.toDouble() : before.toDouble(),
+            end: after.toDouble(),
+          ),
+          duration: reduce ? Duration.zero : const Duration(milliseconds: 450),
+          builder: (_, value, _) => Text(
+            '$before → ${value.round()}',
+            style: TextStyle(
+              color: victoryStyle ? _victoryCream : null,
+              fontSize: 24,
+              fontWeight: FontWeight.w800,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        ),
+        if (delta != 0)
+          Text(
+            delta > 0 ? '+$delta' : '−${delta.abs()}',
+            style: TextStyle(color: color, fontWeight: FontWeight.w800),
+          ),
+        if (delta == 0)
+          Text('Unchanged', style: TextStyle(color: color, fontSize: 12)),
+      ],
+    );
+  }
+}
+
 class _RewardNumber extends StatelessWidget {
-  final String label; final int value; final Color color; final bool reduce;
-  const _RewardNumber({required this.label, required this.value, required this.color, required this.reduce});
-  @override Widget build(BuildContext context) => TweenAnimationBuilder<double>(
+  final double fontSize;
+  final String label;
+  final int value;
+  final Color color;
+  final bool reduce;
+  const _RewardNumber({
+    required this.label,
+    required this.value,
+    required this.color,
+    required this.reduce,
+    this.fontSize = 20,
+  });
+  @override
+  Widget build(BuildContext context) => TweenAnimationBuilder<double>(
     tween: Tween(begin: reduce ? value.toDouble() : 0, end: value.toDouble()),
     duration: reduce ? Duration.zero : const Duration(milliseconds: 420),
-    builder: (_, n, _) => Text('+${n.round()} $label', style: TextStyle(color: color, fontSize: 20, fontWeight: FontWeight.w800)));
+    builder: (_, n, _) => Text(
+      '+${n.round()} $label',
+      style: TextStyle(
+        color: color,
+        fontSize: fontSize,
+        height: 1.12,
+        fontWeight: FontWeight.w800,
+      ),
+    ),
+  );
 }
+
 class _ResultPlayerCell extends StatelessWidget {
   final String name, countryCode;
   final Widget? avatar;
   final String? avatarUrl, ratingText;
   final bool isAi;
-  const _ResultPlayerCell({required this.name, required this.countryCode, this.avatar, this.avatarUrl, this.ratingText, required this.isAi});
-  @override Widget build(BuildContext context) {
+  const _ResultPlayerCell({
+    required this.name,
+    required this.countryCode,
+    this.avatar,
+    this.avatarUrl,
+    this.ratingText,
+    required this.isAi,
+  });
+  @override
+  Widget build(BuildContext context) {
     final s = Theme.of(context).colorScheme;
-    return Column(children: [
-      avatar ?? CircleAvatar(radius: 23, backgroundColor: s.surfaceContainerHighest,
-        child: avatarUrl != null && avatarUrl!.isNotEmpty
-          ? ClipOval(child: Image.network(avatarUrl!, width: 46, height: 46, fit: BoxFit.cover, errorBuilder: (_, _, _) => Icon(isAi ? Icons.smart_toy_outlined : Icons.person_outline, color: s.onSurface)))
-          : Icon(isAi ? Icons.smart_toy_outlined : Icons.person_outline, color: s.onSurface)),
-      const SizedBox(height: 5),
-      Text(name, maxLines: 2, overflow: TextOverflow.ellipsis, textAlign: TextAlign.center, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
-      Wrap(alignment: WrapAlignment.center, spacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
-        CountryFlagWidget(countryCode: countryCode, width: 14, height: 10),
-        if (ratingText != null) Text(ratingText!, style: TextStyle(fontSize: 10, color: s.onSurfaceVariant)),
-        if (isAi) Text('AI', style: TextStyle(color: s.primary, fontSize: 10, fontWeight: FontWeight.w800)),
-      ]),
-    ]);
+    return Column(
+      children: [
+        avatar ??
+            CircleAvatar(
+              radius: 23,
+              backgroundColor: s.surfaceContainerHighest,
+              child: avatarUrl != null && avatarUrl!.isNotEmpty
+                  ? ClipOval(
+                      child: Image.network(
+                        avatarUrl!,
+                        width: 46,
+                        height: 46,
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, _, _) => Icon(
+                          isAi
+                              ? Icons.smart_toy_outlined
+                              : Icons.person_outline,
+                          color: s.onSurface,
+                        ),
+                      ),
+                    )
+                  : Icon(
+                      isAi ? Icons.smart_toy_outlined : Icons.person_outline,
+                      color: s.onSurface,
+                    ),
+            ),
+        const SizedBox(height: 5),
+        Text(
+          name,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          textAlign: TextAlign.center,
+          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
+        ),
+        Wrap(
+          alignment: WrapAlignment.center,
+          spacing: 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            CountryFlagWidget(countryCode: countryCode, width: 14, height: 10),
+            if (ratingText != null)
+              Text(
+                ratingText!,
+                style: TextStyle(fontSize: 10, color: s.onSurfaceVariant),
+              ),
+            if (isAi)
+              Text(
+                'AI',
+                style: TextStyle(
+                  color: s.primary,
+                  fontSize: 10,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+          ],
+        ),
+      ],
+    );
   }
 }
 
 /// Original, lightweight geometric chess crown artwork; no bitmap animation or external assets.
 class _OutcomeArtwork extends CustomPainter {
-  final Color accent, gold; final bool victory, draw, abort;
-  const _OutcomeArtwork({required this.accent, required this.gold, required this.victory, required this.draw, required this.abort});
-  @override void paint(Canvas c, Size size) {
-    c.save(); c.scale(size.width / 94, size.height / 74);
+  final Color accent, gold;
+  final bool victory, draw, abort;
+  const _OutcomeArtwork({
+    required this.accent,
+    required this.gold,
+    required this.victory,
+    required this.draw,
+    required this.abort,
+  });
+  @override
+  void paint(Canvas c, Size size) {
+    c.save();
+    c.scale(size.width / 94, size.height / 74);
     final p = Paint()..color = accent.withValues(alpha: .14);
     c.drawOval(const Rect.fromLTWH(7, 4, 80, 65), p);
     if (abort) {
-      c.drawCircle(const Offset(47, 35), 20, Paint()..color=accent..style=PaintingStyle.stroke..strokeWidth=3);
-      c.drawLine(const Offset(34,22), const Offset(60,48), Paint()..color=accent..strokeWidth=3);
+      c.drawCircle(
+        const Offset(47, 35),
+        20,
+        Paint()
+          ..color = accent
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 3,
+      );
+      c.drawLine(
+        const Offset(34, 22),
+        const Offset(60, 48),
+        Paint()
+          ..color = accent
+          ..strokeWidth = 3,
+      );
     } else if (draw) {
       for (final x in [18.0, 50.0]) {
-        final path = Path()..moveTo(x, 55)..lineTo(x+4, 47)..lineTo(x+8, 27)..lineTo(x+4, 23)..lineTo(x+4, 18)..lineTo(x+24,18)..lineTo(x+24,23)..lineTo(x+20,27)..lineTo(x+24,47)..lineTo(x+28,55)..close();
-        c.drawPath(path, Paint()..color=accent.withValues(alpha: .65));
+        final path = Path()
+          ..moveTo(x, 55)
+          ..lineTo(x + 4, 47)
+          ..lineTo(x + 8, 27)
+          ..lineTo(x + 4, 23)
+          ..lineTo(x + 4, 18)
+          ..lineTo(x + 24, 18)
+          ..lineTo(x + 24, 23)
+          ..lineTo(x + 20, 27)
+          ..lineTo(x + 24, 47)
+          ..lineTo(x + 28, 55)
+          ..close();
+        c.drawPath(path, Paint()..color = accent.withValues(alpha: .65));
       }
     } else {
-      final path = Path()..moveTo(17,22)..lineTo(31,33)..lineTo(47,10)..lineTo(63,33)..lineTo(77,22)..lineTo(68,53)..lineTo(26,53)..close();
-      c.drawPath(path, Paint()..color=(victory ? gold : accent).withValues(alpha: .85));
-      c.drawPath(path, Paint()..color=(victory ? accent : accent.withValues(alpha: .7))..style=PaintingStyle.stroke..strokeWidth=1.4);
-      c.drawRRect(RRect.fromRectAndRadius(const Rect.fromLTWH(25,56,44,6), const Radius.circular(2)), Paint()..color=(victory ? gold : accent));
+      final path = Path()
+        ..moveTo(17, 22)
+        ..lineTo(31, 33)
+        ..lineTo(47, 10)
+        ..lineTo(63, 33)
+        ..lineTo(77, 22)
+        ..lineTo(68, 53)
+        ..lineTo(26, 53)
+        ..close();
+      c.drawPath(
+        path,
+        Paint()..color = (victory ? gold : accent).withValues(alpha: .85),
+      );
+      c.drawPath(
+        path,
+        Paint()
+          ..color = (victory ? accent : accent.withValues(alpha: .7))
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.4,
+      );
+      c.drawRRect(
+        RRect.fromRectAndRadius(
+          const Rect.fromLTWH(25, 56, 44, 6),
+          const Radius.circular(2),
+        ),
+        Paint()..color = (victory ? gold : accent),
+      );
       if (victory) {
-        for (final pt in [const Offset(10,15), const Offset(83,12), const Offset(8,49), const Offset(87,47)]) { c.drawCircle(pt, 2, Paint()..color=gold.withValues(alpha:.7)); }
+        for (final pt in [
+          const Offset(10, 15),
+          const Offset(83, 12),
+          const Offset(8, 49),
+          const Offset(87, 47),
+        ]) {
+          c.drawCircle(pt, 2, Paint()..color = gold.withValues(alpha: .7));
+        }
       } else {
-        c.drawPath(Path()..moveTo(49,20)..lineTo(42,36)..lineTo(53,40)..lineTo(45,53), Paint()..color=const Color(0xFF081419)..style=PaintingStyle.stroke..strokeWidth=2.7);
+        c.drawPath(
+          Path()
+            ..moveTo(49, 20)
+            ..lineTo(42, 36)
+            ..lineTo(53, 40)
+            ..lineTo(45, 53),
+          Paint()
+            ..color = const Color(0xFF081419)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 2.7,
+        );
       }
     }
     c.restore();
   }
-  @override bool shouldRepaint(covariant _OutcomeArtwork old) => old.accent != accent || old.gold != gold || old.victory != victory || old.draw != draw || old.abort != abort;
+
+  @override
+  bool shouldRepaint(covariant _OutcomeArtwork old) =>
+      old.accent != accent ||
+      old.gold != gold ||
+      old.victory != victory ||
+      old.draw != draw ||
+      old.abort != abort;
 }

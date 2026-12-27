@@ -28,7 +28,7 @@ function held(f: Fixture) {
 }
 function snapshot(f: Fixture) {
   return [f.white.id, f.black.id].map(id => ({
-    rating: f.store.getOverallRating(id).rating,
+    rating: f.store.getCategoryRating(id,'blitz').rating,
     xp: f.store.profiles.get(id)!.totalXp,
     ap: f.store.profiles.get(id)!.apBalance,
     ...f.store.onlineProgression.get(id)!,
