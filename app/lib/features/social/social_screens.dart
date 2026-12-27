@@ -40,8 +40,17 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
   final _searchCtrl = TextEditingController();
   String? _socialStatusNote;
   List<Map<String, dynamic>> _searchResults = [];
+  bool _searchingUsers = false;
+  bool _hasSearchedUsers = false;
+  String? _searchError;
+  int _searchRequest = 0;
+  int _socialRequest = 0;
+  int _blockedRequest = 0;
+  String? _owner;
+  bool _pollingChallenges = false;
   List<Map<String, dynamic>> _friends = [];
   List<Map<String, dynamic>> _blocked = [];
+  bool _loadingBlocked = false;
   String? _blockedError;
   List<Map<String, dynamic>> _incomingRequests = [];
   final Set<String> _openedChallengeMatchIds = {};
@@ -50,7 +59,9 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
   List<Map<String, dynamic>> _recentlyAcceptedChallenges = [];
   Timer? _challengePollTimer;
   Timer? _challengeTickTimer;
-  bool _loadingSocial = false;
+  bool _loadingSocial = true;
+  bool _hasLoadedSocial = false;
+  String? _socialError;
 
   @override
   void initState() {
@@ -132,18 +143,25 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
       return;
     }
     _challengePollTimer ??= Timer.periodic(const Duration(seconds: 3), (_) async {
+      if (_pollingChallenges) return;
       if (!mounted || _outgoingChallenges.isEmpty) {
         _challengePollTimer?.cancel();
         _challengePollTimer = null;
         return;
       }
+      _pollingChallenges = true;
+      final owner = _owner;
+      try {
       final prevIds = _outgoingChallenges.map((c) => c['id']?.toString()).whereType<String>().toSet();
       await _loadSocialData(silent: true);
-      if (!mounted) return;
+      if (!mounted || _owner != owner || _socialError != null) return;
       final stillPending = _outgoingChallenges.map((c) => c['id']?.toString()).whereType<String>().toSet();
       final resolvedIds = prevIds.difference(stillPending);
       if (resolvedIds.isNotEmpty) {
         await _checkAcceptedChallengeMatch(resolvedIds);
+      }
+      } finally {
+        _pollingChallenges = false;
       }
     });
   }
@@ -176,32 +194,94 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
     }
   }
 
+  void _resetForOwner(String owner) {
+    _owner = owner;
+    ++_searchRequest;
+    ++_blockedRequest;
+    _challengePollTimer?.cancel();
+    _challengePollTimer = null;
+    _challengeTickTimer?.cancel();
+    _challengeTickTimer = null;
+    _openedChallengeMatchIds.clear();
+    _friends = [];
+    _blocked = [];
+    _incomingRequests = [];
+    _incomingChallenges = [];
+    _outgoingChallenges = [];
+    _recentlyAcceptedChallenges = [];
+    _searchResults = [];
+    _searchingUsers = false;
+    _hasSearchedUsers = false;
+    _searchError = null;
+    _socialStatusNote = null;
+    _blockedError = null;
+    _loadingBlocked = false;
+    _hasLoadedSocial = false;
+    _searchCtrl.clear();
+  }
+
   Future<void> _loadBlocked() async {
+    if (!mounted) return;
+    final notifier = ref.read(appStateProvider.notifier);
+    final owner = notifier.localOwnerKey;
+    final request = ++_blockedRequest;
+    bool current() => mounted && request == _blockedRequest && notifier.localOwnerKey == owner;
+    setState(() {
+      _loadingBlocked = true;
+      _blockedError = null;
+    });
     try {
-      final result = await ref.read(appStateProvider.notifier).apiClient.getJson('/users/me/blocked');
-      if (!mounted) return;
+      final result = await notifier.apiClient.getJson('/users/me/blocked');
+      if (!current()) return;
       setState(() {
         _blocked = (result['users'] as List<dynamic>? ?? const []).cast<Map<String, dynamic>>();
-        _blockedError = null;
+        _loadingBlocked = false;
       });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _blockedError = 'Could not load blocked players: $e');
+    } catch (_) {
+      if (!current()) return;
+      setState(() {
+        _loadingBlocked = false;
+        _blockedError = 'Could not load blocked players.';
+      });
     }
   }
 
   Future<void> _loadSocialData({bool silent = false}) async {
-    final api = ref.read(appStateProvider.notifier).apiClient;
+    if (!mounted) return;
+    final notifier = ref.read(appStateProvider.notifier);
+    final owner = notifier.localOwnerKey;
+    final api = notifier.apiClient;
+    final guest = ref.read(appStateProvider).isGuest;
+    final request = ++_socialRequest;
+    setState(() {
+      if (_owner != owner) _resetForOwner(owner);
+      if (!silent || !_hasLoadedSocial) _loadingSocial = true;
+      _socialError = null;
+    });
+    bool current() => mounted && request == _socialRequest && notifier.localOwnerKey == owner;
+    if (guest) {
+      setState(() {
+        _loadingSocial = false;
+        _socialError = 'Sign in to use friends and challenges.';
+      });
+      return;
+    }
     try {
       final token = await api.loadToken();
-      if (token == null || token.isEmpty) return;
-      if (!silent && mounted) setState(() => _loadingSocial = true);
+      if (!current()) return;
+      if (token == null || token.isEmpty) {
+        setState(() {
+          _loadingSocial = false;
+          _socialError = guest ? 'Sign in to use friends and challenges.' : 'Session unavailable. Sign in again.';
+        });
+        return;
+      }
       final results = await Future.wait([
         api.getJson('/friends'),
         api.getJson('/friends/requests'),
         api.getJson('/friends/challenges'),
       ]);
-      if (!mounted) return;
+      if (!current()) return;
       final friendsList = (results[0]['friends'] as List<dynamic>? ?? const []).cast<Map<String, dynamic>>();
       widget.realtime?.seedPresenceFromList(friendsList);
       setState(() {
@@ -218,31 +298,63 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
         _recentlyAcceptedChallenges =
             (results[2]['recentlyAccepted'] as List<dynamic>? ?? const []).cast<Map<String, dynamic>>();
         _loadingSocial = false;
+        _hasLoadedSocial = true;
+        _socialError = null;
       });
       _syncChallengePoll();
       _syncChallengeTicker();
       if (!silent) unawaited(_loadBlocked());
     } catch (_) {
-      if (!silent && mounted) setState(() => _loadingSocial = false);
+      if (!current()) return;
+      setState(() {
+        _loadingSocial = false;
+        _socialError = 'Could not load social data.';
+      });
     }
+  }
+
+  void _searchChanged(String _) {
+    setState(() {
+      ++_searchRequest;
+      _searchResults = [];
+      _searchingUsers = false;
+      _hasSearchedUsers = false;
+      _searchError = null;
+    });
   }
 
   Future<void> _searchUsers() async {
     final q = _searchCtrl.text.trim();
-    if (q.length < 2) return;
+    if (q.length < 2) {
+      setState(() => _searchError = 'Enter at least two characters.');
+      return;
+    }
+    final notifier = ref.read(appStateProvider.notifier);
+    final owner = notifier.localOwnerKey;
+    final request = ++_searchRequest;
+    bool current() => mounted && request == _searchRequest &&
+        notifier.localOwnerKey == owner && _searchCtrl.text.trim() == q;
+    setState(() {
+      _searchingUsers = true;
+      _hasSearchedUsers = false;
+      _searchResults = [];
+      _searchError = null;
+      _socialStatusNote = null;
+    });
     try {
-      final res = await ref
-          .read(appStateProvider.notifier)
-          .apiClient
-          .getJson('/users/search?q=${Uri.encodeComponent(q)}');
-      if (!mounted) return;
+      final res = await notifier.apiClient.getJson('/users/search?q=${Uri.encodeComponent(q)}');
+      if (!current()) return;
       setState(() {
         _searchResults = (res['users'] as List<dynamic>).cast<Map<String, dynamic>>();
-        _socialStatusNote = _searchResults.isEmpty ? 'No matching players found.' : null;
+        _searchingUsers = false;
+        _hasSearchedUsers = true;
       });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _socialStatusNote = 'Search requires online sign-in: $e');
+    } catch (_) {
+      if (!current()) return;
+      setState(() {
+        _searchingUsers = false;
+        _searchError = 'Search unavailable. Check your connection or sign in.';
+      });
     }
   }
 
@@ -279,7 +391,7 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
                   const SizedBox(height: 4),
                   Text(
                     '1v1 challenge — expires in 30 seconds.',
-                    style: TextStyle(fontSize: 12, color: Colors.grey.shade400),
+                    style: TextStyle(fontSize: 13, color: Theme.of(context).colorScheme.onSurfaceVariant),
                   ),
                   const SizedBox(height: 12),
                   FriendChallengeModeSelector(mode: challengeMode, onChanged: (mode) => setSheetState(() => challengeMode = mode)),
@@ -288,7 +400,7 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
                     if (entry.value.isNotEmpty) ...[
                       Text(
                         entry.key.name[0].toUpperCase() + entry.key.name.substring(1),
-                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: Colors.grey.shade400),
+                        style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Theme.of(context).colorScheme.onSurfaceVariant),
                       ),
                       const SizedBox(height: 6),
                       Wrap(
@@ -332,7 +444,7 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
       );
       if (!mounted) return;
       setState(() {
-        _socialStatusNote = '${pending['mode'] == 'ranked' ? 'Rated' : 'Casual'} challenge pending for ${friend['username']} (${pending['timeControlLabel'] ?? confirmed.label}). Waiting for reply (up to 30 seconds)...';
+        _socialStatusNote = '${pending['mode'] == 'ranked' ? 'Rated' : 'Casual'} challenge pending for ${friend['username']} (${pending['timeControlLabel'] ?? confirmed.label}). Waiting for reply until expiry.';
       });
       await _loadSocialData(silent: true);
     } catch (e) {
@@ -390,6 +502,9 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(appStateProvider, (previous, next) {
+      if (_owner != ref.read(appStateProvider.notifier).localOwnerKey || previous?.isGuest != next.isGuest) _loadSocialData();
+    });
     final app = ref.watch(appStateProvider);
     final boot = ref.watch(bootstrapProvider);
     final presets = boot.config.timeControls;
@@ -465,7 +580,7 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
                                   widget.realtime?.setForeground(true);
                                   _loadSocialData();
                                 },
-                                child: Text(_loadingSocial ? '…' : 'Refresh'),
+                                child: Text(_loadingSocial ? 'Loading' : 'Refresh'),
                               ),
                             ],
                           ),
@@ -495,7 +610,7 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
                               ref.read(appStateProvider.notifier).pingBackend();
                               _loadSocialData();
                             },
-                            child: Text(_loadingSocial ? '…' : 'Refresh'),
+                            child: Text(_loadingSocial ? 'Loading' : 'Refresh'),
                           ),
                         ],
                       ),
@@ -547,8 +662,10 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
                         Row(
                           children: [
                             Expanded(
-                              child: Text('Friends (${_friends.length})',
-                                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+                              child: Text(
+                                !_hasLoadedSocial ? 'Friends' : 'Friends (${_friends.length})',
+                                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
+                              ),
                             ),
                             IconButton(
                               tooltip: 'Refresh friends',
@@ -557,12 +674,38 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
                             ),
                           ],
                         ),
-                        if (_friends.isEmpty)
+                        if (_loadingSocial && _friends.isEmpty)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 8),
+                            child: Row(
+                              children: [
+                                const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+                                const SizedBox(width: 10),
+                                Text(
+                                  'Loading friends…',
+                                  style: TextStyle(fontSize: 12.5, color: Theme.of(context).colorScheme.onSurfaceVariant),
+                                ),
+                              ],
+                            ),
+                          )
+                        else if (_socialError != null)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 6),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Text(_socialError!, style: const TextStyle(fontSize: 12.5, color: AscendraColors.danger)),
+                                ),
+                                TextButton(onPressed: _loadSocialData, child: const Text('Retry')),
+                              ],
+                            ),
+                          )
+                        else if (_friends.isEmpty)
                           Padding(
                             padding: const EdgeInsets.symmetric(vertical: 6),
                             child: Text(
                               'No friends added yet. Search by username below to send a request.',
-                              style: TextStyle(fontSize: 12, color: Colors.grey.shade400),
+                              style: TextStyle(fontSize: 12.5, color: Theme.of(context).colorScheme.onSurfaceVariant),
                             ),
                           )
                         else
@@ -628,20 +771,36 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
                             Expanded(
                               child: TextField(
                                 controller: _searchCtrl,
+                                textInputAction: TextInputAction.search,
+                                onSubmitted: (_) => _searchUsers(),
+                                onChanged: _searchChanged,
                                 decoration: const InputDecoration(
                                   prefixIcon: Icon(Icons.search),
-                                  hintText: 'Username or ASC-XXXXXX ID',
+                                  hintText: 'Username / player ID',
                                   isDense: true,
                                 ),
                               ),
                             ),
                             const SizedBox(width: 8),
                             OutlinedButton(
-                              onPressed: _searchUsers,
-                              child: const Text('Search'),
+                              onPressed: _searchingUsers ? null : _searchUsers,
+                              child: _searchingUsers ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)) : const Text('Search'),
                             ),
                           ],
                         ),
+                        if (_searchError != null)
+                          Row(children: [
+                            Expanded(child: Text(_searchError!, style: const TextStyle(fontSize: 13))),
+                            TextButton(onPressed: _searchCtrl.text.trim().length < 2 ? null : _searchUsers, child: const Text('Retry')),
+                          ]),
+                        if (_hasSearchedUsers && !_searchingUsers && _searchResults.isEmpty && _socialStatusNote == null)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 8),
+                            child: Text(
+                              'No matching players found.',
+                              style: TextStyle(fontSize: 12.5, color: Theme.of(context).colorScheme.onSurfaceVariant),
+                            ),
+                          ),
                         if (_searchResults.isNotEmpty) ...[
                           const SizedBox(height: 8),
                           ..._searchResults.map(
@@ -694,8 +853,23 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
                     subtitle: const Text('Unblocking does not restore friendship'),
                     onExpansionChanged: (open) { if (open) unawaited(_loadBlocked()); },
                     children: [
-                      if (_blockedError != null) Padding(padding: const EdgeInsets.all(12), child: Text(_blockedError!)),
-                      if (_blockedError == null && _blocked.isEmpty) const ListTile(title: Text('No blocked players')),
+                      if (_loadingBlocked && _blocked.isEmpty)
+                        const ListTile(
+                          leading: SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
+                          title: Text('Loading blocked players…'),
+                        ),
+                      if (!_loadingBlocked && _blockedError != null)
+                        Padding(
+                          padding: const EdgeInsets.all(12),
+                          child: Row(
+                            children: [
+                              Expanded(child: Text(_blockedError!)),
+                              TextButton(onPressed: _loadBlocked, child: const Text('Retry')),
+                            ],
+                          ),
+                        ),
+                      if (!_loadingBlocked && _blockedError == null && _blocked.isEmpty)
+                        const ListTile(title: Text('No blocked players')),
                       ..._blocked.map((player) => ListTile(
                         title: Text(player['displayName']?.toString() ?? player['username'].toString()),
                         trailing: TextButton(
@@ -744,13 +918,37 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
                     ),
                   ],
                 ),
-                if (_incomingChallenges.isEmpty && _outgoingChallenges.isEmpty)
+                if (_loadingSocial && _incomingChallenges.isEmpty && _outgoingChallenges.isEmpty)
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: Row(
+                        children: [
+                          const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+                          const SizedBox(width: 10),
+                          Text(
+                            'Loading challenges…',
+                            style: TextStyle(fontSize: 12.5, color: Theme.of(context).colorScheme.onSurfaceVariant),
+                          ),
+                        ],
+                      ),
+                    ),
+                  )
+                else if (_socialError != null)
+                  Card(
+                    child: ListTile(
+                      leading: const Icon(Icons.error_outline, color: AscendraColors.danger),
+                      title: Text(_socialError!, style: const TextStyle(fontSize: 12.5)),
+                      trailing: TextButton(onPressed: _loadSocialData, child: const Text('Retry')),
+                    ),
+                  )
+                else if (_incomingChallenges.isEmpty && _outgoingChallenges.isEmpty)
                   Card(
                     child: Padding(
                       padding: const EdgeInsets.all(14),
                       child: Text(
                         'No active friend challenges right now. Expired challenges are automatically removed.',
-                        style: TextStyle(fontSize: 12.5, color: Colors.grey.shade400),
+                        style: TextStyle(fontSize: 12.5, color: Theme.of(context).colorScheme.onSurfaceVariant),
                       ),
                     ),
                   )
@@ -778,7 +976,7 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
                                   ),
                                   Text(
                                     'Incoming • ${ranked ? 'Ranked · Elo may change' : 'Casual'} • ${secs}s left',
-                                    style: TextStyle(fontSize: 11, color: secs <= 8 ? AscendraColors.warning : AscendraColors.slate),
+                                    style: TextStyle(fontSize: 12.5, color: secs <= 8 ? AscendraColors.warning : Theme.of(context).colorScheme.onSurfaceVariant),
                                   ),
                                 ],
                               ),
@@ -797,7 +995,7 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
                                 foregroundColor: Theme.of(context).colorScheme.onPrimary,
                               ),
                               onPressed: () => _respondChallenge(ch, true, presets),
-                              child: Text(ranked ? 'Play ranked' : 'Accept',
+                              child: Text(ranked ? 'Accept rated' : 'Accept',
                                 style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
                             ),
                           ],
@@ -825,7 +1023,7 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
                                     overflow: TextOverflow.ellipsis,
                                     style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
                                   ),
-                                  Text('Waiting • ${ch['mode'] == 'ranked' ? 'Ranked' : 'Casual'} • ${secs}s left', style: const TextStyle(fontSize: 11, color: AscendraColors.slate)),
+                                  Text('Waiting • ${ch['mode'] == 'ranked' ? 'Ranked' : 'Casual'} • ${secs}s left', style: TextStyle(fontSize: 12.5, color: Theme.of(context).colorScheme.onSurfaceVariant)),
                                 ],
                               ),
                             ),

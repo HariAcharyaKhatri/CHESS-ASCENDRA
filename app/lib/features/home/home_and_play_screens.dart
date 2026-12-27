@@ -44,6 +44,10 @@ class HomeScreen extends ConsumerStatefulWidget {
 
 class _HomeScreenState extends ConsumerState<HomeScreen> {
   List<Map<String, dynamic>> _friends = const [];
+  bool _loadingFriends = true;
+  int _friendsRequest = 0;
+  String? _friendsOwner;
+  String? _friendsError;
 
   @override
   void initState() {
@@ -52,19 +56,59 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   }
 
   Future<void> _loadFriends() async {
-    final api = ref.read(appStateProvider.notifier).apiClient;
+    if (!mounted) return;
+    final notifier = ref.read(appStateProvider.notifier);
+    final owner = notifier.localOwnerKey;
+    final api = notifier.apiClient;
+    final request = ++_friendsRequest;
+    final guest = ref.read(appStateProvider).isGuest;
+    setState(() {
+      if (_friendsOwner != owner) _friends = const [];
+      _friendsOwner = owner;
+      _loadingFriends = true;
+      _friendsError = null;
+    });
+    bool current() => mounted && request == _friendsRequest && notifier.localOwnerKey == owner;
+    if (guest) {
+      setState(() {
+        _friends = const [];
+        _loadingFriends = false;
+      });
+      return;
+    }
     try {
       final tok = await api.loadToken();
-      if (tok == null || tok.isEmpty) return;
+      if (!current()) return;
+      if (tok == null || tok.isEmpty) {
+        setState(() {
+          _loadingFriends = false;
+          _friends = const [];
+          if (!guest) _friendsError = 'Session unavailable. Sign in again.';
+        });
+        return;
+      }
       final res = await api.getJson('/friends');
+      if (!current()) return;
       final list = (res['friends'] as List<dynamic>? ?? const []).cast<Map<String, dynamic>>();
       widget.realtime?.seedPresenceFromList(list);
-      if (mounted) setState(() => _friends = list);
-    } catch (_) {}
+      setState(() {
+        _friends = list;
+        _loadingFriends = false;
+      });
+    } catch (_) {
+      if (!current()) return;
+      setState(() {
+        _loadingFriends = false;
+        _friendsError = 'Could not load friends.';
+      });
+    }
   }
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(appStateProvider, (previous, next) {
+      if (_friendsOwner != ref.read(appStateProvider.notifier).localOwnerKey || previous?.isGuest != next.isGuest) _loadFriends();
+    });
     final app = ref.watch(appStateProvider);
     final boot = ref.watch(bootstrapProvider);
     final api = ref.read(appStateProvider.notifier).apiClient;
@@ -318,12 +362,36 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       onAction: widget.onOpenSocial,
                     ),
                     const SizedBox(height: 8),
-                    if (_friends.isEmpty)
+                    if (_loadingFriends && _friends.isEmpty)
+                      Card(
+                        child: ListTile(
+                          dense: true,
+                          leading: const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
+                          title: Text(
+                            'Loading friends…',
+                            style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
+                          ),
+                        ),
+                      )
+                    else if (_friendsError != null)
+                      Card(
+                        child: ListTile(
+                          dense: true,
+                          leading: const Icon(Icons.error_outline, color: AscendraColors.danger),
+                          title: Text(_friendsError!, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                          trailing: TextButton(onPressed: _loadFriends, child: const Text('Retry')),
+                        ),
+                      )
+                    else if (_friends.isEmpty)
                       Card(
                         child: ListTile(
                           dense: true,
                           leading: Icon(Icons.group_add_outlined, color: scheme.primary),
-                          title: const Text('Add friends to play live 1v1', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
+                          title: Text(app.isGuest ? 'Sign in to play with friends' : 'Add friends to play live 1v1', style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
                           trailing: TextButton(onPressed: widget.onOpenSocial, child: const Text('Find')),
                         ),
                       )
@@ -348,7 +416,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         child: Padding(
                           padding: const EdgeInsets.all(14),
                           child: Text(
-                            'No completed games yet. Tap Play below to start your first match.',
+                            app.isGuest ? 'No completed games saved on this device yet. Tap Play to start.'
+                                : 'No games saved on this device yet. Open View All to check your account history.',
                             style: TextStyle(fontSize: 12.5, color: scheme.onSurfaceVariant),
                           ),
                         ),

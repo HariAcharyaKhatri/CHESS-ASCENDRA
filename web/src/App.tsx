@@ -42,6 +42,7 @@ import { HelpPage, LegalPage } from './pages/LegalPage';
 import { HelpSupportPage } from './pages/HelpSupportPage';
 import { Phase12Notice } from './components/Phase12Notice';
 import { useAdminAccess } from './services/adminAccess';
+import { AdminDesktopNotice } from './components/AdminDesktopNotice';
 
 const AdminConsole = lazy(() => import('./admin/AdminConsole'));
 
@@ -118,7 +119,8 @@ const AppShellInner: React.FC = () => {
   // Presentation is desktop-only. Actual authorization is independently
   // enforced by the server's immutable owner identity and privileged session.
   if (loc.pathname === '/admin' || loc.pathname.startsWith('/admin/')) {
-    if (!adminAccess.desktop || user?.isGuest) return <Navigate to="/" replace />;
+    if (!adminAccess.desktop) return <AdminDesktopNotice />;
+    if (user?.isGuest) return <Navigate to="/" replace />;
     if (adminAccess.eligible && user && token) {
       return <Suspense fallback={<div className="card" role="status">Opening owner console…</div>}><AdminConsole key={user.id + token} bearer={token} ownerId={user.id} ownerName={user.profile.displayName || user.username} configured={adminAccess.configured} /></Suspense>;
     }

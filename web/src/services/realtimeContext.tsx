@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { io, type Socket } from 'socket.io-client';
 import { ACTIVE_MATCH_KEY, API_BASE_URL, apiRequest, getStoredToken } from './api';
@@ -29,6 +29,7 @@ interface RealtimeContextValue {
   incomingChallenges: IncomingChallengeItem[];
   outgoingChallenges: any[];
   challengeBadgeCount: number;
+  challengeStatus: 'idle' | 'loading' | 'ready' | 'error';
   isInActiveGame: boolean;
   setIsInActiveGame: (active: boolean) => void;
   lastNotice: string | null;
@@ -48,6 +49,7 @@ const RealtimeContext = createContext<RealtimeContextValue>({
   incomingChallenges: [],
   outgoingChallenges: [],
   challengeBadgeCount: 0,
+  challengeStatus: 'idle',
   isInActiveGame: false,
   setIsInActiveGame: () => {},
   lastNotice: null,
@@ -91,6 +93,20 @@ export const RealtimeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [connected, setConnected] = useState(false);
   const [incomingChallenges, setIncomingChallenges] = useState<IncomingChallengeItem[]>([]);
   const [outgoingChallenges, setOutgoingChallenges] = useState<any[]>([]);
+  const [challengeStatus, setChallengeStatus] = useState<RealtimeContextValue['challengeStatus']>('idle');
+  const [challengeOwner, setChallengeOwner] = useState('');
+  const viewer = user?.id ?? '';
+  const viewerRef = useRef(viewer); viewerRef.current = viewer;
+  const challengeGeneration = useRef(0);
+  const viewerCurrent = challengeOwner === viewer;
+  useLayoutEffect(() => {
+    challengeGeneration.current++;
+    setChallengeOwner(viewer);
+    setChallengeStatus('idle');
+    setIncomingChallenges([]); setOutgoingChallenges([]); setPopupQueue([]);
+    pendingBySenderRef.current.clear(); seenChallengeIdsRef.current.clear();
+    return () => { challengeGeneration.current++; };
+  }, [viewer]);
   const [popupQueue, setPopupQueue] = useState<string[]>([]);
   const [isInActiveGame, setIsInActiveGame] = useState(false);
   const [lastNotice, setLastNotice] = useState<string | null>(null);
@@ -143,9 +159,13 @@ export const RealtimeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, []);
 
   const refreshChallenges = useCallback(async () => {
-    if (!user) return;
+    if (!viewer || viewerRef.current !== viewer) return;
+    const generation = ++challengeGeneration.current;
+    const current = () => viewerRef.current === viewer && challengeGeneration.current === generation;
+    setChallengeStatus('loading');
     try {
       const data = await apiRequest<{ incoming?: any[]; outgoing?: any[]; recentlyAccepted?: any[] }>('/api/v1/friends/challenges');
+      if (!current()) return;
       const now = Date.now();
       const senderKeys = new Set<string>();
       const validIncoming = (data.incoming ?? [])
@@ -155,6 +175,7 @@ export const RealtimeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       pendingBySenderRef.current = new Map(validIncoming.map(item => [item.challengerId || item.id, item]));
       setIncomingChallenges(validIncoming);
       setOutgoingChallenges(data.outgoing ?? []);
+      setChallengeStatus('ready');
       for (const item of validIncoming) {
         if (!seenChallengeIdsRef.current.has(item.id)) {
           seenChallengeIdsRef.current.add(item.id);
@@ -169,9 +190,9 @@ export const RealtimeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         navigateToMatchOnce(String(accepted.match.id), accepted.match);
       }
     } catch {
-      // ignore transient network failure
+      if (current()) setChallengeStatus('error');
     }
-  }, [user, navigateToMatchOnce]);
+  }, [viewer, navigateToMatchOnce]);
 
   // Periodically prune expired incoming challenges client-side every 1s (zero network!)
   useEffect(() => {
@@ -307,20 +328,21 @@ export const RealtimeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, [removeChallenge, navigateToMatchOnce]);
 
   const activePopup = useMemo(() => {
-    if (isInActiveGame) return null;
+    if (isInActiveGame || !viewerCurrent) return null;
     for (const id of popupQueue) {
       const found = incomingChallenges.find((c) => c.id === id);
       if (found && Date.parse(found.expiresAt) > Date.now()) return found;
     }
     return null;
-  }, [isInActiveGame, popupQueue, incomingChallenges]);
+  }, [isInActiveGame, popupQueue, incomingChallenges, viewerCurrent]);
 
   const value = useMemo<RealtimeContextValue>(() => ({
     socket,
     connected,
-    incomingChallenges,
-    outgoingChallenges,
-    challengeBadgeCount: incomingChallenges.length,
+    incomingChallenges: viewerCurrent ? incomingChallenges : [],
+    outgoingChallenges: viewerCurrent ? outgoingChallenges : [],
+    challengeBadgeCount: viewerCurrent ? incomingChallenges.length : 0,
+    challengeStatus: viewerCurrent ? challengeStatus : 'idle',
     isInActiveGame,
     setIsInActiveGame,
     lastNotice,
@@ -337,6 +359,7 @@ export const RealtimeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     connected,
     incomingChallenges,
     outgoingChallenges,
+    challengeStatus, viewerCurrent,
     isInActiveGame,
     lastNotice,
     dismissPopup,

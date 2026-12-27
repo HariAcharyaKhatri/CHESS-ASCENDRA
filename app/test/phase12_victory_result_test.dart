@@ -22,7 +22,7 @@ PieceAssetResolver _canonicalKingdomResolver() => PieceAssetResolver(
     for (final file in io.Directory(
       'assets/chess/armies/kingdoms_v1',
     ).listSync(recursive: true))
-      if (file is io.File) file.path,
+      if (file is io.File) file.path.replaceAll(r'\', '/'),
   },
   kingdomsPack: KingdomsPackManifest.parse(
     io.File('assets/chess/armies/kingdoms_v1/manifest.json').readAsStringSync(),
@@ -109,7 +109,7 @@ Future<void> _open(
       for (final file in io.Directory(
         'assets/chess/standard',
       ).listSync(recursive: true))
-        if (file is io.File) file.path,
+        if (file is io.File) file.path.replaceAll(r'\', '/'),
     },
   );
   await tester.pumpWidget(

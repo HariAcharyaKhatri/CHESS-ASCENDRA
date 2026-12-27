@@ -36,14 +36,14 @@ describe('Rated-by-default friend challenge',()=>{
     render(<MemoryRouter><FriendsPage/></MemoryRouter>);
     const selector = screen.getByRole('combobox',{name:'Challenge mode'}) as HTMLSelectElement;
     expect(selector.value).toBe('ranked');
-    const send = await screen.findByRole('button',{name:'5+0'});
+    const send = await screen.findByRole('button',{name:'Challenge Pal to a rated 5+0 game'});
     fireEvent.click(send);
     await waitFor(()=>expect(mocks.apiRequest).toHaveBeenCalledWith('/api/v1/friends/pal/challenge',{
       method:'POST',body:{timeControlLabel:'5+0',initialSeconds:300,incrementSeconds:0,mode:'ranked'},
     }));
     await waitFor(()=>expect((send as HTMLButtonElement).disabled).toBe(false));
     fireEvent.change(selector,{target:{value:'casual'}});
-    fireEvent.click(send);
+    fireEvent.click(screen.getByRole('button',{name:'Challenge Pal to a casual 5+0 game'}));
     await waitFor(()=>expect(mocks.apiRequest).toHaveBeenCalledWith('/api/v1/friends/pal/challenge',{
       method:'POST',body:{timeControlLabel:'5+0',initialSeconds:300,incrementSeconds:0,mode:'casual'},
     }));
@@ -66,7 +66,7 @@ describe('Rated-by-default friend challenge',()=>{
     const common = {timeControlLabel:'5+0',challengerRating:1200,expiresAt:new Date(Date.now()+30_000).toISOString()};
     mocks.incomingChallenges=[{...common,id:'old',challengerDisplayName:'Legacy',challengerId:'legacy'},{...common,id:'new',mode:'ranked',challengerDisplayName:'New',challengerId:'new'}];
     render(<MemoryRouter><FriendsPage/></MemoryRouter>);
-    await screen.findByRole('button',{name:'5+0'});
+    await screen.findByRole('button',{name:'Challenge Pal to a rated 5+0 game'});
     fireEvent.click(screen.getByRole('button',{name:/Challenges/}));
     fireEvent.click(screen.getByRole('button',{name:'Accept Ranked'}));
     expect(mocks.respondChallenge).toHaveBeenCalledWith('new',true,'ranked');

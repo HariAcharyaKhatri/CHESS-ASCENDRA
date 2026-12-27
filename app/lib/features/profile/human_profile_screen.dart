@@ -33,6 +33,9 @@ class _HumanProfileScreenState extends ConsumerState<HumanProfileScreen> {
   List<Map<String, dynamic>> _matches = [];
   bool _loading = true;
   String? _error;
+  String? _matchesError;
+  int _request = 0;
+  String? _owner;
 
   @override
   void initState() {
@@ -40,34 +43,63 @@ class _HumanProfileScreenState extends ConsumerState<HumanProfileScreen> {
     Future.microtask(_load);
   }
 
+  @override
+  void didUpdateWidget(covariant HumanProfileScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.userId != widget.userId) _load();
+  }
+
   Future<void> _load() async {
-    final api = ref.read(appStateProvider.notifier).apiClient;
+    if (!mounted) return;
+    final notifier = ref.read(appStateProvider.notifier);
+    final owner = notifier.localOwnerKey;
+    final userId = widget.userId;
+    final request = ++_request;
+    _owner = owner;
+    setState(() {
+      _loading = true;
+      _error = null;
+      _matchesError = null;
+      _profile = null;
+      _matches = [];
+    });
+    bool current() => mounted && request == _request &&
+        notifier.localOwnerKey == owner && widget.userId == userId;
+    final api = notifier.apiClient;
     try {
-      final p = await api.getJson('/profiles/${widget.userId}');
+      final p = await api.getJson('/profiles/$userId');
+      if (!current()) return;
       List<Map<String, dynamic>> matches = [];
+      String? matchesError;
       if (p['canViewRecentGames'] == true) {
         try {
-          final mh = await api.getJson('/profiles/${widget.userId}/matches?page=1&limit=15');
+          final mh = await api.getJson('/profiles/$userId/matches?page=1&limit=15');
           matches = (mh['matches'] as List<dynamic>? ?? const []).cast<Map<String, dynamic>>();
-        } catch (_) {}
+        } catch (_) {
+          matchesError = 'Could not load recent games.';
+        }
       }
-      if (!mounted) return;
+      if (!current()) return;
       setState(() {
         _profile = p;
         _matches = matches;
+        _matchesError = matchesError;
         _loading = false;
       });
-    } catch (e) {
-      if (!mounted) return;
+    } catch (_) {
+      if (!current()) return;
       setState(() {
         _loading = false;
-        _error = 'Could not load player profile: $e';
+        _error = 'Could not load player profile.';
       });
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(appStateProvider, (_, _) {
+      if (_owner != ref.read(appStateProvider.notifier).localOwnerKey) _load();
+    });
     final p = _profile;
     final profileMap = p?['profile'] as Map<String, dynamic>?;
     final ratings = p?['ratings'] as Map<String, dynamic>?;
@@ -98,11 +130,30 @@ class _HumanProfileScreenState extends ConsumerState<HumanProfileScreen> {
       appBar: AppBar(title: Text(displayName)),
       body: _loading
           ? const Center(child: CircularProgressIndicator(color: AscendraColors.gold))
-          : ListView(
+          : _error != null && p == null
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(18),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.error_outline, color: AscendraColors.danger, size: 32),
+                            const SizedBox(height: 10),
+                            Text(_error!, textAlign: TextAlign.center, style: const TextStyle(fontSize: 13)),
+                            const SizedBox(height: 12),
+                            ElevatedButton(onPressed: _load, child: const Text('Retry')),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                )
+              : ListView(
               padding: const EdgeInsets.all(16),
               children: [
-                if (_error != null)
-                  Text(_error!, style: const TextStyle(color: AscendraColors.danger, fontSize: 12.5)),
                 Card(
                   child: Padding(
                     padding: const EdgeInsets.all(16),
@@ -148,16 +199,16 @@ class _HumanProfileScreenState extends ConsumerState<HumanProfileScreen> {
                               ),
                               Text(
                                 '${p?['playerCode'] ?? ''} • ${country.name} • ${presenceStatus == 'in_game' ? 'In Game' : (online ? 'Online' : 'Offline')}',
-                                style: TextStyle(fontSize: 12, color: Colors.grey.shade400),
+                                style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant),
                               ),
                               if (parseServerJoinDate(p?['createdAt']) != null)
-                                Text('Joined ${formatAccountJoinDate(parseServerJoinDate(p?['createdAt']))}', style: TextStyle(fontSize: 12, color: Colors.grey.shade400)),
+                                Text('Joined ${formatAccountJoinDate(parseServerJoinDate(p?['createdAt']))}', style: TextStyle(fontSize: 12.5, color: Theme.of(context).colorScheme.onSurfaceVariant)),
                               if ((profileMap?['bio']?.toString() ?? p?['bio']?.toString() ?? '').trim().isNotEmpty)
                                 Padding(
                                   padding: const EdgeInsets.only(top: 4),
                                   child: Text(
                                     (profileMap?['bio']?.toString() ?? p?['bio']?.toString() ?? '').trim(),
-                                    style: const TextStyle(fontSize: 12.5, color: AscendraColors.ivory),
+                                    style: TextStyle(fontSize: 13, color: Theme.of(context).colorScheme.onSurface),
                                   ),
                                 ),
                               if ((profileMap?['favoriteOpening']?.toString() ?? '').isNotEmpty)
@@ -358,9 +409,19 @@ class _HumanProfileScreenState extends ConsumerState<HumanProfileScreen> {
                 ]),
                 const SizedBox(height: 6),
                 if (p?['canViewRecentGames'] == false)
-                  const Text('This player keeps recent games private.', style: TextStyle(fontSize: 12, color: Colors.grey))
+                  Text('This player keeps recent games private.', style: TextStyle(fontSize: 12.5, color: Theme.of(context).colorScheme.onSurfaceVariant))
+                else if (p?['canViewRecentGames'] != true)
+                  Text('Recent games unavailable.', style: TextStyle(fontSize: 13, color: Theme.of(context).colorScheme.onSurfaceVariant))
+                else if (_matchesError != null)
+                  Card(
+                    child: ListTile(
+                      leading: const Icon(Icons.error_outline, color: AscendraColors.danger),
+                      title: Text(_matchesError!, style: const TextStyle(fontSize: 12.5)),
+                      trailing: TextButton(onPressed: _load, child: const Text('Retry')),
+                    ),
+                  )
                 else if (_matches.isEmpty)
-                  const Text('No completed public games yet.', style: TextStyle(fontSize: 12, color: Colors.grey))
+                  Text('No completed public games yet.', style: TextStyle(fontSize: 12.5, color: Theme.of(context).colorScheme.onSurfaceVariant))
                 else
                   ..._matches.map((m) {
                     final plies = (m['totalPlies'] as num?)?.toInt() ?? 0;

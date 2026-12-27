@@ -223,3 +223,14 @@
 @media(max-width:1200px){.ac-metric-grid.compact{grid-template-columns:repeat(4,minmax(0,1fr))}}
 .ac-choose-all input{width:100%;padding:7px 9px;font-size:12px}.ac-choose-all .small{margin-left:auto}
 .ac-bar{min-height:0}
+
+/* Legible secondary labels and contained tables near desktop minimum width. */
+.ac-panel-head .ac-muted,.ac-table th,.ac-cell-detail,.ac-key-values dt,.ac-metric small,.ac-nav-group { font-size:12px; }
+.ac-footer,.ac-brand small,.ac-owner small,.ac-player-list-row small,.ac-chart header,.ac-chart footer { font-size:12px; }
+.ac-table-wrap:focus-visible { outline:2px solid var(--ac-accent); outline-offset:-2px; }
+@media (min-width:1024px) and (max-width:1200px) {
+  .ac-topbar { height:auto; min-height:72px; flex-wrap:wrap; }
+  .ac-section-title,.ac-panel-head { flex-wrap:wrap; }
+  .ac-title-actions { justify-content:flex-start; }
+  .ac-breadcrumb { gap:9px; white-space:normal; min-width:0; }
+}

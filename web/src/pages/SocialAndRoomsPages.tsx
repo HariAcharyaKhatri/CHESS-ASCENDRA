@@ -19,12 +19,13 @@ const CHALLENGE_PRESETS = [
 ];
 
 export const FriendsPage: React.FC = () => {
-  const { user } = useAuth();
+  const { user, loading: authLoading, sessionError, refreshUser } = useAuth();
   const {
     incomingChallenges,
     outgoingChallenges,
     respondChallenge,
     refreshChallenges,
+    challengeStatus,
   } = useRealtime();
   const [tab, setTab] = useState<'friends' | 'requests' | 'challenges' | 'alerts' | 'blocked'>('friends');
   const [challengeNow, setChallengeNow] = useState(Date.now());
@@ -35,59 +36,107 @@ export const FriendsPage: React.FC = () => {
     return () => clearInterval(timer);
   }, [incomingChallenges.length, outgoingChallenges.length]);
   const secondsLeft = (expiresAt: string) => Math.max(0, Math.ceil((Date.parse(expiresAt) - challengeNow) / 1000));
-  const [friends, setFriends] = useState<any[]>([]);
-  const [blocked, setBlocked] = useState<any[]>([]);
-  const [blockedError, setBlockedError] = useState<string | null>(null);
-  const [incoming, setIncoming] = useState<any[]>([]);
-  const [outgoing, setOutgoing] = useState<any[]>([]);
-  const [alerts, setAlerts] = useState<any[]>([]);
+  const [friendsStore, setFriends] = useState<any[]>([]);
+  const [blockedStore, setBlocked] = useState<any[]>([]);
+  const [blockedPending, setBlockedLoading] = useState(true);
+  const [blockedOwner, setBlockedOwner] = useState('');
+  const [blockedLoadError, setBlockedError] = useState<string | null>(null);
+  const [incomingStore, setIncoming] = useState<any[]>([]);
+  const [outgoingStore, setOutgoing] = useState<any[]>([]);
+  const [alertsStore, setAlerts] = useState<any[]>([]);
+  const [pending, setLoading] = useState(true);
+  const [loadOwner, setLoadOwner] = useState('');
+  const [loadErrors, setLoadErrors] = useState<Partial<Record<'friends'|'requests'|'alerts',string>>>({});
+  const currentOwner = user?.id ?? '';
+  const ownerRef = useRef(currentOwner); ownerRef.current = currentOwner;
+  const generationRef = useRef(0), blockedGeneration = useRef(0);
+  const loaded = Boolean(currentOwner && currentOwner === loadOwner);
+  const loading = !loaded || pending;
+  const errors = loaded ? loadErrors : {};
+  const loadError = Object.values(errors).join(' • ');
+  const friends = loaded && !loading && !errors.friends ? friendsStore : [];
+  const incoming = loaded && !loading && !errors.requests ? incomingStore : [];
+  const outgoing = loaded && !loading && !errors.requests ? outgoingStore : [];
+  const alerts = loaded && !loading && !errors.alerts ? alertsStore : [];
+  const blockedLoading = blockedPending || blockedOwner !== currentOwner;
+  const blockedError = blockedOwner === currentOwner ? blockedLoadError : null;
+  const blocked = !blockedLoading && !blockedError ? blockedStore : [];
+  const challengesLoading = challengeStatus === 'loading' || challengeStatus === 'idle';
+  const challengesError = challengeStatus === 'error';
+
   const [sending, setSending] = useState<string[]>([]);
   const [challengeMode, setChallengeMode] = useState<'ranked' | 'casual'>('ranked');
   const [selectedTc, setSelectedTc] = useState(CHALLENGE_PRESETS[2]);
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<any[]>([]);
   const searchGeneration = useRef(0);
+  const [searching, setSearching] = useState(false);
+  const [searchTerm, setSearchTerm] = useState<string | null>(null);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [searchOwner, setSearchOwner] = useState('');
+  const visibleResults = searchOwner === currentOwner && searchTerm === query.trim() ? results : [];
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
   const loadAll = async () => {
-    if (!user) return;
-    try {
-      const [f, r, n] = await Promise.all([
-        apiRequest('/api/v1/friends'),
-        apiRequest('/api/v1/friends/requests'),
-        apiRequest('/api/v1/notifications'),
-      ]);
-      setFriends(f.friends ?? []);
-      setIncoming(r.incoming ?? []);
-      setOutgoing(r.outgoing ?? []);
-      setAlerts(n.notifications ?? []);
-      await refreshChallenges();
-    } catch (e: any) { setErr(e.message); }
+    if (!currentOwner || ownerRef.current !== currentOwner) return;
+    const generation = ++generationRef.current;
+    const current = () => ownerRef.current === currentOwner && generationRef.current === generation;
+    setLoadOwner(currentOwner); setLoading(true); setLoadErrors({});
+    setFriends([]); setIncoming([]); setOutgoing([]); setAlerts([]);
+    const [f, r, n] = await Promise.allSettled([
+      apiRequest('/api/v1/friends'), apiRequest('/api/v1/friends/requests'), apiRequest('/api/v1/notifications'),
+    ]);
+    if (!current()) return;
+    const failed: Partial<Record<'friends'|'requests'|'alerts', string>> = {};
+    if (f.status === 'fulfilled') setFriends(f.value.friends ?? []); else failed.friends = 'Could not load friends.';
+    if (r.status === 'fulfilled') { setIncoming(r.value.incoming ?? []); setOutgoing(r.value.outgoing ?? []); } else failed.requests = 'Could not load friend requests.';
+    if (n.status === 'fulfilled') setAlerts(n.value.notifications ?? []); else failed.alerts = 'Could not load alerts.';
+    setLoadErrors(failed); setLoading(false);
   };
 
-  useEffect(() => { void loadAll(); }, [user]);
+  useEffect(() => {
+    setQuery(''); setSearchTerm(null); setSearchError(null); setSearching(false); setResults([]);
+    setErr(null); setMsg(null); setSending([]);
+    void loadAll();
+    if (currentOwner) void refreshChallenges();
+    return () => { generationRef.current++; searchGeneration.current++; };
+  }, [currentOwner]);
+
   const loadBlocked = async () => {
+    if (!currentOwner || ownerRef.current !== currentOwner) return;
+    const generation = ++blockedGeneration.current;
+    const current = () => ownerRef.current === currentOwner && blockedGeneration.current === generation;
+    setBlockedOwner(currentOwner); setBlockedLoading(true); setBlockedError(null); setBlocked([]);
     try {
-      setBlockedError(null);
       const data = await apiRequest('/api/v1/users/me/blocked');
-      setBlocked(data.users ?? []);
-    } catch (e: any) { setBlockedError(e.message); }
+      if (current()) setBlocked(data.users ?? []);
+    } catch (e: any) {
+      if (current()) setBlockedError(e?.message || 'Could not load blocked players.');
+    } finally {
+      if (current()) setBlockedLoading(false);
+    }
   };
-  useEffect(() => { setBlocked([]); if (user && tab === 'blocked') void loadBlocked(); }, [user, tab]);
+  useEffect(() => {
+    if (currentOwner && tab === 'blocked') void loadBlocked();
+    return () => { blockedGeneration.current++; };
+  }, [currentOwner, tab]);
 
   const searchUsers = async () => {
     const term = query.trim();
-    if (!term) return;
+    if (!term || !currentOwner) return;
     const generation = ++searchGeneration.current;
-    setErr(null);
-    setResults([]);
+    const current = () => ownerRef.current === currentOwner && generation === searchGeneration.current;
+    setSearchOwner(currentOwner); setSearching(true); setSearchError(null); setSearchTerm(null); setResults([]);
     try {
       const d = await apiRequest(`/api/v1/users/search?q=${encodeURIComponent(term)}`);
-      if (generation === searchGeneration.current) setResults(d.users ?? []);
-    } catch (e: any) { if (generation === searchGeneration.current) setErr(e.message); }
+      if (current()) { setResults(d.users ?? []); setSearchTerm(term); }
+    } catch (e: any) { if (current()) setSearchError(e?.message || 'Could not search players.'); }
+    finally { if (current()) setSearching(false); }
   };
 
+  if (authLoading && !user) return <div className="card" role="status">Loading your profile…</div>;
+  if (sessionError && !user) return <div className="notice notice-error" role="alert">{sessionError} <button className="btn btn-sm" onClick={() => void refreshUser()}>Retry sign-in</button></div>;
   if (!user) {
     return (
       <div className="card" style={{ maxWidth: 460, margin: '24px auto', textAlign: 'center' }}>
@@ -99,7 +148,7 @@ export const FriendsPage: React.FC = () => {
   }
 
   return (
-    <div>
+    <div className="social-page">
       <div className="page-header">
         <div>
           <h1>Social</h1>
@@ -124,8 +173,14 @@ export const FriendsPage: React.FC = () => {
         <button className={`tab ${tab === 'blocked' ? 'active' : ''}`} onClick={() => setTab('blocked')}>Blocked</button>
       </div>
 
-      {msg && <div className="notice notice-ok" style={{ marginBottom: 10 }}>{msg}</div>}
-      {err && <div className="notice notice-error" style={{ marginBottom: 10 }}>{err}</div>}
+      {msg && <div className="notice notice-ok" role="status" style={{ marginBottom: 10 }}>{msg}</div>}
+      {loadError && (
+        <div className="notice notice-error" role="alert" style={{ marginBottom: 10, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+          <span>{loadError}</span>
+          <button type="button" className="btn btn-sm" aria-label="Retry social data" onClick={() => void loadAll()}>Retry</button>
+        </div>
+      )}
+      {err && <div className="notice notice-error" role="alert" style={{ marginBottom: 10 }}>{err}</div>}
 
       {tab === 'friends' && (
         <div className="grid grid-2">
@@ -150,14 +205,23 @@ export const FriendsPage: React.FC = () => {
                 <option value="ranked">Rated</option><option value="casual">Casual</option>
               </select>
             </div>
-            {friends.length === 0 ? (
+            <p className="tiny muted">{challengeMode === 'ranked' ? 'Rated games may change your time-control Elo.' : 'Casual games do not change competitive rating.'}</p>
+            {loading && friends.length === 0 ? (
+              <div role="status" aria-live="polite" style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '8px 0' }}>
+                <div className="skeleton" style={{ width: '80%' }} />
+                <div className="skeleton" style={{ width: '65%' }} />
+                <span className="tiny muted">Loading friends…</span>
+              </div>
+            ) : errors.friends && friends.length === 0 ? (
+              <p className="muted small">Friends could not be loaded. Use Retry above.</p>
+            ) : friends.length === 0 ? (
               <p className="muted small">No friends added yet.</p>
             ) : friends.map((f) => {
               const fid = f.userId ?? f.id;
               const pendingChallenge = outgoingChallenges.find(c => c.opponentId === fid && Date.parse(c.expiresAt) > Date.now());
               const isSending = sending.includes(fid);
               return (
-                <div key={fid} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 0', borderBottom: '1px solid var(--border-subtle)', gap: 8 }}>
+                <div key={fid} className="social-list-row" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 0', borderBottom: '1px solid var(--border-subtle)', gap: 8 }}>
                   <Link to={`/profile/${fid}`} style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
                     <PlayerAvatar userId={fid} displayName={f.username} size={28} />
                     <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -168,6 +232,7 @@ export const FriendsPage: React.FC = () => {
                   <button
                     className="btn btn-primary btn-sm"
                     disabled={Boolean(pendingChallenge) || isSending}
+                    aria-label={pendingChallenge ? `Challenge pending for ${f.username}` : `Challenge ${f.username} to a ${challengeMode === 'ranked' ? 'rated' : 'casual'} ${selectedTc.label} game`}
                     onClick={async () => {
                       if (pendingChallenge || isSending) return;
                       setSending(prev => [...prev, fid]);
@@ -191,7 +256,7 @@ export const FriendsPage: React.FC = () => {
                       }
                     }}
                   >
-                    <Swords size={13} /> {pendingChallenge ? 'Pending' : isSending ? 'Sending…' : selectedTc.label}
+                    <Swords size={13} /> {pendingChallenge ? 'Pending' : isSending ? 'Sending…' : `Challenge ${selectedTc.label} ${challengeMode === 'ranked' ? 'Rated' : 'Casual'}`}
                   </button>
                 </div>
               );
@@ -199,11 +264,20 @@ export const FriendsPage: React.FC = () => {
           </div>
           <div className="card">
             <h3 style={{ marginTop: 0 }}>Find Players</h3>
-            <div style={{ display: 'flex', gap: 6, marginBottom: 10 }}>
-              <input className="input" placeholder="Search username…" value={query} onChange={(e) => { ++searchGeneration.current; setQuery(e.target.value); setResults([]); }} />
-              <button className="btn btn-sm" onClick={searchUsers}>Search</button>
-            </div>
-            {results.map((u) => (
+            <form className="social-search-row" onSubmit={e => { e.preventDefault(); void searchUsers(); }}>
+              <input className="input" aria-label="Search username" placeholder="Search username…" value={query} onChange={e => {
+                ++searchGeneration.current; setQuery(e.target.value); setResults([]); setSearching(false); setSearchTerm(null); setSearchError(null);
+              }} />
+              <button type="submit" className="btn btn-sm" disabled={searching || !query.trim()}>{searching ? 'Searching…' : 'Search'}</button>
+            </form>
+            {searchOwner === currentOwner && (searching ? (
+              <div className="tiny muted" role="status">Searching players…</div>
+            ) : searchError ? (
+              <div className="notice notice-error" role="alert">{searchError} <button type="button" className="btn btn-sm" onClick={() => void searchUsers()}>Retry search</button></div>
+            ) : searchTerm === query.trim() && visibleResults.length === 0 ? (
+              <div className="tiny muted">No players matched &ldquo;{searchTerm}&rdquo;.</div>
+            ) : null)}
+            {visibleResults.map((u) => (
               <div key={u.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '7px 0', borderBottom: '1px solid var(--border-subtle)' }}>
                 <span><strong>{u.username}</strong> <span className="muted tiny">{u.playerCode}</span></span>
                 <button
@@ -229,8 +303,10 @@ export const FriendsPage: React.FC = () => {
 
       {tab === 'requests' && (
         <div className="card">
-          <h3 style={{ marginTop: 0 }}>Incoming ({incoming.length})</h3>
-          {incoming.length === 0 ? (
+          <h3 style={{ marginTop: 0 }}>Incoming{(loading || errors.requests) ? '' : ` (${incoming.length})`}</h3>
+          {loading && incoming.length === 0 ? (
+            <p className="muted small" role="status">Loading friend requests…</p>
+          ) : errors.requests ? <p className="small muted">Friend requests unavailable. Use Retry above.</p> : incoming.length === 0 ? (
             <p className="muted small">No pending incoming requests.</p>
           ) : incoming.map((r) => (
             <div key={r.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 0', borderBottom: '1px solid var(--border-subtle)' }}>
@@ -252,19 +328,23 @@ export const FriendsPage: React.FC = () => {
               </div>
             </div>
           ))}
-          <h3 style={{ marginTop: 14 }}>Outgoing ({outgoing.length})</h3>
-          {outgoing.length === 0 ? <p className="muted tiny">None.</p> : outgoing.map((r) => <div key={r.id} className="small muted">{r.username} (pending)</div>)}
+          <h3 style={{ marginTop: 14 }}>Outgoing{(loading || errors.requests) ? '' : ` (${outgoing.length})`}</h3>
+          {loading && outgoing.length === 0 ? (
+            <p className="muted tiny" role="status">Loading outgoing requests…</p>
+          ) : errors.requests ? <p className="small muted">Outgoing requests unavailable.</p> : outgoing.length === 0 ? <p className="muted tiny">None.</p> : outgoing.map((r) => <div key={r.id} className="small muted">{r.username} (pending)</div>)}
         </div>
       )}
 
       {tab === 'challenges' && (
         <div className="grid grid-2">
           <div className="card">
-            <h3 style={{ marginTop: 0 }}>Incoming ({incomingChallenges.length})</h3>
-            {incomingChallenges.length === 0 ? (
+            <h3 style={{ marginTop: 0 }}>Incoming{(challengesLoading || challengesError) ? '' : ` (${incomingChallenges.length})`}</h3>
+            {challengesLoading ? (
+              <p className="muted small" role="status">Loading incoming challenges…</p>
+            ) : challengesError ? <div className="notice notice-error" role="alert">Could not load challenges. <button className="btn btn-sm" onClick={() => void refreshChallenges()}>Retry challenges</button></div> : incomingChallenges.length === 0 ? (
               <p className="muted small">No pending incoming challenges.</p>
             ) : incomingChallenges.map((c) => (
-              <div key={c.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 0', borderBottom: '1px solid var(--border-subtle)', gap: 8 }}>
+              <div key={c.id} className="social-list-row" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 0', borderBottom: '1px solid var(--border-subtle)', gap: 8 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
                   <PlayerAvatar userId={c.challengerId} avatarVersion={c.challengerAvatarVersion} displayName={c.challengerDisplayName} size={30} />
                   <div style={{ minWidth: 0 }}>
@@ -285,8 +365,10 @@ export const FriendsPage: React.FC = () => {
           </div>
 
           <div className="card">
-            <h3 style={{ marginTop: 0 }}>Outgoing ({outgoingChallenges.length})</h3>
-            {outgoingChallenges.length === 0 ? (
+            <h3 style={{ marginTop: 0 }}>Outgoing{(challengesLoading || challengesError) ? '' : ` (${outgoingChallenges.length})`}</h3>
+            {challengesLoading ? (
+              <p className="muted small" role="status">Loading outgoing challenges…</p>
+            ) : challengesError ? <p className="small muted">Outgoing challenges unavailable.</p> : outgoingChallenges.length === 0 ? (
               <p className="muted small">No outgoing challenges.</p>
             ) : outgoingChallenges.map((c) => (
               <div key={c.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 0', borderBottom: '1px solid var(--border-subtle)' }}>
@@ -307,7 +389,14 @@ export const FriendsPage: React.FC = () => {
         <div className="card">
           <h3 style={{ marginTop: 0 }}>Blocked players</h3>
           <p className="small secondary">Blocked players cannot send requests or join online matches with you. Unblocking does not restore friendship.</p>
-          {blockedError ? <p className="notice notice-error">{blockedError}</p> : blocked.length === 0 ? <p className="small muted">No blocked players.</p> : blocked.map(b => (
+          {blockedLoading ? (
+            <p className="small muted" role="status">Loading blocked players…</p>
+          ) : blockedError ? (
+            <div className="notice notice-error" role="alert" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+              <span>{blockedError}</span>
+              <button type="button" className="btn btn-sm" aria-label="Retry blocked players" onClick={() => void loadBlocked()}>Retry</button>
+            </div>
+          ) : blocked.length === 0 ? <p className="small muted">No blocked players.</p> : blocked.map(b => (
             <div key={b.id} style={{display:'flex',alignItems:'center',justifyContent:'space-between',gap:8,padding:'8px 0'}}>
               <span><strong>{b.displayName}</strong> <span className="tiny muted">@{b.username}</span></span>
               <button className="btn btn-sm" onClick={async () => {
@@ -320,7 +409,9 @@ export const FriendsPage: React.FC = () => {
       )}
       {tab === 'alerts' && (
         <div className="card">
-          {alerts.length === 0 ? <p className="muted small">No alerts.</p> : alerts.map((a, i) => (
+          {loading && alerts.length === 0 ? (
+            <p className="muted small" role="status">Loading alerts…</p>
+          ) : errors.alerts ? <p className="small muted">Alerts unavailable. Use Retry above.</p> : alerts.length === 0 ? <p className="muted small">No alerts.</p> : alerts.map((a, i) => (
             <div key={a.id ?? i} style={{ padding: '8px 0', borderBottom: '1px solid var(--border-subtle)' }} className="small">
               <strong>{a.title ?? a.type}</strong> — {a.message}
             </div>
@@ -453,8 +544,8 @@ export const PrivateRoomsPage: React.FC = () => {
   return (
     <div style={{ maxWidth: 720 }}>
       <div className="page-header"><h1>Private Room</h1></div>
-      {msg && <div className="notice notice-ok" style={{ marginBottom: 10 }}>{msg}</div>}
-      {err && <div className="notice notice-error" style={{ marginBottom: 10 }}>{err}</div>}
+      {msg && <div className="notice notice-ok" role="status" style={{ marginBottom: 10 }}>{msg}</div>}
+      {err && <div className="notice notice-error" role="alert" style={{ marginBottom: 10 }}>{err}</div>}
       <div className="grid grid-2">
         <div className="card">
           <h3 style={{ marginTop: 0 }}>Host a Match</h3>

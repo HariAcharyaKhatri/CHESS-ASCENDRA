@@ -3,22 +3,28 @@ import { AlertCircle, ArrowLeft, ArrowRight, CheckCircle2, ChevronRight, LoaderC
 import { type AdminRequest, type Row, type Action, type Field, textOf, rows, row, numeric, titleCase } from './types';
 
 export function useAdminData<T>(request: AdminRequest, path: string | null, refresh = 0) {
-  const [data, setData] = useState<T | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
   const [tryAgain, setTryAgain] = useState(0);
+  // A new query must not render a stale count before the fetching effect runs.
+  const [settled, setSettled] = useState<{
+    request: AdminRequest; path: string; refresh: number; attempt: number;
+    data: T | null; error: string | null;
+  } | null>(null);
   useEffect(() => {
-    if (!path) { setData(null); setError(null); setLoading(false); return; }
+    if (!path) return;
     const c = new AbortController();
-    setLoading(true); setError(null); setData(null);
-    void request<T>(path, { signal: c.signal }).then(result => {
-      if (!c.signal.aborted) setData(result);
+    setSettled(null);
+    const result = { request, path, refresh, attempt: tryAgain };
+    void request<T>(path, { signal: c.signal }).then(data => {
+      if (!c.signal.aborted) setSettled({ ...result, data, error: null });
     }).catch(err => {
-      if (!c.signal.aborted) setError(err instanceof Error ? err.message : 'Request failed');
-    }).finally(() => { if (!c.signal.aborted) setLoading(false); });
+      if (!c.signal.aborted) setSettled({ ...result, data: null, error: err instanceof Error ? err.message : 'Request failed' });
+    });
     return () => c.abort();
   }, [request, path, refresh, tryAgain]);
-  return { data, error, loading, retry: () => setTryAgain(n => n + 1) };
+  const current = path && settled?.request === request && settled.path === path &&
+    settled.refresh === refresh && settled.attempt === tryAgain ? settled : null;
+  return { data: current?.data ?? null, error: current?.error ?? null,
+    loading: Boolean(path && !current), retry: () => setTryAgain(n => n + 1) };
 }
 export function SectionTitle({ title, subtitle, actions }: { title: string; subtitle?: string; actions?: ReactNode }) {
   return <header className="ac-section-title"><div><h1>{title}</h1>{subtitle && <p>{subtitle}</p>}</div>{actions && <div className="ac-title-actions">{actions}</div>}</header>;

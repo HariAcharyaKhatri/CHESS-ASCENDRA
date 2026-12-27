@@ -45,7 +45,7 @@ void main() {
         availableAssets: io.Directory('assets/chess')
             .listSync(recursive: true)
             .whereType<io.File>()
-            .map((f) => f.path)
+            .map((f) => f.path.replaceAll(r'\', '/'))
             .toSet(),
         kingdomsPack: pack,
       );

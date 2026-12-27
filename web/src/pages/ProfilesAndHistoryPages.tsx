@@ -50,7 +50,11 @@ export const HumanProfilePage: React.FC = () => {
   const { user, refreshUser } = useAuth();
   const [data, setData] = useState<any | null>(null);
   const [matches, setMatches] = useState<HistoryMatchRow[]>([]);
+  const [matchesLoading, setMatchesLoading] = useState(false);
+  const [matchesError, setMatchesError] = useState<string | null>(null);
   const [friends, setFriends] = useState<Array<{ id: string; username: string; displayName: string; countryCode: string; avatarVersion: number; online: boolean }>>([]);
+  const [friendsLoading, setFriendsLoading] = useState(false);
+  const [friendsError, setFriendsError] = useState<string | null>(null);
   const [friendsPrivate, setFriendsPrivate] = useState(false);
   const [ratingSeries, setRatingSeries] = useState<Record<string, RatingPoint[]>>({});
   const [challengeMode, setChallengeMode] = useState<'ranked' | 'casual'>('ranked');
@@ -68,45 +72,76 @@ export const HumanProfilePage: React.FC = () => {
   const [err, setErr] = useState<string | null>(null);
 
   const isMe = Boolean(user && user.id === userId);
-  const profileGeneration=useRef(0);
+  const profileGeneration = useRef(0);
+  const scopeKey = userId + ':' + (user?.id ?? 'guest');
+  const currentScope = useRef(scopeKey);
+  currentScope.current = scopeKey;
+  const [loadedScope, setLoadedScope] = useState('');
+  const [ratingHistoryLoading, setRatingHistoryLoading] = useState(true);
+  const [ratingHistoryError, setRatingHistoryError] = useState<string | null>(null);
 
   const load = async () => {
-    const generation=++profileGeneration.current;
-    const current=()=>profileGeneration.current===generation;
+    if (currentScope.current !== scopeKey) return;
+    const generation = ++profileGeneration.current;
+    const current = () => profileGeneration.current === generation && currentScope.current === scopeKey;
+    setLoadedScope(scopeKey);
+    setErr(null);
+    setMatchesLoading(true); setMatchesError(null); setMatches([]);
+    setFriendsLoading(true); setFriendsError(null); setFriends([]); setFriendsPrivate(false);
+    setRatingHistoryLoading(true); setRatingHistoryError(null); setRatingSeries({});
     try {
       const p = await apiRequest<any>(`/api/v1/profiles/${userId}`);
-      if(!current())return;
+      if (!current()) return;
       setData(p);
       setDispName(p.displayName ?? p.username ?? '');
       setBio(p.bio ?? p.profile?.bio ?? '');
       setCountryCode(p.countryCode ?? 'UN');
-      apiRequest<{ series?: Record<string, RatingPoint[]> }>(`/api/v1/profiles/${userId}/rating-history`, { auth: Boolean(user) })
-        .then((rh) => {if(current())setRatingSeries(rh.series ?? {})})
-        .catch(() => {});
-      apiRequest<{ friends?: any[]; private?: boolean }>(`/api/v1/profiles/${userId}/friends`)
-        .then((fl) => { if(current()){setFriends(fl.friends ?? []); setFriendsPrivate(Boolean(fl.private));} })
-        .catch(() => {});
+      apiRequest<{series?: Record<string, RatingPoint[]>}>(`/api/v1/profiles/${userId}/rating-history`, {auth: Boolean(user)})
+        .then(rh => { if (current()) setRatingSeries(rh.series ?? {}); })
+        .catch((e: any) => { if (current()) setRatingHistoryError(e?.message || 'Could not load rating history.'); })
+        .finally(() => { if (current()) setRatingHistoryLoading(false); });
+      apiRequest<{friends?: any[]; private?: boolean}>(`/api/v1/profiles/${userId}/friends`)
+        .then(fl => { if (current()) { setFriends(fl.private ? [] : fl.friends ?? []); setFriendsPrivate(Boolean(fl.private)); } })
+        .catch((e: any) => { if (current()) setFriendsError(e?.message || 'Could not load friends list.'); })
+        .finally(() => { if (current()) setFriendsLoading(false); });
       if (p.canViewRecentGames) {
         apiRequest<{ matches?: HistoryMatchRow[] }>(`/api/v1/profiles/${userId}/matches?page=1&limit=25`)
-          .then((mh) => {if(current())setMatches(mh.matches ?? [])})
-          .catch(() => {});
-      }
-    } catch (e: any) { if(current())setErr(e.message); }
+          .then(mh => { if (current()) setMatches(mh.matches ?? []); })
+          .catch((e: any) => { if (current()) setMatchesError(e?.message || 'Could not load recent games.'); })
+          .finally(() => { if (current()) setMatchesLoading(false); });
+      } else { setMatches([]); setMatchesLoading(false); }
+    } catch (e: any) {
+      if (current()) { setData(null); setErr(e?.message || 'Could not load profile.'); }
+    }
   };
 
   useEffect(() => {
     setErr(null); setNotice(null); setTab('overview'); setChallengeMode('ranked');
-    setData(null);setRatingSeries({});setMatches([]);setFriends([]);setFriendsPrivate(false);
+    setData(null); setRatingSeries({}); setMatches([]); setFriends([]); setFriendsPrivate(false);
     void load();
-    // Returning from another device's game or from a background tab must
-    // refresh the authoritative profile without resetting the selected tab.
+    // Focus refresh retains selected tab and rejects stale responses.
     const refreshOnFocus = () => { if (document.visibilityState === 'visible') void load(); };
     window.addEventListener('focus', refreshOnFocus);
     return () => { profileGeneration.current++; window.removeEventListener('focus', refreshOnFocus); };
   }, [userId, user?.id]);
 
-  if (err) return <div className="notice notice-error">{err}</div>;
-  if (!data) return <div className="card"><div className="skeleton" style={{ width: '55%' }} /></div>;
+  if (loadedScope === scopeKey && err && !data) {
+    return (
+      <div className="notice notice-error" role="alert" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+        <span>{err}</span>
+        <button type="button" className="btn btn-sm" onClick={() => void load()}>Retry</button>
+      </div>
+    );
+  }
+  if (!data || loadedScope !== scopeKey) {
+    return (
+      <div className="card" role="status" aria-live="polite" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <div className="skeleton" style={{ width: '42%', height: 24 }} />
+        <div className="skeleton" style={{ width: '68%' }} />
+        <span className="tiny muted">Loading profile…</span>
+      </div>
+    );
+  }
 
   const prog = data.onlineProgression ?? {};
   const humanWins = Number(prog.verifiedRankedWins ?? 0);
@@ -152,7 +187,8 @@ export const HumanProfilePage: React.FC = () => {
 
   return (
     <div>
-      {notice && <div className="notice notice-ok" style={{ marginBottom: 12 }}>{notice}</div>}
+      {notice && <div className="notice notice-ok" role="status" style={{ marginBottom: 12 }}>{notice}</div>}
+      {err && <div className="notice notice-error" role="alert" style={{ marginBottom: 12 }}>{err}</div>}
 
       {/* Professional Profile Header */}
       <div className="profile-hero">
@@ -186,7 +222,9 @@ export const HumanProfilePage: React.FC = () => {
             <div className="tiny muted" style={{ marginTop: 5 }}>
               @{data.username} · Lv {data.playerLevel ?? data.profile?.playerLevel ?? 1}
               {memberSince ? ` · Joined ${memberSince}` : ''}
-              {` · ${data.friendsCount ?? friends.length} Friends`}
+              {data.friendsCount != null
+                ? ` · ${data.friendsCount} Friends`
+                : (!friendsLoading && !friendsError && !friendsPrivate ? ` · ${friends.length} Friends` : '')}
             </div>
           </div>
         </div>
@@ -247,9 +285,9 @@ export const HumanProfilePage: React.FC = () => {
       {/* Exact 6 Profile Tabs — NO Posts, NO Clubs */}
       <div className="tabs profile-tabs-row">
         <button className={`tab ${tab === 'overview' ? 'active' : ''}`} onClick={() => setTab('overview')}>Overview</button>
-        <button className={`tab ${tab === 'games' ? 'active' : ''}`} onClick={() => setTab('games')}>Games ({matches.length})</button>
+        <button className={`tab ${tab === 'games' ? 'active' : ''}`} onClick={() => setTab('games')}>Games{!data.canViewRecentGames || matchesLoading || matchesError ? '' : ` (${matches.length})`}</button>
         <button className={`tab ${tab === 'stats' ? 'active' : ''}`} onClick={() => setTab('stats')}>Statistics</button>
-        <button className={`tab ${tab === 'friends' ? 'active' : ''}`} onClick={() => setTab('friends')}>Friends ({friends.length})</button>
+        <button className={`tab ${tab === 'friends' ? 'active' : ''}`} onClick={() => setTab('friends')}>Friends{friendsPrivate || friendsLoading || friendsError ? '' : ` (${friends.length})`}</button>
         <button className={`tab ${tab === 'awards' ? 'active' : ''}`} onClick={() => setTab('awards')}>Awards</button>
         <button className={`tab ${tab === 'kingdoms' ? 'active' : ''}`} onClick={() => setTab('kingdoms')}>Kingdoms ({data.ownedKingdomsCount ?? 0}/27)</button>
       </div>
@@ -259,14 +297,16 @@ export const HumanProfilePage: React.FC = () => {
           <div className="section-title-row">
             <h2>Competitive Ratings</h2><span className="badge badge-ok">Ranked</span>
           </div>
+          {ratingHistoryLoading && <div role="status" className="tiny muted">Loading rating history…</div>}
+          {ratingHistoryError && <div className="notice notice-error" role="alert">{ratingHistoryError} <button className="btn btn-sm" onClick={() => void load()}>Retry rating history</button></div>}
           <div className="category-rating-grid">
             {categoryRatings.map(({ category, current, highest, rating, points, stats }) => (
               <section key={category} className="category-rating-card" aria-label={`${CATEGORY_LABEL[category]} rating`}>
                 <div className="category-rating-heading"><h3>{CATEGORY_LABEL[category]}</h3>{rating?.provisional && <span className="tiny muted">Provisional</span>}</div>
                 <strong className="category-rating-value">{current == null ? '—' : current.toLocaleString()}</strong>
                 <div className="tiny secondary">Highest {highest == null ? '—' : highest.toLocaleString()}</div>
-                {current != null && <RatingSparkline points={points} currentRating={current} height={62} />}
-                {points.length < 2 && <div className="tiny muted">Insufficient rating history</div>}
+                {current != null && !ratingHistoryLoading && !ratingHistoryError && <RatingSparkline points={points} currentRating={current} height={62} />}
+                {!ratingHistoryLoading && !ratingHistoryError && points.length < 2 && <div className="tiny muted">Insufficient rating history</div>}
                 <div className="competitive-record compact-record" aria-label={`${CATEGORY_LABEL[category]} record`}>
                   <div><strong>{stats?.wins ?? '—'}</strong><span>Wins</span></div>
                   <div><strong>{stats?.losses ?? '—'}</strong><span>Losses</span></div>
@@ -282,10 +322,20 @@ export const HumanProfilePage: React.FC = () => {
               <h3 style={{ margin: 0, fontSize: '0.98rem' }}>Recent Games</h3>
               <button type="button" className="tiny" style={{ background: 'none', border: 'none', color: 'var(--accent)', cursor: 'pointer' }} onClick={() => setTab('games')}>See All →</button>
             </div>
-            {data.canViewRecentGames ? (
-              <GameHistoryTable matches={matches.slice(0, 5)} viewerUserId={userId} compact />
-            ) : (
+            {!data.canViewRecentGames ? (
               <div className="small muted">This player keeps recent games private.</div>
+            ) : matchesLoading ? (
+              <div role="status" aria-live="polite" style={{ padding: '10px 0' }}>
+                <div className="skeleton" style={{ width: '85%', marginBottom: 6 }} />
+                <span className="tiny muted">Loading recent games…</span>
+              </div>
+            ) : matchesError ? (
+              <div className="notice notice-error" role="alert" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                <span>{matchesError}</span>
+                <button type="button" className="btn btn-sm" onClick={() => void load()}>Retry</button>
+              </div>
+            ) : (
+              <GameHistoryTable matches={matches.slice(0, 5)} viewerUserId={userId} compact />
             )}
           </div>
         </div>
@@ -295,6 +345,13 @@ export const HumanProfilePage: React.FC = () => {
         <div className="card card-tight">
           {!data.canViewRecentGames ? (
             <div className="small muted" style={{ padding: 14 }}>This player keeps recent games private.</div>
+          ) : matchesLoading ? (
+            <div className="small muted" role="status" style={{ padding: 14 }}>Loading games…</div>
+          ) : matchesError ? (
+            <div className="notice notice-error" role="alert" style={{ margin: 10, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+              <span>{matchesError}</span>
+              <button type="button" className="btn btn-sm" onClick={() => void load()}>Retry</button>
+            </div>
           ) : (
             <GameHistoryTable matches={matches} viewerUserId={userId} />
           )}
@@ -335,7 +392,14 @@ export const HumanProfilePage: React.FC = () => {
 
       {tab === 'friends' && (
         <div className="card">
-          {friends.length === 0 ? (
+          {friendsLoading ? (
+            <div className="small muted" role="status">Loading friends…</div>
+          ) : friendsError ? (
+            <div className="notice notice-error" role="alert" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+              <span>{friendsError}</span>
+              <button type="button" className="btn btn-sm" onClick={() => void load()}>Retry</button>
+            </div>
+          ) : friends.length === 0 ? (
             <div className="small muted">{friendsPrivate ? 'This friends list is private.' : 'No friends listed yet.'}</div>
           ) : (
             <div className="grid grid-3">
@@ -512,15 +576,21 @@ export const GameHistoryPage: React.FC = () => {
   const [matches, setMatches] = useState<HistoryMatchRow[]>([]);
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
-  const [loading, setLoading] = useState(false);
+  const [pending, setLoading] = useState(true);
+  const [loadedKey, setLoadedKey] = useState('');
+  const [retry, setRetry] = useState(0);
   const [err, setErr] = useState<string | null>(null);
   const [opponentType, setOpponentType] = useState<'all' | 'human' | 'ai'>('all');
   const [timeCategory, setTimeCategory] = useState<'all' | 'bullet' | 'blitz' | 'rapid' | 'classical'>('all');
   const [rated, setRated] = useState<'all' | 'true' | 'false'>('all');
   const [result, setResult] = useState<'all' | 'win' | 'loss' | 'draw'>('all');
 
+  const listKey = [user?.id, opponentType, timeCategory, rated, result, page, retry].join(':');
+  const loading = pending || loadedKey !== listKey;
+  const visibleError = loadedKey === listKey ? err : null;
   useEffect(() => {
     if (!user) return;
+    setLoadedKey(listKey);
     let disposed = false;
     setLoading(true); setErr(null);
     const qs = new URLSearchParams({ page: String(page), limit: '50' });
@@ -533,7 +603,7 @@ export const GameHistoryPage: React.FC = () => {
       .catch((e: any) => { if (!disposed) { setErr(e.message); setMatches([]); setTotal(0); } })
       .finally(() => { if (!disposed) setLoading(false); });
     return () => { disposed = true; };
-  }, [user, opponentType, timeCategory, rated, result, page]);
+  }, [user?.id, opponentType, timeCategory, rated, result, page, retry]);
 
   if (!user) {
     return (
@@ -550,7 +620,7 @@ export const GameHistoryPage: React.FC = () => {
       <div className="page-header">
         <div>
           <h1>Game History</h1>
-          <div className="page-sub">{total} matching games · Page {page} of {Math.max(1, Math.ceil(total / 50))}</div>
+          <div className="page-sub">{loading ? 'Loading games…' : visibleError ? 'Could not load games' : `${total} matching games · Page ${page} of ${Math.max(1, Math.ceil(total / 50))}`}</div>
         </div>
         <div className="chip-row">
           <select className="select" style={{ width: 'auto', padding: '6px 10px' }} value={opponentType} onChange={(e) => { setPage(1); setOpponentType(e.target.value as any); }}>
@@ -578,13 +648,13 @@ export const GameHistoryPage: React.FC = () => {
           </select>
         </div>
       </div>
-      {err && <div className="notice notice-error" style={{ marginBottom: 10 }}>{err}</div>}
+      {visibleError && <div className="notice notice-error" role="alert" style={{ marginBottom: 10 }}>{visibleError} <button className="btn btn-sm" onClick={() => setRetry(n=>n+1)}>Retry</button></div>}
       <div className="card card-tight">
-        {loading ? <div className="small muted" role="status" style={{ padding: 20 }}>Loading games…</div> : <GameHistoryTable matches={matches} viewerUserId={user.id} emptyText="No games match those filters." />}
+        {loading ? <div className="small muted" role="status" style={{ padding: 20 }}>Loading games…</div> : visibleError ? null : <GameHistoryTable matches={matches} viewerUserId={user.id} emptyText="No games match those filters." />}
         <div className="chip-row" style={{ justifyContent: 'space-between', padding: 12 }}>
-          <button className="btn btn-sm" disabled={loading || page <= 1} onClick={() => setPage(p => p - 1)}>Previous</button>
-          <span className="small muted" aria-live="polite">{total ? ((page - 1) * 50 + 1) : 0}–{Math.min(page * 50, total)} of {total}</span>
-          <button className="btn btn-primary btn-sm" disabled={loading || page * 50 >= total} onClick={() => setPage(p => p + 1)}>Next</button>
+          <button className="btn btn-sm" disabled={loading || Boolean(visibleError) || page <= 1} onClick={() => setPage(p => p - 1)}>Previous</button>
+          <span className="small muted" aria-live="polite">{loading ? "Loading…" : visibleError ? "Unavailable" : `${total ? ((page - 1) * 50 + 1) : 0}–${Math.min(page * 50,total)} of ${total}`}</span>
+          <button className="btn btn-primary btn-sm" disabled={loading || Boolean(visibleError) || page * 50 >= total} onClick={() => setPage(p => p + 1)}>Next</button>
         </div>
       </div>
     </div>

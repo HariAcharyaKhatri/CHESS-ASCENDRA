@@ -1,6 +1,7 @@
 import 'dart:io' as io;
 import 'package:chess_ascendra/core/config/app_config.dart';
 import 'package:chess_ascendra/data/local/app_database.dart';
+import 'package:drift/native.dart';
 import 'package:chess_ascendra/domain/services/asset_resolver.dart';
 import 'package:chess_ascendra/features/social/social_screens.dart';
 import 'package:chess_ascendra/shared/widgets/king_picker_widgets.dart';
@@ -22,7 +23,7 @@ Future<AppBootstrapData> _buildBoot(AppRegistryConfig cfg) async {
   return AppBootstrapData(
     config: cfg,
     resolver: PieceAssetResolver(availableAssets: const {}),
-    database: LocalDriftDatabase(),
+    database: LocalDriftDatabase(NativeDatabase.memory()),
     prefs: LocalPreferences(),
     darkMode: true,
     onboarded: true,
@@ -37,6 +38,7 @@ void main() {
   testWidgets('SocialScreen exposes time control picker for private 1v1 rooms and friend challenge section', (tester) async {
     final cfg = _loadConfig();
     final boot = await _buildBoot(cfg);
+    addTearDown(boot.database.close);
 
     await tester.pumpWidget(
       ProviderScope(
@@ -48,17 +50,18 @@ void main() {
 
     final tabBar = tester.widget<TabBar>(find.byType(TabBar));
     expect(tabBar.isScrollable, false);
-    expect(find.text('Friends'), findsOneWidget);
+    expect(find.text('Friends'), findsNWidgets(2));
     expect(find.text('Challenges'), findsOneWidget);
     expect(find.text('Alerts'), findsOneWidget);
 
-    expect(find.text('Friends (0)'), findsOneWidget);
+    expect(find.text('Sign in to use friends and challenges.'), findsOneWidget);
     expect(find.text('Find Friends'), findsOneWidget);
   });
 
   testWidgets('Zephyros (1600) lets player start with no rewards at 0 ranked games while granting 0 XP/AP', (tester) async {
     final cfg = _loadConfig();
     final boot = await _buildBoot(cfg);
+    addTearDown(boot.database.close);
     final zephyros = cfg.bots[10]; // 1600 ELO
 
     final container = ProviderContainer(

@@ -48,35 +48,66 @@ function relicInfo(wins: number) {
 }
 
 export const HomePage: React.FC = () => {
-  const { user } = useAuth();
+  const { user, loading: authLoading, sessionError, refreshUser } = useAuth();
   const { connected, incomingChallenges } = useRealtime();
   const nav = useNavigate();
   const [selectedTc, setSelectedTc] = useState('10+0');
-  const [recentMatches, setRecentMatches] = useState<HistoryMatchRow[]>([]);
-  const [recoverableMatch, setRecoverableMatch] = useState<any | null>(null);
-  const [friends, setFriends] = useState<Array<{ id: string; username: string; online: boolean }>>([]);
+  const [matchesStore, setRecentMatches] = useState<HistoryMatchRow[]>([]);
+  const [matchesPending, setMatchesLoading] = useState(true);
+  const [matchesLoadError, setMatchesError] = useState<string | null>(null);
+  const [recoverableStore, setRecoverableMatch] = useState<any | null>(null);
+  const [friendsStore, setFriends] = useState<Array<{ id: string; username: string; online: boolean }>>([]);
+  const [friendsPending, setFriendsLoading] = useState(true);
+  const [friendsLoadError, setFriendsError] = useState<string | null>(null);
   const [nextBot, setNextBot] = useState<{ kingName: string; armyName: string; armyId?: string; targetElo: number } | null>(null);
+  const [registryError, setRegistryError] = useState(false);
+  const [reloadNonce, setReloadNonce] = useState(0);
+  const [loadKey, setLoadKey] = useState('');
+  const scopeKey = user ? user.id + ':' + reloadNonce : '';
+  const fresh = Boolean(scopeKey && loadKey === scopeKey);
+  const matchesLoading = Boolean(user && (!fresh || matchesPending));
+  const friendsLoading = Boolean(user && (!fresh || friendsPending));
+  const matchesError = fresh ? matchesLoadError : null;
+  const friendsError = fresh ? friendsLoadError : null;
+  const recentMatches = fresh && !matchesLoading && !matchesError ? matchesStore : [];
+  const recoverableMatch = fresh && !matchesLoading && !matchesError ? recoverableStore : null;
+  const friends = fresh && !friendsLoading && !friendsError ? friendsStore : [];
 
   useEffect(() => {
+    let cancelled = false;
+    setNextBot(null); setRegistryError(false);
     apiRequest<{ bots?: Array<{ kingName: string; armyName: string; armyId?: string; targetElo: number }> }>('/api/v1/config/registry', { auth: false })
       .then((d) => {
         const list = d.bots ?? [];
         const highest = user?.profile.highestDefeatedBotElo ?? 0;
         const found = list.find((b) => b.targetElo > highest) ?? list[list.length - 1] ?? null;
-        setNextBot(found);
+        if (!cancelled) setNextBot(found);
       })
-      .catch(() => {});
-  }, [user?.profile.highestDefeatedBotElo]);
+      .catch(() => { if (!cancelled) setRegistryError(true); });
+    return () => { cancelled = true; };
+  }, [user?.id, user?.profile.highestDefeatedBotElo, reloadNonce]);
 
   useEffect(() => {
+    setLoadKey(scopeKey);
     if (!user) {
       setRecoverableMatch(null);
       setRecentMatches([]);
+      setMatchesLoading(false);
+      setMatchesError(null);
       setFriends([]);
+      setFriendsLoading(false);
+      setFriendsError(null);
       return;
     }
+    let cancelled = false;
+    setRecentMatches([]); setRecoverableMatch(null); setFriends([]);
+    setMatchesLoading(true);
+    setMatchesError(null);
+    setFriendsLoading(true);
+    setFriendsError(null);
     apiRequest<{ matches: HistoryMatchRow[] }>('/api/v1/matches')
       .then((d) => {
+        if (cancelled) return;
         const list = d.matches ?? [];
         setRecentMatches(list);
         const live = list.find(
@@ -89,11 +120,22 @@ export const HomePage: React.FC = () => {
           try { localStorage.removeItem(ACTIVE_MATCH_KEY); } catch {}
         }
       })
-      .catch(() => {});
+      .catch((e: any) => {
+        if (!cancelled) setMatchesError(e?.message || 'Could not load recent games.');
+      })
+      .finally(() => {
+        if (!cancelled) setMatchesLoading(false);
+      });
     apiRequest<{ friends: Array<{ id: string; username: string; online: boolean }> }>('/api/v1/friends')
-      .then((d) => setFriends(d.friends ?? []))
-      .catch(() => {});
-  }, [user]);
+      .then((d) => { if (!cancelled) setFriends(d.friends ?? []); })
+      .catch((e: any) => {
+        if (!cancelled) setFriendsError(e?.message || 'Could not load friends.');
+      })
+      .finally(() => {
+        if (!cancelled) setFriendsLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [user, reloadNonce]);
 
   const latestCompleted = recentMatches.find((m) => m.status === 'completed') ?? null;
   const completedRows = recentMatches.filter((m) => m.status === 'completed').slice(0, 6);
@@ -111,6 +153,9 @@ export const HomePage: React.FC = () => {
       ? latestCompleted.participants?.black
       : latestCompleted.participants?.white)
     : null;
+
+  if (authLoading && !user) return <div className="card" role="status">Loading your profile…</div>;
+  if (sessionError && !user) return <div className="notice notice-error" role="alert"><span>{sessionError}</span> <button className="btn btn-sm" onClick={() => void refreshUser()}>Retry sign-in</button></div>;
 
   return (
     <div className="dash-root">
@@ -232,6 +277,7 @@ export const HomePage: React.FC = () => {
                   {user ? `${user.ownedArmyIds.length}/27 Kingdoms unlocked` : '27 Kingdoms · 100–3200 Elo'}
                 </div>
               </div>
+              {registryError && <p className="tiny muted" role="status">Could not load next kingdom. <button className="btn btn-sm" onClick={() => setReloadNonce(n => n+1)}>Retry kingdom</button></p>}
               <Link to="/campaign" className="btn btn-sm btn-block">Continue Conquest</Link>
             </div>
 
@@ -243,12 +289,22 @@ export const HomePage: React.FC = () => {
               <div className="dash-feature-meta">
                 <div className="dash-feature-title">
                   <BarChart3 size={15} style={{ color: 'var(--accent)' }} />
-                  <span>{latestCompleted ? `vs ${latestOpp?.displayName ?? 'Opponent'}` : 'Game Review'}</span>
+                  <span>
+                    {matchesLoading
+                      ? 'Loading latest game…'
+                      : latestCompleted
+                        ? `vs ${latestOpp?.displayName ?? 'Opponent'}`
+                        : 'Game Review'}
+                  </span>
                 </div>
                 <div className="tiny muted">
-                  {latestCompleted
-                    ? `${latestCompleted.timeControlLabel ?? 'Match'} · ${Math.ceil((latestCompleted.totalPlies ?? latestCompleted.moves?.length ?? 0) / 2)} moves`
-                    : 'Automatic Stockfish review'}
+                  {matchesLoading
+                    ? 'Fetching recent matches'
+                    : matchesError
+                      ? 'Could not load recent matches'
+                      : latestCompleted
+                        ? `${latestCompleted.timeControlLabel ?? 'Match'} · ${Math.ceil((latestCompleted.totalPlies ?? latestCompleted.moves?.length ?? 0) / 2)} moves`
+                        : 'Automatic Stockfish review'}
                 </div>
               </div>
               <Link
@@ -266,12 +322,25 @@ export const HomePage: React.FC = () => {
               <h2 style={{ margin: 0, fontSize: '1rem', fontWeight: 800 }}>Game History</h2>
               <Link to="/history" className="tiny">View All Games →</Link>
             </div>
-            <GameHistoryTable
-              matches={completedRows}
-              viewerUserId={user?.id}
-              compact
-              emptyText={user ? 'Play your first online or bot game to build your history.' : 'Sign in to view your synchronized game history.'}
-            />
+            {matchesLoading ? (
+              <div role="status" aria-live="polite" style={{ padding: '14px 4px', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div className="skeleton" style={{ width: '92%' }} />
+                <div className="skeleton" style={{ width: '78%' }} />
+                <span className="sr-only">Loading recent games…</span>
+              </div>
+            ) : matchesError ? (
+              <div className="notice notice-error" role="alert" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                <span>Could not load recent games: {matchesError}</span>
+                <button type="button" className="btn btn-sm" aria-label="Retry recent games" onClick={() => setReloadNonce((n) => n + 1)}>Retry</button>
+              </div>
+            ) : (
+              <GameHistoryTable
+                matches={completedRows}
+                viewerUserId={user?.id}
+                compact
+                emptyText={user ? 'Play your first online or bot game to build your history.' : 'Sign in to view your synchronized game history.'}
+              />
+            )}
           </div>
         </div>
 
@@ -295,12 +364,22 @@ export const HomePage: React.FC = () => {
           {/* Friends & Pending Challenges */}
           <div className="card card-tight">
             <div className="dash-rail-head">
-              <span>Friends {user ? `(${friends.length})` : ''}</span>
+              <span>Friends{user && !friendsLoading && !friendsError ? ` (${friends.length})` : ''}</span>
               <Link to="/friends" className="tiny">
                 {incomingChallenges.length > 0 ? `${incomingChallenges.length} pending →` : 'Manage →'}
               </Link>
             </div>
-            {user && friends.length > 0 ? (
+            {friendsLoading ? (
+              <div role="status" aria-live="polite" style={{ marginBottom: 8 }}>
+                <div className="skeleton" style={{ width: '70%', height: 14, marginBottom: 6 }} />
+                <span className="tiny muted">Loading friends…</span>
+              </div>
+            ) : friendsError ? (
+              <div className="notice notice-error" role="alert" style={{ marginBottom: 8, padding: '8px 10px', fontSize: '0.8rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <span>Couldn’t load friends.</span>
+                <button type="button" className="btn btn-sm" aria-label="Retry friends" onClick={() => setReloadNonce((n) => n + 1)}>Retry</button>
+              </div>
+            ) : user && friends.length > 0 ? (
               <div className="dash-friends-strip">
                 {friends.slice(0, 6).map((f) => (
                   <Link key={f.id} to={`/profile/${f.id}`} className="dash-friend-item" title={f.username}>

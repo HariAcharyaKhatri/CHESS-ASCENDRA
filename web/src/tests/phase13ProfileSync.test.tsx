@@ -22,7 +22,8 @@ describe('phase13 profile sync',()=>{
     mocks.apiRequest.mockImplementation((url:string)=>Promise.resolve(url.endsWith('/profiles/test-user')?profile:{}));
     render(<MemoryRouter initialEntries={['/profile/test-user']}><Routes><Route path="/profile/:userId" element={<HumanProfilePage/>}/></Routes></MemoryRouter>);
     await screen.findByText('Tester');
-    expect(screen.getByText(/Joined Dec 24, 2026/)).toBeTruthy();
+    const localized = new Date(profile.createdAt).toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'});
+    expect(screen.getByText(text=>text.includes('Joined '+localized))).toBeTruthy();
     for(const cat of ['Bullet','Blitz','Rapid','Classical']) expect(screen.getByRole('region',{name:cat+' rating'})).toBeTruthy();
     fireEvent.click(screen.getByRole('button',{name:'Statistics'}));
     const total=screen.getByText('Total Online Games').parentElement!;
