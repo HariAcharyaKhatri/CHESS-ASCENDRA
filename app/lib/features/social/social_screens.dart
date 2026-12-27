@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:material_ui/material_ui.dart';
+import '../../shared/widgets/form_field_caption.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/theme/app_theme.dart';
 import '../../data/network/realtime_coordinator.dart';
@@ -637,22 +638,18 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
                           const Text('Friend Requests', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
                           const SizedBox(height: 6),
                           ..._incomingRequests.map(
-                            (req) => ListTile(
-                              dense: true,
-                              contentPadding: EdgeInsets.zero,
-                              title: Text(req['username'].toString()),
-                              subtitle: Text(req['playerCode'].toString()),
-                              trailing: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  TextButton(
-                                    onPressed: () => _respondFriendRequest(req['id'].toString(), false),
-                                    child: const Text('Decline'),
-                                  ),
-                                  ElevatedButton(
-                                    onPressed: () => _respondFriendRequest(req['id'].toString(), true),
-                                    child: const Text('Accept'),
-                                  ),
+                            (req) => Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 6),
+                              child: _SocialActionsRow(
+                                details: Column(crossAxisAlignment: CrossAxisAlignment.start,children: [
+                                  Text(req['username'].toString(), style: const TextStyle(fontWeight: FontWeight.w700)),
+                                  Text(req['playerCode'].toString(), style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant)),
+                                ]),
+                                actions: [
+                                  TextButton(onPressed: () => _respondFriendRequest(req['id'].toString(), false),
+                                    child: const Text('Decline')),
+                                  ElevatedButton(onPressed: () => _respondFriendRequest(req['id'].toString(), true),
+                                    child: const Text('Accept')),
                                 ],
                               ),
                             ),
@@ -739,26 +736,34 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
                                 'reconnecting' => 'Reconnecting',
                                 _ => presence.online ? 'Online' : 'Offline',
                               };
-                              return ListTile(
-                                dense: true,
-                                contentPadding: EdgeInsets.zero,
-                                onTap: () => Navigator.push(
-                                  context,
-                                  MaterialPageRoute(builder: (_) => HumanProfileScreen(userId: uid, fallbackUsername: uname)),
-                                ),
-                                leading: Icon(Icons.circle, size: 10, color: dotColor),
-                                title: Row(
-                                  children: [
-                                    Flexible(child: Text(dname, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700))),
-                                    const SizedBox(width: 6),
-                                    CountryFlagWidget(countryCode: cc, width: 15, height: 11),
+                              return Padding(
+                                padding: const EdgeInsets.symmetric(vertical: 6),
+                                child: _SocialActionsRow(
+                                  details: InkWell(
+                                    onTap: () => Navigator.push(context,
+                                      MaterialPageRoute(builder: (_) => HumanProfileScreen(userId: uid, fallbackUsername: uname))),
+                                    child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                                      Padding(padding: const EdgeInsets.only(top: 4),
+                                        child: Icon(Icons.circle,size: 10,color: dotColor)),
+                                      const SizedBox(width: 8),
+                                      Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                                        Row(children: [
+                                          Expanded(child: Text(dname,softWrap: true,style: const TextStyle(fontWeight: FontWeight.w700))),
+                                          const SizedBox(width: 6),
+                                          CountryFlagWidget(countryCode: cc,width: 15,height: 11),
+                                        ]),
+                                        Text('@$uname · $stLabel',softWrap: true,
+                                          style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant)),
+                                      ])),
+                                    ]),
+                                  ),
+                                  actions: [
+                                    ElevatedButton(
+                                      style: ElevatedButton.styleFrom(minimumSize: const Size(82, 38),padding: const EdgeInsets.symmetric(horizontal: 10)),
+                                      onPressed: () => _openChallengeSheet(f,presets),
+                                      child: const Text('Challenge',style: TextStyle(fontSize: 12)),
+                                    ),
                                   ],
-                                ),
-                                subtitle: Text('@$uname • $stLabel'),
-                                trailing: ElevatedButton(
-                                  style: ElevatedButton.styleFrom(minimumSize: const Size(82, 38), padding: const EdgeInsets.symmetric(horizontal: 10)),
-                                  onPressed: () => _openChallengeSheet(f, presets),
-                                  child: const Text('Challenge', style: TextStyle(fontSize: 12)),
                                 ),
                               );
                             },
@@ -970,8 +975,8 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
                       margin: const EdgeInsets.only(bottom: 8),
                       child: Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                        child: Row(
-                          children: [
+                        child: _SocialActionsRow(
+                          details: Row(children: [
                             CountryFlagWidget(countryCode: ch['countryCode']?.toString() ?? 'UN', width: 18, height: 13),
                             const SizedBox(width: 8),
                             Expanded(
@@ -980,8 +985,7 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
                                 children: [
                                   Text(
                                     '${ch['displayName'] ?? ch['username']} · ${ch['timeControlLabel']}',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
+                                    softWrap: true,
                                     style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13),
                                   ),
                                   Text(
@@ -991,12 +995,13 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
                                 ],
                               ),
                             ),
+                          ]),
+                          actions: [
                             TextButton(
                               style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
                               onPressed: () => _respondChallenge(ch, false, presets),
                               child: const Text('Decline', style: TextStyle(fontSize: 12)),
                             ),
-                            const SizedBox(width: 4),
                             ElevatedButton(
                               style: ElevatedButton.styleFrom(
                                 visualDensity: VisualDensity.compact,
@@ -1019,8 +1024,8 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
                       margin: const EdgeInsets.only(bottom: 8),
                       child: Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                        child: Row(
-                          children: [
+                        child: _SocialActionsRow(
+                          details: Row(children: [
                             const Icon(Icons.schedule, size: 17, color: AscendraColors.gold),
                             const SizedBox(width: 8),
                             Expanded(
@@ -1029,14 +1034,15 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
                                 children: [
                                   Text(
                                     'Sent to ${ch['username']} · ${ch['timeControlLabel']}',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
+                                    softWrap: true,
                                     style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
                                   ),
                                   Text('Waiting • ${ch['mode'] == 'ranked' ? 'Ranked' : 'Casual'} • ${secs}s left', style: TextStyle(fontSize: 12.5, color: Theme.of(context).colorScheme.onSurfaceVariant)),
                                 ],
                               ),
                             ),
+                          ]),
+                          actions: [
                             TextButton(
                               style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
                               onPressed: () => _respondChallenge(ch, false, presets),
@@ -1129,14 +1135,16 @@ class _FairPlayScreenState extends ConsumerState<FairPlayScreen> {
           const SizedBox(height: 14),
           const Text('Submit Fair Play Report', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
           const SizedBox(height: 8),
-          TextField(
+          FormFieldCaption(label: 'Reported User UUID', child: TextField(
             controller: _userIdCtrl,
-            decoration: const InputDecoration(labelText: 'Reported User UUID'),
-          ),
+            decoration: const InputDecoration(),
+          )),
           const SizedBox(height: 8),
-          DropdownButtonFormField<String>(
+          FormFieldCaption(label: 'Category', child: DropdownButtonFormField<String>(
+            isExpanded: true,
+            itemHeight: null,
             initialValue: _category,
-            decoration: const InputDecoration(labelText: 'Category'),
+            decoration: const InputDecoration(),
             items: const [
               DropdownMenuItem(value: 'engine_assistance', child: Text('Engine Assistance')),
               DropdownMenuItem(value: 'collusion', child: Text('Collusion / Match Fixing')),
@@ -1146,13 +1154,13 @@ class _FairPlayScreenState extends ConsumerState<FairPlayScreen> {
             onChanged: (v) {
               if (v != null) setState(() => _category = v);
             },
-          ),
+          )),
           const SizedBox(height: 8),
-          TextField(
+          FormFieldCaption(label: 'Evidence / Details', child: TextField(
             controller: _detailsCtrl,
             maxLines: 3,
-            decoration: const InputDecoration(labelText: 'Evidence / Details'),
-          ),
+            decoration: const InputDecoration(),
+          )),
           const SizedBox(height: 10),
           ElevatedButton(
             onPressed: () async {
@@ -1172,16 +1180,16 @@ class _FairPlayScreenState extends ConsumerState<FairPlayScreen> {
           const SizedBox(height: 20),
           const Text('Account Appeal', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
           const SizedBox(height: 8),
-          TextField(
+          FormFieldCaption(label: 'Sanction UUID', child: TextField(
             controller: _sanctionIdCtrl,
-            decoration: const InputDecoration(labelText: 'Sanction UUID'),
-          ),
+            decoration: const InputDecoration(),
+          )),
           const SizedBox(height: 8),
-          TextField(
+          FormFieldCaption(label: 'Appeal Statement (min 10 chars)', child: TextField(
             controller: _appealCtrl,
             maxLines: 3,
-            decoration: const InputDecoration(labelText: 'Appeal Statement (min 10 chars)'),
-          ),
+            decoration: const InputDecoration(),
+          )),
           const SizedBox(height: 10),
           OutlinedButton(
             onPressed: () async {
@@ -1205,4 +1213,26 @@ class _FairPlayScreenState extends ConsumerState<FairPlayScreen> {
       ),
     );
   }
+}
+
+/// Long social names and multiple actions should never compete for the same
+/// narrow row. Reflow the controls beneath the full identity on small screens.
+class _SocialActionsRow extends StatelessWidget {
+  final Widget details;
+  final List<Widget> actions;
+  const _SocialActionsRow({required this.details, required this.actions});
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(builder: (context, constraints) {
+    final scale = MediaQuery.textScalerOf(context).scale(1);
+    final buttons = Wrap(alignment: WrapAlignment.end,spacing: 6,runSpacing: 4,children: actions);
+    if (constraints.maxWidth / scale < 360) {
+      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        details, const SizedBox(height: 4), buttons,
+      ]);
+    }
+    return Row(children: [
+      Expanded(child: details), const SizedBox(width: 8), buttons,
+    ]);
+  });
 }

@@ -187,8 +187,7 @@ class _HumanProfileScreenState extends ConsumerState<HumanProfileScreen> {
                                   Flexible(
                                     child: Text(
                                       displayName,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
+                                      softWrap: true,
                                       style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
                                     ),
                                   ),

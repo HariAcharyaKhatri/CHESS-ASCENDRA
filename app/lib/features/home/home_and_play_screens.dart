@@ -297,14 +297,16 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         },
                       ),
 
-                    // Compact horizontal highlight cards: Play Bots, Kingdom Progression, Latest Game Review
-                    SizedBox(
-                      height: 128,
-                      child: ListView(
-                        scrollDirection: Axis.horizontal,
-                        children: [
+                    // All highlights are fully visible; no half-cut horizontal cards.
+                    LayoutBuilder(builder: (context, constraints) {
+                      final scale = MediaQuery.textScalerOf(context).scale(1);
+                      final effectiveWidth = constraints.maxWidth / scale;
+                      final columns = effectiveWidth >= 480 ? 3 : effectiveWidth >= 240 ? 2 : 1;
+                      const gap = 8.0;
+                      final tileWidth = (constraints.maxWidth - gap * (columns - 1)) / columns;
+                      return Wrap(spacing: gap, runSpacing: gap, children: [
                           _HighlightCard(
-                            width: 152,
+                            width: tileWidth,
                             icon: Icons.smart_toy_rounded,
                             iconColor: scheme.primary,
                             eyebrow: 'PRACTICE',
@@ -316,9 +318,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                               MaterialPageRoute(builder: (_) => const BotPickerScreen()),
                             ),
                           ),
-                          const SizedBox(width: 10),
                           _HighlightCard(
-                            width: 162,
+                            width: tileWidth,
                             icon: Icons.workspace_premium_rounded,
                             iconColor: AscendraColors.gold,
                             eyebrow: 'KINGDOMS · $cleared/27',
@@ -327,9 +328,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                             actionLabel: 'Continue',
                             onTap: () => widget.onOpenKingdoms(),
                           ),
-                          const SizedBox(width: 10),
                           _HighlightCard(
-                            width: 160,
+                            width: columns == 2 ? constraints.maxWidth : tileWidth,
+                            compactHorizontal: columns == 2,
                             icon: Icons.analytics_rounded,
                             iconColor: AscendraColors.success,
                             eyebrow: 'GAME REVIEW',
@@ -344,9 +345,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                               }
                             },
                           ),
-                        ],
-                      ),
-                    ),
+                      ]);
+                    }),
 
                     const SizedBox(height: 18),
                     _SectionHeader(title: 'Competitive ratings', actionText: 'View history',
@@ -396,12 +396,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         ),
                       )
                     else
-                      SizedBox(
-                        height: 86,
-                        child: widget.realtime == null
-                            ? _buildFriendsStrip(api)
-                            : ListenableBuilder(listenable: widget.realtime!, builder: (_, _) => _buildFriendsStrip(api)),
-                      ),
+                      widget.realtime == null
+                        ? _buildFriendsStrip(api)
+                        : ListenableBuilder(listenable: widget.realtime!, builder: (_, _) => _buildFriendsStrip(api)),
 
                     const SizedBox(height: 18),
                     // Recent games list
@@ -453,14 +450,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                   ),
                                   title: Text(
                                     '${m.whiteName} vs ${m.blackName}',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
+                                    softWrap: true,
                                     style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
                                   ),
                                   subtitle: Text(
                                     [m.mode, entry.timeControl, entry.score, '${entry.fullMoves} moves'].whereType<String>().join(' • '),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
+                                    softWrap: true,
                                     style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),
                                   ),
                                   onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => GameHistoryDetail(
@@ -508,12 +503,17 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 
   Widget _buildFriendsStrip(dynamic api) {
     final scheme = Theme.of(context).colorScheme;
-    return ListView.separated(
-      scrollDirection: Axis.horizontal,
-      itemCount: _friends.length,
-      separatorBuilder: (_, _) => const SizedBox(width: 10),
-      itemBuilder: (_, idx) {
-        final f = _friends[idx];
+    return LayoutBuilder(builder: (context, constraints) {
+      final scale = MediaQuery.textScalerOf(context).scale(1);
+      final effective = constraints.maxWidth / scale;
+      final visibleCount = _friends.length.clamp(1,6);
+      final columns = effective >= 430 ? 4 :
+          effective >= 340 && visibleCount != 4 ? 3 : 2;
+      const gap = 8.0;
+      final tileWidth = (constraints.maxWidth - gap * (columns - 1)) / columns;
+      return Wrap(spacing: gap, runSpacing: 12, children: [
+        for (final f in _friends.take(6)) ...[() {
+
         final uid = f['id']?.toString() ?? '';
         final uname = f['username']?.toString() ?? 'Friend';
         final cc = f['countryCode']?.toString() ?? 'UN';
@@ -535,7 +535,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             MaterialPageRoute(builder: (_) => HumanProfileScreen(userId: uid, fallbackUsername: uname)),
           ),
           child: SizedBox(
-            width: 72,
+            width: tileWidth,
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
@@ -573,27 +573,24 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   ],
                 ),
                 const SizedBox(height: 5),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    CountryFlagWidget(countryCode: cc, width: 13, height: 9),
-                    const SizedBox(width: 3),
-                    Flexible(
-                      child: Text(
-                        uname,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600),
-                      ),
-                    ),
-                  ],
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 3),
+                  child: Text(uname,
+                    key: ValueKey('home-friend-$uid'),
+                    textAlign: TextAlign.center,
+                    softWrap: true,
+                    style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
+                  ),
                 ),
+                const SizedBox(height: 4),
+                CountryFlagWidget(countryCode: cc, width: 16, height: 11),
               ],
             ),
           ),
         );
-      },
-    );
+        }()],
+      ]);
+    });
   }
 }
 
@@ -770,6 +767,7 @@ abstract class MainShellControllerMixin<T extends StatefulWidget> extends State<
 
 class _HighlightCard extends StatelessWidget {
   final double width;
+  final bool compactHorizontal;
   final IconData icon;
   final Color iconColor;
   final String eyebrow;
@@ -780,6 +778,7 @@ class _HighlightCard extends StatelessWidget {
 
   const _HighlightCard({
     required this.width,
+    this.compactHorizontal = false,
     required this.icon,
     required this.iconColor,
     required this.eyebrow,
@@ -806,7 +805,29 @@ class _HighlightCard extends StatelessWidget {
               borderRadius: BorderRadius.circular(AscendraRadii.lg),
               border: Border.all(color: scheme.outline),
             ),
-            child: Column(
+            child: compactHorizontal ? Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Icon(icon, size: 24, color: iconColor),
+                const SizedBox(width: 10),
+                Expanded(child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(eyebrow, softWrap: true,
+                      style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w800, color: scheme.onSurfaceVariant, letterSpacing: .5)),
+                    const SizedBox(height: 3),
+                    Text(title, softWrap: true, style: const TextStyle(fontSize: 15,fontWeight: FontWeight.w800)),
+                    Text(subtitle, softWrap: true, style: TextStyle(fontSize: 11.5,color: scheme.onSurfaceVariant)),
+                  ],
+                )),
+                const SizedBox(width: 8),
+                Text(actionLabel, softWrap: true,
+                  style: TextStyle(fontSize: 12,fontWeight: FontWeight.w700,color: scheme.primary)),
+                Icon(Icons.chevron_right,size:17,color:scheme.primary),
+              ],
+            ) : Column(
+              mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
@@ -816,16 +837,15 @@ class _HighlightCard extends StatelessWidget {
                     Expanded(
                       child: Text(
                         eyebrow,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+                        softWrap: true,
                         style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w800, color: scheme.onSurfaceVariant, letterSpacing: 0.5),
                       ),
                     ),
                   ],
                 ),
-                const Spacer(),
-                Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
-                Text(subtitle, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11.5, color: scheme.onSurfaceVariant)),
+                const SizedBox(height: 9),
+                Text(title, softWrap: true, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
+                Text(subtitle, softWrap: true, style: TextStyle(fontSize: 11.5, color: scheme.onSurfaceVariant)),
                 const SizedBox(height: 8),
                 Text(actionLabel, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: scheme.primary)),
               ],

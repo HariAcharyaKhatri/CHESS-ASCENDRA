@@ -81,8 +81,8 @@ export const LoginPage: React.FC = () => {
         <p className="secondary small"><Link to="/support">Need help or appeal an account restriction?</Link></p>
         <form onSubmit={submit} className="grid">
           <div>
-            <label className="label">Email</label>
-            <input className="input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoComplete="email" />
+            <label className="label" htmlFor="auth-email">Email</label>
+            <input id="auth-email" className="input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoComplete="email" />
           </div>
           <div>
             <label className="label">Password</label>
@@ -178,17 +178,18 @@ export const RegisterPage: React.FC = () => {
         {err && <div className="notice notice-error" style={{ marginBottom: 12 }}>{err}</div>}
         <form onSubmit={submit} className="grid">
           <div>
-            <label className="label">Username</label>
-            <input className="input" value={username} onChange={(e) => setUsername(e.target.value)} required minLength={3} maxLength={24} placeholder="e.g. Hari_99" />
+            <label className="label" htmlFor="register-username">Username</label>
+            <input id="register-username" className="input" value={username} onChange={(e) => setUsername(e.target.value)} required minLength={3} maxLength={24} placeholder="e.g. Hari_99" />
             {availMsg && <div className="tiny" style={{ marginTop: 4, color: availMsg.ok ? 'var(--success)' : 'var(--danger)' }}>{availMsg.text}</div>}
           </div>
           <div>
-            <label className="label">Email</label>
-            <input className="input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoComplete="email" />
+            <label className="label" htmlFor="auth-email">Email</label>
+            <input id="auth-email" className="input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoComplete="email" />
           </div>
           <div>
-            <label className="label">Password (min 8 characters)</label>
-            <input className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} required minLength={8} autoComplete="new-password" />
+            <label className="label" htmlFor="register-password">Password</label>
+            <input id="register-password" aria-describedby="register-password-help" className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} required minLength={8} autoComplete="new-password" />
+            <div id="register-password-help" className="tiny muted" style={{marginTop:4}}>At least 8 characters</div>
           </div>
           <div>
             <label className="label" htmlFor="register-country">Country / Region (optional)</label>

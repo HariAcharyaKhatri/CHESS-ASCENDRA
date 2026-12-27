@@ -56,7 +56,7 @@ export const HomePage: React.FC = () => {
   const [matchesPending, setMatchesLoading] = useState(true);
   const [matchesLoadError, setMatchesError] = useState<string | null>(null);
   const [recoverableStore, setRecoverableMatch] = useState<any | null>(null);
-  const [friendsStore, setFriends] = useState<Array<{ id: string; username: string; online: boolean }>>([]);
+  const [friendsStore, setFriends] = useState<Array<{ id: string; username: string; displayName?: string; avatarVersion?: number; online: boolean }>>([]);
   const [friendsPending, setFriendsLoading] = useState(true);
   const [friendsLoadError, setFriendsError] = useState<string | null>(null);
   const [nextBot, setNextBot] = useState<{ kingName: string; armyName: string; armyId?: string; targetElo: number } | null>(null);
@@ -126,7 +126,7 @@ export const HomePage: React.FC = () => {
       .finally(() => {
         if (!cancelled) setMatchesLoading(false);
       });
-    apiRequest<{ friends: Array<{ id: string; username: string; online: boolean }> }>('/api/v1/friends')
+    apiRequest<{ friends: Array<{ id: string; username: string; displayName?: string; avatarVersion?: number; online: boolean }> }>('/api/v1/friends')
       .then((d) => { if (!cancelled) setFriends(d.friends ?? []); })
       .catch((e: any) => {
         if (!cancelled) setFriendsError(e?.message || 'Could not load friends.');
@@ -383,8 +383,8 @@ export const HomePage: React.FC = () => {
               <div className="dash-friends-strip">
                 {friends.slice(0, 6).map((f) => (
                   <Link key={f.id} to={`/profile/${f.id}`} className="dash-friend-item" title={f.username}>
-                    <PlayerAvatar userId={f.id} displayName={f.username} size={36} />
-                    <span className="tiny">{f.username.slice(0, 8)}</span>
+                    <PlayerAvatar userId={f.id} avatarVersion={f.avatarVersion} displayName={f.displayName ?? f.username} size={36} />
+                    <span className="tiny">{f.username}</span>
                   </Link>
                 ))}
               </div>

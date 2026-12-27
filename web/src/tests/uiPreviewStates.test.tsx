@@ -95,4 +95,25 @@ describe('UI loading and privacy regressions',()=>{
     expect(screen.getByRole('button',{name:'Retry'})).toBeTruthy();
     expect(screen.queryByText('No games match those filters.')).toBeNull();
   });
+  it('preserves a full long friend username in Home and Social without slicing it',async()=>{
+    const username='friendlongname1234567890';
+    mocks.apiRequest.mockImplementation((url:string)=>Promise.resolve(url==='/api/v1/friends'?{friends:[{id:'friend',username,displayName:'A Long Friend Name',online:true}]}:{matches:[],friends:[]}));
+    const home=render(<MemoryRouter><HomePage/></MemoryRouter>);
+    expect(await screen.findByText(username)).toBeTruthy();
+    expect(screen.queryByText(username.slice(0,8))).toBeNull();
+    home.unmount();
+    render(<MemoryRouter><FriendsPage/></MemoryRouter>);
+    expect(await screen.findByText(username)).toBeTruthy();
+    expect(screen.getByRole('button',{name:new RegExp(username)})).toBeTruthy();
+  });
+  it('associates editable profile fields with complete visible labels',async()=>{
+    mocks.apiRequest.mockImplementation((url:string)=>Promise.resolve(url==='/api/v1/profiles/me'?{id:'me',userId:'me',displayName:'Long Profile Display Name',username:'long_username_1234567890',ratings:{},canViewRecentGames:false}:{}));
+    render(<MemoryRouter initialEntries={['/profile/me']}><Routes><Route path="/profile/:userId" element={<HumanProfilePage/>}/></Routes></MemoryRouter>);
+    await screen.findByText('Long Profile Display Name');
+    fireEvent.click(screen.getByRole('button',{name:'Edit Profile'}));
+    expect(screen.getByRole('dialog',{name:'Edit Profile'})).toBeTruthy();
+    expect((screen.getByRole('textbox',{name:'Display Name'}) as HTMLInputElement).value).toBe('Long Profile Display Name');
+    expect(screen.getByRole('textbox',{name:'Biography (optional)'})).toBeTruthy();
+    expect(screen.getByRole('combobox',{name:'Country / Region'})).toBeTruthy();
+  });
 });

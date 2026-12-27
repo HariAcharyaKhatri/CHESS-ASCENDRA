@@ -163,8 +163,8 @@ export const GameHistoryTable: React.FC<GameHistoryTableProps> = ({
               )}
             </div>
 
-            <div className="gh-moves gh-col-hide-sm">{fullMoves}</div>
-            <div className="gh-date gh-col-hide-sm tiny muted">{formattedDate}</div>
+            <div className="gh-moves gh-col-hide-sm"><span className="gh-mobile-label">Moves: </span>{fullMoves}</div>
+            <div className="gh-date gh-col-hide-sm tiny muted"><span className="gh-mobile-label">Date: </span>{formattedDate}</div>
           </div>
         );
       })}

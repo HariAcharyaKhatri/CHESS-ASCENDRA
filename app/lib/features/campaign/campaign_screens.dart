@@ -1,5 +1,6 @@
 import 'package:dartchess/dartchess.dart';
 import 'package:material_ui/material_ui.dart';
+import '../../shared/widgets/form_field_caption.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/theme/app_theme.dart';
 import '../../domain/models/bot_model.dart';
@@ -385,23 +386,24 @@ class _BotDetailScreenState extends ConsumerState<BotDetailScreen> {
                   onSelectionChanged: (s) => setState(() => _side = s.first),
                 ),
                 const SizedBox(height: 10),
-                DropdownButtonFormField<TimeControlPreset>(
+                FormFieldCaption(label: 'Practice Time Control', child: DropdownButtonFormField<TimeControlPreset>(
+                  isExpanded: true,
+                  itemHeight: null,
                   initialValue: _tc,
-                  decoration: const InputDecoration(labelText: 'Practice Time Control'),
+                  decoration: const InputDecoration(),
                   items: [TimeControlPreset.untimed, ...boot.config.timeControls]
                       .map((tc) => DropdownMenuItem(value: tc, child: Text('${tc.label} (${tc.category.name})')))
                       .toList(),
                   onChanged: (v) {
                     if (v != null) setState(() => _tc = v);
                   },
-                ),
+                )),
                 const SizedBox(height: 10),
-                TextField(
+                FormFieldCaption(label: 'Optional Practice FEN', child: TextField(
                   controller: _fenController,
                   decoration: const InputDecoration(
-                    labelText: 'Optional Practice FEN',
                   ),
-                ),
+                )),
                 const SizedBox(height: 16),
                 if (prog.unlocked && gate.isGateSatisfied) ...[
                   SizedBox(

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import '../../shared/widgets/form_field_caption.dart';
 import '../../core/theme/app_theme.dart';
 import '../../data/network/api_client.dart';
 import '../../domain/models/bot_model.dart';
@@ -331,10 +332,12 @@ class _PrivateRoomScreenState extends ConsumerState<PrivateRoomScreen> {
                     ],
                   ),
                   const SizedBox(height: 14),
-                  DropdownButtonFormField<String>(
+                  FormFieldCaption(label: 'Time Control', child: DropdownButtonFormField<String>(
+                    isExpanded: true,
+                    itemHeight: null,
                     key: ValueKey('priv_tc_${_selectedTc.label}'),
                     initialValue: _selectedTc.label,
-                    decoration: const InputDecoration(labelText: 'Time Control', isDense: true),
+                    decoration: const InputDecoration(isDense: true),
                     items: presets
                         .map(
                           (p) => DropdownMenuItem(
@@ -348,7 +351,7 @@ class _PrivateRoomScreenState extends ConsumerState<PrivateRoomScreen> {
                       final found = presets.where((p) => p.label == label).firstOrNull;
                       if (found != null) setState(() => _selectedTc = found);
                     },
-                  ),
+                  )),
                   if (_roomTc != null && _roomTc!.label != _selectedTc.label)
                     Text('Current room: ${_roomTc!.label}. Generate a new ID to use ${_selectedTc.label}.', style: const TextStyle(fontSize: 12)),
                   const SizedBox(height: 10),

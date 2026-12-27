@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:ui' show PlatformDispatcher;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import '../../shared/widgets/form_field_caption.dart';
 import '../../core/theme/app_theme.dart';
 import '../../domain/models/country_catalog.dart';
 import '../../domain/models/username_validator.dart';
@@ -92,7 +93,7 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
     });
     _debounce = Timer(const Duration(milliseconds: 350), () async {
       final res = await ref.read(appStateProvider.notifier).checkUsernameAvailability(clean);
-      if (!mounted) return;
+      if (!mounted || _usernameCtrl.text.trim() != clean) return;
       setState(() {
         _checkingUsername = false;
         _usernameAvailable = res.valid && res.available;
@@ -225,11 +226,10 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    TextField(
+                    FormFieldCaption(label: 'Username', child: TextField(
                       controller: _usernameCtrl,
                       onChanged: _onUsernameChanged,
                       decoration: InputDecoration(
-                        labelText: 'Username',
                         helperText: '3–24 chars, letters, numbers & underscore only',
                         errorText: _usernameError,
                         suffixIcon: _checkingUsername
@@ -241,49 +241,48 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
                                 ? const Icon(Icons.check_circle, color: AscendraColors.success, size: 19)
                                 : null),
                       ),
-                    ),
+                    )),
                     const SizedBox(height: 12),
-                    TextField(
+                    FormFieldCaption(label: 'Display Name', child: TextField(
                       controller: _displayNameCtrl,
                       maxLength: 32,
-                      decoration: const InputDecoration(labelText: 'Display Name'),
-                    ),
+                      decoration: const InputDecoration(),
+                    )),
                     const SizedBox(height: 8),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: _firstNameCtrl,
-                            maxLength: 40,
-                            decoration: const InputDecoration(labelText: 'First Name (optional)', counterText: ''),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: TextField(
-                            controller: _lastNameCtrl,
-                            maxLength: 40,
-                            decoration: const InputDecoration(labelText: 'Last Name (optional)', counterText: ''),
-                          ),
-                        ),
-                      ],
-                    ),
+                    LayoutBuilder(builder: (context, constraints) {
+                      final scale = MediaQuery.textScalerOf(context).scale(1);
+                      final first = FormFieldCaption(label: 'First Name (optional)', child: TextField(
+                        controller: _firstNameCtrl, maxLength: 40,
+                        decoration: const InputDecoration(counterText: ''),
+                      ));
+                      final last = FormFieldCaption(label: 'Last Name (optional)', child: TextField(
+                        controller: _lastNameCtrl, maxLength: 40,
+                        decoration: const InputDecoration(counterText: ''),
+                      ));
+                      if (constraints.maxWidth / scale < 420) {
+                        return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                          first, const SizedBox(height: 12), last,
+                        ]);
+                      }
+                      return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Expanded(child: first), const SizedBox(width: 12), Expanded(child: last),
+                      ]);
+                    }),
                     const SizedBox(height: 12),
-                    TextField(
+                    FormFieldCaption(label: 'Short Bio', child: TextField(
                       controller: _bioCtrl,
                       maxLength: 240,
                       maxLines: 3,
                       decoration: const InputDecoration(
-                        labelText: 'Short Bio',
                         alignLabelWithHint: true,
                       ),
-                    ),
+                    )),
                     const SizedBox(height: 8),
-                    TextField(
+                    FormFieldCaption(label: 'Favorite Opening (optional)', child: TextField(
                       controller: _openingCtrl,
                       maxLength: 80,
-                      decoration: const InputDecoration(labelText: 'Favorite Opening (optional)'),
-                    ),
+                      decoration: const InputDecoration(),
+                    )),
                     const SizedBox(height: 8),
                     ListTile(
                       contentPadding: EdgeInsets.zero,
@@ -304,14 +303,13 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
                         child: Text('Use suggested region: ${suggested.name}'),
                       ),
                     const SizedBox(height: 8),
-                    TextField(
+                    FormFieldCaption(label: 'Location (optional, manual only)', child: TextField(
                       controller: _locationCtrl,
                       maxLength: 80,
                       decoration: const InputDecoration(
-                        labelText: 'Location (optional, manual only)',
                         helperText: 'Never inferred from GPS or IP address.',
                       ),
-                    ),
+                    )),
                   ],
                 ),
               ),

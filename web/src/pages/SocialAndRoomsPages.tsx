@@ -222,9 +222,9 @@ export const FriendsPage: React.FC = () => {
               const isSending = sending.includes(fid);
               return (
                 <div key={fid} className="social-list-row" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 0', borderBottom: '1px solid var(--border-subtle)', gap: 8 }}>
-                  <Link to={`/profile/${fid}`} style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                  <Link to={`/profile/${fid}`} className="social-friend-identity">
                     <PlayerAvatar userId={fid} displayName={f.username} size={28} />
-                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    <span className="social-friend-name">
                       <strong>{f.username}</strong>{' '}
                       <span className="tiny muted">{f.online ? '● Online' : 'Offline'}</span>
                     </span>

@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import '../../shared/widgets/form_field_caption.dart';
 import '../../core/theme/app_theme.dart';
 import '../../domain/updates/app_update_service.dart';
 import '../../state/app_state.dart';
@@ -641,7 +642,7 @@ class _AccountSettingsScreenState extends ConsumerState<AccountSettingsScreen> {
                   children: [
                     const Text('Dev Server Endpoint', style: TextStyle(fontWeight: FontWeight.w700)),
                     const SizedBox(height: 6),
-                    TextField(controller: _urlCtrl, decoration: const InputDecoration(labelText: 'Backend URL')),
+                    FormFieldCaption(label: 'Backend URL', child: TextField(controller: _urlCtrl, decoration: const InputDecoration())),
                     const SizedBox(height: 8),
                     ElevatedButton(
                       onPressed: () => notifier.setBackendUrl(_urlCtrl.text),

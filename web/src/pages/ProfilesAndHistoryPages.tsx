@@ -207,7 +207,7 @@ export const HumanProfilePage: React.FC = () => {
               isMe={isMe}
             />
           </button>
-          <div style={{ minWidth: 0 }}>
+          <div className="profile-identity-copy" style={{ minWidth: 0 }}>
             <h1 style={{ margin: 0, fontSize: '1.45rem', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <span>{data.displayName}</span>
               <CountryFlag code={data.countryCode ?? data.profile?.countryCode} width={22} height={16} />
@@ -404,7 +404,7 @@ export const HumanProfilePage: React.FC = () => {
           ) : (
             <div className="grid grid-3">
               {friends.map((f) => (
-                <Link key={f.id} to={`/profile/${f.id}`} className="action-tile">
+                <Link key={f.id} to={`/profile/${f.id}`} className="action-tile profile-friend-tile">
                   <PlayerAvatar userId={f.id} avatarVersion={f.avatarVersion} displayName={f.displayName} size={36} />
                   <div style={{ minWidth: 0 }}>
                     <div style={{ fontWeight: 700, fontSize: '0.9rem', display: 'flex', alignItems: 'center', gap: 5 }}>
@@ -479,16 +479,16 @@ export const HumanProfilePage: React.FC = () => {
 
       {editOpen && isMe && (
         <div className="modal-backdrop" onClick={() => setEditOpen(false)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 440 }}>
+          <div role="dialog" aria-label="Edit Profile" className="modal-card profile-edit-card" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 440 }}>
             <h3 style={{ marginTop: 0 }}>Edit Profile</h3>
-            <label className="label">Display Name</label>
-            <input className="input" value={dispName} onChange={(e) => setDispName(e.target.value)} maxLength={32} style={{ marginBottom: 10 }} />
-            <label className="label">Biography (optional)</label>
-            <textarea className="textarea" rows={3} value={bio} onChange={(e) => setBio(e.target.value)} maxLength={240} placeholder="Favorite openings, goals, chess notes…" style={{ marginBottom: 10 }} />
-            <label className="label">Country / Region</label>
+            <label className="label" htmlFor="edit-display-name">Display Name</label>
+            <input id="edit-display-name" className="input" value={dispName} onChange={(e) => setDispName(e.target.value)} maxLength={32} style={{ marginBottom: 10 }} />
+            <label className="label" htmlFor="edit-biography">Biography (optional)</label>
+            <textarea id="edit-biography" className="textarea" rows={3} value={bio} onChange={(e) => setBio(e.target.value)} maxLength={240} placeholder="Favorite openings, goals, chess notes…" style={{ marginBottom: 10 }} />
+            <label className="label" htmlFor="edit-profile-country">Country / Region</label>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
               <CountryFlag code={countryCode} width={26} height={19} />
-              <select aria-label="Country / Region" className="select" value={countryCode} onChange={e => setCountryCode(e.target.value)}>
+              <select id="edit-profile-country" aria-label="Country / Region" className="select" value={countryCode} onChange={e => setCountryCode(e.target.value)}>
                 {Object.entries(COUNTRY_NAMES).map(([code, name]) => <option key={code} value={code}>{name}</option>)}
               </select>
             </div>

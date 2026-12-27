@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import '../../shared/widgets/form_field_caption.dart';
 import '../../core/theme/app_theme.dart';
 import '../../domain/voice/speech_recognition_service.dart';
 import '../../domain/voice/voice_attempt_log.dart';
@@ -299,9 +300,11 @@ class _VoiceChessSettingsScreenState extends ConsumerState<VoiceChessSettingsScr
           ),
           if (_voices.isNotEmpty) ...[
             const SizedBox(height: 14),
-            DropdownButtonFormField<String?>(
+            FormFieldCaption(label: 'Device TTS Voice', child: DropdownButtonFormField<String?>(
+              isExpanded: true,
+              itemHeight: null,
               initialValue: _voices.any((v) => v.name == prefs.voiceName) ? prefs.voiceName : null,
-              decoration: const InputDecoration(labelText: 'Device TTS Voice'),
+              decoration: const InputDecoration(),
               items: [
                 const DropdownMenuItem(value: null, child: Text('System Default')),
                 ..._voices.map((v) => DropdownMenuItem(value: v.name, child: Text('${v.locale} • ${v.name}', overflow: TextOverflow.ellipsis))),
@@ -309,7 +312,7 @@ class _VoiceChessSettingsScreenState extends ConsumerState<VoiceChessSettingsScr
               onChanged: (v) => notifier.updateVoicePreferences(
                 v == null ? prefs.copyWith(clearVoiceName: true) : prefs.copyWith(voiceName: v),
               ),
-            ),
+            )),
           ],
           const SizedBox(height: 14),
           Text('Speaking Speed: ${prefs.speakingSpeed.toStringAsFixed(2)}x'),

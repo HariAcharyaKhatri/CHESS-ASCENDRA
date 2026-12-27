@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import '../../shared/widgets/form_field_caption.dart';
 import '../../core/theme/app_theme.dart';
 import '../../data/network/realtime_coordinator.dart';
 import '../../domain/models/bot_model.dart';
@@ -610,13 +611,12 @@ class _PassAndPlaySetupScreenState extends ConsumerState<PassAndPlaySetupScreen>
                         children: [
                           const Text('Players', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5)),
                           const SizedBox(height: 10),
-                          TextField(
+                          FormFieldCaption(label: 'White Player Name', child: TextField(
                             controller: _whiteCtrl,
                             decoration: const InputDecoration(
-                              labelText: 'White Player Name',
                               prefixIcon: Icon(Icons.circle, color: Color(0xFFF2F5FA), size: 16),
                             ),
-                          ),
+                          )),
                           const SizedBox(height: 8),
                           Align(
                             alignment: Alignment.centerRight,
@@ -626,13 +626,12 @@ class _PassAndPlaySetupScreenState extends ConsumerState<PassAndPlaySetupScreen>
                               onPressed: _swapSides,
                             ),
                           ),
-                          TextField(
+                          FormFieldCaption(label: 'Black Player Name', child: TextField(
                             controller: _blackCtrl,
                             decoration: const InputDecoration(
-                              labelText: 'Black Player Name',
                               prefixIcon: Icon(Icons.circle_outlined, size: 16),
                             ),
-                          ),
+                          )),
                         ],
                       ),
                     ),

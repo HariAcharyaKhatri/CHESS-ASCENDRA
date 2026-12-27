@@ -222,6 +222,8 @@ class AscendraTheme {
         filled: true,
         fillColor: elevated,
         contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        helperMaxLines: 4,
+        errorMaxLines: 4,
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(AscendraRadii.lg),
           borderSide: BorderSide(color: border, width: borderWidth),

@@ -439,10 +439,11 @@ export const SettingsPage: React.FC = () => {
                       <div className="tiny muted" style={{ marginTop: 4 }}>256×256 WebP (max 40 KB) · EXIF/GPS stripped · Shared across Android &amp; Web.</div>
                     </div>
                   </div>
-                  <div><label className="label">Display Name</label><input className="input" value={displayName} onChange={(e) => setDisplayName(e.target.value)} maxLength={32} /></div>
-                  <div><label className="label">Bio</label><textarea className="textarea" rows={3} value={bio} onChange={(e) => setBio(e.target.value)} maxLength={240} placeholder="Your short bio appears on your public profile." /></div>
+                  <div><label className="label" htmlFor="settings-display-name">Display Name</label><input id="settings-display-name" className="input" value={displayName} onChange={(e) => setDisplayName(e.target.value)} maxLength={32} /></div>
+                  <div><label className="label" htmlFor="settings-bio">Bio</label><textarea id="settings-bio" className="textarea" rows={3} value={bio} onChange={(e) => setBio(e.target.value)} maxLength={240} placeholder="Your short bio appears on your public profile." /></div>
                   <div>
-                    <label className="label">Country (editable — never inferred from GPS or name)</label>
+                    <label className="label" htmlFor="settings-country">Country / Region</label>
+                    <div className="tiny muted" style={{marginBottom:6}}>Editable. Never inferred from GPS or name.</div>
                     {countryCode === 'UN' && countrySuggestion && (
                       <div className="notice tiny" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 8 }}>
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
@@ -457,12 +458,12 @@ export const SettingsPage: React.FC = () => {
                     )}
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                       <CountryFlag code={countryCode} width={26} height={19} />
-                      <select className="select" value={countryCode} onChange={(e) => setCountryCode(e.target.value)}>
+                      <select id="settings-country" className="select" value={countryCode} onChange={(e) => setCountryCode(e.target.value)}>
                         {countries.map((c) => <option key={c.code} value={c.code}>{c.name} ({c.code})</option>)}
                       </select>
                     </div>
                   </div>
-                  <div><label className="label">Favorite Opening</label><input className="input" value={favOpening} onChange={(e) => setFavOpening(e.target.value)} placeholder="e.g. Sicilian Defense" /></div>
+                  <div><label className="label" htmlFor="settings-opening">Favorite Opening</label><input id="settings-opening" className="input" value={favOpening} onChange={(e) => setFavOpening(e.target.value)} placeholder="e.g. Sicilian Defense" /></div>
                   <div><button type="button" className="btn btn-primary btn-sm" onClick={saveProfile}>Save Profile</button></div>
                 </div>
               )}

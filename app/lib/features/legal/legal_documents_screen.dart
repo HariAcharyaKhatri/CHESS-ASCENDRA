@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
+import '../../shared/widgets/form_field_caption.dart';
 import '../../core/theme/app_theme.dart';
 import '../../state/app_state.dart';
 
@@ -124,6 +125,7 @@ class _LegalDocumentsScreenState extends ConsumerState<LegalDocumentsScreen> {
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDlg) => AlertDialog(
           title: const Text('Delete Account'),
+          scrollable: true,
           content: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -133,9 +135,9 @@ class _LegalDocumentsScreenState extends ConsumerState<LegalDocumentsScreen> {
                 style: TextStyle(fontSize: 12.5),
               ),
               const SizedBox(height: 10),
-              TextField(controller: pwCtrl, obscureText: true, decoration: const InputDecoration(labelText: 'Current Password')),
+              FormFieldCaption(label: 'Current Password', child: TextField(controller: pwCtrl, obscureText: true, decoration: const InputDecoration())),
               const SizedBox(height: 8),
-              TextField(controller: confirmCtrl, decoration: const InputDecoration(labelText: 'Type DELETE to confirm')),
+              FormFieldCaption(label: 'Type DELETE to confirm', child: TextField(controller: confirmCtrl, decoration: const InputDecoration())),
               if (errMsg != null) ...[
                 const SizedBox(height: 8),
                 Text(errMsg!, style: const TextStyle(color: AscendraColors.danger, fontSize: 12)),

@@ -5,6 +5,7 @@ import 'package:dartchess/dartchess.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import '../../shared/widgets/form_field_caption.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/theme/app_theme.dart';
 import '../../data/network/realtime_coordinator.dart';
@@ -165,8 +166,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                                         Flexible(
                                           child: Text(
                                             app.displayName.isNotEmpty ? app.displayName : app.username,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
+                                            softWrap: true,
                                             style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: Colors.white),
                                           ),
                                         ),
@@ -176,12 +176,11 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                                         RelicBadgeWidget(tier: equippedRelic, size: 20),
                                       ],
                                     ),
-                                    Text(
-                                      '@${app.username} • $presenceText',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(fontSize: 11, color: Color(0xFFDDE2EB)),
-                                    ),
+                                    Wrap(spacing: 5, runSpacing: 2, children: [
+                                      Text('@${app.username}', softWrap: true,
+                                        style: const TextStyle(fontSize: 11, color: Color(0xFFDDE2EB))),
+                                      Text(presenceText, style: const TextStyle(fontSize: 11, color: Color(0xFFDDE2EB))),
+                                    ]),
                                     const SizedBox(height: 3),
                                     Text(
                                       'Joined ${formatAccountJoinDate(app.accountCreatedAt)} · ${_friends.length} friends · Lv ${app.playerLevel}',
@@ -1139,13 +1138,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   onChanged: (v) => notifier.setAiDepthCap(v.round()),
                 ),
                 const SizedBox(height: 10),
-                TextField(
+                FormFieldCaption(label: 'Backend Server URL (HTTPS)', child: TextField(
                   controller: _urlCtrl,
                   decoration: const InputDecoration(
-                    labelText: 'Backend Server URL (HTTPS)',
                     hintText: 'https://chess-ascendra.onrender.com',
                   ),
-                ),
+                )),
                 const SizedBox(height: 8),
                 Wrap(
                   spacing: 8,
@@ -1340,7 +1338,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                     style: TextStyle(fontSize: 12, color: Colors.grey.shade400),
                   ),
                   const SizedBox(height: 12),
-                  TextField(controller: emailCtrl, decoration: const InputDecoration(labelText: 'Account Email', isDense: true)),
+                  FormFieldCaption(label: 'Account Email', child: TextField(controller: emailCtrl, decoration: const InputDecoration(isDense: true))),
                   const SizedBox(height: 8),
                   OutlinedButton(
                     onPressed: () async {
@@ -1350,9 +1348,9 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                     child: const Text('Request Recovery Token'),
                   ),
                   const Divider(height: 22),
-                  TextField(controller: tokenCtrl, decoration: const InputDecoration(labelText: 'One-Time Reset Token (if issued)', isDense: true)),
+                  FormFieldCaption(label: 'One-Time Reset Token (if issued)', child: TextField(controller: tokenCtrl, decoration: const InputDecoration(isDense: true))),
                   const SizedBox(height: 8),
-                  TextField(controller: newPassCtrl, obscureText: true, decoration: const InputDecoration(labelText: 'New Password (min 8 chars)', isDense: true)),
+                  FormFieldCaption(label: 'New Password (min 8 chars)', child: TextField(controller: newPassCtrl, obscureText: true, decoration: const InputDecoration(isDense: true))),
                   const SizedBox(height: 8),
                   ElevatedButton(
                     onPressed: () async {
@@ -1386,12 +1384,13 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDlgState) => AlertDialog(
           title: const Text('Change Password'),
+          scrollable: true,
           content: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              TextField(controller: curCtrl, obscureText: true, decoration: const InputDecoration(labelText: 'Current Password')),
+              FormFieldCaption(label: 'Current Password', child: TextField(controller: curCtrl, obscureText: true, decoration: const InputDecoration())),
               const SizedBox(height: 8),
-              TextField(controller: nextCtrl, obscureText: true, decoration: const InputDecoration(labelText: 'New Password (min 8 chars)')),
+              FormFieldCaption(label: 'New Password (min 8 chars)', child: TextField(controller: nextCtrl, obscureText: true, decoration: const InputDecoration())),
               if (msg != null) ...[
                 const SizedBox(height: 8),
                 Text(msg!, style: const TextStyle(color: AscendraColors.danger, fontSize: 12)),
@@ -1483,21 +1482,20 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                 style: TextStyle(fontSize: 11.5),
               ),
             ),
-            TextField(
+            FormFieldCaption(label: 'Username', child: TextField(
               controller: _userCtrl,
               onChanged: _onUsernameChanged,
               decoration: InputDecoration(
-                labelText: 'Username',
                 errorText: _usernameError,
                 helperText: _checkingUsername ? 'Checking availability...' : _usernameStatus,
                 helperStyle: const TextStyle(color: AscendraColors.success),
               ),
-            ),
+            )),
             const SizedBox(height: 10),
           ],
-          TextField(controller: _emailCtrl, keyboardType: TextInputType.emailAddress, decoration: const InputDecoration(labelText: 'Email')),
+          FormFieldCaption(label: 'Email', child: TextField(controller: _emailCtrl, keyboardType: TextInputType.emailAddress, decoration: const InputDecoration())),
           const SizedBox(height: 10),
-          TextField(controller: _passCtrl, obscureText: true, decoration: const InputDecoration(labelText: 'Password (min 8 chars)')),
+          FormFieldCaption(label: 'Password (min 8 chars)', child: TextField(controller: _passCtrl, obscureText: true, decoration: const InputDecoration())),
           if (!_isRegister)
             Align(
               alignment: Alignment.centerRight,
