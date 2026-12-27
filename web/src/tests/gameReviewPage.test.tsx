@@ -19,6 +19,7 @@ const engineAnalyzeMock = vi.fn();
 const runReviewMock = vi.fn();
 vi.mock('../services/api', () => ({
   apiRequest: (...args: any[]) => apiRequestMock(...args),
+  getStoredToken: () => null,
 }));
 
 vi.mock('../components/ChessBoard', () => ({

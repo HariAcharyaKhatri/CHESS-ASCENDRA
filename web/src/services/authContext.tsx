@@ -31,7 +31,10 @@ export interface UserSummary {
   ratings: Partial<Record<RatedCategory | 'overall', CategoryRating>>;
   competitiveStatsByCategory?: Partial<Record<RatedCategory, CategoryStats>>;
   highestRatings?: Partial<Record<RatedCategory, number>>;
-  competitiveStats?: { games: number; wins: number; draws: number; losses: number };
+  competitiveStats?: CategoryStats;
+  onlineStats?: CategoryStats;
+  onlineStatsByCategory?: Partial<Record<RatedCategory, CategoryStats>>;
+  sideStats?: Partial<Record<'white' | 'black', CategoryStats>>;
   onlineProgression: {
     totalRecordedGames: number;
     verifiedRankedGames: number;
@@ -122,8 +125,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const onStorage = (event: StorageEvent) => {
       if (event.key === TOKEN_KEY || event.key === null) void refreshUser();
     };
+    const onFocus = () => {
+      if (document.visibilityState === 'visible' && getStoredToken()) void refreshUser();
+    };
     window.addEventListener('storage', onStorage);
-    return () => { generation.current += 1; window.removeEventListener('storage', onStorage); };
+    window.addEventListener('focus', onFocus);
+    return () => { generation.current += 1; window.removeEventListener('storage', onStorage); window.removeEventListener('focus', onFocus); };
   }, [refreshUser]);
 
   const setSession = useCallback((newToken: string, newUser: UserSummary) => {

@@ -73,7 +73,7 @@ describe('Phase 9 Canonical Match Contract, Avatars & Profile Bio', () => {
     store.matches.delete(m.id);
     store.friendships.get(w.id)!.add(b.id);
     store.friendships.get(b.id)!.add(w.id);
-    const ch = store.createFriendChallenge(w.id, b.id, '5+0', 300, 0);
+    const ch = store.createFriendChallenge(w.id, b.id, '5+0', 300, 0, 'casual');
     const accRes = await request(app)
       .post(`/api/v1/friends/challenges/${ch.id}/respond`)
       .set('Authorization', `Bearer ${tokB}`)

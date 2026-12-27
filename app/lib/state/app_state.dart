@@ -27,6 +27,27 @@ Map<String, int> _readCompetitiveStats(dynamic raw) => {
       if (raw[key] is num) key: (raw[key] as num).toInt(),
 };
 
+Map<String, Map<String, int>> readStatsByCategory(dynamic raw) => {
+  if (raw is Map)
+    for (final category in _competitiveRatingCategories)
+      if (raw[category] is Map) category: _readCompetitiveStats(raw[category]),
+};
+
+Map<String, Map<String, int>> readStatsBySide(dynamic raw) => {
+  if (raw is Map)
+    for (final side in ['white', 'black'])
+      if (raw[side] is Map) side: _readCompetitiveStats(raw[side]),
+};
+
+Map<String, int> _parseHighestRatings(dynamic raw) => {
+  if (raw is Map)
+    for (final category in _competitiveRatingCategories)
+      if (raw[category] is num) category: (raw[category] as num).round(),
+};
+
+DateTime? parseServerJoinDate(dynamic raw) =>
+    raw is String ? DateTime.tryParse(raw)?.toUtc() : null;
+
 class AppBootstrapData {
   final AppRegistryConfig config;
   final PieceAssetResolver resolver;
@@ -112,12 +133,17 @@ class AppState {
   double? ratingForTimeCategory(TimeCategory category) =>
       hasCategoryRatings ? ratings[category.name] : overallRating;
   final Map<String, int> competitiveStats;
+  final Map<String, Map<String, int>> competitiveStatsByCategory;
+  final Map<String, int> onlineStats;
+  final Map<String, Map<String, int>> onlineStatsByCategory;
+  final Map<String, Map<String, int>> onlineStatsBySide;
+  final Map<String, int> highestRatings;
   final List<StoredMatchSummary> matchHistory;
   final List<String> titles;
   final List<String> notifications;
   final Set<String> solvedPuzzleIds;
   final Set<String> hintedPuzzleIds;
-  final DateTime accountCreatedAt;
+  final DateTime? accountCreatedAt;
   final String lastOnlineMode; // 'ranked' | 'casual'
   final String lastOnlineTimeControlLabel;
   final String lastPassAndPlayTimeControlLabel;
@@ -203,6 +229,11 @@ class AppState {
     required this.counters,
     required this.ratings,
     this.competitiveStats = const {},
+    this.competitiveStatsByCategory = const {},
+    this.onlineStats = const {},
+    this.onlineStatsByCategory = const {},
+    this.onlineStatsBySide = const {},
+    this.highestRatings = const {},
     required this.matchHistory,
     required this.titles,
     required this.notifications,
@@ -328,6 +359,11 @@ class AppState {
     SavedPlayerCounters? counters,
     Map<String, double>? ratings,
     Map<String, int>? competitiveStats,
+    Map<String, Map<String, int>>? competitiveStatsByCategory,
+    Map<String, int>? onlineStats,
+    Map<String, Map<String, int>>? onlineStatsByCategory,
+    Map<String, Map<String, int>>? onlineStatsBySide,
+    Map<String, int>? highestRatings,
     List<StoredMatchSummary>? matchHistory,
     List<String>? titles,
     List<String>? notifications,
@@ -392,6 +428,11 @@ class AppState {
       counters: counters ?? this.counters,
       ratings: ratings ?? this.ratings,
       competitiveStats: competitiveStats ?? this.competitiveStats,
+      competitiveStatsByCategory: competitiveStatsByCategory ?? this.competitiveStatsByCategory,
+      onlineStats: onlineStats ?? this.onlineStats,
+      onlineStatsByCategory: onlineStatsByCategory ?? this.onlineStatsByCategory,
+      onlineStatsBySide: onlineStatsBySide ?? this.onlineStatsBySide,
+      highestRatings: highestRatings ?? this.highestRatings,
       matchHistory: matchHistory ?? this.matchHistory,
       titles: titles ?? this.titles,
       notifications: notifications ?? this.notifications,
@@ -507,7 +548,7 @@ class AppStateNotifier extends Notifier<AppState> {
         'Standard Classic pieces are equipped by default. Starlight is free in Cosmetics Studio, and 27 Kingdoms await in the campaign!',
       ],
       solvedPuzzleIds: const {},
-      accountCreatedAt: DateTime.now(),
+      accountCreatedAt: null,
     );
   }
 
@@ -595,6 +636,12 @@ class AppStateNotifier extends Notifier<AppState> {
                   category: ((saved['categoryRatings'] as Map)[category] as num).toDouble(),
           },
           competitiveStats: _readCompetitiveStats(saved['competitiveStats']),
+          competitiveStatsByCategory: readStatsByCategory(saved['competitiveStatsByCategory']),
+          onlineStats: _readCompetitiveStats(saved['onlineStats']),
+          onlineStatsByCategory: readStatsByCategory(saved['onlineStatsByCategory']),
+          onlineStatsBySide: readStatsBySide(saved['onlineStatsBySide']),
+          highestRatings: _parseHighestRatings(saved['highestRatings']),
+          accountCreatedAt: parseServerJoinDate(saved['accountCreatedAt']),
           totalXp: saved['totalXp'] as int? ?? 0,
           apBalance: saved['apBalance'] as int? ?? 0,
           puzzleRating: saved['puzzleRating'] as int? ?? 1200,
@@ -672,6 +719,12 @@ class AppStateNotifier extends Notifier<AppState> {
             if (state.ratings[category] != null) category: state.ratings[category],
         },
         'competitiveStats': state.competitiveStats,
+        'competitiveStatsByCategory': state.competitiveStatsByCategory,
+        'onlineStats': state.onlineStats,
+        'onlineStatsByCategory': state.onlineStatsByCategory,
+        'onlineStatsBySide': state.onlineStatsBySide,
+        'highestRatings': state.highestRatings,
+        'accountCreatedAt': state.accountCreatedAt?.toIso8601String(),
         'totalXp': state.totalXp,
         'apBalance': state.apBalance,
         'puzzleRating': state.puzzleRating,
@@ -708,11 +761,8 @@ class AppStateNotifier extends Notifier<AppState> {
   }
 
   Future<void> setDarkMode(bool value) async {
-    final nextTheme = value ? AscendraThemeId.obsidianEmerald : AscendraThemeId.ivoryLight;
-    state = state.copyWith(darkMode: value, appThemeId: nextTheme);
+    await setAppThemeId(value ? AscendraThemeId.obsidianEmerald : AscendraThemeId.ivoryLight);
     await _boot.prefs.setDarkMode(value);
-    await _boot.prefs.setAppThemeId(nextTheme.key);
-    await _persistState();
   }
 
   Future<void> setAppThemeId(AscendraThemeId themeId, {bool syncServer = true}) async {
@@ -720,43 +770,33 @@ class AppStateNotifier extends Notifier<AppState> {
     state = state.copyWith(appThemeId: themeId, darkMode: isDark);
     await _boot.prefs.setAppThemeId(themeId.key);
     await _persistState();
-    if (syncServer && !state.isGuest && state.sessionActive) {
-      unawaited(
-        apiClient.putJson('/profiles/me/preferences', {
-          'appTheme': themeId.key,
-          'showCoordinates': state.showCoordinates,
-          'showLegalHighlights': state.showLegalHighlights,
-          'highContrast': state.highContrast,
-          'reducedMotion': state.reducedMotion,
-          'animationSpeed': state.animationSpeed,
-        }).then((_) {}, onError: (_) {}),
-      );
-    }
+    if (syncServer) await updateAppPreferences({'appTheme': themeId.key});
   }
 
   void setHighContrast(bool value) {
     state = state.copyWith(highContrast: value);
-    _persistState();
+    unawaited(updateAppPreferences({'highContrast': value}));
   }
 
   void setReducedMotion(bool value) {
     state = state.copyWith(reducedMotion: value);
-    _persistState();
+    unawaited(updateAppPreferences({'reducedMotion': value}));
   }
 
   void setAnimationSpeed(double value) {
-    state = state.copyWith(animationSpeed: value.clamp(0.5, 2.0));
-    _persistState();
+    final speed = value.clamp(0.5, 2.0).toDouble();
+    state = state.copyWith(animationSpeed: speed);
+    unawaited(updateAppPreferences({'animationSpeed': speed}));
   }
 
   void setShowCoordinates(bool value) {
     state = state.copyWith(showCoordinates: value);
-    _persistState();
+    unawaited(updateAppPreferences({'showCoordinates': value}));
   }
 
   void setShowLegalHighlights(bool value) {
     state = state.copyWith(showLegalHighlights: value);
-    _persistState();
+    unawaited(updateAppPreferences({'showLegalHighlights': value}));
   }
 
   void updateAudioSettings(AudioSettings next) {
@@ -1284,12 +1324,20 @@ class AppStateNotifier extends Notifier<AppState> {
   }
 
   Future<void> updateAppPreferences(Map<String, dynamic> patch) async {
+    final owner = _ownerKey;
+    final revision = apiClient.authRevision;
     final next = {...state.appPreferences, ...patch};
     state = state.copyWith(appPreferences: next);
     await _persistState();
-    if (!state.isGuest && state.sessionActive) {
+    if (_ownerKey == owner && apiClient.authRevision == revision && !state.isGuest && state.sessionActive) {
       final serverAllowed = <String, dynamic>{};
       for (final key in const [
+        'appTheme',
+        'highContrast',
+        'reducedMotion',
+        'animationSpeed',
+        'showCoordinates',
+        'showLegalHighlights',
         'interactionMode',
         'enablePremoves',
         'autoQueen',
@@ -1304,7 +1352,7 @@ class AppStateNotifier extends Notifier<AppState> {
         'reviewShowEvalBar',
         'reviewShowBestArrow',
       ]) {
-        if (next.containsKey(key)) serverAllowed[key] = next[key];
+        if (patch.containsKey(key)) serverAllowed[key] = patch[key];
       }
       if (serverAllowed.isNotEmpty) {
         unawaited(
@@ -1335,7 +1383,18 @@ class AppStateNotifier extends Notifier<AppState> {
     final onlineRaw = user['onlineProgression'] as Map<String, dynamic>;
     final serverPrefs = profile['preferences'] is Map ? Map<String, dynamic>.from(profile['preferences'] as Map) : const <String, dynamic>{};
     apiClient.cachedAvatarVersion = (profile['avatarVersion'] as num?)?.toInt() ?? 0;
+    final syncedThemeKey = serverPrefs['appTheme'];
+    final syncedTheme = syncedThemeKey is String && AscendraThemeId.values.any((t) => t.key == syncedThemeKey)
+        ? AscendraThemeIdMeta.fromKey(syncedThemeKey) : state.appThemeId;
     state = state.copyWith(
+      appThemeId: syncedTheme,
+      darkMode: !syncedTheme.isLight,
+      highContrast: serverPrefs['highContrast'] is bool ? serverPrefs['highContrast'] as bool : state.highContrast,
+      reducedMotion: serverPrefs['reducedMotion'] is bool ? serverPrefs['reducedMotion'] as bool : state.reducedMotion,
+      showCoordinates: serverPrefs['showCoordinates'] is bool ? serverPrefs['showCoordinates'] as bool : state.showCoordinates,
+      showLegalHighlights: serverPrefs['showLegalHighlights'] is bool ? serverPrefs['showLegalHighlights'] as bool : state.showLegalHighlights,
+      animationSpeed: serverPrefs['animationSpeed'] is num
+          ? (serverPrefs['animationSpeed'] as num).clamp(0.5, 2.0).toDouble() : state.animationSpeed,
       onboarded: true,
       sessionActive: true,
       backendOnline: true,
@@ -1370,9 +1429,13 @@ class AppStateNotifier extends Notifier<AppState> {
                 (ratingsRaw[category] as Map)['rating'] is num)
               category: ((ratingsRaw[category] as Map)['rating'] as num).toDouble(),
       },
-      competitiveStats: _readCompetitiveStats(categoryRatings
-          ? ((user['competitiveStatsByCategory'] as Map?)?['rapid'])
-          : user['competitiveStats']),
+      competitiveStats: _readCompetitiveStats(user['competitiveStats']),
+      competitiveStatsByCategory: readStatsByCategory(user['competitiveStatsByCategory']),
+      onlineStats: _readCompetitiveStats(user['onlineStats']),
+      onlineStatsByCategory: readStatsByCategory(user['onlineStatsByCategory']),
+      onlineStatsBySide: readStatsBySide(user['sideStats']),
+      highestRatings: _parseHighestRatings(user['highestRatings']),
+      accountCreatedAt: parseServerJoinDate(user['createdAt']),
       counters: SavedPlayerCounters.fromJson(onlineRaw),
     );
     _persistState();

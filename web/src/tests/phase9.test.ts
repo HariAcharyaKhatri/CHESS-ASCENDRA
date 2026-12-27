@@ -46,7 +46,7 @@ describe('Phase 9 Multiplayer Color/Time Sync, MoveList Spacing, Clean Review & 
     const prof = read('src/pages/ProfilesAndHistoryPages.tsx');
     expect(prof).toContain('Edit Profile');
     expect(prof).toContain('AvatarUploadModal');
-    expect(prof).toContain('Ranked Record');
+    expect(prof).toContain('Online Game Statistics');
     expect(prof).toContain('Competitive Ratings');
     expect(prof).toContain('profile-hero');
   });

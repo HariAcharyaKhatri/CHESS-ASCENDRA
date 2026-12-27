@@ -214,7 +214,7 @@ Future<void> showPostGameResultModal(
       }
 
       // Victory celebrates a completed game using live match data and dedicated
-      // illustration assets. Other outcomes retain their truthful neutral /
+      // native vector emblem. Other outcomes retain their truthful neutral /
       // negative presentation instead of receiving a victory crown.
       if (victory) {
         return Dialog(
@@ -572,14 +572,16 @@ Future<void> showPostGameResultModal(
   );
 }
 
-const _victorySurface = Color(0xFF062625);
+const _victorySurface = Color(0xFF0B2524);
+const _victoryPanel = Color(0xFF143532);
+const _victoryBorder = Color(0xFF31524C);
 const _victoryCream = Color(0xFFFFF5E4);
 const _victoryMuted = Color(0xFFB9CFCA);
 const _victoryMint = Color(0xFF64F2B7);
 const _victoryGold = Color(0xFFFFD581);
 
-/// Dedicated mobile victory composition. No identity, game score, reward or
-/// unlock text exists inside the illustration assets.
+/// Compact native victory composition shared by every game mode and kingdom.
+/// All scores, identities, rewards and unlocks come from the result data.
 class _VictoryResultBody extends StatelessWidget {
   final PostGameResultData data;
   final bool reduce;
@@ -622,7 +624,7 @@ class _VictoryResultBody extends StatelessWidget {
           onClose: onClose,
         ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(11, 2, 11, 12),
+          padding: const EdgeInsets.fromLTRB(14, 8, 14, 12),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -691,7 +693,7 @@ class _VictoryResultBody extends StatelessWidget {
                   ),
                 ],
               ),
-              const SizedBox(height: 6),
+              const SizedBox(height: 12),
               Wrap(
                 alignment: WrapAlignment.center,
                 crossAxisAlignment: WrapCrossAlignment.center,
@@ -699,8 +701,8 @@ class _VictoryResultBody extends StatelessWidget {
                 runSpacing: 3,
                 children: [
                   const Icon(
-                    Icons.person_rounded,
-                    size: 14,
+                    Icons.grid_view_rounded,
+                    size: 13,
                     color: _victoryMuted,
                   ),
                   Text(
@@ -745,7 +747,7 @@ class _VictoryResultBody extends StatelessWidget {
                 ],
               ),
               if (hasRating || data.ratingPending) ...[
-                const Divider(height: 22, color: Color(0xFF547872)),
+                const Divider(height: 20, color: _victoryBorder),
                 if (hasRating)
                   _RatingTransition(
                     before: data.ratingBefore!,
@@ -762,7 +764,7 @@ class _VictoryResultBody extends StatelessWidget {
                   ),
               ],
               if (hasRewards) ...[
-                const Divider(height: 12, color: Color(0xFF547872)),
+                const SizedBox(height: 12),
                 Row(
                   children: [
                     if (data.xpAwarded > 0)
@@ -775,11 +777,7 @@ class _VictoryResultBody extends StatelessWidget {
                         ),
                       ),
                     if (data.xpAwarded > 0 && data.apAwarded > 0)
-                      Container(
-                        width: 1,
-                        height: 20,
-                        color: const Color(0xFF547872),
-                      ),
+                      const SizedBox(width: 8),
                     if (data.apAwarded > 0)
                       Expanded(
                         child: _VictoryReward(
@@ -791,10 +789,9 @@ class _VictoryResultBody extends StatelessWidget {
                       ),
                   ],
                 ),
-                const Divider(height: 12, color: Color(0xFF547872)),
               ],
               if (hasUnlock) ...[
-                if (!hasRewards) const SizedBox(height: 12),
+                const SizedBox(height: 10),
                 _KingdomUnlockBanner(data: data),
               ] else if (data.progression != null) ...[
                 const SizedBox(height: 12),
@@ -833,7 +830,7 @@ class _VictoryResultBody extends StatelessWidget {
                     ),
                     backgroundColor: _victoryMint,
                     foregroundColor: const Color(0xFF04251B),
-                    minimumSize: const Size.fromHeight(44),
+                    minimumSize: const Size.fromHeight(46),
                     padding: const EdgeInsets.symmetric(
                       vertical: 8,
                       horizontal: 12,
@@ -930,59 +927,40 @@ class _VictoryHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Stack(
     children: [
-      Positioned.fill(
-        child: Image.asset(
-          'assets/results/victory_hero.webp',
-          key: const ValueKey('victory-hero-art'),
-          fit: BoxFit.fitWidth,
-          alignment: Alignment.topCenter,
-          errorBuilder: (_, _, _) => const ColoredBox(color: _victorySurface),
-        ),
-      ),
-      Positioned.fill(
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [
-                Colors.transparent,
-                const Color(0x33062625),
-                _victorySurface,
-              ],
-              stops: const [.44, .62, 1],
-            ),
-          ),
-        ),
-      ),
       SizedBox(
         width: double.infinity,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 74, 12, 4),
+          padding: const EdgeInsets.fromLTRB(34, 15, 34, 5),
           child: Column(
             children: [
+              const SizedBox(
+                key: ValueKey('victory-emblem'),
+                width: 76,
+                height: 48,
+                child: CustomPaint(painter: _VictoryEmblemPainter()),
+              ),
+              const SizedBox(height: 5),
               Text(
                 title,
                 textAlign: TextAlign.center,
                 style: const TextStyle(
                   color: _victoryCream,
                   fontFamily: 'Fraunces',
-                  fontSize: 38,
+                  fontSize: 30,
                   height: 1.05,
-                  letterSpacing: -1,
+                  letterSpacing: -.6,
                   fontWeight: FontWeight.w800,
-                  shadows: [Shadow(color: Colors.black54, blurRadius: 5)],
                 ),
               ),
-              const SizedBox(height: 2),
+              const SizedBox(height: 4),
               Text(
                 reason,
                 textAlign: TextAlign.center,
                 style: const TextStyle(
                   color: _victoryMint,
-                  fontSize: 13.5,
+                  fontSize: 12.5,
                   fontWeight: FontWeight.w700,
-                  height: 1.15,
+                  height: 1.2,
                 ),
               ),
             ],
@@ -990,17 +968,121 @@ class _VictoryHeader extends StatelessWidget {
         ),
       ),
       Positioned(
-        top: 0,
+        top: 1,
         right: 1,
         child: IconButton(
           onPressed: onClose,
-          color: _victoryCream,
-          icon: const Icon(Icons.close_rounded, size: 23),
+          color: _victoryMuted,
+          icon: const Icon(Icons.close_rounded, size: 21),
           tooltip: 'Close result',
         ),
       ),
     ],
   );
+}
+
+/// Small, native castle-and-crown emblem, with antique gold linework and a
+/// quiet green halo. Decorative only; never obscures the result content.
+class _VictoryEmblemPainter extends CustomPainter {
+  const _VictoryEmblemPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.save();
+    canvas.scale(size.width / 76, size.height / 48);
+    final halo = const Rect.fromLTWH(10, 0, 56, 48);
+    canvas.drawOval(
+      halo,
+      Paint()
+        ..shader = const RadialGradient(
+          colors: [Color(0x3045BB8B), Color(0x0045BB8B)],
+        ).createShader(halo),
+    );
+
+    // Castle silhouettes sit in the background rather than forming a poster.
+    final castle = Path()
+      ..moveTo(6, 41)
+      ..lineTo(6, 25)
+      ..lineTo(9, 25)
+      ..lineTo(9, 29)
+      ..lineTo(12, 29)
+      ..lineTo(12, 25)
+      ..lineTo(15, 25)
+      ..lineTo(15, 30)
+      ..lineTo(19, 30)
+      ..lineTo(19, 20)
+      ..lineTo(23, 16)
+      ..lineTo(27, 20)
+      ..lineTo(27, 41)
+      ..close();
+    final silhouette = Paint()..color = const Color(0xFF234C43);
+    canvas.drawPath(castle, silhouette);
+    canvas.save();
+    canvas.translate(76, 0);
+    canvas.scale(-1, 1);
+    canvas.drawPath(castle, silhouette);
+    canvas.restore();
+
+    final crown = Path()
+      ..moveTo(19, 13)
+      ..lineTo(29, 22)
+      ..lineTo(38, 6)
+      ..lineTo(47, 22)
+      ..lineTo(57, 13)
+      ..lineTo(52, 34)
+      ..lineTo(24, 34)
+      ..close();
+    final rect = const Rect.fromLTWH(19, 6, 38, 35);
+    canvas.drawPath(
+      crown,
+      Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Color(0xFFFFEBC0), Color(0xFFE5B753), Color(0xFF986B27)],
+        ).createShader(rect),
+    );
+    canvas.drawPath(
+      crown,
+      Paint()
+        ..color = const Color(0xFFFFEDB9)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = .9,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        const Rect.fromLTWH(23, 35, 30, 4),
+        const Radius.circular(1.5),
+      ),
+      Paint()..color = const Color(0xFFDCA94E),
+    );
+    final gem = Path()
+      ..moveTo(38, 23)
+      ..lineTo(43, 27)
+      ..lineTo(38, 32)
+      ..lineTo(33, 27)
+      ..close();
+    canvas.drawPath(gem, Paint()..color = const Color(0xFF267557));
+    canvas.drawPath(
+      gem,
+      Paint()
+        ..color = const Color(0xFFB8EBC7)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = .65,
+    );
+    final details = Paint()..color = const Color(0xFFD7B66B);
+    for (final point in [
+      const Offset(12, 11),
+      const Offset(64, 12),
+      const Offset(38, 3),
+    ]) {
+      canvas.drawCircle(point, 1.2, details);
+    }
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant _VictoryEmblemPainter oldDelegate) => false;
 }
 
 class _VictoryPlayer extends StatelessWidget {
@@ -1133,45 +1215,53 @@ class _VictoryReward extends StatelessWidget {
   });
 
   @override
-  Widget build(BuildContext context) => FittedBox(
-    fit: BoxFit.scaleDown,
-    child: Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (label == 'XP')
-          const Icon(Icons.bolt_rounded, color: _victoryMint, size: 22)
-        else
-          Container(
-            width: 22,
-            height: 22,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              gradient: const LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [
-                  Color(0xFFFFE8B5),
-                  Color(0xFFE4A83D),
-                  Color(0xFF90601C),
-                ],
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 10),
+    decoration: BoxDecoration(
+      borderRadius: BorderRadius.circular(10),
+      border: Border.all(color: _victoryBorder),
+      color: _victoryPanel,
+    ),
+    child: FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (label == 'XP')
+            const Icon(Icons.bolt_rounded, color: _victoryMint, size: 22)
+          else
+            Container(
+              width: 22,
+              height: 22,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                gradient: const LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    Color(0xFFFFE8B5),
+                    Color(0xFFE4A83D),
+                    Color(0xFF90601C),
+                  ],
+                ),
+                border: Border.all(color: _victoryGold, width: 1),
               ),
-              border: Border.all(color: _victoryGold, width: 1),
+              child: const Icon(
+                Icons.star_rounded,
+                color: Color(0xFFFFF2CE),
+                size: 16,
+              ),
             ),
-            child: const Icon(
-              Icons.star_rounded,
-              color: Color(0xFFFFF2CE),
-              size: 16,
-            ),
+          const SizedBox(width: 5),
+          _RewardNumber(
+            label: label,
+            value: value,
+            color: color,
+            reduce: reduce,
+            fontSize: 18.5,
           ),
-        const SizedBox(width: 5),
-        _RewardNumber(
-          label: label,
-          value: value,
-          color: color,
-          reduce: reduce,
-          fontSize: 18.5,
-        ),
-      ],
+        ],
+      ),
     ),
   );
 }
@@ -1187,118 +1277,103 @@ class _KingdomUnlockBanner extends StatelessWidget {
     final hasArtwork = data.unlockArtwork != null;
     return Container(
       key: const ValueKey('kingdom-unlock-banner'),
-      padding: const EdgeInsets.all(1),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: const Color(0xFF527A74)),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: _victoryBorder),
+        gradient: const LinearGradient(
+          colors: [_victoryPanel, Color(0xFF1B4037)],
+        ),
       ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(13),
-        child: Stack(
-          children: [
-            Positioned.fill(
-              child: Image.asset(
-                'assets/results/kingdom_landscape.webp',
-                fit: BoxFit.cover,
-                alignment: Alignment.centerRight,
-                errorBuilder: (_, _, _) =>
-                    const ColoredBox(color: _victorySurface),
-              ),
-            ),
-            Positioned.fill(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    colors: [
-                      const Color(0xF9062625),
-                      const Color(0xC7062625),
-                      const Color(0x27062625),
-                    ],
-                    stops: [0, .48, 1],
-                  ),
-                ),
-              ),
-            ),
-            Padding(
-              padding: EdgeInsets.fromLTRB(12, 6, hasArtwork ? 105 : 12, 6),
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(minHeight: 65),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisAlignment: MainAxisAlignment.center,
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Row(
                   children: [
-                    Row(
-                      children: [
-                        const Icon(
-                          Icons.lock_open_rounded,
-                          color: _victoryGold,
-                          size: 17,
-                        ),
-                        const SizedBox(width: 5),
-                        Expanded(
-                          child: Text(
-                            next != null ? 'KINGDOM UNLOCKED' : 'ARMY UNLOCKED',
-                            style: const TextStyle(
-                              color: _victoryGold,
-                              fontWeight: FontWeight.w800,
-                              fontSize: 10,
-                              letterSpacing: .8,
-                            ),
-                          ),
-                        ),
-                      ],
+                    const Icon(
+                      Icons.lock_open_rounded,
+                      color: _victoryGold,
+                      size: 15,
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      name,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: _victoryCream,
-                        fontFamily: 'Fraunces',
-                        fontWeight: FontWeight.w800,
-                        fontSize: 24,
-                        height: 1.05,
-                      ),
-                    ),
-                    if (data.unlockedOpponentRating != null)
-                      Text(
-                        '${data.unlockedOpponentRating} Elo',
+                    const SizedBox(width: 5),
+                    Expanded(
+                      child: Text(
+                        next != null
+                            ? 'NEXT OPPONENT UNLOCKED'
+                            : 'ARMY UNLOCKED',
                         style: const TextStyle(
-                          color: _victoryMuted,
-                          fontSize: 12.5,
-                          height: 1.1,
-                          fontWeight: FontWeight.w600,
+                          color: _victoryGold,
+                          fontWeight: FontWeight.w800,
+                          fontSize: 10,
+                          letterSpacing: .7,
                         ),
                       ),
-                    if (next != null && data.unlockedArmyName != null)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 2),
-                        child: Text(
-                          data.unlockedArmyName!,
-                          style: const TextStyle(
-                            color: _victoryMuted,
-                            fontSize: 10,
-                          ),
-                        ),
-                      ),
+                    ),
                   ],
                 ),
-              ),
-            ),
-            if (hasArtwork)
-              Positioned(
-                right: 0,
-                top: 0,
-                bottom: 0,
-                width: 108,
-                child: Center(
-                  key: const ValueKey('kingdom-unlock-portrait'),
-                  child: data.unlockArtwork,
+                const SizedBox(height: 4),
+                Text(
+                  name,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: _victoryCream,
+                    fontFamily: 'Fraunces',
+                    fontWeight: FontWeight.w800,
+                    fontSize: 21,
+                    height: 1.1,
+                  ),
                 ),
-              ),
+                if (next != null && data.unlockedOpponentRating != null)
+                  Text(
+                    '${data.unlockedOpponentRating} Elo',
+                    style: const TextStyle(
+                      color: _victoryMuted,
+                      fontSize: 12,
+                      height: 1.25,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                if (next != null && data.unlockedArmyName != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 7),
+                    child: Text.rich(
+                      TextSpan(
+                        style: const TextStyle(
+                          color: _victoryMuted,
+                          fontSize: 10,
+                          height: 1.2,
+                        ),
+                        children: [
+                          const TextSpan(
+                            text: 'ARMY UNLOCKED · ',
+                            style: TextStyle(
+                              color: _victoryGold,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          TextSpan(text: data.unlockedArmyName!),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          if (hasArtwork) ...[
+            const SizedBox(width: 8),
+            SizedBox(
+              key: const ValueKey('kingdom-unlock-portrait'),
+              width: 76,
+              height: 76,
+              child: FittedBox(fit: BoxFit.contain, child: data.unlockArtwork),
+            ),
           ],
-        ),
+        ],
       ),
     );
   }

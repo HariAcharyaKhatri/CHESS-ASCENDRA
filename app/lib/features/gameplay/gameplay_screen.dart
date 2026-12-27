@@ -1147,8 +1147,13 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       unlockedArmyName: unlockedArmyBanner,
       unlockedOpponentName: nextBot?.kingName ?? unlockedBotBanner,
       unlockedOpponentRating: nextBot?.targetElo,
-      unlockArtwork: unlockArmyId == null ? null : KingAvatarWidget(
-        resolver: boot.resolver, armyId: unlockArmyId, size: 74),
+      unlockArtwork: unlockArmyId == null ? null : PieceAssetWidget(
+        resolver: boot.resolver,
+        armyId: unlockArmyId,
+        color: nextBot != null ? Side.black : Side.white,
+        role: Role.king,
+        size: 88,
+      ),
       progression: unlockedArmyBanner != null ? 1.0 : null,
       progressionLabel: widget.config.isRewardEligibleConquest ? 'Conquest progress' : null,
     );

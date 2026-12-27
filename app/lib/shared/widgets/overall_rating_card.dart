@@ -56,3 +56,107 @@ class OverallCompetitiveRecord extends StatelessWidget {
     );
   }
 }
+
+/// Canonical four-pool rating presentation. Missing server values are unknown,
+/// not a copy of Rapid or an inferred initial Elo.
+const competitiveCategories = ['bullet', 'blitz', 'rapid', 'classical'];
+String categoryLabel(String category) =>
+    category.isEmpty ? '' : '${category[0].toUpperCase()}${category.substring(1)}';
+
+String formatAccountJoinDate(DateTime? date) {
+  if (date == null) return '—';
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  final d = date.toLocal();
+  return '${months[d.month - 1]} ${d.day}, ${d.year}';
+}
+
+class CompetitiveRatingGrid extends StatelessWidget {
+  final Map<String, num> ratings;
+  final Map<String, num> peaks;
+  final void Function(String)? onCategory;
+  const CompetitiveRatingGrid({super.key, required this.ratings, this.peaks = const {}, this.onCategory});
+
+  @override
+  Widget build(BuildContext context) {
+    if (!competitiveCategories.any(ratings.containsKey) && ratings.containsKey('overall')) {
+      return OverallRatingCard(rating: ratings['overall'], onTap: onCategory == null ? null : () => onCategory!('overall'));
+    }
+    final scheme = Theme.of(context).colorScheme;
+    final icons = [Icons.bolt, Icons.timer_outlined, Icons.speed, Icons.hourglass_bottom];
+    return Column(children: [
+      for (var row = 0; row < 2; row++)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Row(children: [
+            for (var col = 0; col < 2; col++) ...[
+              if (col > 0) const SizedBox(width: 8),
+              Expanded(child: Builder(builder: (context) {
+                final i = row * 2 + col;
+                final category = competitiveCategories[i];
+                final rating = ratings[category];
+                final peak = peaks[category];
+                return Card(
+                  margin: EdgeInsets.zero,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(12),
+                    onTap: onCategory == null ? null : () => onCategory!(category),
+                    child: Padding(
+                      padding: const EdgeInsets.all(13),
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Row(children: [Icon(icons[i], size: 17, color: scheme.primary), const SizedBox(width: 6), Flexible(child: Text(categoryLabel(category), style: TextStyle(color: scheme.onSurfaceVariant, fontWeight: FontWeight.w600)))]),
+                        const SizedBox(height: 5),
+                        Text(rating == null ? '—' : '${rating.round()}', key: ValueKey('rating-$category'), style: TextStyle(color: scheme.primary, fontWeight: FontWeight.w800, fontSize: 26)),
+                        Text(peak == null ? 'Highest —' : 'Highest ${peak.round()}', style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant)),
+                      ]),
+                    ),
+                  ),
+                );
+              })),
+            ],
+          ]),
+        ),
+    ]);
+  }
+}
+
+class OnlineRecordCard extends StatelessWidget {
+  final Map<String, int> stats;
+  final Map<String, Map<String, int>> byCategory;
+  final Map<String, Map<String, int>> bySide;
+  const OnlineRecordCard({super.key, required this.stats, this.byCategory = const {}, this.bySide = const {}});
+
+  @override
+  Widget build(BuildContext context) {
+    String record(Map<String, int>? raw) => raw == null || !raw.containsKey('games')
+      ? '—'
+      : '${raw['wins'] ?? 0}W · ${raw['draws'] ?? 0}D · ${raw['losses'] ?? 0}L';
+    final count = stats['games'];
+    final wins = stats['wins'];
+    final pct = count == null || wins == null ? '—'
+      : '${(count == 0 ? 0.0 : wins * 100 / count).toStringAsFixed(1)}%';
+    final scheme = Theme.of(context).colorScheme;
+    return Card(child: Padding(padding: const EdgeInsets.all(14), child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text('Online game statistics', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
+        const SizedBox(height: 4),
+        Text('Human, friends and online AI • excludes offline and aborted games', style: TextStyle(fontSize: 11.5, color: scheme.onSurfaceVariant)),
+        if (count == null) const Padding(padding: EdgeInsets.symmetric(vertical: 12), child: Text('Statistics unavailable — refresh when connected.'))
+        else OverallCompetitiveRecord(stats: stats),
+        Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [const Text('Win rate'), Text(pct, style: const TextStyle(fontWeight: FontWeight.w700))]),
+        const Divider(height: 22),
+        for (final c in competitiveCategories)
+          Padding(padding: const EdgeInsets.symmetric(vertical: 4), child: Row(
+            children: [Expanded(child: Text(categoryLabel(c))), Text(record(byCategory[c]))],
+          )),
+        if (bySide.isNotEmpty) ...[
+          const Divider(height: 22),
+          for (final side in ['white', 'black'])
+            Padding(padding: const EdgeInsets.symmetric(vertical: 4), child: Row(
+              children: [Expanded(child: Text('As ${categoryLabel(side)}')), Text(record(bySide[side]))],
+            )),
+        ],
+      ],
+    )));
+  }
+}

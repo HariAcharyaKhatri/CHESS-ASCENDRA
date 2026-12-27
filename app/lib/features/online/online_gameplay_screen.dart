@@ -20,6 +20,7 @@ import '../../domain/voice/voice_session_controller.dart';
 import '../../shared/widgets/ascendra_logo.dart';
 import '../../shared/widgets/chess_board_widget.dart';
 import '../../shared/widgets/country_flag_widget.dart';
+import '../../shared/widgets/friend_challenge_mode.dart';
 import '../../shared/widgets/move_strip_widget.dart';
 import '../../shared/widgets/piece_asset_widget.dart';
 import '../../shared/widgets/post_game_result_modal.dart';
@@ -1120,14 +1121,17 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     if (_requestingRematch || opponentId == null || opponent.isAi || _endedBanner == null) return;
     _requestingRematch = true;
     try {
+      final challengeMode = await chooseFriendChallengeMode(context, title: 'Request rematch');
+      if (challengeMode == null || !mounted) return;
       final api = ref.read(appStateProvider.notifier).apiClient;
-      await api.postJson('/friends/$opponentId/challenge', {
+      final pending = await api.postJson('/friends/$opponentId/challenge', {
         'timeControlLabel': _activeTc.label,
         'initialSeconds': _activeTc.initialSeconds,
         'incrementSeconds': _activeTc.incrementSeconds,
+        'mode': challengeMode,
       });
       if (!mounted) return;
-      setState(() => _status = 'Casual rematch requested. Waiting for ${opponent.displayName}.');
+      setState(() => _status = '${pending['mode'] == 'ranked' ? 'Rated' : 'Casual'} rematch requested. Waiting for ${opponent.displayName}.');
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Rematch request pending for 30 seconds.')));
     } on ApiException catch (e) {
       if (!mounted) return;

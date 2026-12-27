@@ -5,6 +5,7 @@ import '../../core/theme/app_theme.dart';
 import '../../data/network/realtime_coordinator.dart';
 import '../../domain/models/bot_model.dart';
 import '../../shared/widgets/country_flag_widget.dart';
+import '../../shared/widgets/friend_challenge_mode.dart';
 import '../../state/app_state.dart';
 import '../online/online_gameplay_screen.dart';
 import '../profile/human_profile_screen.dart';
@@ -250,6 +251,7 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
       setState(() => _socialStatusNote = 'A challenge is already pending for this friend.');
       return;
     }
+    var challengeMode = defaultFriendChallengeMode;
     var chosen = presets.where((p) => p.label == '5+0').firstOrNull ?? presets.first;
     final confirmed = await showModalBottomSheet<TimeControlPreset>(
       context: context,
@@ -276,9 +278,11 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    'Casual 1v1 match — expires in 30 seconds. No ranked rewards.',
+                    '1v1 challenge — expires in 30 seconds.',
                     style: TextStyle(fontSize: 12, color: Colors.grey.shade400),
                   ),
+                  const SizedBox(height: 12),
+                  FriendChallengeModeSelector(mode: challengeMode, onChanged: (mode) => setSheetState(() => challengeMode = mode)),
                   const SizedBox(height: 12),
                   for (final entry in grouped.entries)
                     if (entry.value.isNotEmpty) ...[
@@ -304,7 +308,7 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
                     width: double.infinity,
                     child: ElevatedButton.icon(
                       icon: const Icon(Icons.sports_esports),
-                      label: Text('Send Challenge (${chosen.label})'),
+                      label: Text('Send ${challengeMode == 'ranked' ? 'Rated' : 'Casual'} Challenge (${chosen.label})'),
                       onPressed: () => Navigator.pop(ctx, chosen),
                     ),
                   ),
@@ -323,11 +327,12 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
           'timeControlLabel': confirmed.label,
           'initialSeconds': confirmed.initialSeconds,
           'incrementSeconds': confirmed.incrementSeconds,
+          'mode': challengeMode,
         },
       );
       if (!mounted) return;
       setState(() {
-        _socialStatusNote = 'Challenge sent to ${friend['username']} (${pending['timeControlLabel'] ?? confirmed.label}). Waiting for reply (up to 30 seconds)...';
+        _socialStatusNote = '${pending['mode'] == 'ranked' ? 'Rated' : 'Casual'} challenge pending for ${friend['username']} (${pending['timeControlLabel'] ?? confirmed.label}). Waiting for reply (up to 30 seconds)...';
       });
       await _loadSocialData(silent: true);
     } catch (e) {

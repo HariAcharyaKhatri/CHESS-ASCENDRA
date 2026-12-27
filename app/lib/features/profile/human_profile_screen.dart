@@ -5,11 +5,13 @@ import '../../core/theme/app_theme.dart';
 import '../../domain/models/bot_model.dart';
 import '../../domain/models/country_catalog.dart';
 import '../../shared/widgets/country_flag_widget.dart';
+import '../../shared/widgets/friend_challenge_mode.dart';
 import '../../state/app_state.dart';
 import '../online/online_gameplay_screen.dart';
 import '../history/game_history_body.dart';
 import '../play/play_setup_screens.dart';
 import '../social/social_screens.dart';
+import 'ratings_stats_screen.dart';
 
 /// Public human player profile viewer respecting server-enforced privacy settings.
 class HumanProfileScreen extends ConsumerStatefulWidget {
@@ -70,9 +72,12 @@ class _HumanProfileScreenState extends ConsumerState<HumanProfileScreen> {
     final profileMap = p?['profile'] as Map<String, dynamic>?;
     final ratings = p?['ratings'] as Map<String, dynamic>?;
     final categoryRatings = p?['ratingSystem'] == 'category_v2';
-    final record = categoryRatings
-        ? ((p?['competitiveStatsByCategory'] as Map?)?['rapid'])
-        : p?['competitiveStats'];
+    final ratingValues = <String, num>{
+      for (final key in categoryRatings ? competitiveCategories : ['overall'])
+        if (ratings?[key] is Map && (ratings?[key] as Map)['rating'] is num)
+          key: (ratings?[key] as Map)['rating'] as num,
+    };
+    final record = p?['onlineStats'];
     final prog = p?['onlineProgression'] as Map<String, dynamic>?;
     final country = CountryInfo.byCode(profileMap?['countryCode']?.toString());
     final displayName = profileMap?['displayName']?.toString() ??
@@ -145,6 +150,8 @@ class _HumanProfileScreenState extends ConsumerState<HumanProfileScreen> {
                                 '${p?['playerCode'] ?? ''} • ${country.name} • ${presenceStatus == 'in_game' ? 'In Game' : (online ? 'Online' : 'Offline')}',
                                 style: TextStyle(fontSize: 12, color: Colors.grey.shade400),
                               ),
+                              if (parseServerJoinDate(p?['createdAt']) != null)
+                                Text('Joined ${formatAccountJoinDate(parseServerJoinDate(p?['createdAt']))}', style: TextStyle(fontSize: 12, color: Colors.grey.shade400)),
                               if ((profileMap?['bio']?.toString() ?? p?['bio']?.toString() ?? '').trim().isNotEmpty)
                                 Padding(
                                   padding: const EdgeInsets.only(top: 4),
@@ -212,11 +219,14 @@ class _HumanProfileScreenState extends ConsumerState<HumanProfileScreen> {
                                 ),
                               );
                               if (tc == null || !context.mounted) return;
+                              final challengeMode = await chooseFriendChallengeMode(context);
+                              if (challengeMode == null || !context.mounted) return;
                               try {
                                 final res = await api.postJson('/friends/${widget.userId}/challenge', {
                                   'timeControlLabel': tc.label,
                                   'initialSeconds': tc.initialSeconds,
                                   'incrementSeconds': tc.incrementSeconds,
+                                  'mode': challengeMode,
                                 });
                                 if (!context.mounted) return;
                                 if (res['match'] is Map) {
@@ -225,7 +235,7 @@ class _HumanProfileScreenState extends ConsumerState<HumanProfileScreen> {
                                     context,
                                     MaterialPageRoute(
                                       builder: (_) => OnlineGameplayScreen(
-                                        mode: 'casual',
+                                        mode: m['mode'] == 'ranked_online' ? 'ranked' : 'casual',
                                         timeControl: tc,
                                         existingMatchId: m['id']?.toString(),
                                         initialFen: m['currentFen']?.toString(),
@@ -234,7 +244,7 @@ class _HumanProfileScreenState extends ConsumerState<HumanProfileScreen> {
                                   );
                                 } else {
                                   ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(content: Text('Challenge sent to $displayName (${tc.label}).')),
+                                    SnackBar(content: Text('${res['mode'] == 'ranked' ? 'Rated' : 'Casual'} challenge pending for $displayName (${res['timeControlLabel'] ?? tc.label}).')),
                                   );
                                 }
                               } catch (e) {
@@ -306,14 +316,16 @@ class _HumanProfileScreenState extends ConsumerState<HumanProfileScreen> {
                   ),
                   const SizedBox(height: 12),
                 ],
-                OverallRatingCard(
-                  rating: (ratings?[categoryRatings ? 'rapid' : 'overall'] as Map?)?['rating'] as num?,
-                  category: categoryRatings ? 'Rapid' : null,
+                CompetitiveRatingGrid(
+                  ratings: ratingValues,
+                  peaks: {for (final key in competitiveCategories) if ((p?['highestRatings'] as Map?)?[key] is num) key: (p!['highestRatings'] as Map)[key] as num},
+                  onCategory: (category) => Navigator.push(context, MaterialPageRoute(builder: (_) => RatingsStatsScreen(userId: widget.userId, initialCategory: category))),
                 ),
-                if (record is Map) OverallCompetitiveRecord(stats: {
-                  for (final e in record.entries)
-                    if (e.value is num) e.key.toString(): (e.value as num).toInt(),
-                }),
+                OnlineRecordCard(
+                  stats: {if (record is Map) for (final e in record.entries) if (e.value is num) e.key.toString(): (e.value as num).toInt()},
+                  byCategory: readStatsByCategory(p?['onlineStatsByCategory']),
+                  bySide: readStatsBySide(p?['sideStats']),
+                ),
 
                 if (prog != null) ...[
                   const SizedBox(height: 10),

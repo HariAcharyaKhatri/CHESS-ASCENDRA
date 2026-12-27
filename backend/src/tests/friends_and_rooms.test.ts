@@ -96,7 +96,7 @@ describe('Friends, Direct 1v1 Challenges, Private Room Time Controls & Draw Rela
     const chRes = await request(app)
       .post(`/api/v1/friends/${bob.id}/challenge`)
       .set('Authorization', `Bearer ${tokA}`)
-      .send({ timeControlLabel: '10+5', initialSeconds: 600, incrementSeconds: 5 })
+      .send({ timeControlLabel: '10+5', initialSeconds: 600, incrementSeconds: 5, mode: 'casual' })
       .expect(201);
     const pushed = await challengeEvent;
     expect(pushed.timeControlLabel).toBe('10+5');

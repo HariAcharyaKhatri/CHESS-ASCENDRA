@@ -433,6 +433,32 @@ export async function submitReviewToServer(params: {
   });
 }
 
+/** Request the server's independent canonical review. A pending job is shared
+ * by both players; old/offline/busy backends fall back to private local review. */
+export async function requestSharedReview(matchId:string, level:'normal'|'full', isCancelled:()=>boolean,
+  progress?:(done:number,total:number)=>void):Promise<any|null>{
+  const token=getStoredToken(), deadline=Date.now()+35000;
+  const current=()=>!isCancelled()&&getStoredToken()===token&&Date.now()<deadline;
+  if(!token)return null;
+  try{
+    while(current()){
+      let timer:ReturnType<typeof setTimeout>|undefined;
+      const reply=await Promise.race([
+        apiRequest<any>(`/api/v1/matches/${encodeURIComponent(matchId)}/review/shared`,{method:'POST',body:{analysisLevel:level}}),
+        new Promise<null>(resolve=>{timer=setTimeout(()=>resolve(null),5000);}),
+      ]).finally(()=>{if(timer)clearTimeout(timer);});
+      if(!current()||!reply)return null;
+      const r=reply.review;
+      if(reply.status==='ready'&&r?.verificationStatus==='verified'&&r?.provenance==='server_worker'&&
+        r?.executionEnv==='server_stockfish_v1'&&r?.matchId===matchId&&r?.analysisLevel===level)return r;
+      if(reply.status!=='processing'&&reply.status!=='queued')return null;
+      if(Number.isInteger(reply.done)&&Number.isInteger(reply.total)&&reply.done>=0&&reply.done<=reply.total)progress?.(reply.done,reply.total);
+      await new Promise(resolve=>setTimeout(resolve,1200));
+    }
+  }catch{/* local fallback */}
+  return null;
+}
+
 /**
  * Authorized client worker that claims pending `normal` analysis jobs (never during
  * active competitive games!), executes Stockfish 18 Lite WASM at Depth 8 / MultiPV 2,
@@ -448,6 +474,9 @@ export async function executePendingAnalysisJob(
   const cancelled = () => Boolean(isCancelled?.()) || getStoredToken() !== token ||
     Date.now() + 10_000 >= leaseDeadline;
   if (!token || cancelled()) return { ok: false, message: 'CANCELLED' };
+  const shared=await requestSharedReview(job.matchId,job.analysisLevel,cancelled,(done,total)=>onProgress?.(`${done}/${total}`));
+  if(cancelled())return {ok:false,message:'CANCELLED'};
+  if(shared)return {ok:true,message:'Shared verified review completed.'};
   const workerIdentity = `web_bg_${crypto.randomUUID()}`;
   const claim = await apiRequest<{ job?: { status: string; workerIdentity: string | null; leaseExpiresAt?: string | null } }>(`/api/v1/reviews/jobs/${job.id}/claim`, {
     method: 'POST',

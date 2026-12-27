@@ -4,11 +4,12 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/theme/app_theme.dart';
 import '../../state/app_state.dart';
 
-/// Server-confirmed rating history. Rapid is the compact mobile category view.
+/// Server-confirmed rating history for all competitive categories.
 /// Graphs render ONLY when genuine persisted rating history exists; otherwise shows honest provisional state.
 class RatingsStatsScreen extends ConsumerStatefulWidget {
   final String? userId;
-  const RatingsStatsScreen({super.key, this.userId});
+  final String initialCategory;
+  const RatingsStatsScreen({super.key, this.userId, this.initialCategory = 'rapid'});
 
   @override
   ConsumerState<RatingsStatsScreen> createState() => _RatingsStatsScreenState();
@@ -17,10 +18,12 @@ class RatingsStatsScreen extends ConsumerStatefulWidget {
 class _RatingsStatsScreenState extends ConsumerState<RatingsStatsScreen> {
   Map<String, dynamic>? _history;
   bool _loading = true;
+  late String _selectedCategory;
 
   @override
   void initState() {
     super.initState();
+    _selectedCategory = widget.initialCategory;
     Future.microtask(_load);
   }
 
@@ -50,7 +53,9 @@ class _RatingsStatsScreenState extends ConsumerState<RatingsStatsScreen> {
     final scheme = Theme.of(context).colorScheme;
     final categoryRatings = _history?['ratingSystem'] == 'category_v2' ||
         (widget.userId == null && app.hasCategoryRatings);
-    final category = categoryRatings ? 'rapid' : 'overall';
+    final category = categoryRatings
+        ? (competitiveCategories.contains(_selectedCategory) ? _selectedCategory : 'rapid')
+        : 'overall';
     final seriesMap = (_history?['series'] as Map<String, dynamic>?) ?? const {};
     final rawPoints = (seriesMap[category] as List<dynamic>?) ?? const [];
     final points = rawPoints
@@ -60,22 +65,32 @@ class _RatingsStatsScreenState extends ConsumerState<RatingsStatsScreen> {
         .toList();
 
     final confirmedCurrent = (_history?['currentRatings'] as Map?)?[category];
-    final current = confirmedCurrent is num ? confirmedCurrent : (points.isEmpty ? null : points.last.rating);
+    final current = confirmedCurrent is num ? confirmedCurrent
+        : (widget.userId == null ? app.ratings[category] : null) ?? (points.isEmpty ? null : points.last.rating);
     final confirmedPeak = (_history?['highestRatings'] as Map?)?[category];
-    final peak = confirmedPeak is num ? confirmedPeak.round() : points.isEmpty
-        ? null
-        : points.map((p) => p.rating).reduce((a, b) => a > b ? a : b).round();
+    final peak = confirmedPeak is num ? confirmedPeak.round()
+        : (widget.userId == null ? app.highestRatings[category] : null) ??
+          (points.isEmpty ? null : points.map((p) => p.rating).reduce((a, b) => a > b ? a : b).round());
 
     return Scaffold(
       appBar: AppBar(title: const Text('Ratings & Statistics')),
       body: ListView(
         padding: const EdgeInsets.all(14),
         children: [
+          if (categoryRatings)
+            Wrap(spacing: 7, runSpacing: 4, children: [
+              for (final item in competitiveCategories)
+                ChoiceChip(label: Text(categoryLabel(item)), selected: category == item,
+                  onSelected: (_) => setState(() => _selectedCategory = item)),
+            ]),
           OverallRatingCard(
-            rating: widget.userId == null ? app.displayedCompetitiveRating ?? current : current,
-            category: categoryRatings ? 'Rapid' : null,
+            rating: current,
+            category: categoryRatings ? categoryLabel(category) : null,
           ),
-          if (widget.userId == null) OverallCompetitiveRecord(stats: app.competitiveStats),
+          if (widget.userId == null)
+            OverallCompetitiveRecord(stats: categoryRatings
+              ? app.competitiveStatsByCategory[category] ?? const {}
+              : app.competitiveStats),
 
           const SizedBox(height: 12),
           Card(
@@ -87,7 +102,7 @@ class _RatingsStatsScreenState extends ConsumerState<RatingsStatsScreen> {
                   Row(
                     children: [
                       Text(
-                        categoryRatings ? 'Rapid Elo History' : 'Overall Elo History',
+                        categoryRatings ? '${categoryLabel(category)} Elo History' : 'Overall Elo History',
                         style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5),
                       ),
                       const Spacer(),
@@ -127,7 +142,12 @@ class _RatingsStatsScreenState extends ConsumerState<RatingsStatsScreen> {
               ),
             ),
           ),
-          const SizedBox(height: 12),
+          if (widget.userId == null) ...[
+            const SizedBox(height: 12),
+            OnlineRecordCard(stats: app.onlineStats, byCategory: app.onlineStatsByCategory, bySide: app.onlineStatsBySide),
+          ],
+          if (widget.userId == null) const SizedBox(height: 12),
+          if (widget.userId == null)
           Card(
             child: Padding(
               padding: const EdgeInsets.all(14),
@@ -136,7 +156,7 @@ class _RatingsStatsScreenState extends ConsumerState<RatingsStatsScreen> {
                 children: [
                   const Text('Kingdom and relic eligibility', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5)),
                   const SizedBox(height: 8),
-                  _kvRow('Rated Games', '${app.counters.verifiedRankedGames}'),
+                  _kvRow('Verified human ranked games', '${app.counters.verifiedRankedGames}'),
                   _kvRow('Wins', '${app.counters.verifiedRankedWins}', color: AscendraColors.success),
                   _kvRow('Draws', '${app.counters.draws}', color: scheme.onSurfaceVariant),
                   _kvRow('Losses', '${app.counters.losses}', color: AscendraColors.danger),

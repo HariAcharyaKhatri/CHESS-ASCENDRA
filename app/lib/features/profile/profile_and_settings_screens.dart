@@ -42,7 +42,10 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   @override
   void initState() {
     super.initState();
-    Future.microtask(_loadFriends);
+    Future.microtask(() async {
+      unawaited(ref.read(appStateProvider.notifier).refreshServerProfile());
+      await _loadFriends();
+    });
   }
 
   Future<void> _loadFriends() async {
@@ -55,11 +58,6 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
       widget.realtime?.seedPresenceFromList(list);
       if (mounted) setState(() => _friends = list);
     } catch (_) {}
-  }
-
-  String _formatJoinDate(DateTime dt) {
-    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    return '${months[(dt.month - 1).clamp(0, 11)]} ${dt.day}, ${dt.year}';
   }
 
   @override
@@ -181,7 +179,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                                     ),
                                     const SizedBox(height: 3),
                                     Text(
-                                      'Joined ${_formatJoinDate(app.accountCreatedAt)} • ${_friends.length} friends • Lv ${app.playerLevel}',
+                                      'Joined ${formatAccountJoinDate(app.accountCreatedAt)} • ${_friends.length} friends • Lv ${app.playerLevel}',
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: TextStyle(fontSize: 11, color: bgTheme.accentColor, fontWeight: FontWeight.w700),
@@ -252,9 +250,18 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
               ListView(
                 padding: const EdgeInsets.all(14),
                 children: [
-                  OverallRatingCard(rating: app.displayedCompetitiveRating, category: app.displayedRatingCategory),
+                  CompetitiveRatingGrid(ratings: app.ratings, peaks: app.highestRatings,
+                    onCategory: (category) => Navigator.push(context, MaterialPageRoute(builder: (_) => RatingsStatsScreen(initialCategory: category)))),
                   OverallCompetitiveRecord(stats: app.competitiveStats),
                   const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.refresh),
+                    label: const Text('Refresh profile'),
+                    onPressed: () async {
+                      final ok = await ref.read(appStateProvider.notifier).refreshServerProfile();
+                      if (context.mounted && !ok) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not refresh. Showing last saved data.')));
+                    },
+                  ),
                   OutlinedButton.icon(
                     icon: const Icon(Icons.show_chart_rounded, size: 18),
                     label: const Text('Rating history'),
@@ -269,16 +276,15 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
               ListView(
                 padding: const EdgeInsets.all(14),
                 children: [
+                  OnlineRecordCard(stats: app.onlineStats, byCategory: app.onlineStatsByCategory, bySide: app.onlineStatsBySide),
                   Card(
                     child: Padding(
                       padding: const EdgeInsets.all(14),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Text('Official Competitive Record', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5)),
+                          const Text('Kingdom progression and achievements', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5)),
                           const SizedBox(height: 8),
-                          OverallCompetitiveRecord(stats: app.competitiveStats),
-                          const Divider(height: 16),
                           Text('Brilliant (!!): ${app.brilliantMovesCount} • Great (!): ${app.greatMovesCount}'),
                           Text('Highest Bot Defeated: ${app.highestDefeatedBotElo} Elo'),
                           Text('AP Balance: ${app.apBalance} AP • Total XP: ${app.totalXp}'),

@@ -56,7 +56,7 @@ describe('Phase 8 Multiplayer Lifecycle, Readiness, Challenges, Disconnect & Abo
     const nonFriendRes = await request(app)
       .post(`/api/v1/friends/${stranger.u.id}/challenge`)
       .set('Authorization', `Bearer ${a.tok}`)
-      .send({ timeControlLabel: '5+0', initialSeconds: 300, incrementSeconds: 0 });
+      .send({ timeControlLabel: '5+0', initialSeconds: 300, incrementSeconds: 0, mode: 'casual' });
     expect(nonFriendRes.status).toBe(403);
     expect(nonFriendRes.body.code).toBe('NOT_FRIENDS');
 
@@ -65,7 +65,7 @@ describe('Phase 8 Multiplayer Lifecycle, Readiness, Challenges, Disconnect & Abo
     const ch1 = await request(app)
       .post(`/api/v1/friends/${b.u.id}/challenge`)
       .set('Authorization', `Bearer ${a.tok}`)
-      .send({ timeControlLabel: '10+0', initialSeconds: 600, incrementSeconds: 0 })
+      .send({ timeControlLabel: '10+0', initialSeconds: 600, incrementSeconds: 0, mode: 'casual' })
       .expect(201);
     expect(ch1.body.expiresAt).toBeTruthy();
 
@@ -73,7 +73,7 @@ describe('Phase 8 Multiplayer Lifecycle, Readiness, Challenges, Disconnect & Abo
     const chDup = await request(app)
       .post(`/api/v1/friends/${b.u.id}/challenge`)
       .set('Authorization', `Bearer ${a.tok}`)
-      .send({ timeControlLabel: '10+0', initialSeconds: 600, incrementSeconds: 0 })
+      .send({ timeControlLabel: '10+0', initialSeconds: 600, incrementSeconds: 0, mode: 'casual' })
       .expect(201);
     expect(chDup.body.id).toBe(ch1.body.id);
 
@@ -86,7 +86,7 @@ describe('Phase 8 Multiplayer Lifecycle, Readiness, Challenges, Disconnect & Abo
     const cooled = await request(app)
       .post(`/api/v1/friends/${b.u.id}/challenge`)
       .set('Authorization', `Bearer ${a.tok}`)
-      .send({ timeControlLabel: '10+0', initialSeconds: 600, incrementSeconds: 0 });
+      .send({ timeControlLabel: '10+0', initialSeconds: 600, incrementSeconds: 0, mode: 'casual' });
     expect(cooled.status).toBe(429);
 
     // Bypass cooldown and test server-side 30s expiry
@@ -94,7 +94,7 @@ describe('Phase 8 Multiplayer Lifecycle, Readiness, Challenges, Disconnect & Abo
     const chExp = await request(app)
       .post(`/api/v1/friends/${b.u.id}/challenge`)
       .set('Authorization', `Bearer ${a.tok}`)
-      .send({ timeControlLabel: '5+0', initialSeconds: 300, incrementSeconds: 0 })
+      .send({ timeControlLabel: '5+0', initialSeconds: 300, incrementSeconds: 0, mode: 'casual' })
       .expect(201);
     store.friendChallenges.get(chExp.body.id)!.expiresAt = new Date(Date.now() - 1000).toISOString();
     const expiredAccept = await request(app)
@@ -109,7 +109,7 @@ describe('Phase 8 Multiplayer Lifecycle, Readiness, Challenges, Disconnect & Abo
     const chUnf = await request(app)
       .post(`/api/v1/friends/${b.u.id}/challenge`)
       .set('Authorization', `Bearer ${a.tok}`)
-      .send({ timeControlLabel: '5+0', initialSeconds: 300, incrementSeconds: 0 })
+      .send({ timeControlLabel: '5+0', initialSeconds: 300, incrementSeconds: 0, mode: 'casual' })
       .expect(201);
     await request(app).delete(`/api/v1/friends/${b.u.id}`).set('Authorization', `Bearer ${a.tok}`).expect(200);
     expect(store.friendChallenges.get(chUnf.body.id)?.status).toBe('cancelled');
@@ -120,7 +120,7 @@ describe('Phase 8 Multiplayer Lifecycle, Readiness, Challenges, Disconnect & Abo
     const chOk = await request(app)
       .post(`/api/v1/friends/${b.u.id}/challenge`)
       .set('Authorization', `Bearer ${a.tok}`)
-      .send({ timeControlLabel: '10+0', initialSeconds: 600, incrementSeconds: 0 })
+      .send({ timeControlLabel: '10+0', initialSeconds: 600, incrementSeconds: 0, mode: 'casual' })
       .expect(201);
     const acc1 = await request(app)
       .post(`/api/v1/friends/challenges/${chOk.body.id}/respond`)
@@ -158,7 +158,7 @@ describe('Phase 8 Multiplayer Lifecycle, Readiness, Challenges, Disconnect & Abo
     const ch = await request(app)
       .post(`/api/v1/friends/${b.u.id}/challenge`)
       .set('Authorization', `Bearer ${w.tok}`)
-      .send({ timeControlLabel: '3+0', initialSeconds: 180, incrementSeconds: 0 })
+      .send({ timeControlLabel: '3+0', initialSeconds: 180, incrementSeconds: 0, mode: 'casual' })
       .expect(201);
     await request(app)
       .post(`/api/v1/friends/challenges/${ch.body.id}/respond`)

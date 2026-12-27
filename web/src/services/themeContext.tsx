@@ -43,7 +43,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     soundService.setPack(activePrefs.soundPack);
   }, [activePrefs]);
 
-  // Hydrate account-level preferences once when user signs in.
+  // Hydrate account-level preferences on sign-in and subsequent server sync.
   useEffect(() => {
     if (!user) return;
     const serverPrefs = (user.profile as { preferences?: Partial<UserUiPreferences> }).preferences;
@@ -53,7 +53,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setPrefs(merged);
       saveUiPrefsLocal(merged);
     }
-  }, [user?.id]);
+  }, [user?.id, user?.profile.preferences]);
 
   const persistServer = useCallback(async (patch: Partial<UserUiPreferences>) => {
     if (!user) return;

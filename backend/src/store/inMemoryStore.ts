@@ -1,3 +1,4 @@
+import { SHARED_ENV, sharedCacheMatches } from '../modules/reviews/sharedReview.js';
 import { assertEmailNotReserved, assertNoEmailChangeInProgress } from '../admin/emailReservation.js';
 import { manualArmyIds, manualArmyOwned, manualKingdomIds, manualKingdomUnlocked, kingdomEnabled, kingdomArmyAvailable, kingdomChanging, aiOpponentChanging, getAdminRemoteConfig, grantedRelics } from '../admin/adminOpsState.js';
 import { assertFeature, assertNotOwner, assertPlayerAllowed, playerRestricted, assertNoAdminPairConflict } from '../admin/playerAccess.js';
@@ -438,6 +439,37 @@ export class AscendraStore {
       ? classifyTimeControl(match.initialSeconds, match.incrementSeconds) : match.timeCategory;
   }
 
+  /** Actual completed online games, independent of whether they earned rating.
+   * Only server-recorded human matches and authoritative online AI qualify.
+   * Legacy client-submitted AI replays cannot prove online play and are excluded.
+   */
+  public getOnlineStatsForUser(userId: string) {
+    const empty = () => ({ games: 0, wins: 0, draws: 0, losses: 0 });
+    const onlineStats = empty();
+    const onlineStatsByCategory = { bullet: empty(), blitz: empty(), rapid: empty(), classical: empty() };
+    const sideStats = { white: empty(), black: empty() };
+    for (const m of this.matches.values()) {
+      if (m.status !== 'completed' || m.fairPlayStatus === 'invalidated' ||
+          m.isCustomPosition || m.timeCategory === 'untimed' || m.terminationReason === 'aborted' ||
+          (m.whiteUserId !== userId && m.blackUserId !== userId) ||
+          (m.mode !== 'ranked_online' && m.mode !== 'casual_online' && m.mode !== 'friend_online') ||
+          (m.outcome !== 'white_win' && m.outcome !== 'black_win' && m.outcome !== 'draw')) continue;
+      const human = Boolean(m.whiteUserId && m.blackUserId && m.whiteUserId !== m.blackUserId && !m.aiIdentityId && !m.botId &&
+          m.verificationLevel !== 'client_replay_unverified' && m.verificationLevel !== 'custom_position_practice');
+      const ai = this.isOnlineAiMatch(m) && Boolean(m.whiteUserId) !== Boolean(m.blackUserId);
+      if (!human && !ai) continue;
+      if (!Number.isFinite(m.initialSeconds) || m.initialSeconds <= 0 || !Number.isFinite(m.incrementSeconds) || m.incrementSeconds < 0) continue;
+      const cat = classifyTimeControl(m.initialSeconds, m.incrementSeconds);
+      const side = m.whiteUserId === userId ? 'white' : 'black';
+      const result = m.outcome === 'draw' ? 'draws' : m.outcome === (side === 'white' ? 'white_win' : 'black_win') ? 'wins' : 'losses';
+      for (const stats of [onlineStats, onlineStatsByCategory[cat], sideStats[side]]) {
+        stats.games++;
+        stats[result]++;
+      }
+    }
+    return {onlineStats, onlineStatsByCategory, sideStats};
+  }
+
   public getCompetitiveStats(userId: string, category?: TimeCategory) {
     let wins = 0, draws = 0, losses = 0;
     const replayed = new Set(this.migratedCategoryRatingPoints.filter(p => p.userId === userId).map(p => p.matchId));
@@ -551,6 +583,7 @@ export class AscendraStore {
       competitiveStatsByCategory: this.getCompetitiveStatsByCategory(userId),
       ratingSystem: CATEGORY_RATING_SYSTEM,
       competitiveStats: this.getCompetitiveStats(userId),
+      ...this.getOnlineStatsForUser(userId),
       onlineProgression: {
         ...online,
         informationalWinRatePercent: winRateInfo,
@@ -2976,7 +3009,7 @@ export class AscendraStore {
     timeControlLabel: string,
     initialSeconds: number,
     incrementSeconds: number,
-    mode: 'ranked' | 'casual' = 'casual',
+    mode: 'ranked' | 'casual' = 'ranked',
   ) {
     assertFeature(this,'friend');
     for (const id of [challengerId,opponentId]) {
@@ -3752,8 +3785,6 @@ export class AscendraStore {
     const matches = [...this.matches.values()].filter(
       (m) => (m.whiteUserId === userId || m.blackUserId === userId) && m.status === 'completed',
     );
-    const whiteGames = matches.filter((m) => m.whiteUserId === userId);
-    const blackGames = matches.filter((m) => m.blackUserId === userId);
     const aiMatches = matches.filter(
       (m) => m.aiIdentityId || m.botId || m.matchClassification === 'HUMAN_VS_AI_FALLBACK' || m.matchClassification === 'HUMAN_VS_AI_PRACTICE' || m.matchClassification === 'CAMPAIGN',
     );
@@ -3825,6 +3856,8 @@ export class AscendraStore {
       ratings: summary.ratings,
       competitiveStats: summary.competitiveStats,
       competitiveStatsByCategory: summary.competitiveStatsByCategory,
+      onlineStats: summary.onlineStats,
+      onlineStatsByCategory: summary.onlineStatsByCategory,
       highestRatings: summary.highestRatings,
       ratingSystem: CATEGORY_RATING_SYSTEM,
       onlineProgression: summary.onlineProgression,
@@ -3841,20 +3874,7 @@ export class AscendraStore {
       isFriend,
       hasPendingRequest,
       isBlocked,
-      sideStats: {
-        white: {
-          games: whiteGames.length,
-          wins: whiteGames.filter((m) => m.outcome === 'white_win').length,
-          losses: whiteGames.filter((m) => m.outcome === 'black_win').length,
-          draws: whiteGames.filter((m) => m.outcome === 'draw').length,
-        },
-        black: {
-          games: blackGames.length,
-          wins: blackGames.filter((m) => m.outcome === 'black_win').length,
-          losses: blackGames.filter((m) => m.outcome === 'white_win').length,
-          draws: blackGames.filter((m) => m.outcome === 'draw').length,
-        },
-      },
+      sideStats: summary.sideStats,
       canViewRecentGames: isSelf || privacy.showRecentGames,
       allowChallenges: privacy.allowChallenges,
     };
@@ -4208,8 +4228,8 @@ export class AscendraStore {
   }
 
   private reviewVisibleTo(review: StoredGameReviewRecord, viewerId: string | null): boolean {
-    return review.verificationStatus === 'verified' ||
-      (review.verificationStatus === 'unverified' && viewerId !== null && review.submittedByUserId === viewerId);
+    return (review.verificationStatus === 'verified' && review.submittedByUserId === null) ||
+      (review.verificationStatus !== 'rejected' && viewerId !== null && review.submittedByUserId === viewerId);
   }
 
   public getReviewsForMatch(matchId: string, viewerId: string | null): {
@@ -4218,7 +4238,12 @@ export class AscendraStore {
     full: StoredGameReviewRecord | null;
     jobs: AnalysisJobRecord[];
   } {
-    const list = [...this.gameReviews.values()].filter((r) => r.matchId === matchId && this.reviewVisibleTo(r, viewerId));
+    const match = this.matches.get(matchId);
+    const participant = match && (match.whiteUserId === viewerId || match.blackUserId === viewerId);
+    const expectedHash = match && computeCanonicalPgnHash(match.initialFen, match.moves.map(m => m.uci));
+    const list = [...this.gameReviews.values()].filter((r) => r.matchId === matchId &&
+      r.pgnHash === expectedHash && this.reviewVisibleTo(r, viewerId) &&
+      (r.executionEnv !== SHARED_ENV || (participant && sharedCacheMatches(r, match!, r.analysisLevel))));
     const normal = pickPreferredReview(list.filter((r) => r.analysisLevel === 'normal'));
     const full = pickPreferredReview(list.filter((r) => r.analysisLevel === 'full'));
     const preferred = pickPreferredReview(list);
@@ -4233,7 +4258,10 @@ export class AscendraStore {
   ): { accepted: boolean; reason: string; review: StoredGameReviewRecord | null } {
     const match = this.matches.get(matchId);
     if (!match) throw new DomainError(404, 'Match not found');
-    const expectedHash = match.pgnHash ?? computeCanonicalPgnHash(match.initialFen, match.moves.map((m) => m.uci));
+    const expectedHash = computeCanonicalPgnHash(match.initialFen, match.moves.map((m) => m.uci));
+    if (record.executionEnv === SHARED_ENV && (userId !== null || record.verificationStatus !== 'verified')) {
+      throw new DomainError(403, 'Shared engine records can only be produced by the server');
+    }
     if (record.pgnHash !== expectedHash) {
       throw new DomainError(400, 'Canonical PGN hash mismatch — analysis rejected', 'PGN_HASH_MISMATCH');
     }
@@ -4243,7 +4271,8 @@ export class AscendraStore {
 
     const existingSameLevel = pickPreferredReview(
       [...this.gameReviews.values()].filter(
-        (r) => r.matchId === matchId && r.pgnHash === expectedHash && r.analysisLevel === record.analysisLevel && this.reviewVisibleTo(r, userId),
+        (r) => r.matchId === matchId && r.pgnHash === expectedHash && r.analysisLevel === record.analysisLevel && this.reviewVisibleTo(r, userId) &&
+          (record.executionEnv !== SHARED_ENV || r.verificationStatus === 'verified' && sharedCacheMatches(r, match, record.analysisLevel)),
       ),
     );
     if (!canSupersedeReview(existingSameLevel, record)) {

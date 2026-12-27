@@ -6,6 +6,7 @@ import 'package:dartchess/dartchess.dart';
 import '../../data/network/api_client.dart';
 import 'game_review_service.dart';
 import 'review_variation.dart';
+import 'shared_review_client.dart';
 
 typedef BackgroundReviewEngine = Stream<GameReviewProgress> Function({
   required String initialFen,
@@ -22,11 +23,13 @@ class BackgroundReviewWorker {
     required this.isAllowed,
     BackgroundReviewEngine? engine,
     this.pollInterval = const Duration(seconds: 30),
-  }) : engine = engine ?? GameReviewService.analyzeGameStream;
+  }) : engine = engine ?? GameReviewService.analyzeGameStream,
+       _useShared = engine == null;
 
   final AscendraApiClient api;
   final bool Function() isAllowed;
   final BackgroundReviewEngine engine;
+  final bool _useShared;
   final Duration pollInterval;
   Timer? _poll;
   Timer? _guard;
@@ -105,6 +108,11 @@ class BackgroundReviewWorker {
       final ucis = List<String>.from(moves);
       GameReviewService.validateReviewReplay(fen, ucis);
       if (!current()) return false;
+      if (_useShared) {
+        final shared = await requestSharedReview(api, matchId, isCurrent: current);
+        if (!current()) return false;
+        if (shared != null) return true; // Both participant jobs now complete.
+      }
       final workerId = 'android_bg_${DateTime.now().microsecondsSinceEpoch}_${Random.secure().nextInt(1 << 31)}';
       final response = await api.postJson('/reviews/jobs/$id/claim', {
         'workerIdentity': workerId, 'leaseMs': 600000,

@@ -1,3 +1,4 @@
+import { SharedReviewQueue } from './modules/reviews/sharedReviewQueue.js';
 import { manualArmyOwned, kingdomEnabled, kingdomArmyAvailable } from './admin/adminOpsState.js';
 import crypto from 'node:crypto';
 import type { Router } from 'express';
@@ -44,6 +45,7 @@ interface AuthedRequest extends Request {
 
 export interface AppDependencies {
   admin?: AdminSecurity;
+  sharedReviewQueue?: SharedReviewQueue;
   adminPublicRouter?: Router;
   runtimeMetrics?: RuntimeMetrics;
   onMutate?: (immediate?: boolean, moveOnly?: boolean) => void;
@@ -67,6 +69,16 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
   const botEnginePool = deps.botEnginePool ?? new BotEnginePool({ forceInProcess: config.nodeEnv === 'test' });
   const isAuthoritativeAi = (m: MatchRecord) => Boolean(m.aiIdentityId && m.verificationLevel === 'server_authoritative' &&
     (m.mode === 'ranked_online' || m.mode === 'casual_online'));
+  const sharedReviews = deps.sharedReviewQueue ?? new SharedReviewQueue(store, async () => {
+    deps.onMutate?.(true);
+    await deps.ensurePersisted?.();
+  }, undefined, process.env.SHARED_REVIEW_ENABLED !== 'false', undefined, () => {
+    const m = botEnginePool.getMetrics();
+    return m.activeSearches > 0 || m.queuedSearches > 0;
+  });
+  const sharedReviewLimiter = createExpressRateLimiter({name:'shared_review',maxRequests:120,
+    windowMs:60_000,redis:deps.redis,keyFn:req=>(req as AuthedRequest).auth?.sub??req.ip??'unknown',
+    message:'Too many review requests. Please retry shortly.'});
   const botMatchLocks = new Set<string>();
   const withBotMatchLock = async <T>(matchId: string, fn: () => Promise<T>): Promise<T> => {
     if (botMatchLocks.has(matchId)) {
@@ -159,7 +171,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
   if (deps.onMutate) {
     app.use((req, res, next) => {
       res.on('finish', () => {
-        if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS' && res.statusCode < 400) {
+        if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS' && res.statusCode < 400 && !req.path.endsWith('/review/shared')) {
           const moveMatch = req.path.match(/^\/api\/v1\/(?:bots\/[^/]+\/)?matches\/([^/]+)\/move$/);
           const moveOnly = Boolean(moveMatch && store.matches.get(moveMatch[1])?.status === 'active');
           const immediate =
@@ -1220,7 +1232,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         timeControlLabel: z.string().min(1).max(16).default('5+0'),
         initialSeconds: z.number().int().min(30).max(7200).default(300),
         incrementSeconds: z.number().int().min(0).max(120).default(0),
-        mode: z.enum(['ranked', 'casual']).default('casual'),
+        mode: z.enum(['ranked', 'casual']).default('ranked'),
       });
       const body = schema.parse(req.body ?? {});
       const challenge = store.createFriendChallenge(
@@ -1803,6 +1815,23 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
   );
 
   app.post(
+    '/api/v1/matches/:matchId/review/shared',
+    requireAuth, sharedReviewLimiter,
+    asyncWrap((req, res) => {
+      assertFeature(store, 'review');
+      const match=store.matches.get(String(req.params.matchId));
+      if(!match)throw new DomainError(404,'Match not found');
+      const userId=req.auth!.sub;
+      if(match.whiteUserId!==userId&&match.blackUserId!==userId)throw new DomainError(403,'Not a match participant');
+      if(match.status!=='completed')throw new DomainError(409,'Review unavailable during active game','MATCH_ACTIVE');
+      if(store.getActiveCompetitiveMatchForUser(userId))throw new DomainError(409,'Review unavailable while playing','MATCH_ACTIVE');
+      const {analysisLevel}=z.object({analysisLevel:z.enum(['normal','full']).default('normal')}).strict().parse(req.body??{});
+      const result=sharedReviews.request(match,userId,analysisLevel);
+      res.status(result.status==='ready'?200:result.status==='unavailable'?503:202).json(result);
+    }),
+  );
+
+  app.post(
     '/api/v1/matches/:matchId/review/jobs',
     requireAuth,
     asyncWrap((req, res) => {
@@ -1865,9 +1894,9 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         blackPerformanceEstimate: body.blackPerformanceEstimate ?? null,
         openingName: body.openingName ?? null,
         ecoCode: body.ecoCode ?? null,
-        provenance: isStaff ? 'server_worker' : 'on_device',
-        // Client-submitted analysis is NEVER marked independently verified!
-        verificationStatus: isStaff ? 'verified' : 'unverified',
+        provenance: 'on_device',
+        // All HTTP submissions, including staff, are unverified. Only the independent server engine can verify.
+        verificationStatus: 'unverified',
         completionStatus: 'completed',
       });
       res.status(saved.accepted ? 201 : 200).json(saved);

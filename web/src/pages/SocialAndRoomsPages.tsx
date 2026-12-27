@@ -42,7 +42,7 @@ export const FriendsPage: React.FC = () => {
   const [outgoing, setOutgoing] = useState<any[]>([]);
   const [alerts, setAlerts] = useState<any[]>([]);
   const [sending, setSending] = useState<string[]>([]);
-  const [challengeMode, setChallengeMode] = useState<'ranked' | 'casual'>('casual');
+  const [challengeMode, setChallengeMode] = useState<'ranked' | 'casual'>('ranked');
   const [selectedTc, setSelectedTc] = useState(CHALLENGE_PRESETS[2]);
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<any[]>([]);
@@ -142,7 +142,7 @@ export const FriendsPage: React.FC = () => {
                 ))}
               </select>
               <select className="select" aria-label="Challenge mode" style={{ width: 'auto' }} value={challengeMode} onChange={e => setChallengeMode(e.target.value === 'ranked' ? 'ranked' : 'casual')}>
-                <option value="casual">Casual</option><option value="ranked">Ranked</option>
+                <option value="ranked">Rated</option><option value="casual">Casual</option>
               </select>
             </div>
             {friends.length === 0 ? (
@@ -177,7 +177,7 @@ export const FriendsPage: React.FC = () => {
                             mode: challengeMode,
                           },
                         });
-                        setMsg(`Challenge pending for ${f.username} (${result.timeControlLabel ?? selectedTc.label} · ${matchModeLabel(result.mode ?? challengeMode)}).`);
+                        setMsg(`Challenge pending for ${f.username} (${result.timeControlLabel ?? selectedTc.label} · ${matchModeLabel(result.mode)}).`);
                         await refreshChallenges();
                       } catch (e: any) {
                         setErr(e.message);

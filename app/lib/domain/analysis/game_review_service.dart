@@ -253,7 +253,10 @@ class GameReviewService {
   static const int maxEvalCp = 1000;
   static const String stockfishSource = 'stockfish_light';
   static const String dartFallbackSource = 'hybrid_local_depth3';
-  static const int reviewNodes = 200000;
+  static const int reviewNodes = 200000; // Full / deeper positions.
+  /// Normal analysis uses a deterministic per-position budget, scaled to game
+  /// length. Real reported depth is retained; never label this as full review.
+  static int normalReviewNodes(int plies) => plies <= 40 ? 40000 : plies <= 100 ? 30000 : 24000;
 
   /// Documented version tags for analysis provenance and permanent review caching.
   static const String accuracyFormulaVersion = 'chess-review-v3.2-standard';
@@ -528,6 +531,7 @@ class GameReviewService {
     required bool isActiveRankedGame,
     BrilliantMoveConfig config = BrilliantMoveConfig.defaults,
     SharedStockfishService? stockfishService,
+    bool deeper = false,
   }) {
     if (isActiveRankedGame) {
       throw StateError('Game review and evaluation are disabled during active Ranked Online games.');
@@ -558,6 +562,7 @@ class GameReviewService {
           uciMoves: movesCopy,
           config: config,
           service: sf,
+          deeper: deeper,
           isCancelled: () => cancelled || controller.isClosed,
           onProgress: (done, t) {
             if (!cancelled && !controller.isClosed) {
@@ -630,6 +635,7 @@ class GameReviewService {
     required bool isActiveRankedGame,
     BrilliantMoveConfig config = BrilliantMoveConfig.defaults,
     SharedStockfishService? stockfishService,
+    bool deeper = false,
   }) async {
     if (isActiveRankedGame) {
       throw StateError('Game review and evaluation are disabled during active Ranked Online games.');
@@ -641,6 +647,7 @@ class GameReviewService {
       uciMoves: movesCopy,
       config: config,
       service: stockfishService ?? SharedStockfishService.instance,
+      deeper: deeper,
     );
     if (sfReport != null) return sfReport;
     debugPrint('[Review] Stockfish unavailable; falling back to $dartFallbackSource.');
@@ -761,6 +768,7 @@ class GameReviewService {
     required List<String> uciMoves,
     required BrilliantMoveConfig config,
     required SharedStockfishService service,
+    bool deeper = false,
     bool Function()? isCancelled,
     void Function(int done, int total)? onProgress,
   }) async {
@@ -784,6 +792,7 @@ class GameReviewService {
     if (moves.isEmpty) return null;
 
     final total = moves.length;
+    final budget = deeper ? reviewNodes : normalReviewNodes(total);
     final evals = <({
       int bestCp,
       int standardCp,
@@ -833,7 +842,7 @@ class GameReviewService {
             'setoption name MultiPV value 2',
           ],
           positionCommand: posCmd,
-          goCommand: 'go nodes $reviewNodes',
+          goCommand: 'go nodes $budget',
           isCancelled: isCancelled,
         );
         if (res == null || isCancelled?.call() == true) return null;
@@ -1039,7 +1048,7 @@ class GameReviewService {
       moves: analyzed,
       whiteAccuracy: accs.white,
       blackAccuracy: accs.black,
-      analysisSource: stockfishSource,
+      analysisSource: deeper ? 'stockfish_light_deeper' : stockfishSource,
     );
   }
 

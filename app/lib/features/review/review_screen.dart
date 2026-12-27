@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/theme/app_theme.dart';
 import '../../domain/analysis/game_review_service.dart';
 import '../../domain/analysis/review_variation.dart';
+import '../../domain/analysis/shared_review_client.dart';
 import '../../domain/updates/app_update_service.dart';
 import '../../domain/chess/chess_game_controller.dart';
 import '../../domain/models/bot_model.dart';
@@ -127,6 +128,9 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
   String? _error;
   int _cursor = -1; // -1 = initial position
   bool _showSummary = true;
+  bool _requestedFull = false;
+  bool _completedFull = false;
+  bool _waitingShared = false;
   ReviewVariation? _variation;
   int _variationPly = 0; // zero = analyzed root, distinct from the main game cursor
   final ScrollController _reviewScroll = ScrollController();
@@ -292,7 +296,7 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
     final app = ref.read(appStateProvider);
     final id = ref.read(appStateProvider.notifier).apiClient.authenticatedUserId;
     if (!app.isGuest && id == null) return null;
-    return 'game-review-v3:${id ?? 'guest'}:${widget.match.id}';
+    return 'game-review-v3:${id ?? 'guest'}:${widget.match.id}${_requestedFull ? ':full' : ''}';
   }
 
   Future<void> _loadCachedOrAnalyze() async {
@@ -308,33 +312,63 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
         if (!mounted || cacheKey != _reviewCacheKey) return;
         if (cached != null && cached['initialFen'] == _initialFen) {
           local = _decodeCachedReview(cached);
+          if (_requestedFull && local?.analysisSource.contains('deeper') != true) local = null;
         }
       } catch (_) { /* incompatible cache is never executed */ }
     }
-    if (widget.match.mode.toLowerCase().contains('online')) {
+    if (widget.match.mode.toLowerCase().contains('online') && !_analysisBlocked) {
       try {
         final api = ref.read(appStateProvider.notifier).apiClient;
         final token = await api.loadToken();
-        if (token != null && token.isNotEmpty) {
+        final revision = api.authRevision;
+        final base = api.baseUrl;
+        bool current() => mounted && cacheKey == _reviewCacheKey && !_analysisBlocked &&
+            api.isCurrentAuth(token, revision) && api.baseUrl == base;
+        if (token != null && token.isNotEmpty && current()) {
           final response = await api.getJson('/matches/${widget.match.id}/review')
-              .timeout(const Duration(seconds: 5));
-          if (!mounted || cacheKey != _reviewCacheKey) return;
-          for (final entry in [response['full'], response['preferred'], response['normal']]) {
+              .timeout(const Duration(seconds: 4));
+          if (!current()) return;
+          final entries = _requestedFull ? [response['full']] :
+              [response['full'], response['preferred'], response['normal']];
+          GameReviewReport? privateSaved;
+          for (final entry in entries) {
             if (entry is! Map) continue;
             final report = _decodeCachedReview(entry);
+            if (report == null) continue;
+            if (entry['verificationStatus'] == 'verified' &&
+                entry['executionEnv'] == 'server_stockfish_v1') {
+              _completedFull = entry['analysisLevel'] == 'full';
+              _completeReview(report);
+              unawaited(_saveLocalReview(report, cacheKey));
+              return;
+            }
+            privateSaved ??= report;
+          }
+          if (mounted) setState(() => _waitingShared = true);
+          final shared = await requestSharedReview(api,widget.match.id,
+            level: _requestedFull ? 'full' : 'normal', isCurrent: current,
+            onProgress: (done,total) {
+              if(current())setState((){_progressDone=done;_progressTotal=total;});
+            });
+          if (!current()) return;
+          setState(() => _waitingShared = false);
+          if (shared != null) {
+            final report = _decodeCachedReview(shared);
             if (report != null) {
-              final selected = local != null && ReviewVariation.sameQualityRicherLocal(local, report, entry)
-                  ? local : report;
-              _completeReview(selected);
-              unawaited(_saveLocalReview(selected, cacheKey));
+              _completedFull = shared['analysisLevel'] == 'full';
+              _completeReview(report);
+              unawaited(_saveLocalReview(report, cacheKey));
               return;
             }
           }
+          local ??= privateSaved;
         }
       } catch (_) { /* use saved on-device analysis */ }
     }
+    if (mounted) setState(() => _waitingShared = false);
     if (!mounted || cacheKey != _reviewCacheKey) return;
     if (local != null) {
+      _completedFull = local.analysisSource.contains('deeper');
       _completeReview(local);
       return;
     }
@@ -357,7 +391,8 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
   }
 
   Future<void> _saveLocalReview(GameReviewReport report, String? key) async {
-    if (key == null || !mounted || key != _reviewCacheKey || widget.reviewStreamFactory != null) return;
+    if (key == null || !mounted || key != _reviewCacheKey || widget.reviewStreamFactory != null ||
+        (_requestedFull && !_completedFull)) { return; }
     try {
       await ref.read(bootstrapProvider).database.putJson(key, {
         'initialFen': _initialFen, 'openingName': report.openingName,
@@ -384,7 +419,10 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
     }
     final positions = raw['positions'];
     final timeline = _timeline.moves;
-    final source = raw['source']?.toString() ?? 'Saved ${raw['engineName'] ?? 'server'} ${raw['analysisLevel'] ?? 'game'} review';
+    final source = raw['source']?.toString() ??
+        (raw['verificationStatus'] == 'verified' && raw['executionEnv'] == 'server_stockfish_v1'
+          ? 'Verified server Stockfish ${raw['analysisLevel'] == 'full' ? 'deeper' : 'normal'}'
+          : 'Saved own ${raw['engineName'] ?? 'device'} review');
     if (positions is! List || positions.isEmpty ||
         positions.length != timeline.length ||
         timeline.length != widget.match.uciMoves.length) {
@@ -416,7 +454,8 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
           .replaceAll(RegExp(r'[^a-z]'), '');
       final quality = MoveQuality.values.where((q) =>
           q.name.toLowerCase() == classification ||
-          q.displayLabel.toLowerCase().replaceAll(RegExp(r'[^a-z]'), '') == classification).firstOrNull;
+          q.displayLabel.toLowerCase().replaceAll(RegExp(r'[^a-z]'), '') == classification ||
+          (q == MoveQuality.missedOpportunity && classification == 'missedwin')).firstOrNull;
       if (quality == null) return null;
       final beforeCp = before.toInt();
       final afterCp = after.toInt();
@@ -489,13 +528,9 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
     }
     unawaited(_reviewSub?.cancel() ?? Future<void>.value());
     final cacheKey = _reviewCacheKey;
-    final factory = widget.reviewStreamFactory ?? GameReviewService.analyzeGameStream;
     try {
-      final stream = factory(
-        initialFen: _initialFen,
-        uciMoves: widget.match.uciMoves,
-        isActiveRankedGame: false,
-      );
+      final stream = widget.reviewStreamFactory?.call(initialFen:_initialFen,uciMoves:widget.match.uciMoves,isActiveRankedGame:false) ??
+        GameReviewService.analyzeGameStream(initialFen:_initialFen,uciMoves:widget.match.uciMoves,isActiveRankedGame:false,deeper:_requestedFull);
       _reviewSub = stream.listen(
         (evt) {
           if (!mounted) return;
@@ -505,6 +540,7 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
             return;
           }
           if (evt.report != null) {
+            _completedFull = _requestedFull && evt.report!.analysisSource.contains('deeper');
             _completeReview(evt.report!);
             unawaited(_saveLocalReview(evt.report!, cacheKey));
             unawaited(_syncReviewToServer(evt.report!));
@@ -562,7 +598,7 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
         pgnHash = (jobs.first as Map)['pgnHash']?.toString();
       }
       if (pgnHash == null || pgnHash.length < 32) return;
-      if (existing['full'] != null) return; // Never overwrite an existing completed full review.
+      if (existing['full'] != null || (!_completedFull && existing['normal'] != null)) return;
 
       final positions = report.moves.map((m) {
         final wdl = GameReviewService.computeWdlPercentages(m.evalAfterCp);
@@ -592,7 +628,7 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
       final depths = report.moves.map((m) => m.actualDepth).whereType<int>().toList()..sort();
       await api.postJson('/matches/${widget.match.id}/review/submit', {
         'pgnHash': pgnHash,
-        'analysisLevel': 'normal',
+        'analysisLevel': _completedFull ? 'full' : 'normal',
         'engineName': isStockfish ? 'Stockfish Light' : 'Hybrid Local Dart',
         'engineVersion': isStockfish ? 'multistockfish-light' : 'depth3-qsearch',
         'accuracyFormulaVersion': report.accuracyVersion,
@@ -839,7 +875,9 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          _progressTotal <= 0
+                          _waitingShared && _progressDone == 0
+                              ? 'Preparing shared server review…'
+                              : _progressTotal <= 0
                               ? 'Preparing engine…'
                               : _progressDone >= _progressTotal
                                   ? 'Finishing your review…'
@@ -934,9 +972,8 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
             color: palette.panel,
             border: Border(top: BorderSide(color: palette.border)),
           ),
-          child: SizedBox(
-            width: double.infinity,
-            child: ElevatedButton.icon(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            SizedBox(width: double.infinity, child: ElevatedButton.icon(
               style: ElevatedButton.styleFrom(
                 backgroundColor: palette.action,
                 foregroundColor: palette.onAction,
@@ -949,8 +986,16 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
                 'Start Review',
                 style: TextStyle(fontWeight: FontWeight.w900, fontSize: 15.5),
               ),
-            ),
-          ),
+            )),
+            if (!_completedFull && widget.reviewStreamFactory == null)
+              TextButton(onPressed: _analysisBlocked ? null : () {
+                setState(() {
+                  _requestedFull = true; _report = null; _progressDone = 0;
+                  _error = null; _showSummary = true;
+                });
+                unawaited(_loadCachedOrAnalyze());
+              }, child: const Text('Deeper review')),
+          ]),
         );
 
     Widget buildVariationCard() {

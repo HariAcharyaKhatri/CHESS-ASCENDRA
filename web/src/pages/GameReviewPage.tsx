@@ -34,6 +34,7 @@ import {
   REVIEW_PROFILES,
   beginForegroundReview,
   decodeReviewAlternatives,
+  requestSharedReview,
 } from '../services/reviewSync';
 
 const CLASS_ORDER: MoveLabel[] = [
@@ -240,12 +241,22 @@ export const GameReviewPage: React.FC = () => {
         const revData = await apiRequest<any>(`/api/v1/matches/${encodeURIComponent(matchId)}/review`).catch(() => null);
         if (cancelled) return;
         const profile = REVIEW_PROFILES[requestedReview];
-        const pref = requestedReview === 'full' ? revData?.full : (revData?.preferred ?? revData?.normal);
+        let pref = requestedReview === 'full' ? revData?.full : (revData?.preferred ?? revData?.normal);
+        // Real shared normal analysis avoids downloading/starting a second engine.
+        // Website's explicit Full NNUE still remains available client-side.
+        if(requestedReview==='normal'&&pref?.executionEnv!=='server_stockfish_v1') {
+          setStageMsg('Preparing shared server review…');
+          const shared=await requestSharedReview(matchId,'normal',()=>cancelled,(done,total)=>{
+            if(!cancelled){setDoneCount(done);setTotalCount(total);setStageMsg('Analyzing game…');}
+          });
+          if(cancelled)return;
+          if(shared)pref=shared;
+        }
         const hasStrongCached =
           pref &&
           Array.isArray(pref.positions) &&
           pref.positions.length > 0 &&
-          (pref.analysisLevel === 'full' || (requestedReview === 'normal' && Number(pref.actualAvgDepth ?? 0) >= profile.depth));
+          (pref.analysisLevel === 'full' || (requestedReview === 'normal' && (pref.executionEnv === 'server_stockfish_v1' || Number(pref.actualAvgDepth ?? 0) >= profile.depth)));
 
         const cachedRows = hasStrongCached ? reconstructCachedReview(m, pref) : null;
         if (cachedRows) {
@@ -281,7 +292,7 @@ export const GameReviewPage: React.FC = () => {
             );
           }
           setOpeningInfo(pref.openingName ? { eco: pref.ecoCode ?? '', name: pref.openingName } : null);
-          setEngineLabel(`${pref.engineVersion || 'Stockfish 18'}`);
+          setEngineLabel(pref.executionEnv==='server_stockfish_v1' ? 'Verified shared Stockfish 18 Lite' : `${pref.engineVersion || 'Stockfish 18'}`);
           setActualDepthLabel(`avg depth ${pref.actualAvgDepth ?? '—'}`);
           setStage('ready');
           return;

@@ -51,7 +51,7 @@ export const HumanProfilePage: React.FC = () => {
   const [friends, setFriends] = useState<Array<{ id: string; username: string; displayName: string; countryCode: string; avatarVersion: number; online: boolean }>>([]);
   const [friendsPrivate, setFriendsPrivate] = useState(false);
   const [ratingSeries, setRatingSeries] = useState<Record<string, RatingPoint[]>>({});
-  const [challengeMode, setChallengeMode] = useState<'ranked' | 'casual'>('casual');
+  const [challengeMode, setChallengeMode] = useState<'ranked' | 'casual'>('ranked');
   const [tab, setTab] = useState<ProfileTab>('overview');
   const [editOpen, setEditOpen] = useState(false);
   const [avatarOpen, setAvatarOpen] = useState(false);
@@ -78,7 +78,7 @@ export const HumanProfilePage: React.FC = () => {
       setDispName(p.displayName ?? p.username ?? '');
       setBio(p.bio ?? p.profile?.bio ?? '');
       setCountryCode(p.countryCode ?? 'UN');
-      apiRequest<{ series?: Record<string, RatingPoint[]> }>(`/api/v1/profiles/${userId}/rating-history`, { auth: false })
+      apiRequest<{ series?: Record<string, RatingPoint[]> }>(`/api/v1/profiles/${userId}/rating-history`, { auth: Boolean(user) })
         .then((rh) => {if(current())setRatingSeries(rh.series ?? {})})
         .catch(() => {});
       apiRequest<{ friends?: any[]; private?: boolean }>(`/api/v1/profiles/${userId}/friends`)
@@ -92,17 +92,27 @@ export const HumanProfilePage: React.FC = () => {
     } catch (e: any) { if(current())setErr(e.message); }
   };
 
-  useEffect(() => { setErr(null); setNotice(null); setTab('overview'); setChallengeMode('casual'); setData(null);setRatingSeries({});setMatches([]);setFriends([]); setFriendsPrivate(false); void load(); return()=>{profileGeneration.current++}; }, [userId, user?.id]);
+  useEffect(() => {
+    setErr(null); setNotice(null); setTab('overview'); setChallengeMode('ranked');
+    setData(null);setRatingSeries({});setMatches([]);setFriends([]);setFriendsPrivate(false);
+    void load();
+    // Returning from another device's game or from a background tab must
+    // refresh the authoritative profile without resetting the selected tab.
+    const refreshOnFocus = () => { if (document.visibilityState === 'visible') void load(); };
+    window.addEventListener('focus', refreshOnFocus);
+    return () => { profileGeneration.current++; window.removeEventListener('focus', refreshOnFocus); };
+  }, [userId, user?.id]);
 
   if (err) return <div className="notice notice-error">{err}</div>;
   if (!data) return <div className="card"><div className="skeleton" style={{ width: '55%' }} /></div>;
 
   const prog = data.onlineProgression ?? {};
   const humanWins = Number(prog.verifiedRankedWins ?? 0);
-  const totalGames = Number(data.competitiveStats?.games ?? 0);
-  const wins = Number(data.competitiveStats?.wins ?? 0);
-  const losses = Number(data.competitiveStats?.losses ?? 0);
-  const draws = Number(data.competitiveStats?.draws ?? 0);
+  const onlineRecord = data.onlineStats;
+  const totalGames = Number(onlineRecord?.games ?? 0);
+  const wins = Number(onlineRecord?.wins ?? 0);
+  const losses = Number(onlineRecord?.losses ?? 0);
+  const draws = Number(onlineRecord?.draws ?? 0);
   const winPct = totalGames > 0 ? Math.round((wins / totalGames) * 1000) / 10 : 0;
   const grantedRelics = adminGrantedRelics(data.grantedRelics);
   const equippedRelicName = data.equippedRelic?.name ?? RELIC_TIERS.slice().reverse().find((r) => humanWins >= r.minWins)?.name ?? 'Unranked';
@@ -135,7 +145,7 @@ export const HumanProfilePage: React.FC = () => {
     const highest = Number.isFinite(data.highestRatings?.[category])
       ? Math.round(data.highestRatings[category])
       : current == null ? null : Math.round(Math.max(current, ...points.map(point => point.rating)));
-    return { category, rating, points, current, highest, stats: data.competitiveStatsByCategory?.[category] };
+    return { category, rating, points, current, highest, stats: data.competitiveStatsByCategory?.[category], onlineStats: data.onlineStatsByCategory?.[category] };
   });
 
   return (
@@ -195,15 +205,15 @@ export const HumanProfilePage: React.FC = () => {
           ) : data.isFriend ? (
             <>
             <select className="select" aria-label="Profile challenge mode" style={{ width: 'auto' }} value={challengeMode} onChange={e => setChallengeMode(e.target.value === 'ranked' ? 'ranked' : 'casual')}>
-              <option value="casual">Casual</option><option value="ranked">Ranked (Blitz)</option>
+              <option value="ranked">Rated (Blitz)</option><option value="casual">Casual</option>
             </select>
             <button className="btn btn-primary btn-sm" onClick={async () => {
               try {
-                await apiRequest(`/api/v1/friends/${userId}/challenge`, {
+                const challenge = await apiRequest(`/api/v1/friends/${userId}/challenge`, {
                   method: 'POST',
                   body: { timeControlLabel: '5+0', initialSeconds: 300, incrementSeconds: 0, mode: challengeMode },
                 });
-                setNotice(`${challengeMode === 'ranked' ? 'Ranked' : 'Casual'} challenge sent to ${data.displayName} (5+0).`);
+                setNotice(`${challenge.mode === 'ranked' ? 'Rated' : 'Casual'} challenge pending for ${data.displayName} (${challenge.timeControlLabel ?? '5+0'}).`);
               } catch (e: any) { setErr(e.message); }
             }}>
               <Swords size={14} /> Send Challenge
@@ -292,26 +302,27 @@ export const HumanProfilePage: React.FC = () => {
       {tab === 'stats' && (
         <div className="grid grid-2">
           <div className="card">
-            <h3 style={{ marginTop: 0 }}>Ranked Record</h3>
+            <h3 style={{ marginTop: 0 }}>Online Game Statistics</h3>
+            <p className="tiny muted">Human, friends and online AI; excludes offline and aborted games.</p>
             <div className="dash-stat-list">
-              <div className="dash-stat-row"><span>Total Ranked Games</span><strong>{totalGames}</strong></div>
-              <div className="dash-stat-row"><span>Wins</span><strong>{wins}</strong></div>
-              <div className="dash-stat-row"><span>Draws</span><strong>{draws}</strong></div>
-              <div className="dash-stat-row"><span>Losses</span><strong>{losses}</strong></div>
-              <div className="dash-stat-row"><span>Win Rate</span><strong>{winPct}%</strong></div>
+              <div className="dash-stat-row"><span>Total Online Games</span><strong>{onlineRecord ? totalGames : '—'}</strong></div>
+              <div className="dash-stat-row"><span>Wins</span><strong>{onlineRecord ? wins : '—'}</strong></div>
+              <div className="dash-stat-row"><span>Draws</span><strong>{onlineRecord ? draws : '—'}</strong></div>
+              <div className="dash-stat-row"><span>Losses</span><strong>{onlineRecord ? losses : '—'}</strong></div>
+              <div className="dash-stat-row"><span>Win Rate</span><strong>{onlineRecord ? winPct + '%' : '—'}</strong></div>
             </div>
           </div>
           <div className="card">
             <h3 style={{ marginTop: 0 }}>Record by category</h3>
-            {categoryRatings.map(({ category, stats }) => <div key={category} className="dash-stat-row">
+            {categoryRatings.map(({ category, onlineStats: stats }) => <div key={category} className="dash-stat-row">
               <span>{CATEGORY_LABEL[category]}</span><strong>{stats ? `${stats.wins}W · ${stats.draws}D · ${stats.losses}L` : '—'}</strong>
             </div>)}
           </div>
           <div className="card">
             <h3 style={{ marginTop: 0 }}>Color Breakdown</h3>
             <div className="dash-stat-list">
-              <div className="dash-stat-row"><span>As White</span><strong>{data.sideStats?.white?.wins ?? 0}W · {data.sideStats?.white?.draws ?? 0}D · {data.sideStats?.white?.losses ?? 0}L</strong></div>
-              <div className="dash-stat-row"><span>As Black</span><strong>{data.sideStats?.black?.wins ?? 0}W · {data.sideStats?.black?.draws ?? 0}D · {data.sideStats?.black?.losses ?? 0}L</strong></div>
+              <div className="dash-stat-row"><span>As White</span><strong>{data.sideStats?.white?.wins ?? '—'}W · {data.sideStats?.white?.draws ?? '—'}D · {data.sideStats?.white?.losses ?? '—'}L</strong></div>
+              <div className="dash-stat-row"><span>As Black</span><strong>{data.sideStats?.black?.wins ?? '—'}W · {data.sideStats?.black?.draws ?? '—'}D · {data.sideStats?.black?.losses ?? '—'}L</strong></div>
             </div>
           </div>
         </div>

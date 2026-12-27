@@ -6,6 +6,7 @@ import '../../core/theme/app_theme.dart';
 import '../../data/network/realtime_coordinator.dart';
 import '../../domain/models/bot_model.dart';
 import '../../shared/widgets/country_flag_widget.dart';
+import '../../shared/widgets/friend_challenge_mode.dart';
 import '../../state/app_state.dart';
 import '../gameplay/gameplay_screen.dart';
 import '../online/online_gameplay_screen.dart';
@@ -301,6 +302,8 @@ class _PlayFriendScreenState extends ConsumerState<PlayFriendScreen> {
       ),
     );
     if (picked == null || !mounted) return;
+    final challengeMode = await chooseFriendChallengeMode(context);
+    if (challengeMode == null || !mounted) return;
     try {
       final res = await ref.read(appStateProvider.notifier).apiClient.postJson(
         '/friends/${friend['id']}/challenge',
@@ -308,6 +311,7 @@ class _PlayFriendScreenState extends ConsumerState<PlayFriendScreen> {
           'timeControlLabel': picked.label,
           'initialSeconds': picked.initialSeconds,
           'incrementSeconds': picked.incrementSeconds,
+          'mode': challengeMode,
         },
       );
       if (!mounted) return;
@@ -317,7 +321,7 @@ class _PlayFriendScreenState extends ConsumerState<PlayFriendScreen> {
           context,
           MaterialPageRoute(
             builder: (_) => OnlineGameplayScreen(
-              mode: 'casual',
+              mode: match['mode'] == 'ranked_online' ? 'ranked' : 'casual',
               timeControl: picked,
               existingMatchId: match['id']?.toString(),
               assignedColor: null,
@@ -327,7 +331,7 @@ class _PlayFriendScreenState extends ConsumerState<PlayFriendScreen> {
         );
       } else {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Challenge sent to ${friend['username']} (${picked.label}).')),
+          SnackBar(content: Text('${res['mode'] == 'ranked' ? 'Rated' : 'Casual'} challenge pending for ${friend['username']} (${res['timeControlLabel'] ?? picked.label}).')),
         );
       }
     } catch (e) {
