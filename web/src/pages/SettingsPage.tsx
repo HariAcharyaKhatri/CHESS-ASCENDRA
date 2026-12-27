@@ -29,6 +29,7 @@ import { CountryFlag } from '../components/CountryFlag';
 import { PlayerAvatar } from '../components/PlayerAvatar';
 import { AvatarUploadModal } from '../components/AvatarUploadModal';
 import { suggestCountryFromLocale } from '../utils/countrySuggest';
+import { COUNTRY_NAMES } from '../data/countries';
 import { loadGameplayPrefs, saveGameplayPrefs, GAMEPLAY_PREFS_EVENT, type GameplayPrefs } from '../utils/gameplayPrefs';
 import { APP_THEMES, BOARD_THEMES, SOUND_PACKS } from '../utils/themeSystem';
 
@@ -71,7 +72,7 @@ export const SettingsPage: React.FC = () => {
   const [search, setSearch] = useState('');
   const [boardTab, setBoardTab] = useState<'boards' | 'pieces' | 'sounds'>('boards');
   const [bots, setBots] = useState<Array<{ id: string; armyId: string; armyName: string; kingName: string; targetElo: number }>>([]);
-  const [countries, setCountries] = useState<Array<{ code: string; name: string; flag: string }>>([]);
+  const [countries, setCountries] = useState<Array<{ code: string; name: string }>>(() => Object.entries(COUNTRY_NAMES).map(([code, name]) => ({ code, name })));
 
   const [displayName, setDisplayName] = useState('');
   const [bio, setBio] = useState('');
@@ -100,7 +101,7 @@ export const SettingsPage: React.FC = () => {
   };
 
   useEffect(() => {
-    apiRequest<{ countries?: any[] }>('/api/v1/countries', { auth: false }).then((d) => setCountries(d.countries ?? [])).catch(() => {});
+    apiRequest<{ countries?: any[] }>('/api/v1/countries', { auth: false }).then((d) => { if (d.countries?.length) setCountries(d.countries); }).catch(() => {});
     apiRequest<{ bots?: any[] }>('/api/v1/config/registry', { auth: false }).then((d) => setBots(d.bots ?? [])).catch(() => {});
   }, []);
 

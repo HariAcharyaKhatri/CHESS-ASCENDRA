@@ -34,7 +34,7 @@ describe('Phase13 unified completed online profile stats',()=>{
     fake('invalidated',{status:'invalidated'});
     fake('custom',{isCustomPosition:true});
     fake('not-finished',{status:'active'});
-    const expected={onlineStats:stats(1,1,2),onlineStatsByCategory:{bullet:stats(0,0,1),blitz:stats(1,0,0),rapid:stats(0,1,0),classical:stats(0,0,1)},sideStats:{white:stats(1,1,0),black:stats(0,0,2)}};
+    const expected={legacyUnverifiedGames:0,onlineStats:stats(1,1,2),onlineStatsByCategory:{bullet:stats(0,0,1),blitz:stats(1,0,0),rapid:stats(0,1,0),classical:stats(0,0,1)},sideStats:{white:stats(1,1,0),black:stats(0,0,2)}};
     expect(s.getOnlineStatsForUser(a.id)).toEqual(expected);
     expect(s.getCompetitiveStats(a.id)).toEqual(stats(1,0,1));
     const token=signAccessToken({sub:a.id,username:a.username,role:a.role,isGuest:false,tv:1},cfg.jwtSecret);

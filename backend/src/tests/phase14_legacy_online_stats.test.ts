@@ -1,0 +1,51 @@
+import request from 'supertest';
+import {describe,it,expect} from 'vitest';
+import {loadConfig} from '../config/index.js';
+import {AscendraStore} from '../store/inMemoryStore.js';
+import {createApp} from '../app.js';
+import {signAccessToken} from '../auth/authService.js';
+import {serializeStorePayload,hydrateStoreFromPayload} from '../database/postgresPersistence.js';
+import type {MatchRecord} from '../store/types.js';
+
+const stats=(wins:number,draws:number,losses:number)=>({games:wins+draws+losses,wins,draws,losses});
+describe('legacy online fallback history is informational, not competitive',()=>{
+  it('counts past fallback wins, draws and losses from stored explicit provenance; excludes practice and fresh unverified replay',async()=>{
+    const cfg=structuredClone(loadConfig());
+    const s=new AscendraStore(cfg);
+    const a=s.createUser({username:'LegacyStatsAlice',email:'legacy@example.test',password:'Password123!'});
+    const b=s.createUser({username:'LegacyStatsBob',email:'legacyb@example.test',password:'Password123!'});
+    const ai=[...s.aiIdentities.values()].find(i=>i.active)!;
+    const ranked=s.createOnlineMatch({mode:'ranked_online',timeCategory:'blitz',timeControlLabel:'3+0',initialSeconds:180,incrementSeconds:0,whiteUserId:a.id,blackUserId:b.id});
+    s.applyOnlineMove(ranked.id,a.id,'e2e4');s.applyOnlineMove(ranked.id,b.id,'e7e5');s.resignOnlineMatch(ranked.id,b.id);
+    expect(ranked.ratingScope).toBe('human_competitive');
+    const original=structuredClone(s.getRatingHistoryForUser(a.id));
+    const archive=(id:string,fields:Partial<MatchRecord>={})=>s.matches.set(id,{...ranked,id,mode:'bot_practice',matchClassification:'HUMAN_VS_AI_FALLBACK',ratingSystem:undefined,ratingScope:'ai_competitive',aiIdentityId:ai.id,botId:null,whiteUserId:a.id,blackUserId:null,playerColor:'white',verificationLevel:'client_replay_unverified',...fields});
+    archive('old-white-win');
+    archive('old-black-loss',{whiteUserId:null,blackUserId:a.id,playerColor:'black',verificationLevel:undefined});
+    archive('old-white-draw',{outcome:'draw',initialSeconds:600,timeCategory:'rapid',timeControlLabel:'10+0'});
+    archive('old-black-win',{whiteUserId:null,blackUserId:a.id,playerColor:'black',outcome:'black_win',verificationLevel:'standard'});
+    archive('offline-computer',{matchClassification:'HUMAN_VS_AI_PRACTICE',outcome:'black_win'});
+    archive('new-client-replay',{ratingScope:'unrated',outcome:'black_win'});
+    archive('custom',{isCustomPosition:true});
+    archive('aborted',{status:'aborted',outcome:'aborted'});
+    archive('sanctioned',{status:'invalidated'});
+    archive('no-ai',{aiIdentityId:null});
+    archive('wrong-side',{playerColor:'black'});
+    archive('two-participants',{blackUserId:b.id});
+    archive('conflicting-rating-system',{ratingSystem:'category_v2'});
+    const expected={legacyUnverifiedGames:4,onlineStats:stats(3,1,1),onlineStatsByCategory:{bullet:stats(0,0,0),blitz:stats(3,0,1),rapid:stats(0,1,0),classical:stats(0,0,0)},sideStats:{white:stats(2,1,0),black:stats(1,0,1)}};
+    expect(s.getOnlineStatsForUser(a.id)).toEqual(expected);
+    const token=signAccessToken({sub:a.id,username:a.username,role:a.role,isGuest:false,tv:1},cfg.jwtSecret);
+    const app=createApp(s,cfg);
+    const self=await request(app).get('/api/v1/auth/me').set('Authorization','Bearer '+token).expect(200);
+    const pub=await request(app).get(`/api/v1/profiles/${a.id}`).expect(200);
+    for(const [key,value] of Object.entries(expected)) {expect(self.body[key]).toEqual(value);expect(pub.body[key]).toEqual(value);}
+    expect(s.getCompetitiveStats(a.id)).toEqual(stats(1,0,0));
+    expect(s.getRatingHistoryForUser(a.id)).toEqual(original);
+    const before=structuredClone(s.ratings.get(a.id));
+    const restored=new AscendraStore(cfg);hydrateStoreFromPayload(restored,structuredClone(serializeStorePayload(s)));
+    expect(restored.getOnlineStatsForUser(a.id)).toEqual(expected);
+    expect(restored.ratings.get(a.id)).toEqual(before);
+    expect(restored.getRatingHistoryForUser(a.id)).toEqual(original);
+  });
+});

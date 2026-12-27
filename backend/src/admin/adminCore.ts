@@ -36,7 +36,7 @@ function player(admin:AdminSecurity,u:UserRecord){
   const profile=admin.store.profiles.get(u.id);
   const ratings=admin.store.ratings.get(u.id);
   const presence=admin.store.getPresence(u.id,u.id);
-  const active=admin.activeRestrictions(u.id);
+  const active=admin.isOwner(u.id)?[]:admin.activeRestrictions(u.id);
   const effectiveStatus=active.some(r=>r.type==='account')?'banned':active.length>0 && u.status==='active'?'restricted':u.status;
   // Session counts and client version are not tracked by the existing player
   // auth model. Return null, never a fabricated zero/online device count.

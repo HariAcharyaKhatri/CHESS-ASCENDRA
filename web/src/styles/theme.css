@@ -1531,6 +1531,8 @@ table.data-table tbody tr.me-row td { background: var(--primary-soft); }
 .gh-color-sq.white { background: #F1F4F8; border: 1px solid #999; }
 .gh-color-sq.black { background: #26292E; border: 1px solid #7A828E; }
 .gh-name { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gh-profile-link { color: inherit; text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 40%, transparent); text-underline-offset: 2px; }
+.gh-profile-link:hover, .gh-profile-link:focus-visible { color: var(--accent); text-decoration-color: currentColor; }
 .gh-ai-tag {
   font-size: 0.62rem;
   font-weight: 800;

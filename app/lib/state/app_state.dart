@@ -80,6 +80,9 @@ final bootstrapProvider = Provider<AppBootstrapData>((ref) {
   throw UnimplementedError('bootstrapProvider must be overridden in main()');
 });
 
+int _readLegacyUnverifiedGames(dynamic value) =>
+    value is num && value.isFinite && value >= 0 ? value.toInt() : 0;
+
 class AppState {
   final bool darkMode;
   final AscendraThemeId appThemeId;
@@ -121,6 +124,8 @@ class AppState {
   final String onlineVisualMode; // 'classic' | 'fantasy'
   final Set<String> favoriteArmyIds;
   final Map<String, ArmyOwnershipRecord> ownedArmies;
+  /// Server-backed owner cosmetic rights, separate from ranked-win achievements.
+  final Set<String> ownerRelicIds;
   final Map<String, BotProgressState> botProgress;
   final Set<String> claimedMatchIds;
   final SavedPlayerCounters counters;
@@ -135,6 +140,7 @@ class AppState {
   final Map<String, int> competitiveStats;
   final Map<String, Map<String, int>> competitiveStatsByCategory;
   final Map<String, int> onlineStats;
+  final int legacyUnverifiedGames;
   final Map<String, Map<String, int>> onlineStatsByCategory;
   final Map<String, Map<String, int>> onlineStatsBySide;
   final Map<String, int> highestRatings;
@@ -224,6 +230,7 @@ class AppState {
     required this.onlineVisualMode,
     required this.favoriteArmyIds,
     required this.ownedArmies,
+    this.ownerRelicIds = const {},
     required this.botProgress,
     required this.claimedMatchIds,
     required this.counters,
@@ -231,6 +238,7 @@ class AppState {
     this.competitiveStats = const {},
     this.competitiveStatsByCategory = const {},
     this.onlineStats = const {},
+    this.legacyUnverifiedGames = 0,
     this.onlineStatsByCategory = const {},
     this.onlineStatsBySide = const {},
     this.highestRatings = const {},
@@ -354,6 +362,7 @@ class AppState {
     String? onlineVisualMode,
     Set<String>? favoriteArmyIds,
     Map<String, ArmyOwnershipRecord>? ownedArmies,
+    Set<String>? ownerRelicIds,
     Map<String, BotProgressState>? botProgress,
     Set<String>? claimedMatchIds,
     SavedPlayerCounters? counters,
@@ -361,6 +370,7 @@ class AppState {
     Map<String, int>? competitiveStats,
     Map<String, Map<String, int>>? competitiveStatsByCategory,
     Map<String, int>? onlineStats,
+    int? legacyUnverifiedGames,
     Map<String, Map<String, int>>? onlineStatsByCategory,
     Map<String, Map<String, int>>? onlineStatsBySide,
     Map<String, int>? highestRatings,
@@ -423,6 +433,7 @@ class AppState {
       onlineVisualMode: onlineVisualMode ?? this.onlineVisualMode,
       favoriteArmyIds: favoriteArmyIds ?? this.favoriteArmyIds,
       ownedArmies: ownedArmies ?? this.ownedArmies,
+      ownerRelicIds: ownerRelicIds ?? this.ownerRelicIds,
       botProgress: botProgress ?? this.botProgress,
       claimedMatchIds: claimedMatchIds ?? this.claimedMatchIds,
       counters: counters ?? this.counters,
@@ -430,6 +441,7 @@ class AppState {
       competitiveStats: competitiveStats ?? this.competitiveStats,
       competitiveStatsByCategory: competitiveStatsByCategory ?? this.competitiveStatsByCategory,
       onlineStats: onlineStats ?? this.onlineStats,
+      legacyUnverifiedGames: legacyUnverifiedGames ?? this.legacyUnverifiedGames,
       onlineStatsByCategory: onlineStatsByCategory ?? this.onlineStatsByCategory,
       onlineStatsBySide: onlineStatsBySide ?? this.onlineStatsBySide,
       highestRatings: highestRatings ?? this.highestRatings,
@@ -638,6 +650,7 @@ class AppStateNotifier extends Notifier<AppState> {
           competitiveStats: _readCompetitiveStats(saved['competitiveStats']),
           competitiveStatsByCategory: readStatsByCategory(saved['competitiveStatsByCategory']),
           onlineStats: _readCompetitiveStats(saved['onlineStats']),
+          legacyUnverifiedGames: _readLegacyUnverifiedGames(saved['legacyUnverifiedGames']),
           onlineStatsByCategory: readStatsByCategory(saved['onlineStatsByCategory']),
           onlineStatsBySide: readStatsBySide(saved['onlineStatsBySide']),
           highestRatings: _parseHighestRatings(saved['highestRatings']),
@@ -653,6 +666,8 @@ class AppStateNotifier extends Notifier<AppState> {
               .map((e) => e.toString())
               .toSet(),
           ownedArmies: owned,
+          ownerRelicIds: owner.startsWith('user:') && saved['ownerRelicIds'] is List
+              ? (saved['ownerRelicIds'] as List).whereType<String>().toSet() : const {},
           botProgress: bp,
           claimedMatchIds: ((saved['claimedMatchIds'] as List<dynamic>?) ?? [])
               .map((e) => e.toString())
@@ -721,6 +736,7 @@ class AppStateNotifier extends Notifier<AppState> {
         'competitiveStats': state.competitiveStats,
         'competitiveStatsByCategory': state.competitiveStatsByCategory,
         'onlineStats': state.onlineStats,
+        'legacyUnverifiedGames': state.legacyUnverifiedGames,
         'onlineStatsByCategory': state.onlineStatsByCategory,
         'onlineStatsBySide': state.onlineStatsBySide,
         'highestRatings': state.highestRatings,
@@ -734,6 +750,7 @@ class AppStateNotifier extends Notifier<AppState> {
         'onlineVisualMode': state.onlineVisualMode,
         'favoriteArmyIds': state.favoriteArmyIds.toList(),
         'ownedArmies': state.ownedArmies.map((k, v) => MapEntry(k, v.toJson())),
+        'ownerRelicIds': state.ownerRelicIds.toList(),
         'botProgress': state.botProgress.map((k, v) => MapEntry(k, v.toJson())),
         'claimedMatchIds': state.claimedMatchIds.toList(),
         'solvedPuzzleIds': state.solvedPuzzleIds.toList(),
@@ -836,7 +853,7 @@ class AppStateNotifier extends Notifier<AppState> {
       return 'Unlock that army first to equip its profile background.';
     }
     final tier = RelicSystem.tierById(next.equippedRelicId, tiers: _boot.config.relicTiers);
-    if (state.counters.verifiedRankedWins < tier.requiredVerifiedWins) {
+    if (state.counters.verifiedRankedWins < tier.requiredVerifiedWins && !state.ownerRelicIds.contains(tier.id)) {
       return '${tier.name} requires ${tier.requiredVerifiedWins} verified Ranked Online wins.';
     }
     state = state.copyWith(
@@ -992,12 +1009,13 @@ class AppStateNotifier extends Notifier<AppState> {
     _persistState();
   }
 
-  Future<String?> registerWithBackend(String username, String email, String password) async {
+  Future<String?> registerWithBackend(String username, String email, String password, {String? countryCode}) async {
     try {
       final res = await apiClient.register(
         username: username.trim(),
         email: email.trim(),
         password: password,
+        countryCode: countryCode,
       );
       await _applyServerUser(res['user'] as Map<String, dynamic>);
       unawaited(flushPendingAiResults());
@@ -1111,7 +1129,10 @@ class AppStateNotifier extends Notifier<AppState> {
         if (botId == null || progRaw is! Map) continue;
         final prev = bpMap[botId] ?? BotProgressState(botId: botId, unlocked: item['order'] == 1);
         bpMap[botId] = prev.copyWith(
-          unlocked: progRaw['unlocked'] == true,
+          unlocked: progRaw['ownerUnlock'] == true
+              ? progRaw['earnedUnlocked'] == true || progRaw['manualUnlock'] == true
+              : progRaw['unlocked'] == true,
+          ownerUnlocked: progRaw['ownerUnlock'] == true,
           defeatedOnce: progRaw['defeatedOnce'] == true,
           conquestWins: (progRaw['conquestWins'] as num?)?.toInt() ?? prev.conquestWins,
           rewardEligibleWinsPostOwnership:
@@ -1121,12 +1142,22 @@ class AppStateNotifier extends Notifier<AppState> {
           lossCount: (progRaw['lossCount'] as num?)?.toInt() ?? prev.lossCount,
           practiceGames: (progRaw['practiceGames'] as num?)?.toInt() ?? prev.practiceGames,
         );
-        if (armyId != null && progRaw['armyOwned'] == true && !ownedMap.containsKey(armyId)) {
-          ownedMap[armyId] = ArmyOwnershipRecord(
-            armyId: armyId,
-            unlockPath: 'conquest',
-            acquiredAt: DateTime.now(),
-          );
+        if (armyId != null) {
+          final current = ownedMap[armyId];
+          final ownerOnly = progRaw['ownerArmyGrant'] == true &&
+              progRaw['earnedArmyOwned'] != true && progRaw['manualArmyGrant'] != true;
+          if (progRaw['armyOwned'] == true &&
+              (current == null || (current.unlockPath == 'owner_entitlement' && !ownerOnly))) {
+            ownedMap[armyId] = ArmyOwnershipRecord(
+              armyId: armyId,
+              unlockPath: ownerOnly ? 'owner_entitlement' :
+                  progRaw['manualArmyGrant'] == true && progRaw['earnedArmyOwned'] != true
+                      ? 'manual_grant' : 'server_owned',
+              acquiredAt: DateTime.now(),
+            );
+          } else if (progRaw['armyOwned'] != true && current?.unlockPath == 'owner_entitlement') {
+            ownedMap.remove(armyId);
+          }
         }
       }
       state = state.copyWith(botProgress: bpMap, ownedArmies: ownedMap);
@@ -1386,7 +1417,59 @@ class AppStateNotifier extends Notifier<AppState> {
     final syncedThemeKey = serverPrefs['appTheme'];
     final syncedTheme = syncedThemeKey is String && AscendraThemeId.values.any((t) => t.key == syncedThemeKey)
         ? AscendraThemeIdMeta.fromKey(syncedThemeKey) : state.appThemeId;
+    // The server issues these catalogue IDs only to the immutable configured
+    // owner. Do not infer access from role, email, username or client data.
+    final entitlement = user['ownerEntitlements'];
+    Set<String> ids(String key) => entitlement is Map && entitlement[key] is List
+        ? (entitlement[key] as List).whereType<String>().toSet() : <String>{};
+    final kingdomIds = ids('kingdomIds');
+    final armyIds = ids('armyIds');
+    final relicIds = ids('relicIds').intersection(_boot.config.relicTiers.map((t) => t.id).toSet());
+    final botProgress = <String, BotProgressState>{
+      for (final entry in state.botProgress.entries)
+        entry.key: entry.value.copyWith(ownerUnlocked: kingdomIds.contains(entry.key)),
+    };
+    final expiredOwnerArmies = state.ownedArmies.values
+        .where((r) => r.unlockPath == 'owner_entitlement' && !armyIds.contains(r.armyId))
+        .map((r) => r.armyId).toSet();
+    final ownedArmies = Map<String, ArmyOwnershipRecord>.from(state.ownedArmies)
+        ..removeWhere((id, rec) => rec.unlockPath == 'owner_entitlement' && !armyIds.contains(id));
+    for (final bot in _boot.config.bots.where((b) => armyIds.contains(b.armyId))) {
+      ownedArmies.putIfAbsent(bot.armyId, () => ArmyOwnershipRecord(
+          armyId: bot.armyId, unlockPath: 'owner_entitlement', acquiredAt: DateTime.now()));
+    }
+    final equippedTier = RelicSystem.tierById(state.cosmetics.equippedRelicId, tiers: _boot.config.relicTiers);
+    final actualWins = (onlineRaw['verifiedRankedWins'] as num?)?.toInt() ?? 0;
+    var cosmetics = state.ownerRelicIds.contains(equippedTier.id) &&
+            !relicIds.contains(equippedTier.id) && actualWins < equippedTier.requiredVerifiedWins
+        ? state.cosmetics.copyWith(equippedRelicId: RelicSystem.evaluate(actualWins,
+            tiers: _boot.config.relicTiers).currentHighest.id)
+        : state.cosmetics;
+    // If owner configuration changes, avoid leaving formerly granted cosmetics
+    // equipped on the old account. Independent server-owned armies are retained.
+    final serverOwned = user['ownedArmyIds'] is List
+        ? (user['ownedArmyIds'] as List).whereType<String>().toSet() : <String>{};
+    for (final id in expiredOwnerArmies.intersection(serverOwned)) {
+      ownedArmies[id] = ArmyOwnershipRecord(
+        armyId: id, unlockPath: 'server_owned', acquiredAt: DateTime.now());
+    }
+    expiredOwnerArmies.removeAll(serverOwned);
+    String preserve(String id) => expiredOwnerArmies.contains(id) ? 'standard' : id;
+    if (expiredOwnerArmies.isNotEmpty) {
+      cosmetics = cosmetics.copyWith(
+        avatarArmyId: preserve(cosmetics.avatarArmyId),
+        profileBackgroundId: preserve(cosmetics.profileBackgroundId),
+        equippedBoardThemeId: preserve(cosmetics.equippedBoardThemeId),
+        equippedPieceSetId: preserve(cosmetics.equippedPieceSetId),
+        opponentPieceSetId: preserve(cosmetics.opponentPieceSetId),
+        soundPackId: preserve(cosmetics.soundPackId),
+        avatarFrameId: expiredOwnerArmies.any((id) => cosmetics.avatarFrameId == 'frame_$id')
+            ? 'frame_standard' : cosmetics.avatarFrameId,
+      );
+    }
     state = state.copyWith(
+      botProgress: botProgress, ownedArmies: ownedArmies, ownerRelicIds: relicIds, cosmetics: cosmetics,
+      audioSettings: state.audioSettings.copyWith(activeSoundPackId: cosmetics.soundPackId),
       appThemeId: syncedTheme,
       darkMode: !syncedTheme.isLight,
       highContrast: serverPrefs['highContrast'] is bool ? serverPrefs['highContrast'] as bool : state.highContrast,
@@ -1432,6 +1515,7 @@ class AppStateNotifier extends Notifier<AppState> {
       competitiveStats: _readCompetitiveStats(user['competitiveStats']),
       competitiveStatsByCategory: readStatsByCategory(user['competitiveStatsByCategory']),
       onlineStats: _readCompetitiveStats(user['onlineStats']),
+      legacyUnverifiedGames: _readLegacyUnverifiedGames(user['legacyUnverifiedGames']),
       onlineStatsByCategory: readStatsByCategory(user['onlineStatsByCategory']),
       onlineStatsBySide: readStatsBySide(user['sideStats']),
       highestRatings: _parseHighestRatings(user['highestRatings']),

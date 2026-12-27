@@ -10,6 +10,9 @@ describe('Phase 10 — Termination Copy, Gameplay Defaults & Country Suggestion'
     expect(formatTerminationReason('timeout', 'black_win', 'white')).toBe('You lost on time');
     expect(formatTerminationReason('timeout', 'black_win', 'black')).toBe('You won on time');
     expect(formatTerminationReason('checkmate', 'white_win', 'white')).toBe('You won by checkmate');
+    expect(formatTerminationReason('disconnect_timeout', 'black_win', 'black')).toBe('Opponent disconnected');
+    expect(formatTerminationReason('disconnect_timeout', 'draw', 'white')).toBe('Draw by disconnection');
+    expect(formatTerminationReason('seventy_five_move_rule', 'draw', 'white')).toBe('Draw by move rule');
     expect(formatTerminationReason('stalemate', 'draw', 'white')).toBe('Draw by stalemate');
     expect(formatTerminationReason('threefold_repetition', 'draw', 'black')).toBe('Draw by repetition');
     expect(formatTerminationReason('ai_engine_unavailable', 'aborted', 'black')).toBe('Game interrupted by server engine. No rating change.');

@@ -937,6 +937,17 @@ export function attachSocketServer(
       ack?.({ ok: true, status: 'completed' });
     });
 
+    bindSafe(socket, 'match:claim_draw', matchIdSchema, async ({ userId: uid, payload, ack }) => {
+      const result = store.claimOnlineDraw(payload.matchId, uid);
+      if (result.aborted && result.abortInfo) {
+        emitAborted(result.abortInfo);
+        ack?.({ ok: true, status: 'aborted' });
+        return;
+      }
+      await publishEnded(result.match);
+      ack?.({ ok: true, status: 'completed' });
+    });
+
     bindSafe(socket, 'match:offer_draw', matchIdSchema, ({ userId: uid, payload, ack }) => {
       const m = requireParticipantMatch(payload.matchId, uid);
       if (m.status !== 'active') throw new DomainError(409, 'Match is not active');

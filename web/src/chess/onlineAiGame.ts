@@ -19,6 +19,14 @@ export function readClock(clock: RunningClock, now: number) {
   };
 }
 
+/** Both values come from the server's clock, not the device wall clock. */
+export function serverClockSnapshot(white:number, black:number, turn:ClockSide, serverTimestampMs:unknown, lastMoveAtMs:unknown) {
+  const elapsed = typeof serverTimestampMs === 'number' && Number.isFinite(serverTimestampMs) &&
+    typeof lastMoveAtMs === 'number' && Number.isFinite(lastMoveAtMs) ?
+    Math.max(0, serverTimestampMs-lastMoveAtMs) : 0;
+  return {white:Math.max(0,white-(turn==='white'?elapsed:0)),black:Math.max(0,black-(turn==='black'?elapsed:0))};
+}
+
 /** A legal move consumes elapsed time and earns increment, only if the player has not flagged. */
 export function clockAfterMove(clock: RunningClock, now: number, incrementMs: number): RunningClock | null {
   const remaining = readClock(clock, now);

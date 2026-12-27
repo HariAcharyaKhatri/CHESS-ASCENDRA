@@ -144,7 +144,7 @@ class _RatingsStatsScreenState extends ConsumerState<RatingsStatsScreen> {
           ),
           if (widget.userId == null) ...[
             const SizedBox(height: 12),
-            OnlineRecordCard(stats: app.onlineStats, byCategory: app.onlineStatsByCategory, bySide: app.onlineStatsBySide),
+            OnlineRecordCard(stats: app.onlineStats, byCategory: app.onlineStatsByCategory, bySide: app.onlineStatsBySide, legacyUnverifiedGames: app.legacyUnverifiedGames),
           ],
           if (widget.userId == null) const SizedBox(height: 12),
           if (widget.userId == null)

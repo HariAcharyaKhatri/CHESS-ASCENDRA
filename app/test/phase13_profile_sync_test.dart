@@ -47,8 +47,11 @@ void main() {
       byCategory: {'bullet': {'games': 8, 'wins': 5, 'draws': 1, 'losses': 2}},
     ))));
     expect(find.text('8'), findsOneWidget);
-    expect(find.text('62.5%'), findsOneWidget);
-    expect(find.text('5W · 1D · 2L'), findsOneWidget);
+    expect(find.text('62.5%'), findsNWidgets(2));
+    final row = find.byKey(const ValueKey('record-row-Bullet'));
+    for (final count in ['5', '1', '2', '62.5%']) {
+      expect(find.descendant(of: row, matching: find.text(count)), findsOneWidget);
+    }
     await tester.pumpWidget(const MaterialApp(home: Scaffold(body: OnlineRecordCard(stats: {}))));
     expect(find.text('Statistics unavailable — refresh when connected.'), findsOneWidget);
     expect(find.text('0'), findsNothing);

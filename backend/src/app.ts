@@ -1,5 +1,5 @@
 import { SharedReviewQueue } from './modules/reviews/sharedReviewQueue.js';
-import { manualArmyOwned, kingdomEnabled, kingdomArmyAvailable } from './admin/adminOpsState.js';
+import { effectiveArmyOwned, kingdomEnabled, kingdomArmyAvailable } from './admin/adminOpsState.js';
 import crypto from 'node:crypto';
 import type { Router } from 'express';
 import type { AdminSecurity } from './admin/security.js';
@@ -25,7 +25,7 @@ import { createExpressRateLimiter } from './security/rateLimiter.js';
 import { AscendraStore, DomainError } from './store/inMemoryStore.js';
 import type { MatchRecord } from './store/types.js';
 import { BotEnginePool, type BotEnginePoolMetrics } from './modules/chess/botEnginePool.js';
-import { SUPPORTED_COUNTRIES } from './modules/ai/countryCatalog.js';
+import { SUPPORTED_COUNTRIES, isValidCountryCode } from './modules/ai/countryCatalog.js';
 import {
   DEFAULT_REVIEW_ACCESS_POLICY,
   evaluateReviewAccessPolicy,
@@ -293,6 +293,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     username: z.string().min(USERNAME_RULES.minLength).max(USERNAME_RULES.maxLength).regex(USERNAME_RULES.pattern),
     email: z.string().email().max(254),
     password: z.string().min(8).max(MAX_PASSWORD_LENGTH),
+    countryCode: z.string().trim().toUpperCase().length(2).refine(isValidCountryCode, 'Unsupported country code').optional(),
   });
 
   app.post(
@@ -312,8 +313,8 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       const guestAuth = authorization ? authenticateHeader(authorization) : null;
       if (guestAuth && !guestAuth.payload) throw new DomainError(401, guestAuth.error, 'INVALID_GUEST_SESSION');
       const user = guestAuth?.payload
-        ? store.upgradeGuest(guestAuth.payload.sub, { username: check.normalized, email: body.email, passwordHash })
-        : store.createUser({ username: check.normalized, email: body.email, passwordHashOverride: passwordHash });
+        ? store.upgradeGuest(guestAuth.payload.sub, { username: check.normalized, email: body.email, passwordHash, countryCode: body.countryCode })
+        : store.createUser({ username: check.normalized, email: body.email, passwordHashOverride: passwordHash, countryCode: body.countryCode });
       // Phase 10: guarantee account rows exist durably in PostgreSQL before returning 201
       // so immediate post-registration avatar uploads never hit FK 500 errors.
       await deps.ensurePersisted?.();
@@ -774,7 +775,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       const profile = store.profiles.get(req.auth!.sub)!;
       if (armyId !== 'standard') {
         const ownership = store.armyOwnership.get(req.auth!.sub)!.get(armyId);
-        if ((!ownership || ownership.revoked) && !manualArmyOwned(store, req.auth!.sub, armyId)) {
+        if ((!ownership || ownership.revoked) && !effectiveArmyOwned(store, req.auth!.sub, armyId)) {
           throw new DomainError(403, 'You do not own this army', 'ARMY_NOT_OWNED');
         }
       }
@@ -906,7 +907,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     '/api/v1/matches/:matchId/draw',
     requireAuth,
     asyncWrap(async (req, res) => {
-      const schema = z.object({ action: z.enum(['offer', 'accept', 'decline', 'claim_timeout']) });
+      const schema = z.object({ action: z.enum(['offer', 'accept', 'decline', 'claim_timeout', 'claim_draw']) });
       const body = schema.parse(req.body);
       const match = store.matches.get(String(req.params.matchId));
       if (!match) throw new DomainError(404, 'Match not found');
@@ -960,9 +961,9 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         if (otherId) store.emitToUser?.(otherId, 'match:draw_declined', { matchId: match.id, by: userId });
         return res.json({ status: 'draw_declined' });
       }
-      if (body.action === 'claim_timeout') {
-        const check = store.claimOnlineTimeout(match.id);
-        if (!check.timedOut) {
+      if (body.action === 'claim_timeout' || body.action === 'claim_draw') {
+        const check = body.action === 'claim_draw' ? store.claimOnlineDraw(match.id, userId) : store.claimOnlineTimeout(match.id);
+        if (body.action === 'claim_timeout' && !check.timedOut) {
           throw new DomainError(400, 'Opponent still has time on clock');
         }
         if (check.aborted && check.abortInfo) {

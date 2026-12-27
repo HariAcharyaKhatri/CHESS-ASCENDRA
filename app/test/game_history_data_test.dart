@@ -117,10 +117,59 @@ void main() {
       expect(find.textContaining('Opponent A (1001)'), findsOneWidget);
       expect(find.textContaining('B01'), findsOneWidget);
       expect(tester.takeException(), isNull);
-      await tester.tap(find.byType(GameHistoryCard));
+      await tester.tap(find.text('0-1'));
       expect(tapped, isTrue);
     },
   );
+
+  testWidgets('history names use stable human and AI IDs without opening game details', (tester) async {
+    final entry = GameHistoryEntry.fromServer({
+      'id': 'ai-match',
+      'status': 'completed',
+      'whiteUserId': null,
+      'blackUserId': 'human-b',
+      'mode': 'ranked_online',
+      'aiIdentityId': 'ai-unique',
+      'createdAt': '2026-12-26T00:00:00Z',
+      'participants': {
+        'white': {'id': 'ai-unique', 'displayName': 'Same name', 'isAi': true},
+        'black': {'id': 'human-b', 'displayName': 'Same name', 'isAi': false},
+      },
+    }, 'human-b')!;
+    int rowTaps = 0;
+    final opened = <HistoryProfileTarget>[];
+    await tester.pumpWidget(MaterialApp(home:Scaffold(
+      body: GameHistoryCard(entry:entry,onTap:()=>rowTaps++,onOpenProfile:opened.add),
+    )));
+    await tester.tap(find.byKey(const ValueKey('history-profile-white')));
+    await tester.tap(find.byKey(const ValueKey('history-profile-black')));
+    expect(opened.map((p)=>p.id), ['ai-unique','human-b']);
+    expect(opened.map((p)=>p.isAi), [true,false]);
+    expect(rowTaps,0);
+    await tester.tap(find.text(entry.score));
+    expect(rowTaps,1);
+    expect(tester.takeException(),isNull);
+  });
+
+  test('legacy/local unknown bot names are not profile IDs; merge respects server missing IDs', () {
+    final local = GameHistoryEntry.local(
+      sample('x',metadata:{'whiteUserId':'a','blackAiIdentityId':'stale-ai'}),
+      username:'Hari',displayName:'',
+    );
+    expect(local.profileTarget(Side.white)?.id,'a');
+    expect(local.profileTarget(Side.black)?.id,'stale-ai');
+    final remote = GameHistoryEntry.fromServer({
+      'id':'x', 'status':'completed', 'whiteUserId':'a', 'blackUserId':null,
+      'mode':'bot_campaign', 'botId':'bot_X', 'createdAt':'2026-12-26T00:00:00Z',
+      'participants':{'white':{'displayName':'Hari','id':'a'},'black':{'displayName':'Opponent A','isAi':true}},
+    },'a')!;
+    final merged=mergeGameHistory([local],[remote]).single;
+    expect(merged.profileTarget(Side.white)?.id,'a');
+    expect(merged.profileTarget(Side.black),isNull);
+    final offline=GameHistoryEntry.local(sample('offline'),username:'Hari',displayName:'');
+    expect(offline.profileTarget(Side.white),isNull);
+    expect(offline.profileTarget(Side.black),isNull);
+  });
 
   test('server merge preserves local replay, aliases and unknown campaign identity', () {
     final local = GameHistoryEntry.local(

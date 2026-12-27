@@ -290,9 +290,13 @@ export class AdminSecurity {
     return out;
   }
   hasRestriction(userId:string,type:RestrictionType):boolean {
+    // Immutable configured owner cannot be locked out by an administrator's
+    // stale restriction. Account status, token version and MFA remain enforced.
+    if(this.isOwner(userId))return false;
     return this.activeRestrictions(userId).some(r=>r.type===type || r.type==='account');
   }
   assertAllowed(userId:string,type:RestrictionType):void {
+    if(this.isOwner(userId))return;
     const row=this.activeRestrictions(userId).find(r=>r.type==='account'||r.type===type);
     if(row)throw new DomainError(403,row.message || `Your ${row.type} access is restricted. Open Help & Support to appeal.`,'ACCOUNT_RESTRICTION');
   }

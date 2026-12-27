@@ -298,6 +298,7 @@ class AscendraApiClient {
     required String username,
     required String email,
     required String password,
+    String? countryCode,
   }) async {
     final res = await postJson(
       '/auth/register',
@@ -305,6 +306,7 @@ class AscendraApiClient {
         'username': username,
         'email': email,
         'password': password,
+        'countryCode': ?countryCode,
       },
       timeout: const Duration(seconds: 50),
     );

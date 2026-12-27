@@ -120,6 +120,12 @@ class CountryInfo {
     CountryInfo(code: 'VN', name: 'Vietnam', flag: '🇻🇳'),
   ];
 
+  /// Only an explicit device locale region is used, never language, GPS or IP.
+  static CountryInfo? suggestFromRegion(String? region) {
+    final country = byCode(region);
+    return country.code == unspecified.code ? null : country;
+  }
+
   static CountryInfo byCode(String? code) {
     final norm = (code ?? 'UN').trim().toUpperCase();
     for (final c in all) {

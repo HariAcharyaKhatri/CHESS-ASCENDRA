@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show PlatformDispatcher;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import '../../core/theme/app_theme.dart';
@@ -136,6 +137,7 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
     final api = ref.read(appStateProvider.notifier).apiClient;
     final relic = RelicSystem.tierById(app.cosmetics.equippedRelicId, tiers: boot.config.relicTiers);
     final country = CountryInfo.byCode(_countryCode);
+    final suggested = CountryInfo.suggestFromRegion(PlatformDispatcher.instance.locale.countryCode);
     final avUrl = app.isGuest ? null : api.avatarUrlForUser(api.authenticatedUserId, api.cachedAvatarVersion, thumb: false);
 
     return Scaffold(
@@ -294,6 +296,11 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
                         }
                       },
                     ),
+                    if (country.code == 'UN' && suggested != null)
+                      TextButton(
+                        onPressed: () => setState(() => _countryCode = suggested.code),
+                        child: Text('Use suggested region: ${suggested.name}'),
+                      ),
                     const SizedBox(height: 8),
                     TextField(
                       controller: _locationCtrl,

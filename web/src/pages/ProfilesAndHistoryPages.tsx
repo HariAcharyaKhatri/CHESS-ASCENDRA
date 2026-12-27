@@ -6,6 +6,8 @@ import { CATEGORY_LABEL, RATED_CATEGORIES, type RatedCategory } from '../chess/t
 import { apiRequest } from '../services/api';
 import { useAuth } from '../services/authContext';
 import { CountryFlag } from '../components/CountryFlag';
+import { COUNTRY_NAMES } from '../data/countries';
+import { suggestCountryFromLocale } from '../utils/countrySuggest';
 import { PlayerAvatar } from '../components/PlayerAvatar';
 import { AvatarUploadModal } from '../components/AvatarUploadModal';
 import { RatingSparkline, type RatingPoint } from '../components/RatingSparkline';
@@ -304,6 +306,9 @@ export const HumanProfilePage: React.FC = () => {
           <div className="card">
             <h3 style={{ marginTop: 0 }}>Online Game Statistics</h3>
             <p className="tiny muted">Human, friends and online AI; excludes offline and aborted games.</p>
+            {Number(data.legacyUnverifiedGames ?? 0) > 0 && (
+              <p className="tiny muted">{data.legacyUnverifiedGames} legacy online AI games (unverified; no retroactive Elo).</p>
+            )}
             <div className="dash-stat-list">
               <div className="dash-stat-row"><span>Total Online Games</span><strong>{onlineRecord ? totalGames : '—'}</strong></div>
               <div className="dash-stat-row"><span>Wins</span><strong>{onlineRecord ? wins : '—'}</strong></div>
@@ -416,8 +421,18 @@ export const HumanProfilePage: React.FC = () => {
             <input className="input" value={dispName} onChange={(e) => setDispName(e.target.value)} maxLength={32} style={{ marginBottom: 10 }} />
             <label className="label">Biography (optional)</label>
             <textarea className="textarea" rows={3} value={bio} onChange={(e) => setBio(e.target.value)} maxLength={240} placeholder="Favorite openings, goals, chess notes…" style={{ marginBottom: 10 }} />
-            <label className="label">Country Code (ISO 2-letter)</label>
-            <input className="input" value={countryCode} onChange={(e) => setCountryCode(e.target.value.toUpperCase().slice(0, 2))} maxLength={2} style={{ marginBottom: 12 }} />
+            <label className="label">Country / Region</label>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+              <CountryFlag code={countryCode} width={26} height={19} />
+              <select aria-label="Country / Region" className="select" value={countryCode} onChange={e => setCountryCode(e.target.value)}>
+                {Object.entries(COUNTRY_NAMES).map(([code, name]) => <option key={code} value={code}>{name}</option>)}
+              </select>
+            </div>
+            {countryCode === 'UN' && suggestCountryFromLocale() && (
+              <button className="btn btn-sm" type="button" style={{ marginBottom: 12 }} onClick={() => {const suggested = suggestCountryFromLocale(); if (suggested) setCountryCode(suggested.code);}}>
+                Use suggested region: {suggestCountryFromLocale()?.name}
+              </button>
+            )}
             <label className="tiny secondary" style={{ display: 'flex', gap: 7, alignItems: 'center', marginBottom: 6 }}>
               <input type="checkbox" checked={showCountry} onChange={(e) => setShowCountry(e.target.checked)} /> Show country flag publicly
             </label>

@@ -325,6 +325,7 @@ class _HumanProfileScreenState extends ConsumerState<HumanProfileScreen> {
                   stats: {if (record is Map) for (final e in record.entries) if (e.value is num) e.key.toString(): (e.value as num).toInt()},
                   byCategory: readStatsByCategory(p?['onlineStatsByCategory']),
                   bySide: readStatsBySide(p?['sideStats']),
+                  legacyUnverifiedGames: (p?['legacyUnverifiedGames'] as num?)?.toInt() ?? 0,
                 ),
 
                 if (prog != null) ...[

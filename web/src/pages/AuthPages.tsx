@@ -2,6 +2,9 @@ import React, { useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ApiError, apiRequest, type AccountRestrictionNotice } from '../services/api';
 import { useAuth } from '../services/authContext';
+import { COUNTRY_NAMES } from '../data/countries';
+import { CountryFlag } from '../components/CountryFlag';
+import { suggestCountryFromLocale } from '../utils/countrySuggest';
 
 function buildReturnUrl(params: URLSearchParams): string {
   const next = params.get('next');
@@ -107,6 +110,10 @@ export const RegisterPage: React.FC = () => {
   const nav = useNavigate();
   const [params] = useSearchParams();
   const [username, setUsername] = useState('');
+  const [countryChoice, setCountryChoice] = useState<string | null>(null);
+  const [suggestedCountry] = useState(() => suggestCountryFromLocale()?.code ?? 'UN');
+  // Preserve existing guest preferences, including an explicit Unspecified.
+  const countryCode = countryChoice ?? (user?.isGuest ? user.profile.countryCode ?? 'UN' : suggestedCountry);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [acceptedTerms, setAcceptedTerms] = useState(false); // Strictly unchecked by default!
@@ -139,7 +146,7 @@ export const RegisterPage: React.FC = () => {
     if (token && !user) { setErr('Wait for the existing session to be verified before registering, so guest progress is not lost.'); return; }
     setErr(null); setBusy(true);
     try {
-      const data = await apiRequest('/api/v1/auth/register', { method: 'POST', auth: user?.isGuest === true, body: { username: username.trim(), email: email.trim(), password } });
+      const data = await apiRequest('/api/v1/auth/register', { method: 'POST', auth: user?.isGuest === true, body: { username: username.trim(), email: email.trim(), password, countryCode: user?.isGuest && countryChoice === null ? undefined : countryCode } });
       setSession(data.token, data.user);
       for (const dt of ['terms_of_service', 'privacy_policy']) {
         const doc = legalDocs.find((d) => d.docType === dt);
@@ -182,6 +189,16 @@ export const RegisterPage: React.FC = () => {
           <div>
             <label className="label">Password (min 8 characters)</label>
             <input className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} required minLength={8} autoComplete="new-password" />
+          </div>
+          <div>
+            <label className="label" htmlFor="register-country">Country / Region (optional)</label>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <CountryFlag code={countryCode} width={26} height={19} />
+              <select id="register-country" className="select" value={countryCode} onChange={e => setCountryChoice(e.target.value)}>
+                {Object.entries(COUNTRY_NAMES).map(([code, name]) => <option key={code} value={code}>{name}</option>)}
+              </select>
+            </div>
+            <div className="tiny muted" style={{ marginTop: 4 }}>Suggested from browser region when available. Change or choose International / Unspecified. You can change or hide your flag in Settings anytime.</div>
           </div>
           <div className="card-elevated small">
             <label style={{ display: 'flex', gap: 10, alignItems: 'flex-start', cursor: 'pointer' }}>

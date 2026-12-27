@@ -34,6 +34,21 @@ export interface HistoryMatchRow {
   };
 }
 
+function historyProfileHref(match: HistoryMatchRow, side: 'white' | 'black'): string | undefined {
+  const player = match.participants?.[side];
+  const userId = side === 'white' ? match.whiteUserId : match.blackUserId;
+  const id = player?.isAi ? player.id : userId ?? player?.id;
+  if (typeof id !== 'string' || !id.trim()) return undefined;
+  return `/${player?.isAi ? 'ai' : 'profile'}/${encodeURIComponent(id)}`;
+}
+
+function HistoryPlayerName({ name, match, side }: { name: string; match: HistoryMatchRow; side: 'white' | 'black' }) {
+  const href = historyProfileHref(match, side);
+  return href
+    ? <Link to={href} className="gh-name gh-profile-link" title={`Open ${name}'s profile`}>{name}</Link>
+    : <span className="gh-name">{name}</span>;
+}
+
 interface GameHistoryTableProps {
   matches: HistoryMatchRow[];
   viewerUserId?: string;
@@ -107,7 +122,7 @@ export const GameHistoryTable: React.FC<GameHistoryTableProps> = ({
                   <span className="gh-color-sq white" />
                   <PlayerAvatar userId={w?.id ?? undefined} avatarVersion={w?.avatarVersion} displayName={wName} isAi={w?.isAi} size={18} />
                   <CountryFlag code={w?.countryCode ?? 'UN'} width={14} height={10} />
-                  <span className="gh-name">{wName}</span>
+                  <HistoryPlayerName name={wName} match={m} side="white"/>
                   {wRating != null && <span className="tiny muted">({Math.round(wRating)})</span>}
                   {w?.isAi && <span className="gh-ai-tag">AI</span>}
                 </div>
@@ -115,7 +130,7 @@ export const GameHistoryTable: React.FC<GameHistoryTableProps> = ({
                   <span className="gh-color-sq black" />
                   <PlayerAvatar userId={b?.id ?? undefined} avatarVersion={b?.avatarVersion} displayName={bName} isAi={b?.isAi} size={18} />
                   <CountryFlag code={b?.countryCode ?? 'UN'} width={14} height={10} />
-                  <span className="gh-name">{bName}</span>
+                  <HistoryPlayerName name={bName} match={m} side="black"/>
                   {bRating != null && <span className="tiny muted">({Math.round(bRating)})</span>}
                   {b?.isAi && <span className="gh-ai-tag">AI</span>}
                 </div>

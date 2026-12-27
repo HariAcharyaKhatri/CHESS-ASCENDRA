@@ -16,7 +16,7 @@ import { registerEmailRecovery, type EmailRecoveryMailer } from './emailRecovery
 import type { AvatarStorageProvider } from '../modules/avatars/avatarService.js';
 import {
   type AdminGrant, type AdminRemoteSettings, defaultRemoteSettings, getAdminRemoteConfig,
-  manualArmyOwned, opsState, remoteSettingsSchema, kingdomOverrideSchema, kingdomEnabled, kingdomArmyAvailable, applyKingdomOverride, relicCatalogue,
+  effectiveArmyOwned, ownerEntitlements, opsState, remoteSettingsSchema, kingdomOverrideSchema, kingdomEnabled, kingdomArmyAvailable, applyKingdomOverride, relicCatalogue,
 } from './adminOpsState.js';
 
 export interface AdminOpsDeps {
@@ -154,7 +154,7 @@ export function registerAdminOperations(admin:AdminSecurity,store:AscendraStore,
     for(const profile of store.profiles.values()){
       if(profile.equippedArmyId==='standard')continue;
       const earned=store.armyOwnership.get(profile.userId)?.get(profile.equippedArmyId);
-      if((!earned||earned.revoked)&&!manualArmyOwned(store,profile.userId,profile.equippedArmyId))profile.equippedArmyId='standard';
+      if((!earned||earned.revoked)&&!effectiveArmyOwned(store,profile.userId,profile.equippedArmyId))profile.equippedArmyId='standard';
     }
     const aiOverrides=await admin.pool.query('SELECT ai_id,payload FROM admin_ai_overrides');
     for(const row of aiOverrides.rows){
@@ -285,6 +285,7 @@ export function registerAdminOperations(admin:AdminSecurity,store:AscendraStore,
     const result=pageList(req,rows.rows.map(grantRow));
     res.json({...result,catalog:{kingdoms:store.config.registry.bots.map(b=>({id:b.id,armyId:b.armyId,name:b.kingName,elo:b.targetElo,artwork:b.assets.portraitPath})),
       armies:store.config.registry.bots.map(b=>({id:b.armyId,name:b.armyName,artwork:b.assets.armyArtworkPath,pieceDirectory:b.assets.pieceDirectory})),relics:relicCatalogue().filter(r=>r.requiredVerifiedWins>0).map(r=>({...r,artwork:r.assetPath}))},
+      ownerEntitlements:ownerEntitlements(store,u.id),
       balances:{xp:profile?.totalXp??null,ap:profile?.apBalance??null},availableKinds:['kingdom','army',...(relicCatalogue().length?['relic']:[])]});
   });
   mutate('/players/:id/grants',async(req,res)=>{
@@ -326,7 +327,7 @@ export function registerAdminOperations(admin:AdminSecurity,store:AscendraStore,
     // Manual grant never owns the ordinary earned record. Restore standard
     // only if equipped and neither the independent earned nor another grant exists.
     const profile=store.profiles.get(u.id),earned=store.armyOwnership.get(u.id)?.get(grant.resourceId);
-    if(grant.kind==='army'&&profile?.equippedArmyId===grant.resourceId&&(!earned||earned.revoked)&&!manualArmyOwned(store,u.id,grant.resourceId)){
+    if(grant.kind==='army'&&profile?.equippedArmyId===grant.resourceId&&(!earned||earned.revoked)&&!effectiveArmyOwned(store,u.id,grant.resourceId)){
       profile.equippedArmyId='standard';
       await mustPersist()();
     }

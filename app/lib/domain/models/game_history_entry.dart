@@ -4,6 +4,13 @@ import '../analysis/game_review_service.dart';
 import '../chess/chess_game_controller.dart';
 import 'bot_model.dart';
 
+/// A stable public-profile identity, independent of the display name/colour.
+class HistoryProfileTarget {
+  final String id;
+  final bool isAi;
+  const HistoryProfileTarget(this.id, {this.isAi = false});
+}
+
 /// A completed game, including only metadata that is actually recorded.
 class GameHistoryEntry {
   final StoredMatchSummary match;
@@ -79,6 +86,20 @@ class GameHistoryEntry {
       : playerSide == Side.black
       ? number('ratingDeltaBlack') ?? match.aiRatingDelta
       : match.aiRatingDelta;
+  HistoryProfileTarget? profileTarget(Side side) {
+    final color = side == Side.white ? 'white' : 'black';
+    // No name-based lookup: local/offline rows without recorded IDs are text only.
+    final ai = metadata['${color}AiIdentityId'];
+    if (ai is String && ai.trim().isNotEmpty) {
+      return HistoryProfileTarget(ai, isAi: true);
+    }
+    final user = metadata['${color}UserId'];
+    if (user is String && user.trim().isNotEmpty) {
+      return HistoryProfileTarget(user);
+    }
+    return null;
+  }
+
   String playerLabel(Side side) {
     final white = side == Side.white;
     final rating =
@@ -159,7 +180,22 @@ class GameHistoryEntry {
         row['aiIdentityId'] != null ? 'Online AI Practice' : 'Bot Practice',
       _ => row['mode']?.toString().replaceAll('_', ' ') ?? 'Match',
     };
+    String? identity(Object? raw) =>
+        raw is String && raw.trim().isNotEmpty ? raw : null;
+    Map<String, dynamic> recordedProfile(String color) {
+      final p = participants[color];
+      final ai = p is Map && p['isAi'] == true;
+      final participantId = identity(p is Map ? p['id'] : null);
+      // Store null explicitly for the absent side so an authoritative row cannot
+      // inherit an erroneous local ID during merge. Campaign botIds aren't AI profiles.
+      return {
+        '${color}UserId': ai ? null : identity(row['${color}UserId']) ?? participantId,
+        '${color}AiIdentityId': ai ? participantId : null,
+      };
+    }
     final metadata = <String, dynamic>{
+      ...recordedProfile('white'),
+      ...recordedProfile('black'),
       for (final key in [
         'status',
         'timeControlLabel',

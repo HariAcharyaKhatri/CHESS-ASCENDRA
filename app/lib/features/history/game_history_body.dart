@@ -8,6 +8,8 @@ import 'package:material_ui/material_ui.dart';
 import '../../domain/models/game_history_entry.dart';
 import '../../domain/analysis/game_review_service.dart';
 import '../../state/app_state.dart';
+import '../profile/ai_profile_screen.dart';
+import '../profile/human_profile_screen.dart';
 
 typedef OpenHistoryReview = void Function(GameHistoryEntry entry);
 
@@ -288,11 +290,13 @@ class GameHistoryCard extends StatelessWidget {
   final GameHistoryEntry entry;
   final VoidCallback? onTap;
   final bool isOwn;
+  final ValueChanged<HistoryProfileTarget>? onOpenProfile;
   const GameHistoryCard({
     super.key,
     required this.entry,
     this.onTap,
     this.isOwn = true,
+    this.onOpenProfile,
   });
 
   @override
@@ -339,14 +343,8 @@ class GameHistoryCard extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 5),
-              Text(
-                'White: ${entry.playerLabel(Side.white)}${isOwn && entry.playerSide == Side.white ? " (You)" : ""}',
-                style: const TextStyle(fontWeight: FontWeight.w700),
-              ),
-              Text(
-                'Black: ${entry.playerLabel(Side.black)}${isOwn && entry.playerSide == Side.black ? " (You)" : ""}',
-                style: const TextStyle(fontWeight: FontWeight.w700),
-              ),
+              _HistoryPlayerLabel(entry: entry, side: Side.white, isOwn: isOwn, onOpenProfile: onOpenProfile),
+              _HistoryPlayerLabel(entry: entry, side: Side.black, isOwn: isOwn, onOpenProfile: onOpenProfile),
               const SizedBox(height: 5),
               Text(
                 '${match.terminationReason} · ${entry.fullMoves} moves${delta == null ? "" : " · $ratingLabel ${delta >= 0 ? '+' : ''}${delta.toStringAsFixed(1)}"}',
@@ -372,6 +370,56 @@ class GameHistoryCard extends StatelessWidget {
                 ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Nested gesture opens only the player's profile, not the enclosing game card.
+class _HistoryPlayerLabel extends StatelessWidget {
+  final GameHistoryEntry entry;
+  final Side side;
+  final bool isOwn;
+  final ValueChanged<HistoryProfileTarget>? onOpenProfile;
+  const _HistoryPlayerLabel({required this.entry, required this.side, required this.isOwn, this.onOpenProfile});
+
+  @override
+  Widget build(BuildContext context) {
+    final white = side == Side.white;
+    final color = white ? 'White' : 'Black';
+    final target = entry.profileTarget(side);
+    final label = '$color: ${entry.playerLabel(side)}${isOwn && entry.playerSide == side ? " (You)" : ""}';
+    final text = Text(
+      label,
+      style: TextStyle(
+        fontWeight: FontWeight.w700,
+        decoration: target != null ? TextDecoration.underline : null,
+        color: target != null ? Theme.of(context).colorScheme.primary : null,
+      ),
+    );
+    if (target == null) return text;
+    return Semantics(
+      link: true,
+      child: InkWell(
+        key: ValueKey('history-profile-${white ? 'white' : 'black'}'),
+        onTap: () {
+          if (onOpenProfile != null) {
+            onOpenProfile!(target);
+            return;
+          }
+          Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (_) => target.isAi
+                  ? AiProfileScreen(aiIdentityId: target.id)
+                  : HumanProfileScreen(userId: target.id),
+            ),
+          );
+        },
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 3),
+          child: text,
         ),
       ),
     );

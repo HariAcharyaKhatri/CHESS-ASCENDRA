@@ -30,6 +30,12 @@ export function formatTerminationReason(
     return 'Ended by checkmate';
   }
   if (r === 'timeout_insufficient_material') return 'Draw on time — insufficient mating material';
+  if (r.includes('disconnect')) {
+    if (outcome === 'draw') return 'Draw by disconnection';
+    if (won) return 'Opponent disconnected';
+    if (lost) return 'Lost due to disconnection';
+    return 'Ended by disconnection';
+  }
   if (r.includes('timeout') || r.includes('time')) {
     if (won) return 'You won on time';
     if (lost) return 'You lost on time';
@@ -40,15 +46,10 @@ export function formatTerminationReason(
     if (lost) return 'You resigned';
     return 'Ended by resignation';
   }
-  if (r.includes('disconnect')) {
-    if (won) return 'Opponent disconnected';
-    if (lost) return 'Lost due to disconnection';
-    return 'Ended by disconnection';
-  }
   if (r.includes('stalemate')) return 'Draw by stalemate';
   if (r.includes('repetition') || r.includes('threefold') || r.includes('fivefold')) return 'Draw by repetition';
   if (r.includes('insufficient')) return 'Draw by insufficient material';
-  if (r.includes('50') || r.includes('75') || r.includes('fifty')) return 'Draw by move rule';
+  if (r.includes('50') || r.includes('75') || r.includes('fifty') || r.includes('seventy_five')) return 'Draw by move rule';
   if (r.includes('agreement') || outcome === 'draw') return 'Draw by agreement';
   return 'Game completed';
 }

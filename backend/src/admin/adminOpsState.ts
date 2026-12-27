@@ -3,6 +3,7 @@ import { z } from 'zod';
 import fs from 'node:fs';
 import path from 'node:path';
 import { resolveConfigDir } from '../config/index.js';
+import { ownerEntitled } from './playerAccess.js';
 import { onlineRewardTierSchema } from '../modules/economy/onlineRewardPolicy.js';
 
 export const remoteSettingsSchema = z.object({
@@ -60,6 +61,26 @@ export function manualArmyIds(store: AscendraStore, userId:string): string[] {
 export function manualKingdomIds(store: AscendraStore, userId:string): string[] {
   return [...opsState(store).grants.values()].filter(g=>g.userId===userId && g.kind==='kingdom' && !g.revokedAt).map(g=>g.resourceId);
 }
+/** Computed, non-persisted entitlements; never mutate earned progression.
+ * A future owner configuration change removes the old owner's overlay. */
+export function ownerEntitlements(store:AscendraStore,userId:string) {
+  if(!ownerEntitled(store,userId))return null;
+  return {kingdomIds:store.config.registry.bots.map(b=>b.id),
+    armyIds:store.config.registry.bots.map(b=>b.armyId),
+    relicIds:relicCatalogue().filter(r=>r.requiredVerifiedWins>0).map(r=>r.id)};
+}
+export function effectiveArmyIds(store:AscendraStore,userId:string):string[]{
+  return [...new Set([...manualArmyIds(store,userId),...(ownerEntitlements(store,userId)?.armyIds??[])])];
+}
+export function effectiveKingdomIds(store:AscendraStore,userId:string):string[]{
+  return [...new Set([...manualKingdomIds(store,userId),...(ownerEntitlements(store,userId)?.kingdomIds??[])])];
+}
+export function effectiveArmyOwned(store:AscendraStore,userId:string,armyId:string):boolean{
+  return effectiveArmyIds(store,userId).includes(armyId);
+}
+export function effectiveKingdomUnlocked(store:AscendraStore,userId:string,botId:string):boolean{
+  return effectiveKingdomIds(store,userId).includes(botId);
+}
 export function manualArmyOwned(store: AscendraStore,userId:string,armyId:string):boolean {
  return manualArmyIds(store,userId).includes(armyId);
 }
@@ -99,5 +120,8 @@ export function relicCatalogue():ReadonlyArray<RelicTier> {
 }
 export function grantedRelics(store:AscendraStore,userId:string) {
   const ids=new Set([...opsState(store).grants.values()].filter(g=>g.userId===userId&&g.kind==='relic'&&!g.revokedAt).map(g=>g.resourceId));
+  // All grants are separately displayed as cosmetics, never the public earned
+  // ranked-win relic. Do not disclose the configured owner identity publicly.
+  for(const id of ownerEntitlements(store,userId)?.relicIds??[])ids.add(id);
   return relicCatalogue().filter(r=>ids.has(r.id)).map(r=>({id:r.id,name:r.name,colorHex:r.colorHex,accentHex:r.accentHex,assetPath:r.assetPath,provenance:'admin_granted' as const}));
 }

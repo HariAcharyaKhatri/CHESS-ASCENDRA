@@ -1,6 +1,6 @@
 import { SHARED_ENV, sharedCacheMatches } from '../modules/reviews/sharedReview.js';
 import { assertEmailNotReserved, assertNoEmailChangeInProgress } from '../admin/emailReservation.js';
-import { manualArmyIds, manualArmyOwned, manualKingdomIds, manualKingdomUnlocked, kingdomEnabled, kingdomArmyAvailable, kingdomChanging, aiOpponentChanging, getAdminRemoteConfig, grantedRelics } from '../admin/adminOpsState.js';
+import { effectiveArmyIds, effectiveKingdomIds, effectiveKingdomUnlocked, ownerEntitlements, manualArmyOwned, manualKingdomUnlocked, kingdomEnabled, kingdomArmyAvailable, kingdomChanging, aiOpponentChanging, getAdminRemoteConfig, grantedRelics } from '../admin/adminOpsState.js';
 import { assertFeature, assertNotOwner, assertPlayerAllowed, playerRestricted, assertNoAdminPairConflict } from '../admin/playerAccess.js';
 import crypto from 'node:crypto';
 import type { AppConfig, TimeCategory } from '../config/index.js';
@@ -18,7 +18,7 @@ import { captureOnlineRewardTier, economyWithOnlineRewardTier } from '../modules
 import { createInitialRating } from '../modules/ratings/glicko2.js';
 import { CATEGORY_RATING_SYSTEM, RATING_CATEGORIES, categoryRatingAfter, classifyTimeControl, scoreForMatch, type CategoryRatingPoint, type CategoryRatingMigrationBackup } from '../modules/ratings/categoryRatings.js';
 import { evaluateArmyUnlock, evaluateOnlineGate, resolveAetherionTitles } from '../modules/armies/unlockEvaluator.js';
-import { replayAndValidateMoves, validateAndApplyMove, adjudicateTimeout, validateFenString, isStandardStartFen, STANDARD_START_FEN } from '../modules/chess/chessRules.js';
+import { replayAndValidateMoves, validateAndApplyMove, adjudicateTimeout, validateFenString, isStandardStartFen, STANDARD_START_FEN, countPositionRepetitions, getHalfmoveClock } from '../modules/chess/chessRules.js';
 import { selectBotMove } from '../modules/chess/botEngine.js';
 import type { BotMoveTelemetry } from '../modules/chess/botEngine.js';
 import { screenMatchForFairPlay } from '../modules/fairplay/fairPlayEngine.js';
@@ -286,13 +286,16 @@ export class AscendraStore {
     return this.config.registry.bots.find((b) => b.armyId === armyId) ?? null;
   }
 
-  public upgradeGuest(userId: string, params: { username: string; email: string; passwordHash: string }): UserRecord {
+  public upgradeGuest(userId: string, params: { username: string; email: string; passwordHash: string; countryCode?: string }): UserRecord {
     const user = this.users.get(userId);
     if (!user || !user.isGuest || user.status !== 'active') {
       throw new DomainError(409, 'Only an active guest session can be upgraded', 'NOT_ACTIVE_GUEST');
     }
     const check = validateUsername(params.username);
     if (!check.valid) throw new DomainError(400, check.error ?? 'Invalid username', 'INVALID_USERNAME');
+    if (params.countryCode !== undefined && !isValidCountryCode(params.countryCode)) {
+      throw new DomainError(400, 'Unsupported country code', 'INVALID_COUNTRY_CODE');
+    }
     const email = params.email.trim().toLowerCase();
     assertEmailNotReserved(this,email,userId);
     for (const other of this.users.values()) {
@@ -305,6 +308,7 @@ export class AscendraStore {
       }
     }
     const profile = this.profiles.get(userId)!;
+    if (params.countryCode !== undefined) profile.countryCode = getCountryByCode(params.countryCode).code;
     if (profile.displayName === user.username) profile.displayName = check.normalized;
     user.username = check.normalized;
     user.email = email;
@@ -323,10 +327,14 @@ export class AscendraStore {
     passwordHashOverride?: string | null;
     isGuest?: boolean;
     role?: UserRole;
+    countryCode?: string;
   }): UserRecord {
     const check = validateUsername(params.username);
     if (!check.valid && !params.isGuest) {
       throw new DomainError(400, check.error ?? 'Invalid username', 'INVALID_USERNAME');
+    }
+    if (params.countryCode !== undefined && !isValidCountryCode(params.countryCode)) {
+      throw new DomainError(400, 'Unsupported country code', 'INVALID_COUNTRY_CODE');
     }
     const normalizedUsername = params.username.trim();
     assertEmailNotReserved(this,params.email);
@@ -367,7 +375,7 @@ export class AscendraStore {
       equippedArmyId: 'standard',
       onlineVisualMode: 'classic',
       favoriteArmyIds: new Set<string>(),
-      countryCode: 'UN',
+      countryCode: getCountryByCode(params.countryCode).code,
       favoriteOpening: '',
       preferredTheme: 'standard',
       privacySettings: { showCountry: true, showRecentGames: true, allowChallenges: true },
@@ -440,34 +448,48 @@ export class AscendraStore {
   }
 
   /** Actual completed online games, independent of whether they earned rating.
-   * Only server-recorded human matches and authoritative online AI qualify.
-   * Legacy client-submitted AI replays cannot prove online play and are excluded.
+   * Server-recorded human/AI matches and explicitly tagged historical AI fallback
+   * records are counted. The legacy fallback subtotal is informational only: the
+   * moves were client-reported, not server-authoritative, and do not grant Elo.
+   * Generic practice/offline replays (including newer unverified uploads) are excluded.
    */
   public getOnlineStatsForUser(userId: string) {
     const empty = () => ({ games: 0, wins: 0, draws: 0, losses: 0 });
     const onlineStats = empty();
     const onlineStatsByCategory = { bullet: empty(), blitz: empty(), rapid: empty(), classical: empty() };
     const sideStats = { white: empty(), black: empty() };
+    let legacyUnverifiedGames = 0;
     for (const m of this.matches.values()) {
       if (m.status !== 'completed' || m.fairPlayStatus === 'invalidated' ||
           m.isCustomPosition || m.timeCategory === 'untimed' || m.terminationReason === 'aborted' ||
           (m.whiteUserId !== userId && m.blackUserId !== userId) ||
-          (m.mode !== 'ranked_online' && m.mode !== 'casual_online' && m.mode !== 'friend_online') ||
           (m.outcome !== 'white_win' && m.outcome !== 'black_win' && m.outcome !== 'draw')) continue;
-      const human = Boolean(m.whiteUserId && m.blackUserId && m.whiteUserId !== m.blackUserId && !m.aiIdentityId && !m.botId &&
-          m.verificationLevel !== 'client_replay_unverified' && m.verificationLevel !== 'custom_position_practice');
-      const ai = this.isOnlineAiMatch(m) && Boolean(m.whiteUserId) !== Boolean(m.blackUserId);
-      if (!human && !ai) continue;
+      const onlineMode = m.mode === 'ranked_online' || m.mode === 'casual_online' || m.mode === 'friend_online';
+      const human = onlineMode && Boolean(m.whiteUserId && m.blackUserId && m.whiteUserId !== m.blackUserId && !m.aiIdentityId && !m.botId &&
+          (m.verificationLevel === undefined || m.verificationLevel === 'standard' || m.verificationLevel === 'human_online_authoritative'));
+      const ai = this.isOnlineAiMatch(m);
+      // Before server-authoritative online AI, clients recorded their fallback
+      // matches as bot_practice. Old eligible online fallback records carried
+      // ai_competitive, not today's unrated replay scope. Both tags, one actual
+      // human participant, and a consistent side distinguish these from offline
+      // computer games. Never use this predicate in settlement/leaderboards.
+      const legacyFallback = m.mode === 'bot_practice' && m.matchClassification === 'HUMAN_VS_AI_FALLBACK' &&
+          m.ratingScope === 'ai_competitive' && !m.ratingSystem && Boolean(m.aiIdentityId) && !m.botId &&
+          Boolean(m.whiteUserId) !== Boolean(m.blackUserId) &&
+          (!m.playerColor || m.playerColor === (m.whiteUserId ? 'white' : 'black')) &&
+          (m.verificationLevel == null || m.verificationLevel === 'standard' || m.verificationLevel === 'client_replay_unverified');
+      if (!human && !ai && !legacyFallback) continue;
       if (!Number.isFinite(m.initialSeconds) || m.initialSeconds <= 0 || !Number.isFinite(m.incrementSeconds) || m.incrementSeconds < 0) continue;
       const cat = classifyTimeControl(m.initialSeconds, m.incrementSeconds);
       const side = m.whiteUserId === userId ? 'white' : 'black';
       const result = m.outcome === 'draw' ? 'draws' : m.outcome === (side === 'white' ? 'white_win' : 'black_win') ? 'wins' : 'losses';
+      if (legacyFallback) legacyUnverifiedGames++;
       for (const stats of [onlineStats, onlineStatsByCategory[cat], sideStats[side]]) {
         stats.games++;
         stats[result]++;
       }
     }
-    return {onlineStats, onlineStatsByCategory, sideStats};
+    return {onlineStats, onlineStatsByCategory, sideStats, legacyUnverifiedGames};
   }
 
   public getCompetitiveStats(userId: string, category?: TimeCategory) {
@@ -526,7 +548,7 @@ export class AscendraStore {
     const publicRatings = { bullet: ratings.bullet, blitz: ratings.blitz, rapid: ratings.rapid, classical: ratings.classical };
     const legacyRapid = publicRatings.rapid;
     const ownership = this.armyOwnership.get(userId)!;
-    const ownedArmyIds = [...new Set([...ownership.values()].filter((a) => !a.revoked).map((a) => a.armyId).concat(manualArmyIds(this, userId)))];
+    const ownedArmyIds = [...new Set([...ownership.values()].filter((a) => !a.revoked).map((a) => a.armyId).concat(effectiveArmyIds(this, userId)))];
     const winRateInfo =
       online.verifiedRankedGames > 0
         ? Math.round((online.verifiedRankedWins / online.verifiedRankedGames) * 1000) / 10
@@ -589,6 +611,7 @@ export class AscendraStore {
         informationalWinRatePercent: winRateInfo,
       },
       ownedArmyIds,
+      ownerEntitlements: ownerEntitlements(this,userId), // private authenticated account DTO only
       grantedRelics: grantedRelics(this,userId),
       titles: (this.userTitles.get(userId) ?? []).filter((t) => !t.revoked),
     };
@@ -674,13 +697,13 @@ export class AscendraStore {
     if (!user || !profile || !online || !botMap || !ownership) {
       throw new DomainError(404, 'User not found');
     }
-    const reachedBotIds = new Set<string>(manualKingdomIds(this, userId));
+    const reachedBotIds = new Set<string>(effectiveKingdomIds(this, userId));
     const botConquestWins: Record<string, number> = {};
     for (const [botId, rec] of botMap.entries()) {
       if (rec.unlocked) reachedBotIds.add(botId);
       botConquestWins[botId] = rec.conquestWins;
     }
-    const ownedArmyIds = new Set<string>(manualArmyIds(this, userId));
+    const ownedArmyIds = new Set<string>(effectiveArmyIds(this, userId));
     for (const [armyId, rec] of ownership.entries()) {
       if (!rec.revoked) ownedArmyIds.add(armyId);
     }
@@ -701,6 +724,7 @@ export class AscendraStore {
     const ownership = this.armyOwnership.get(userId);
     if (!botMap || !online || !ownership) throw new DomainError(404, 'User not found');
 
+    const owner = ownerEntitlements(this,userId);
     return this.config.registry.bots.map((bot) => {
       const progress = botMap.get(bot.id)!;
       const gate = evaluateOnlineGate(bot, this.config.gates, online.verifiedRankedGames);
@@ -713,7 +737,9 @@ export class AscendraStore {
         enabled:available,
         armyAvailable:kingdomArmyAvailable(this,bot.id),
         progress: {
-          unlocked: progress.unlocked || manuallyUnlocked,
+          unlocked: progress.unlocked || manuallyUnlocked || Boolean(owner),
+          earnedUnlocked: progress.unlocked,
+          ownerUnlock: Boolean(owner),
           manualUnlock: manuallyUnlocked,
           defeatedOnce: progress.defeatedOnce,
           conquestWins: progress.conquestWins,
@@ -721,11 +747,13 @@ export class AscendraStore {
           lossCount: progress.lossCount,
           practiceGames: progress.practiceGames,
           bestPerformance: progress.bestPerformance,
-          armyOwned: Boolean(owned && !owned.revoked) || manuallyOwned,
+          armyOwned: Boolean(owned && !owned.revoked) || manuallyOwned || Boolean(owner),
+          earnedArmyOwned: Boolean(owned && !owned.revoked),
+          ownerArmyGrant: Boolean(owner),
           manualArmyGrant: manuallyOwned,
         },
         gate,
-        playModeAllowed: available && (progress.unlocked || manuallyUnlocked)
+        playModeAllowed: available && (progress.unlocked || manuallyUnlocked || Boolean(owner))
           ? gate.isGateSatisfied
             ? 'campaign_and_practice'
             : 'practice_only'
@@ -738,6 +766,7 @@ export class AscendraStore {
     const snapshot = this.getSnapshot(userId);
     const profile = this.profiles.get(userId)!;
     const ownership = this.armyOwnership.get(userId)!;
+    const owner = ownerEntitlements(this,userId);
     return this.config.registry.bots.map((bot) => {
       const evalResult = evaluateArmyUnlock(bot, this.config.gates, snapshot);
       const armyAvailable=kingdomArmyAvailable(this,bot.id);
@@ -753,7 +782,8 @@ export class AscendraStore {
         difficultyTier: bot.difficultyTier,
         pieceDirectory: bot.assets.pieceDirectory,
         available:armyAvailable,
-        owned: Boolean(ownedRecord && !ownedRecord.revoked) || manuallyOwned,
+        owned: Boolean(ownedRecord && !ownedRecord.revoked) || manuallyOwned || Boolean(owner),
+        ownerEntitlement:Boolean(owner),
         manualGrant: manuallyOwned,
         ownershipDetails: ownedRecord && !ownedRecord.revoked ? ownedRecord : null,
         equipped: profile.equippedArmyId === bot.armyId,
@@ -976,7 +1006,7 @@ export class AscendraStore {
     const progress = botMap.get(botId)!;
     const online = this.onlineProgression.get(userId)!;
 
-    if (!progress.unlocked && !manualKingdomUnlocked(this, userId, botId)) {
+    if (!progress.unlocked && !effectiveKingdomUnlocked(this, userId, botId)) {
       throw new DomainError(403, `Defeat the previous campaign opponent to reach ${bot.kingName}.`, 'BOT_LOCKED');
     }
 
@@ -2202,6 +2232,31 @@ export class AscendraStore {
       return { timedOut: true, remainingMs: 0, match };
     }
     return { timedOut: false, remainingMs: remaining, match };
+  }
+
+  /** A claim is not an offer: only the side to move may claim an already
+   * reached repetition / 50-move draw, independently of the opponent. */
+  public onlineDrawClaimReason(match: MatchRecord): 'threefold_repetition' | 'fifty_move_rule' | null {
+    if (match.status !== 'active' || !['ranked_online','casual_online','friend_online'].includes(match.mode)) return null;
+    if (countPositionRepetitions(match.fenHistory, match.currentFen) >= 3) return 'threefold_repetition';
+    if (getHalfmoveClock(match.currentFen) >= 100) return 'fifty_move_rule';
+    return null;
+  }
+
+  public claimOnlineDraw(matchId: string, userId: string): ReturnType<AscendraStore['claimOnlineTimeout']> {
+    const match = this.matches.get(matchId);
+    if (!match) throw new DomainError(404, 'Match not found');
+    if (match.whiteUserId !== userId && match.blackUserId !== userId) throw new DomainError(403, 'Not a participant');
+    if (match.status !== 'active') throw new DomainError(409, 'Match not active');
+    const turnUser = match.currentFen.split(' ')[1] === 'w' ? match.whiteUserId : match.blackUserId;
+    if (turnUser !== userId) throw new DomainError(409, 'Only the side to move may claim a draw', 'NOT_YOUR_TURN');
+    const reason = this.onlineDrawClaimReason(match);
+    if (!reason) throw new DomainError(400, 'No threefold repetition or 50-move draw is currently available', 'DRAW_CLAIM_INVALID');
+    // A late claim cannot convert a flag fall into a draw.
+    const clock = this.claimOnlineTimeout(matchId);
+    if (clock.timedOut) return clock;
+    this.finalizeOnlineMatch(match, 'draw', reason);
+    return { timedOut: false, remainingMs: clock.remainingMs, match };
   }
 
   public resignOnlineMatch(matchId: string, userId: string) {
@@ -3484,6 +3539,7 @@ export class AscendraStore {
       whitePlayerId: match.whiteUserId,
       blackPlayerId: match.blackUserId,
       activeColor,
+      drawClaimReason: this.onlineDrawClaimReason(match),
       plyCount: match.moves.length,
       revision: match.revision ?? 1,
       serverTimestampMs: Date.now(),
@@ -3858,6 +3914,7 @@ export class AscendraStore {
       competitiveStatsByCategory: summary.competitiveStatsByCategory,
       onlineStats: summary.onlineStats,
       onlineStatsByCategory: summary.onlineStatsByCategory,
+      legacyUnverifiedGames: summary.legacyUnverifiedGames,
       highestRatings: summary.highestRatings,
       ratingSystem: CATEGORY_RATING_SYSTEM,
       onlineProgression: summary.onlineProgression,

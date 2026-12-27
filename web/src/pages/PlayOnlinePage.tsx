@@ -17,7 +17,7 @@ import { resolvePremove } from '../chess/premove';
 import { usePremoveQueue } from '../utils/usePremoveQueue';
 import { useGameControls, vibrateMove } from '../utils/useGameControls';
 import { GameSettingsMenu, VoiceChessStatus } from '../components/GameSettingsMenu';
-import { readClock, type RunningClock } from '../chess/onlineAiGame';
+import { readClock, serverClockSnapshot, type RunningClock } from '../chess/onlineAiGame';
 
 type TimeCat = RatedCategory;
 type PageState =
@@ -308,8 +308,7 @@ export const PlayOnlinePage: React.FC = () => {
     // time to this snapshot; thereafter use monotonic elapsed time.
     if (merged.status === 'active' && merged.lastMoveAtMs && serverPreset.initialSeconds > 0) {
       const activeSide = merged.currentFen?.split(' ')[1] === 'b' ? 'black' : 'white';
-      const elapsed = Math.max(0, Date.now() - Number(merged.lastMoveAtMs));
-      rawClock[activeSide] = Math.max(0, rawClock[activeSide] - elapsed);
+      Object.assign(rawClock, serverClockSnapshot(rawClock.white,rawClock.black,activeSide,merged.serverTimestampMs,merged.lastMoveAtMs));
       humanClockRef.current = { ...rawClock, turn: activeSide, startedAt: performance.now() };
     } else humanClockRef.current = null;
     setWhiteMs(rawClock.white);
@@ -991,6 +990,12 @@ export const PlayOnlinePage: React.FC = () => {
               </div>
             )}
 
+            {myTurn && match?.drawClaimReason && (
+              <button className="btn btn-block btn-sm" disabled={!connected || pendingMove}
+                onClick={() => socket?.emit('match:claim_draw', { matchId: match.id })}>
+                <Handshake size={15} /> Claim draw ({match.drawClaimReason === 'threefold_repetition' ? 'repetition' : '50 moves'})
+              </button>
+            )}
             <MoveList moves={moveItems} height={240} emptyText={status === 'waiting_opponent' ? 'Game starts momentarily…' : 'Make a move to begin'} />
 
             {(isPlaying || status === 'waiting_opponent') && (

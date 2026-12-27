@@ -10,6 +10,8 @@ import '../../core/theme/app_theme.dart';
 import '../../data/network/realtime_coordinator.dart';
 import '../../domain/cosmetics/cosmetics_models.dart';
 import '../../domain/models/username_validator.dart';
+import '../../domain/models/country_catalog.dart';
+import '../../shared/widgets/country_picker_sheet.dart';
 import '../../domain/relics/relic_system.dart';
 import '../../domain/updates/app_update_service.dart';
 import '../../shared/widgets/ascendra_logo.dart';
@@ -69,6 +71,9 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     final equippedRelic = RelicSystem.tierById(app.cosmetics.equippedRelicId, tiers: boot.config.relicTiers);
     final bgTheme = boot.config.themeFor(app.cosmetics.profileBackgroundId, highContrast: app.highContrast);
     final scheme = Theme.of(context).colorScheme;
+    final wideTabRows = MediaQuery.textScalerOf(context).scale(11) > 15 ||
+        MediaQuery.sizeOf(context).width < 310;
+    final tabHeight = wideTabRows ? 134.0 : 52.0;
     final myPresence = widget.realtime?.myPresenceStatus ?? (app.backendOnline ? 'online' : 'offline');
     final presenceColor = myPresence == 'in_game'
         ? AscendraColors.gold
@@ -102,12 +107,12 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
           headerSliverBuilder: (context, _) => [
             SliverToBoxAdapter(
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(14, 10, 14, 8),
+                padding: const EdgeInsets.fromLTRB(14, 8, 14, 6),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Container(
-                      padding: const EdgeInsets.all(14),
+                      padding: const EdgeInsets.all(11),
                       decoration: BoxDecoration(
                         gradient: LinearGradient(
                           begin: Alignment.topLeft,
@@ -132,15 +137,15 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                                     pieceRole: app.cosmetics.avatarPieceRole,
                                     frameColor: bgTheme.accentColor,
                                     backdropColor: bgTheme.primaryColor,
-                                    size: 64,
+                                    size: 50,
                                     avatarUrl: avUrl,
                                   ),
                                   Positioned(
                                     right: 0,
                                     bottom: 0,
                                     child: Container(
-                                      width: 14,
-                                      height: 14,
+                                      width: 12,
+                                      height: 12,
                                       decoration: BoxDecoration(
                                         color: presenceColor,
                                         shape: BoxShape.circle,
@@ -150,7 +155,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                                   ),
                                 ],
                               ),
-                              const SizedBox(width: 14),
+                              const SizedBox(width: 10),
                               Expanded(
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -162,7 +167,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                                             app.displayName.isNotEmpty ? app.displayName : app.username,
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
-                                            style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w800, color: Colors.white),
+                                            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: Colors.white),
                                           ),
                                         ),
                                         const SizedBox(width: 6),
@@ -175,14 +180,12 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                                       '@${app.username} • $presenceText',
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(fontSize: 12, color: Color(0xFFDDE2EB)),
+                                      style: const TextStyle(fontSize: 11, color: Color(0xFFDDE2EB)),
                                     ),
                                     const SizedBox(height: 3),
                                     Text(
-                                      'Joined ${formatAccountJoinDate(app.accountCreatedAt)} • ${_friends.length} friends • Lv ${app.playerLevel}',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(fontSize: 11, color: bgTheme.accentColor, fontWeight: FontWeight.w700),
+                                      'Joined ${formatAccountJoinDate(app.accountCreatedAt)} · ${_friends.length} friends · Lv ${app.playerLevel}',
+                                      style: TextStyle(fontSize: 10.5, color: bgTheme.accentColor, fontWeight: FontWeight.w700),
                                     ),
                                   ],
                                 ),
@@ -201,22 +204,30 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                         ],
                       ),
                     ),
-                    const SizedBox(height: 10),
+                    const SizedBox(height: 7),
                     Row(
                       children: [
                         Expanded(
-                          child: ElevatedButton.icon(
-                            style: ElevatedButton.styleFrom(minimumSize: const Size(0, 44)),
-                            icon: const Icon(Icons.edit_outlined, size: 17),
-                            label: const Text('Edit Profile'),
+                          child: FilledButton.tonalIcon(
+                            style: FilledButton.styleFrom(
+                              minimumSize: const Size(0, 40),
+                              backgroundColor: scheme.primary.withValues(alpha: .15),
+                              foregroundColor: scheme.brightness == Brightness.dark
+                                  ? Color.lerp(scheme.primary, scheme.onSurface, .35) : scheme.primary,
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                            ),
+                            icon: const Icon(Icons.edit_outlined, size: 16),
+                            label: const Text('Edit Profile', textAlign: TextAlign.center),
                             onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const EditProfileScreen())),
                           ),
                         ),
                         const SizedBox(width: 8),
                         Expanded(
                           child: OutlinedButton.icon(
-                            style: OutlinedButton.styleFrom(minimumSize: const Size(0, 44)),
-                            icon: const Icon(Icons.palette_outlined, size: 17),
+                            style: OutlinedButton.styleFrom(minimumSize: const Size(0, 40),
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8)),
+                            icon: const Icon(Icons.palette_outlined, size: 16),
                             label: const Text('Theme'),
                             onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ThemePickerScreen())),
                           ),
@@ -227,20 +238,11 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                 ),
               ),
             ),
-            const SliverPersistentHeader(
+            SliverPersistentHeader(
               pinned: true,
               delegate: _ProfileTabHeaderDelegate(
-                TabBar(
-                  isScrollable: true,
-                  tabs: [
-                    Tab(text: 'Ratings'),
-                    Tab(text: 'Games'),
-                    Tab(text: 'Statistics'),
-                    Tab(text: 'Friends'),
-                    Tab(text: 'Awards'),
-                    Tab(text: 'Kingdoms'),
-                  ],
-                ),
+                extent: tabHeight,
+                twoRows: wideTabRows,
               ),
             ),
           ],
@@ -252,21 +254,31 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                 children: [
                   CompetitiveRatingGrid(ratings: app.ratings, peaks: app.highestRatings,
                     onCategory: (category) => Navigator.push(context, MaterialPageRoute(builder: (_) => RatingsStatsScreen(initialCategory: category)))),
-                  OverallCompetitiveRecord(stats: app.competitiveStats),
-                  const SizedBox(height: 8),
-                  OutlinedButton.icon(
-                    icon: const Icon(Icons.refresh),
-                    label: const Text('Refresh profile'),
-                    onPressed: () async {
-                      final ok = await ref.read(appStateProvider.notifier).refreshServerProfile();
-                      if (context.mounted && !ok) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not refresh. Showing last saved data.')));
-                    },
-                  ),
-                  OutlinedButton.icon(
-                    icon: const Icon(Icons.show_chart_rounded, size: 18),
-                    label: const Text('Rating history'),
-                    onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const RatingsStatsScreen())),
-                  ),
+                  const SizedBox(height: 10),
+                  ProfilePanel(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    const Text('Ranked record', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800)),
+                    Text('Rated Human & AI games', style: TextStyle(fontSize: 10.5, color: scheme.onSurfaceVariant)),
+                    if (app.competitiveStats.containsKey('games')) OverallCompetitiveRecord(stats: app.competitiveStats)
+                    else Padding(padding: const EdgeInsets.symmetric(vertical: 8), child: Text('Record unavailable', style: TextStyle(color: scheme.onSurfaceVariant))),
+                  ])),
+                  const SizedBox(height: 10),
+                  Row(children: [
+                    Expanded(child: OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8), minimumSize: const Size(0, 44)),
+                      icon: const Icon(Icons.show_chart_rounded, size: 17),
+                      label: const Text('Rating history', textAlign: TextAlign.center),
+                      onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const RatingsStatsScreen())),
+                    )),
+                    const SizedBox(width: 8),
+                    IconButton.outlined(
+                      tooltip: 'Refresh profile',
+                      icon: const Icon(Icons.refresh_rounded),
+                      onPressed: () async {
+                        final ok = await ref.read(appStateProvider.notifier).refreshServerProfile();
+                        if (context.mounted && !ok) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not refresh. Showing last saved data.')));
+                      },
+                    ),
+                  ]),
                 ],
               ),
               // Games tab: complete paginated local + authenticated server history.
@@ -276,22 +288,22 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
               ListView(
                 padding: const EdgeInsets.all(14),
                 children: [
-                  OnlineRecordCard(stats: app.onlineStats, byCategory: app.onlineStatsByCategory, bySide: app.onlineStatsBySide),
-                  Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(14),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text('Kingdom progression and achievements', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5)),
-                          const SizedBox(height: 8),
-                          Text('Brilliant (!!): ${app.brilliantMovesCount} • Great (!): ${app.greatMovesCount}'),
-                          Text('Highest Bot Defeated: ${app.highestDefeatedBotElo} Elo'),
-                          Text('AP Balance: ${app.apBalance} AP • Total XP: ${app.totalXp}'),
-                        ],
-                      ),
-                    ),
-                  ),
+                  OnlineRecordCard(stats: app.onlineStats, byCategory: app.onlineStatsByCategory, bySide: app.onlineStatsBySide, legacyUnverifiedGames: app.legacyUnverifiedGames),
+                  const SizedBox(height: 10),
+                  ProfilePanel(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    const Text('Kingdom achievements', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14)),
+                    const SizedBox(height: 8),
+                    Row(children: [
+                      Expanded(child: _ProfileAchievement(icon: Icons.auto_awesome_rounded, label: 'Brilliant', value: '${app.brilliantMovesCount}')),
+                      Expanded(child: _ProfileAchievement(icon: Icons.thumb_up_alt_outlined, label: 'Great', value: '${app.greatMovesCount}')),
+                      Expanded(child: _ProfileAchievement(icon: Icons.emoji_events_outlined, label: 'Highest bot', value: app.highestDefeatedBotElo > 0 ? '${app.highestDefeatedBotElo} Elo' : '—')),
+                    ]),
+                    Divider(height: 12, color: scheme.outlineVariant),
+                    Row(children: [
+                      Expanded(child: _ProfileAchievement(icon: Icons.stars_outlined, label: 'AP balance', value: '${app.apBalance} AP')),
+                      Expanded(child: _ProfileAchievement(icon: Icons.bolt_rounded, label: 'Total XP', value: '${app.totalXp} XP')),
+                    ]),
+                  ])),
                 ],
               ),
               // Friends tab
@@ -382,25 +394,101 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   }
 }
 
-class _ProfileTabHeaderDelegate extends SliverPersistentHeaderDelegate {
-  final TabBar tabBar;
-  const _ProfileTabHeaderDelegate(this.tabBar);
+class _ProfileAchievement extends StatelessWidget {
+  final IconData icon;
+  final String label, value;
+  const _ProfileAchievement({required this.icon, required this.label, required this.value});
 
   @override
-  double get minExtent => tabBar.preferredSize.height;
+  Widget build(BuildContext context) {
+    final s = Theme.of(context).colorScheme;
+    return Row(children: [
+      Icon(icon, color: s.primary, size: 19),
+      const SizedBox(width: 7),
+      Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(value, style: const TextStyle(fontSize: 13, height: 1.1, fontWeight: FontWeight.w800)),
+        Text(label, style: TextStyle(fontSize: 10.5, height: 1.1, color: s.onSurfaceVariant)),
+      ])),
+    ]);
+  }
+}
+
+class _ProfileTabHeaderDelegate extends SliverPersistentHeaderDelegate {
+  final double extent;
+  final bool twoRows;
+  const _ProfileTabHeaderDelegate({required this.extent, required this.twoRows});
+
   @override
-  double get maxExtent => tabBar.preferredSize.height;
+  double get minExtent => extent;
+  @override
+  double get maxExtent => extent;
 
   @override
   Widget build(BuildContext context, double shrinkOffset, bool overlapsContent) {
-    return Container(
-      color: Theme.of(context).scaffoldBackgroundColor,
-      child: tabBar,
+    final controller = DefaultTabController.of(context);
+    final theme = Theme.of(context);
+    final s = theme.colorScheme;
+    final selectedColor = s.brightness == Brightness.dark
+        ? Color.lerp(s.primary, s.onSurface, .35)! : s.primary;
+    const tabs = [
+      ('Ratings', Icons.leaderboard_outlined),
+      ('Games', Icons.history_rounded),
+      ('Statistics', Icons.analytics_outlined),
+      ('Friends', Icons.people_outline_rounded),
+      ('Awards', Icons.workspace_premium_outlined),
+      ('Kingdoms', Icons.shield_outlined),
+    ];
+    return Material(
+      color: theme.scaffoldBackgroundColor,
+      child: AnimatedBuilder(
+        animation: controller,
+        builder: (context, _) {
+          Widget tab(int i) {
+            final active = controller.index == i;
+            return Expanded(child: Semantics(
+              button: true, selected: active,
+              child: InkWell(
+                borderRadius: BorderRadius.circular(9),
+                onTap: () => controller.animateTo(i),
+                child: Container(
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: active ? s.primary.withValues(alpha: .13) : Colors.transparent,
+                    borderRadius: BorderRadius.circular(9),
+                  ),
+                  padding: const EdgeInsets.symmetric(vertical: 3, horizontal: 1),
+                  child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+                    Icon(tabs[i].$2, size: 18, color: active ? selectedColor : s.onSurfaceVariant),
+                    const SizedBox(height: 3),
+                    Text(tabs[i].$1, textAlign: TextAlign.center, maxLines: 1,
+                      overflow: TextOverflow.ellipsis, style: TextStyle(
+                        fontSize: 10.5, fontWeight: active ? FontWeight.w800 : FontWeight.w600,
+                        color: active ? selectedColor : s.onSurfaceVariant,
+                      )),
+                  ]),
+                ),
+              ),
+            ));
+          }
+          return Container(
+            padding: const EdgeInsets.fromLTRB(6, 3, 6, 5),
+            decoration: BoxDecoration(border: Border(bottom: BorderSide(color: s.outlineVariant))),
+            child: twoRows
+              ? Column(children: [
+                Expanded(child: Row(children: [for (var i = 0; i < 3; i++) tab(i)])),
+                const SizedBox(height: 3),
+                Expanded(child: Row(children: [for (var i = 3; i < 6; i++) tab(i)])),
+              ])
+              : Row(children: [for (var i = 0; i < 6; i++) tab(i)]),
+          );
+        },
+      ),
     );
   }
 
   @override
-  bool shouldRebuild(covariant _ProfileTabHeaderDelegate oldDelegate) => false;
+  bool shouldRebuild(covariant _ProfileTabHeaderDelegate oldDelegate) =>
+      oldDelegate.extent != extent || oldDelegate.twoRows != twoRows;
 }
 
 /// Complete Cosmetic Customization Studio — preview before equipping, all 12 piece variants per unlocked Army.
@@ -866,7 +954,9 @@ class RelicShowcaseScreen extends ConsumerWidget {
           ),
           const SizedBox(height: 12),
           ...tiers.map((tier) {
-            final unlocked = app.counters.verifiedRankedWins >= tier.requiredVerifiedWins;
+            final earned = app.counters.verifiedRankedWins >= tier.requiredVerifiedWins;
+            final gifted = app.ownerRelicIds.contains(tier.id);
+            final unlocked = earned || gifted;
             final equipped = app.cosmetics.equippedRelicId == tier.id;
             return Padding(
               padding: const EdgeInsets.only(bottom: 8),
@@ -874,7 +964,7 @@ class RelicShowcaseScreen extends ConsumerWidget {
                 child: ListTile(
                   leading: RelicBadgeWidget(tier: tier, size: 28),
                   title: Text(tier.name, style: const TextStyle(fontWeight: FontWeight.w700)),
-                  subtitle: Text('${tier.requiredVerifiedWins}+ verified ranked wins'),
+                  subtitle: Text(gifted && !earned ? 'Owner cosmetic access · not earned' : '${tier.requiredVerifiedWins}+ verified ranked wins'),
                   trailing: unlocked
                       ? (equipped
                           ? const Text('Equipped', style: TextStyle(color: AscendraColors.success, fontWeight: FontWeight.w700, fontSize: 12))
@@ -1179,6 +1269,7 @@ class AuthScreen extends ConsumerStatefulWidget {
 
 class _AuthScreenState extends ConsumerState<AuthScreen> {
   bool _isRegister = false;
+  String? _countryChoice;
   final _userCtrl = TextEditingController();
   final _emailCtrl = TextEditingController();
   final _passCtrl = TextEditingController();
@@ -1340,6 +1431,10 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
   Widget build(BuildContext context) {
     final app = ref.watch(appStateProvider);
     final notifier = ref.read(appStateProvider.notifier);
+    final upgradingGuest = app.isGuest && notifier.apiClient.authenticatedUserId != null;
+    final previousCountry = CountryInfo.byCode(app.countryCode);
+    final suggested = CountryInfo.suggestFromRegion(PlatformDispatcher.instance.locale.countryCode);
+    final country = CountryInfo.byCode(_countryChoice ?? (upgradingGuest || previousCountry.code != 'UN' ? previousCountry.code : suggested?.code));
     return Scaffold(
       appBar: AppBar(title: Text(_isRegister ? 'Create Account' : 'Sign In')),
       body: ListView(
@@ -1413,6 +1508,19 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
             ),
           if (_isRegister) ...[
             const SizedBox(height: 10),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: CountryFlagWidget(countryCode: country.code, countryName: country.name, width: 28, height: 20),
+              title: const Text('Country / Region (optional)'),
+              subtitle: Text('${country.name} • edit or hide your flag later'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: _loading ? null : () async {
+                final picked = await showCountryPickerSheet(context, selectedCode: country.code);
+                if (picked != null && mounted) setState(() => _countryChoice = picked.code);
+              },
+            ),
+            const Text('Suggested from device region when available. Choose International / Unspecified if you prefer.', style: TextStyle(fontSize: 11.5)),
+            const SizedBox(height: 10),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
               decoration: BoxDecoration(
@@ -1482,7 +1590,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                       _error = null;
                     });
                     final err = _isRegister
-                        ? await notifier.registerWithBackend(_userCtrl.text, _emailCtrl.text, _passCtrl.text)
+                        ? await notifier.registerWithBackend(_userCtrl.text, _emailCtrl.text, _passCtrl.text, countryCode: upgradingGuest && _countryChoice == null ? null : country.code)
                         : await notifier.loginWithBackend(_emailCtrl.text, _passCtrl.text);
                     if (!mounted) return;
                     setState(() {

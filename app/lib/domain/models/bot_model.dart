@@ -199,7 +199,9 @@ class BotEntry {
 
 class BotProgressState {
   final String botId;
-  final bool unlocked;
+  final bool _baseUnlocked;
+  final bool ownerUnlocked;
+  bool get unlocked => _baseUnlocked || ownerUnlocked;
   final bool defeatedOnce;
   final int conquestWins;
   final int rewardEligibleWinsPostOwnership;
@@ -210,7 +212,8 @@ class BotProgressState {
 
   const BotProgressState({
     required this.botId,
-    this.unlocked = false,
+    bool unlocked = false,
+    this.ownerUnlocked = false,
     this.defeatedOnce = false,
     this.conquestWins = 0,
     this.rewardEligibleWinsPostOwnership = 0,
@@ -218,10 +221,11 @@ class BotProgressState {
     this.lossCount = 0,
     this.practiceGames = 0,
     this.bestPerformance = 'None yet',
-  });
+  }) : _baseUnlocked = unlocked;
 
   BotProgressState copyWith({
     bool? unlocked,
+    bool? ownerUnlocked,
     bool? defeatedOnce,
     int? conquestWins,
     int? rewardEligibleWinsPostOwnership,
@@ -232,7 +236,8 @@ class BotProgressState {
   }) {
     return BotProgressState(
       botId: botId,
-      unlocked: unlocked ?? this.unlocked,
+      unlocked: unlocked ?? _baseUnlocked,
+      ownerUnlocked: ownerUnlocked ?? this.ownerUnlocked,
       defeatedOnce: defeatedOnce ?? this.defeatedOnce,
       conquestWins: conquestWins ?? this.conquestWins,
       rewardEligibleWinsPostOwnership:
@@ -246,7 +251,8 @@ class BotProgressState {
 
   Map<String, dynamic> toJson() => {
         'botId': botId,
-        'unlocked': unlocked,
+        'unlocked': _baseUnlocked,
+        'ownerUnlocked': ownerUnlocked,
         'defeatedOnce': defeatedOnce,
         'conquestWins': conquestWins,
         'rewardEligibleWinsPostOwnership': rewardEligibleWinsPostOwnership,
@@ -259,6 +265,7 @@ class BotProgressState {
   factory BotProgressState.fromJson(Map<String, dynamic> j) => BotProgressState(
         botId: j['botId'] as String,
         unlocked: j['unlocked'] as bool? ?? false,
+        ownerUnlocked: j['ownerUnlocked'] as bool? ?? false,
         defeatedOnce: j['defeatedOnce'] as bool? ?? false,
         conquestWins: j['conquestWins'] as int? ?? 0,
         rewardEligibleWinsPostOwnership: j['rewardEligibleWinsPostOwnership'] as int? ?? 0,

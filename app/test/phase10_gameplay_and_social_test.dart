@@ -12,6 +12,9 @@ void main() {
         'Draw on time · insufficient mating material');
       expect(formatTerminationReason('checkmate', isDraw: false, isWin: false, neutral: true), 'Checkmate');
       expect(formatTerminationReason('checkmate', isDraw: false, isWin: true), 'You won by checkmate');
+      expect(formatTerminationReason('disconnect_timeout', isDraw: false, isWin: true), 'Opponent disconnected');
+      expect(formatTerminationReason('disconnect_timeout', isDraw: true, isWin: false), 'Draw by disconnection');
+      expect(formatTerminationReason('seventy_five_move_rule', isDraw: true, isWin: false), 'Draw by move rule');
       expect(formatTerminationReason('stalemate', isDraw: true, isWin: false), 'Draw by stalemate');
       expect(formatTerminationReason('threefold_repetition', isDraw: true, isWin: false), 'Draw by repetition');
       expect(formatTerminationReason('ai_engine_unavailable', isDraw: false, isWin: false, isAbort: true),

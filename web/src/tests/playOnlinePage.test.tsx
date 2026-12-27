@@ -172,6 +172,23 @@ describe('PlayOnlinePage regressions', () => {
     expect((screen.getByRole('button', { name: 'Draw' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it('offers a rule claim only on our turn and anchors clocks to server time after reconnect', () => {
+    vi.useFakeTimers();
+    vi.spyOn(performance,'now').mockReturnValue(100);
+    setup();
+    const base={id:'repetition',whiteUserId:'human',blackUserId:'opponent',currentFen:initialFen,status:'active',
+      initialSeconds:60,incrementSeconds:0,serverTimestampMs:10000,lastMoveAtMs:7000,
+      whiteTimeMs:60000,blackTimeMs:50000,moves:[],revision:1,drawClaimReason:'threefold_repetition'};
+    emit('match:state',base);
+    expect(screen.getByText('0:57')).toBeTruthy();
+    expect(screen.getByText('0:50')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button',{name:'Claim draw (repetition)'}));
+    expect(mocks.emitter).toHaveBeenCalledWith('match:claim_draw',{matchId:'repetition'});
+    const next = new Chess(); next.move('e4');
+    emit('match:moved',{match:{...base,currentFen:next.fen(),revision:2,moves:[{uci:'e2e4',san:'e4'}]}});
+    expect(screen.queryByRole('button',{name:'Claim draw (repetition)'})).toBeNull();
+  });
+
   it('charges missed timer callbacks and applies a Fischer increment after both local moves', () => {
     vi.useFakeTimers();
     const now = vi.spyOn(performance, 'now').mockReturnValue(100);

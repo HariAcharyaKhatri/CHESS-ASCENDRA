@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Check, Copy, Swords } from 'lucide-react';
 import { CATEGORY_LABEL, classifyTimeControl, matchModeIsRanked, matchModeLabel } from '../chess/timeCategory';
@@ -46,6 +46,7 @@ export const FriendsPage: React.FC = () => {
   const [selectedTc, setSelectedTc] = useState(CHALLENGE_PRESETS[2]);
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<any[]>([]);
+  const searchGeneration = useRef(0);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
@@ -76,11 +77,15 @@ export const FriendsPage: React.FC = () => {
   useEffect(() => { setBlocked([]); if (user && tab === 'blocked') void loadBlocked(); }, [user, tab]);
 
   const searchUsers = async () => {
-    if (!query.trim()) return;
+    const term = query.trim();
+    if (!term) return;
+    const generation = ++searchGeneration.current;
+    setErr(null);
+    setResults([]);
     try {
-      const d = await apiRequest(`/api/v1/users/search?q=${encodeURIComponent(query.trim())}`);
-      setResults(d.users ?? []);
-    } catch (e: any) { setErr(e.message); }
+      const d = await apiRequest(`/api/v1/users/search?q=${encodeURIComponent(term)}`);
+      if (generation === searchGeneration.current) setResults(d.users ?? []);
+    } catch (e: any) { if (generation === searchGeneration.current) setErr(e.message); }
   };
 
   if (!user) {
@@ -195,7 +200,7 @@ export const FriendsPage: React.FC = () => {
           <div className="card">
             <h3 style={{ marginTop: 0 }}>Find Players</h3>
             <div style={{ display: 'flex', gap: 6, marginBottom: 10 }}>
-              <input className="input" placeholder="Search username…" value={query} onChange={(e) => setQuery(e.target.value)} />
+              <input className="input" placeholder="Search username…" value={query} onChange={(e) => { ++searchGeneration.current; setQuery(e.target.value); setResults([]); }} />
               <button className="btn btn-sm" onClick={searchUsers}>Search</button>
             </div>
             {results.map((u) => (
@@ -330,6 +335,10 @@ export const PrivateRoomsPage: React.FC = () => {
   const { user } = useAuth();
   const nav = useNavigate();
   const [room, setRoom] = useState<any | null>(null);
+  const inspectingGeneration = useRef(0);
+  const replacingRoom = useRef(false);
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (copyTimer.current) clearTimeout(copyTimer.current); }, []);
   const [joinCode, setJoinCode] = useState('');
   const [roomMode, setRoomMode] = useState<'ranked' | 'casual'>('casual');
   const [joinPreview, setJoinPreview] = useState<any | null>(null);
@@ -348,7 +357,7 @@ export const PrivateRoomsPage: React.FC = () => {
         const result = await apiRequest(`/api/v1/rooms/${encodeURIComponent(code)}`);
         if (!cancelled && result.match?.id) nav(`/play?matchId=${encodeURIComponent(result.match.id)}`, { replace: true });
       } catch (e: any) {
-        if (!cancelled && e.status === 404) {
+        if (!cancelled && !replacingRoom.current && e.status === 404) {
           setRoom(null);
           setMsg(null);
           setErr('Room expired. Generate a new room ID.');
@@ -373,25 +382,61 @@ export const PrivateRoomsPage: React.FC = () => {
   const createRoom = async () => {
     setBusy(true); setErr(null); setMsg(null);
     try {
-      if (room?.roomCode) await apiRequest(`/api/v1/rooms/${room.roomCode}`, { method: 'DELETE' }).catch(() => {});
+      if (room?.roomCode) {
+        replacingRoom.current = true;
+        const path = `/api/v1/rooms/${encodeURIComponent(room.roomCode)}`;
+        const result = await apiRequest<{ cancelled: boolean }>(path, { method: 'DELETE' });
+        if (!result.cancelled) {
+          // The old code may have started a match while the host clicked Replace.
+          // Only a confirmed missing/expired room is safe to replace.
+          let existing;
+          let missing = false;
+          try { existing = await apiRequest(path); }
+          catch (e: any) { if (e.status !== 404) throw e; missing = true; }
+          if (existing?.match?.id) {
+            nav(`/play?matchId=${encodeURIComponent(existing.match.id)}`, { replace: true });
+            return;
+          }
+          if (!missing) throw new Error('The existing room could not be cancelled. Try again.');
+        }
+        setRoom(null);
+      }
+      setCopied(false);
       const created = await apiRequest('/api/v1/rooms', {
         method: 'POST',
         body: { timeControlLabel: tc.label, initialSeconds: tc.initialSeconds, incrementSeconds: tc.incrementSeconds, mode: roomMode },
       });
       setRoom(created);
       setMsg('Room created! Share the code below.');
-    } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
+    } catch (e: any) { setErr(e.message); } finally { replacingRoom.current = false; setBusy(false); }
+  };
+
+  const copyCode = async () => {
+    if (!room?.roomCode) return;
+    setCopied(false);
+    setErr(null);
+    if (copyTimer.current) clearTimeout(copyTimer.current);
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable');
+      await navigator.clipboard.writeText(room.roomCode);
+      setCopied(true);
+      copyTimer.current = setTimeout(() => setCopied(false), 1500);
+    } catch {
+      setErr('Could not access the clipboard. Select and copy the room code manually.');
+    }
   };
 
   const previewRoom = async () => {
     if (!joinCode.trim()) return;
     const code = joinCode.trim().toUpperCase();
+    const generation = ++inspectingGeneration.current;
     setBusy(true); setErr(null); setJoinPreview(null);
     try {
       const result = await apiRequest(`/api/v1/rooms/${encodeURIComponent(code)}`);
+      if (generation !== inspectingGeneration.current) return;
       if (!result.room || result.room.roomCode !== code || result.room.status !== 'open') throw new Error('This room is not available.');
       setJoinPreview(result.room);
-    } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
+    } catch (e: any) { if (generation === inspectingGeneration.current) setErr(e.message); } finally { setBusy(false); }
   };
   const joinRoom = async () => {
     if (!joinPreview || joinPreview.roomCode !== joinCode.trim().toUpperCase()) return;
@@ -445,7 +490,7 @@ export const PrivateRoomsPage: React.FC = () => {
               <div className="tiny muted">Active Room ({room.timeControlLabel} · {matchModeLabel(room.mode)}) · expires after 30 min unused</div>
               {(tc.label !== room.timeControlLabel || matchModeIsRanked(room.mode) !== (roomMode === 'ranked')) && <p className="tiny muted">Generate a new ID to use {tc.label} · {matchModeLabel(roomMode)}.</p>}
               <div style={{ fontSize: '1.6rem', fontWeight: 900, letterSpacing: '0.14em', margin: '6px 0', color: 'var(--accent)' }}>{room.roomCode}</div>
-              <button className="btn btn-sm" onClick={() => { navigator.clipboard?.writeText(room.roomCode); setCopied(true); setTimeout(() => setCopied(false), 1500); }}>
+              <button className="btn btn-sm" disabled={busy} onClick={() => void copyCode()}>
                 {copied ? <Check size={14} /> : <Copy size={14} />} {copied ? 'Copied!' : 'Copy Code'}
               </button>
             </div>
@@ -454,7 +499,7 @@ export const PrivateRoomsPage: React.FC = () => {
         <div className="card">
           <h3 style={{ marginTop: 0 }}>Join a Room</h3>
           <label className="label">Room Code</label>
-          <input className="input" placeholder="e.g. A1B2C3" value={joinCode} onChange={(e) => { setJoinCode(e.target.value.toUpperCase()); setJoinPreview(null); }} style={{ marginBottom: 10 }} />
+          <input className="input" placeholder="e.g. A1B2C3" value={joinCode} onChange={(e) => { ++inspectingGeneration.current; setJoinCode(e.target.value.toUpperCase()); setJoinPreview(null); }} style={{ marginBottom: 10 }} />
           <button className="btn btn-block" disabled={busy || !joinCode.trim()} onClick={previewRoom}>Inspect Room</button>
           {joinPreview && <div className="card-elevated" style={{ marginTop: 10 }}>
             <strong>{joinPreview.timeControlLabel} · {matchModeLabel(joinPreview.mode)}</strong>

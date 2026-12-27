@@ -34,6 +34,14 @@ String formatTerminationReason(
         ? 'You won by checkmate'
         : 'You lost by checkmate';
   }
+  if (r.contains('disconnect')) {
+    if (isDraw) return 'Draw by disconnection';
+    return neutral
+        ? 'Disconnection'
+        : isWin
+        ? 'Opponent disconnected'
+        : 'Lost due to disconnection';
+  }
   if (r.contains('timeout') || r.contains('time')) {
     return isDraw
         ? 'Draw on time'
@@ -50,13 +58,6 @@ String formatTerminationReason(
         ? 'Your opponent resigned'
         : 'You resigned';
   }
-  if (r.contains('disconnect')) {
-    return neutral
-        ? 'Disconnection'
-        : isWin
-        ? 'Opponent disconnected'
-        : 'Lost due to disconnection';
-  }
   if (r.contains('stalemate')) return 'Draw by stalemate';
   if (r.contains('repetition') ||
       r.contains('threefold') ||
@@ -64,7 +65,7 @@ String formatTerminationReason(
     return 'Draw by repetition';
   }
   if (r.contains('insufficient')) return 'Draw by insufficient material';
-  if (r.contains('50') || r.contains('75') || r.contains('fifty')) {
+  if (r.contains('50') || r.contains('75') || r.contains('fifty') || r.contains('seventy_five')) {
     return 'Draw by move rule';
   }
   if (isDraw || r.contains('agreement')) return 'Draw by agreement';

@@ -12,6 +12,7 @@ import '../../domain/chess/chess_game_controller.dart';
 import '../../domain/models/bot_model.dart';
 import '../../domain/models/country_catalog.dart';
 import '../../domain/services/ai_fallback_offer.dart';
+import '../../domain/services/online_clock_snapshot.dart';
 import '../../domain/relics/relic_system.dart';
 import '../../domain/updates/app_update_service.dart';
 import '../../domain/voice/voice_move_resolver.dart';
@@ -139,6 +140,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
   final Stopwatch _clockElapsed = Stopwatch();
   DateTime? _matchStartedAt;
   bool _timeoutClaimSent = false;
+  String? _drawClaimReason;
   bool _drawOfferedByMe = false;
   bool _drawOfferedByOpponent = false;
   bool _resignInFlight = false;
@@ -210,7 +212,24 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     // Phase 3: NEVER auto-initialize or activate Voice Chess on match start!
   }
 
+  void _applyServerClocks(Map data) {
+    final clocks = onlineClockSnapshot(
+      whiteMs: (data['whiteTimeMs'] as num?)?.toInt() ?? _whiteMs,
+      blackMs: (data['blackTimeMs'] as num?)?.toInt() ?? _blackMs,
+      whiteTurn: (data['currentFen']?.toString().split(' ').elementAtOrNull(1) ??
+          (_game.turn == Side.white ? 'w' : 'b')) == 'w',
+      running: data['status'] == 'active',
+      serverTimestampMs: data['serverTimestampMs'] as num?,
+      lastMoveAtMs: data['lastMoveAtMs'] as num?,
+    );
+    _whiteMs = clocks.white;
+    _blackMs = clocks.black;
+  }
+
   void _applyDrawOfferSnapshot(Map data) {
+    if (data.containsKey('drawClaimReason')) {
+      _drawClaimReason = data['drawClaimReason']?.toString();
+    }
     if (!data.containsKey('drawOfferedBy')) return;
     final offeredBy = data['drawOfferedBy']?.toString();
     final me = ref.read(appStateProvider.notifier).apiClient.authenticatedUserId;
@@ -325,8 +344,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
         _syncIdentityAndTimeControl(res);
         _applyDrawOfferSnapshot(res);
         _clockElapsed..reset()..start();
-        if (res['whiteTimeMs'] is num) _whiteMs = (res['whiteTimeMs'] as num).toInt();
-        if (res['blackTimeMs'] is num) _blackMs = (res['blackTimeMs'] as num).toInt();
+        _applyServerClocks(res);
       });
       if (_identityConfirmed && res['status'] == 'waiting_for_players' && _readySentForMatchId != matchId) {
         _readySentForMatchId = matchId;
@@ -620,8 +638,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
         _applyDrawOfferSnapshot(data);
         _waitingForPlayers = false;
         _opponentDiscSeconds = null;
-        _whiteMs = (data['whiteTimeMs'] as num?)?.toInt() ?? _whiteMs;
-        _blackMs = (data['blackTimeMs'] as num?)?.toInt() ?? _blackMs;
+        _applyServerClocks(data);
         _clockElapsed..reset()..start();
         _matchStartedAt ??= DateTime.now();
         _status = 'Match live — ${_mySide == Side.white ? "White" : "Black"}';
@@ -694,8 +711,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
           setState(() {
             _game = rebuilt;
             _lastProcessedPly = rebuilt.moves.length;
-            _whiteMs = (data['whiteTimeMs'] as num?)?.toInt() ?? _whiteMs;
-            _blackMs = (data['blackTimeMs'] as num?)?.toInt() ?? _blackMs;
+            _applyServerClocks(data);
             _timeoutClaimSent = false;
             _waitingForPlayers = waiting;
             _applyDrawOfferSnapshot(data);
@@ -779,8 +795,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
         setState(() {
           _game = candidate;
           _lastProcessedPly = serverPly > 0 ? serverPly : candidate.moves.length;
-          _whiteMs = (match['whiteTimeMs'] as num?)?.toInt() ?? _whiteMs;
-          _blackMs = (match['blackTimeMs'] as num?)?.toInt() ?? _blackMs;
+          _applyServerClocks(match);
           _timeoutClaimSent = false;
           _applyDrawOfferSnapshot(match);
           _clockElapsed..reset()..start();
@@ -933,8 +948,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     _resignFallbackTimer?.cancel();
     _clockTimer?.cancel();
     _clockElapsed.stop();
-    _whiteMs = (data['whiteTimeMs'] as num?)?.toInt() ?? _whiteMs;
-    _blackMs = (data['blackTimeMs'] as num?)?.toInt() ?? _blackMs;
+    _applyServerClocks(data);
     _discTimer?.cancel();
     _roomPollTimer?.cancel();
     _searchTimer?.cancel();
@@ -1071,6 +1085,14 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       apDelta: _apAwardedMe,
       isVerifiedServer: data['verificationLevel'] == 'human_online_authoritative' || data['verificationLevel'] == 'server_authoritative' || data['ratingSystem'] == 'overall_v1' || isCategoryRating,
       historyMetadata: {
+        if (_whiteParticipant?.isAi == true)
+          'whiteAiIdentityId': _whiteParticipant?.id
+        else
+          'whiteUserId': _whiteUserId ?? _whiteParticipant?.id,
+        if (_blackParticipant?.isAi == true)
+          'blackAiIdentityId': _blackParticipant?.id
+        else
+          'blackUserId': _blackUserId ?? _blackParticipant?.id,
         'playerColor': _mySide == Side.white ? 'white' : 'black',
         'timeControlLabel': _activeTc.label,
         'timeCategory': resultCategory,
@@ -1259,8 +1281,10 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
         rawMoves: match?['moves'],
       );
       _lastProcessedPly = _game.moves.length;
-      _whiteMs = (match?['whiteTimeMs'] as num?)?.toInt() ?? _activeTc.initialSeconds * 1000;
-      _blackMs = (match?['blackTimeMs'] as num?)?.toInt() ?? _activeTc.initialSeconds * 1000;
+      _whiteMs = _activeTc.initialSeconds * 1000;
+      _blackMs = _activeTc.initialSeconds * 1000;
+      if (match != null) _applyServerClocks(match);
+      _drawClaimReason = null;
       _drawOfferedByMe = false;
       _drawOfferedByOpponent = false;
       if (match != null) _applyDrawOfferSnapshot(match);
@@ -1305,6 +1329,15 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
         }
       } catch (_) {}
     });
+  }
+
+  void _claimRuleDraw() {
+    if (_matchId == null || _endedBanner != null || !_identityConfirmed ||
+        _waitingForPlayers || _game.turn != _mySide || _drawClaimReason == null ||
+        _socket?.connected != true) {
+      return;
+    }
+    _socket?.emit('match:claim_draw', {'matchId': _matchId});
   }
 
   void _offerDraw() {
@@ -1890,6 +1923,17 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                           boardRevealedTemporarily: !app.voicePreferences.boardRevealedTemporarily,
                         ),
                       ),
+                ),
+              if (_drawClaimReason != null && _endedBanner == null &&
+                  _identityConfirmed && !_waitingForPlayers && _game.turn == _mySide)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+                  child: OutlinedButton.icon(
+                    icon: const Icon(Icons.handshake_outlined, size: 17),
+                    onPressed: _socket?.connected == true ? _claimRuleDraw : null,
+                    label: Text(_drawClaimReason == 'threefold_repetition'
+                        ? 'Claim draw · repetition' : 'Claim draw · 50 moves'),
+                  ),
                 ),
               if (_drawOfferedByOpponent && _endedBanner == null)
                 Container(

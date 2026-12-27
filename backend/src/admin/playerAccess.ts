@@ -8,6 +8,12 @@ const securityForStore = new WeakMap<AscendraStore, AdminSecurity>();
 export function bindAdminAccess(store: AscendraStore, admin: AdminSecurity): void {
   securityForStore.set(store, admin);
 }
+// Only the immutable startup owner config is authoritative. This is a
+// private entitlement, not a role claim, username, email or request flag.
+export function ownerEntitled(store: AscendraStore, userId: string): boolean {
+  const user=store.users.get(userId);
+  return Boolean(user && !user.isGuest && user.status==='active' && securityForStore.get(store)?.isOwner(userId));
+}
 export function playerRestricted(store: AscendraStore, userId: string, type: RestrictionType): boolean {
   return securityForStore.get(store)?.hasRestriction(userId, type) ?? false;
 }
