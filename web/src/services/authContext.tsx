@@ -51,6 +51,7 @@ interface AuthCtx {
   loading: boolean;
   sessionError: string | null;
   refreshUser: () => Promise<void>;
+  confirmAvatarVersion: (ownerId: string, expectedToken: string | null, version: number) => boolean;
   setSession: (token: string, user: UserSummary) => void;
   logout: () => void;
 }
@@ -61,6 +62,7 @@ const AuthContext = createContext<AuthCtx>({
   loading: false,
   sessionError: null,
   refreshUser: async () => {},
+  confirmAvatarVersion: () => false,
   setSession: () => {},
   logout: () => {},
 });
@@ -143,6 +145,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setLoading(false);
   }, []);
 
+  const confirmAvatarVersion = useCallback((ownerId: string, expectedToken: string | null, version: number) => {
+    if (!expectedToken || sessionToken.current !== expectedToken || getStoredToken() !== expectedToken ||
+        !Number.isInteger(version) || version < 0) return false;
+    // Ignore any refresh started before the confirmed upload/delete response.
+    generation.current += 1;
+    setUser(current => current?.id === ownerId ? { ...current, profile: { ...current.profile, avatarVersion: version }} : current);
+    setLoading(false);
+    return true;
+  }, []);
+
   const logout = useCallback(() => {
     generation.current += 1;
     sessionToken.current = null;
@@ -154,7 +166,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   return (
-    <AuthContext.Provider value={{ user, token, loading, sessionError, refreshUser, setSession, logout }}>
+    <AuthContext.Provider value={{ user, token, loading, sessionError, refreshUser, confirmAvatarVersion, setSession, logout }}>
       {children}
     </AuthContext.Provider>
   );

@@ -24,6 +24,7 @@ export interface CampaignMoveResponse {
     initialFen: string;
     currentFen: string;
     pgn: string;
+    createdAt?: string;
     status: string;
     outcome: string | null;
     terminationReason: string | null;

@@ -1,4 +1,8 @@
 import 'dart:async';
+import 'package:dartchess/dartchess.dart';
+import 'package:chess_ascendra/features/gameplay/gameplay_screen.dart';
+import 'package:chess_ascendra/shared/widgets/ascendra_logo.dart';
+import 'package:chess_ascendra/shared/widgets/chess_board_widget.dart';
 import 'dart:io' as io;
 import 'dart:ui' as ui;
 
@@ -150,6 +154,9 @@ Future<void> _capture(
 
 
 class _FixtureApi extends AscendraApiClient {
+  String? fixtureUserId;
+  @override
+  String? get authenticatedUserId => fixtureUserId;
   _FixtureApi() : super(baseUrl: 'http://127.0.0.1:3000');
   @override
   Future<String?> loadToken() async => 'fixture';
@@ -190,8 +197,8 @@ class _FixtureApi extends AscendraApiClient {
 }
 
 Future<void> _show(WidgetTester tester, Widget child, _FixtureApi api,
-    GlobalKey boundary, {double width=390, double scale=1}) async {
-  tester.view.physicalSize = Size(width,844);
+    GlobalKey boundary, {double width=390, double height=844, double scale=1}) async {
+  tester.view.physicalSize = Size(width,height);
   tester.view.devicePixelRatio = 1;
   tester.platformDispatcher.textScaleFactorTestValue=scale;
   addTearDown(() {
@@ -282,4 +289,65 @@ void main() {
     expect(tester.takeException(),isNull);
     await _capture(tester,boundary,'Android-Public-Profile-390');
   });
+  testWidgets('Signed-in practice game renders uploaded photo for own black side only', (tester) async {
+    final api=_FixtureApi()..fixtureUserId='me'..cachedAvatarVersion=7;
+    final boundary=GlobalKey();
+    // A generated dummy image proves actual Image.network painting without
+    // network access, production session, or the user's private photo.
+    const url='http://127.0.0.1:3000/api/v1/profiles/me/avatar?size=thumb&v=7';
+    final image=await tester.runAsync(() async {
+      final recorder=ui.PictureRecorder();
+      final canvas=Canvas(recorder);
+      canvas.drawRect(const Rect.fromLTWH(0,0,64,64),Paint()..color=const Color(0xFF247C70));
+      canvas.drawCircle(const Offset(32,23),12,Paint()..color=const Color(0xFFF7D3AB));
+      canvas.drawOval(const Rect.fromLTWH(12,38,40,35),Paint()..color=const Color(0xFFFAE4CE));
+      return recorder.endRecording().toImage(64,64);
+    });
+    final provider=const NetworkImage(url);
+    PaintingBinding.instance.imageCache.putIfAbsent(provider,
+      ()=>OneFrameImageStreamCompleter(Future.value(ImageInfo(image:image!))));
+    addTearDown(()=>PaintingBinding.instance.imageCache.evict(provider));
+    await _show(tester, Consumer(builder:(context,ref,_) {
+      final bot=ref.read(bootstrapProvider).config.bots.first;
+      return GameplayScreen(config: GameplayConfig(
+        mode: GameModeType.botPractice, bot:bot, forcePracticeOnly:true,
+        playerSide:Side.black,
+        initialFen:'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1',
+      ));
+    }),api,boundary);
+    await tester.pumpAndSettle();
+    final avatars=tester.widgetList<PlayerAvatarWidget>(find.byType(PlayerAvatarWidget)).toList();
+    expect(avatars.where((avatar)=>avatar.avatarUrl==url),hasLength(1));
+    expect(find.text('Ascendra Player'),findsOneWidget);
+    expect(find.byWidgetPredicate((widget) => widget is RawImage && widget.image != null && image!.isCloneOf(widget.image!)),findsOneWidget);
+    final board = tester.getRect(find.byType(ChessBoardWidget));
+    final top = tester.getRect(find.byType(KingAvatarWidget));
+    final bottom = tester.getRect(find.byWidgetPredicate((widget) => widget is PlayerAvatarWidget && widget.avatarUrl == url));
+    expect(board.top-top.bottom,lessThan(16));
+    expect(bottom.top-board.bottom,lessThan(16));
+    expect(tester.takeException(),isNull);
+    await _capture(tester,boundary,'Phase17-Android-Own-Avatar-390');
+  });
+
+  testWidgets('Compact 320x568 local gameplay keeps players beside stable board and controls reachable', (tester) async {
+    final boundary=GlobalKey(); final api=_FixtureApi();
+    await _show(tester,const GameplayScreen(config: GameplayConfig(mode:GameModeType.passAndPlay)),
+      api,boundary,width:320,height:568,scale:1.15);
+    await tester.pumpAndSettle();
+    final boardFinder=find.byType(ChessBoardWidget);
+    final board=tester.getRect(boardFinder);
+    final players=find.byType(PlayerAvatarWidget);
+    expect(players,findsNWidgets(2));
+    expect(board.top-tester.getRect(players.first).bottom,lessThan(16));
+    expect(tester.getRect(players.last).top-board.bottom,lessThan(16));
+    expect(find.text('Resign').hitTestable(),findsOneWidget);
+    expect(find.text('Pass & Play'),findsOneWidget);
+    expect(find.text('PRACTICE ONLY'),findsNothing);
+    await tester.tap(find.text('Flip'));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(boardFinder),board);
+    expect(tester.takeException(),isNull);
+    await _capture(tester,boundary,'Phase17-Android-Compact-Gameplay-320');
+  });
+
 }

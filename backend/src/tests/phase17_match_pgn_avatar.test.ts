@@ -1,0 +1,145 @@
+import { Chess } from 'chess.js';
+import request from 'supertest';
+import sharp from 'sharp';
+import { describe, expect, it } from 'vitest';
+import { createApp } from '../app.js';
+import { loadConfig } from '../config/index.js';
+import { AscendraStore } from '../store/inMemoryStore.js';
+import { signAccessToken } from '../auth/authService.js';
+import { reconcileStoredAvatarVersions, serializeStorePayload, hydrateStoreFromPayload } from '../database/postgresPersistence.js';
+import { MemoryAvatarStorage } from '../modules/avatars/avatarService.js';
+import { computeCanonicalPgnHash } from '../modules/reviews/reviewService.js';
+
+function setup() {
+  const config = loadConfig();
+  const store = new AscendraStore(config);
+  const user = store.createUser({username:'PgnWhite',email:'pgnwhite@test.example',password:'Password123!'});
+  const black = store.createUser({username:'PgnBlack',email:'pgnblack@test.example',password:'Password123!'});
+  const token = signAccessToken({sub:user.id,username:user.username,role:'player',isGuest:false}, config.jwtSecret);
+  return {config,store,user,black,token};
+}
+
+describe('Phase 17 PGN and avatar contracts', () => {
+  it('keeps PGN results, names, dates, legal moves and review hash correct for completed and old online matches', async () => {
+    const {config,store,user,black,token}=setup();
+    const match=store.createOnlineMatch({mode:'friend_online',timeCategory:'blitz',timeControlLabel:'5+3',initialSeconds:300,incrementSeconds:3,whiteUserId:user.id,blackUserId:black.id});
+    match.createdAt='2026-12-26T23:59:00.000Z';
+    const ucis=['e2e4','e7e5','f1c4','b8c6','d1h5','g8f6','h5f7'];
+    for (let i=0;i<ucis.length;i++) store.applyOnlineMove(match.id,i%2===0?user.id:black.id,ucis[i]);
+    expect(match.status).toBe('completed');
+    expect(match.pgn).toContain('[Date "2026.12.26"]');
+    expect(match.pgn).toContain('[White "PgnWhite"]');
+    expect(match.pgn).toContain('[Black "PgnBlack"]');
+    expect(match.pgn).toContain('[Result "1-0"]');
+    expect(match.pgn).toContain('[TimeControl "300+3"]');
+    expect(match.pgn).toMatch(/Qxf7# 1-0$/);
+    expect(match.pgnHash).toBe(computeCanonicalPgnHash(match.initialFen,ucis));
+    // Simulate existing DB row with chess.js placeholder headers, without modifying actual DB.
+    const replay = new Chess();
+    for(const uci of ucis) replay.move({from:uci.slice(0,2),to:uci.slice(2,4)});
+    match.pgn=replay.pgn();
+    const oldPgn=match.pgn;
+    const response=await request(createApp(store,config)).get('/api/v1/matches/'+match.id).set('Authorization','Bearer '+token).expect(200);
+    expect(response.body.pgn).toContain('[Result "1-0"]');
+    const loaded = new Chess(); loaded.loadPgn(response.body.pgn);
+    expect(loaded.fen()).toBe(match.currentFen);
+    expect(loaded.history()).toHaveLength(7);
+    expect(match.pgn).toBe(oldPgn); // API-only repair for historical rows.
+  });
+  it('campaign returns actual player avatar, king identity and custom-FEN PGN before/after a mate', async () => {
+    const {config,store,user,token}=setup();
+    store.profiles.get(user.id)!.avatarVersion=31;
+    const app=createApp(store,config);
+    const bot=config.registry.bots[0];
+    const initialFen='7k/5Q2/6K1/8/8/8/8/8 w - - 0 42';
+    const start=await request(app).post('/api/v1/bots/'+bot.id+'/matches').set('Authorization','Bearer '+token).send({mode:'practice',playerColor:'white',initialFen}).expect(201);
+    const m=start.body.match;
+    expect(m.participants.white.avatarVersion).toBe(31);
+    expect(m.participants.white.avatarUrl).toContain('/avatar?size=thumb&v=31');
+    expect(m.participants.black.displayName).toBe(bot.kingName);
+    expect(m.participants.black.id).toBeNull();
+    expect(m.pgn).toContain('[SetUp "1"]');
+    expect(m.pgn).toContain('[Result "*"]');
+    const chess=new Chess(initialFen);
+    const mate=chess.moves({verbose:true}).find(move=>move.san.endsWith('#'))!;
+    const end=await request(app).post('/api/v1/bots/'+bot.id+'/matches/'+m.id+'/move').set('Authorization','Bearer '+token).send({uci:mate.from+mate.to,expectedPly:0,idempotencyKey:'mate-phase17'}).expect(200);
+    expect(end.body.match.outcome).toBe('white_win');
+    expect(end.body.match.pgn).toContain('[Result "1-0"]');
+    expect(end.body.match.pgn).toContain('42. '+mate.san+' 1-0');
+    const played = new Chess(); played.loadPgn(end.body.match.pgn);
+    expect(played.fen()).toBe(end.body.match.currentFen);
+    const snapshot=await request(app).get('/api/v1/bots/'+bot.id+'/matches/'+m.id).set('Authorization','Bearer '+token).expect(200);
+    expect(snapshot.body.match.pgn).toBe(end.body.match.pgn);
+  });
+  it('repairs legacy unverified SAN and every intermediate board without altering verification or old persisted rows', () => {
+    const {store,user,config}=setup();
+    const bot=config.registry.bots[0];
+    const m=store.startBotMatch(user.id,bot.id,'practice','white').match;
+    const ucis=['e2e4','e7e5','g1f3'];
+    store.completeBotMatch(user.id,m.id,{uciMoves:ucis,terminationReason:'resignation',declaredResult:'loss',idempotencyKey:'phase17-replay'});
+    expect(m.moves.map(move=>move.san)).toEqual(['e4','e5','Nf3']);
+    expect(new Set(m.fenHistory).size).toBe(4);
+    expect(m.verificationLevel).toBe('client_replay_unverified');
+    m.moves=m.moves.map(move=>({...move,san:move.uci,fenAfter:m.initialFen}));
+    m.fenHistory=[m.initialFen];
+    const presented=store.enrichMatchPayload(m);
+    expect(presented.moves.map(move=>move.san)).toEqual(['e4','e5','Nf3']);
+    expect(presented.moves[2].fenAfter).toBe(m.currentFen);
+    expect(presented.verificationLevel).toBe('client_replay_unverified');
+    expect(m.moves[0].san).toBe('e2e4');
+  });
+  it('does not present aborted games as wins and correctly formats resignation without checkmate', () => {
+    const {store,user,black}=setup();
+    const m=store.createOnlineMatch({mode:'friend_online',timeCategory:'rapid',timeControlLabel:'10+0',initialSeconds:600,incrementSeconds:0,whiteUserId:user.id,blackUserId:black.id});
+    store.applyOnlineMove(m.id,user.id,'e2e4');
+    store.applyOnlineMove(m.id,black.id,'e7e5');
+    store.resignOnlineMatch(m.id,user.id);
+    expect(m.pgn).toContain('[Result "0-1"]');
+    expect(m.pgn).toMatch(/e5 0-1$/);
+    expect(store.getDisplayPgn({...m,status:'aborted',outcome:'aborted'})).toMatch(/e5 \*$/);
+  });
+  it('profile history never leaks an active match or a private opponent game to a third party', async () => {
+    const {config,store,user,black}=setup();
+    const viewer=store.createUser({username:'HistoryViewer',email:'historyviewer@test.example',password:'Password123!'});
+    const viewerToken=signAccessToken({sub:viewer.id,username:viewer.username,role:'player',isGuest:false},config.jwtSecret);
+    const m=store.createOnlineMatch({mode:'friend_online',timeCategory:'blitz',timeControlLabel:'5+0',initialSeconds:300,incrementSeconds:0,whiteUserId:user.id,blackUserId:black.id});
+    const path='/api/v1/profiles/'+user.id+'/matches';
+    const app=createApp(store,config);
+    const history=()=>request(app).get(path).set('Authorization','Bearer '+viewerToken);
+    expect((await history().expect(200)).body.total).toBe(0);
+    store.applyOnlineMove(m.id,user.id,'e2e4');
+    store.applyOnlineMove(m.id,black.id,'e7e5');
+    store.resignOnlineMatch(m.id,user.id);
+    expect((await history().expect(200)).body.total).toBe(1);
+    store.profiles.get(black.id)!.privacySettings!.showRecentGames=false;
+    expect((await history().expect(200)).body.total).toBe(0);
+    const own=signAccessToken({sub:user.id,username:user.username,role:'player',isGuest:false},config.jwtSecret);
+    expect((await request(app).get(path+'?page=Infinity&limit=2.5').set('Authorization','Bearer '+own).expect(200)).body).toMatchObject({total:1,page:1,limit:2});
+  });
+  it('persists avatar version before acknowledgement and reconciles a stale snapshot from actual blob metadata', async () => {
+    const {config,store,user,black,token}=setup();
+    const storage=new MemoryAvatarStorage();
+    const saved:number[]=[];
+    const app=createApp(store,config,{avatarStorage:storage,ensurePersisted:async()=>{saved.push(store.profiles.get(user.id)!.avatarVersion??0);}});
+    const png=await sharp({create:{width:64,height:64,channels:3,background:'red'}}).png().toBuffer();
+    const upload=()=>request(app).put('/api/v1/profiles/me/avatar').set('Authorization','Bearer '+token).set('Content-Type','image/png').send(png);
+    const first=await upload().expect(200);
+    const v1=first.body.avatarVersion;
+    expect(v1).toBeGreaterThan(0);
+    expect(saved.at(-1)).toBe(v1);
+    const stale=serializeStorePayload(store);
+    await request(app).delete('/api/v1/profiles/me/avatar').set('Authorization','Bearer '+token).expect(200);
+    expect(saved.at(-1)).toBe(0);
+    await request(app).get('/api/v1/profiles/'+user.id+'/avatar?v='+v1).expect('Cache-Control','no-store').expect(404);
+    const second=await upload().expect(200);
+    expect(second.body.avatarVersion).not.toBe(v1);
+    const image=await request(app).get('/api/v1/profiles/'+user.id+'/avatar?v='+v1).expect(200);
+    expect(image.headers['cache-control']).not.toContain('immutable');
+    const restored=new AscendraStore(config);
+    hydrateStoreFromPayload(restored,stale);
+    restored.profiles.get(black.id)!.avatarVersion=100;
+    reconcileStoredAvatarVersions(restored,[{user_id:user.id,version:second.body.avatarVersion}]);
+    expect(restored.getUserSummary(user.id).profile.avatarVersion).toBe(second.body.avatarVersion);
+    expect(restored.getUserSummary(black.id).profile.avatarVersion).toBe(0);
+  });
+});

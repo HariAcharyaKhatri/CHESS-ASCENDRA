@@ -5,6 +5,7 @@ import { ArrowRight, Ban, Check, Copy, Download, Handshake, ShieldAlert, Share2,
 import { CATEGORY_LABEL, type RatedCategory } from '../chess/timeCategory';
 import { CountryFlag } from './CountryFlag';
 import { PlayerAvatar } from './PlayerAvatar';
+import { formatGamePgn } from '../chess/gamePgn';
 
 export function formatTerminationReason(
   rawReason?: string | null,
@@ -107,6 +108,9 @@ export interface PostGameResultProps {
   moveCount: number; // plies; formatted cleanly as full moves!
   durationLabel?: string | null;
   pgn: string;
+  pgnEvent?: string;
+  pgnStartedAt?: string;
+  pgnTimeControl?: string;
   reviewHref?: string;
   analysisHref?: string;
   opponentProfileHref?: string;
@@ -144,6 +148,9 @@ export const PostGameResultModal: React.FC<PostGameResultProps> = ({
   moveCount,
   durationLabel,
   pgn,
+  pgnEvent,
+  pgnStartedAt,
+  pgnTimeControl,
   reviewHref,
   analysisHref,
   opponentProfileHref,
@@ -210,12 +217,13 @@ export const PostGameResultModal: React.FC<PostGameResultProps> = ({
     return r > 0 ? `+${r}` : `−${Math.abs(r)}`;
   };
 
+  const exportPgn = formatGamePgn(pgn, { white: whiteName, black: blackName, outcome, scoreLabel, event: pgnEvent, startedAt: pgnStartedAt, timeControl: pgnTimeControl });
   const copyPgn = () => {
-    void navigator.clipboard?.writeText(pgn || '').then(() => { setCopied(true); setTimeout(() => setCopied(false), 1800); }).catch(() => {});
+    void navigator.clipboard?.writeText(exportPgn).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1800); }).catch(() => {});
   };
 
   const downloadPgn = () => {
-    const blob = new Blob([pgn || ''], { type: 'application/x-chess-pgn' });
+    const blob = new Blob([exportPgn], { type: 'application/x-chess-pgn' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -226,7 +234,7 @@ export const PostGameResultModal: React.FC<PostGameResultProps> = ({
 
   const sharePgn = async () => {
     if (navigator.share) {
-      await navigator.share({ title: `Chess Ascendra — ${title}`, text: pgn }).catch(() => {});
+      await navigator.share({ title: `Chess Ascendra — ${title}`, text: exportPgn }).catch(() => {});
     } else {
       copyPgn();
     }

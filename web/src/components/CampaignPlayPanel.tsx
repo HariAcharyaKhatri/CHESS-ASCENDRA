@@ -8,6 +8,9 @@ import { ChessBoard, computeCapturedMaterial, pieceUrl } from './ChessBoard';
 import { PostGameResultModal } from './PostGameResultModal';
 import { kingdomAvatar, kingdomSheet } from '../utils/kingdomArt';
 import { PlayerAvatar } from './PlayerAvatar';
+import { MoveList } from './MoveList';
+import { CountryFlag } from './CountryFlag';
+import { formatTerminationReason } from './PostGameResultModal';
 import { soundService } from '../services/soundService';
 import {
   buildCampaignMoveKey,
@@ -27,6 +30,9 @@ interface Props {
   bots?: Array<{ id: string; kingName: string; targetElo: number; armyId: string }>;
   onNextOpponent?: (botId: string) => void;
   playerName: string;
+  playerId?: string;
+  playerAvatarVersion?: number;
+  playerCountryCode?: string;
   onClose: () => void;
   onMatchUpdated: (m: CampaignMoveResponse['match']) => void;
   onFinalized: () => void;
@@ -41,6 +47,9 @@ export const CampaignPlayPanel: React.FC<Props> = ({
   bots = [],
   onNextOpponent,
   playerName,
+  playerId,
+  playerAvatarVersion,
+  playerCountryCode,
   onClose,
   onMatchUpdated,
   onFinalized,
@@ -56,6 +65,7 @@ export const CampaignPlayPanel: React.FC<Props> = ({
   const [completion, setCompletion] = useState<CampaignMoveResponse['completion']>(null);
   const [resultOpen, setResultOpen] = useState(false);
   const [resignPrompt,setResignPrompt]=useState(false);
+  const [reviewPly, setReviewPly] = useState<number | null>(null);
 
   const playerColor = match.playerColor === 'black' ? 'b' : 'w';
   const flipped = playerColor === 'b';
@@ -67,12 +77,16 @@ export const CampaignPlayPanel: React.FC<Props> = ({
     }
   }, [match.currentFen]);
 
+  const finished = match.status !== 'active';
+  const shownMove = finished && reviewPly !== null ? match.moves.find(m => m.ply === reviewPly) : match.moves[match.moves.length - 1];
+  const shownFen = finished && reviewPly !== null ? shownMove?.fenAfter ?? match.initialFen : match.currentFen;
+  const initialFields = match.initialFen.split(' ');
   const lastMove = useMemo(() => {
-    const mv = match.moves[match.moves.length - 1];
+    const mv = shownMove;
     return mv ? { from: mv.uci.slice(0, 2), to: mv.uci.slice(2, 4) } : null;
-  }, [match.moves]);
+  }, [shownMove]);
 
-  const mat = useMemo(() => computeCapturedMaterial(match.currentFen), [match.currentFen]);
+  const mat = useMemo(() => computeCapturedMaterial(shownFen), [shownFen]);
   const topSide = flipped ? 'w' : 'b';
   const bottomSide = flipped ? 'b' : 'w';
 
@@ -109,6 +123,7 @@ export const CampaignPlayPanel: React.FC<Props> = ({
           onMatchUpdated(snap.match);
           setPendingRetry(null);
           setStatusNote('Synced to latest server move.');
+          if (snap.match.status !== 'active') { setResultOpen(true); onFinalized(); }
         } catch {
           setStatusNote('Could not sync — please retry.');
         }
@@ -184,7 +199,7 @@ export const CampaignPlayPanel: React.FC<Props> = ({
   const rewardEligible = match.isRewardEligible && !completion?.isPracticeOnly && !match.isCustomPosition && completion?.verificationLevel === 'server_authoritative';
   const nextBot = completion?.nextBotUnlocked ? bots.find(bot => bot.id === completion.nextBotUnlocked) : null;
   const botAvatar = kingdomAvatar(armyId);
-  const player = { displayName: playerName };
+  const player = { id: playerId, displayName: playerName, avatarVersion: playerAvatarVersion, countryCode: playerCountryCode };
   const opponent = { displayName: botName, isAi: true, rating: botElo, avatarSrc: botAvatar };
 
   return (
@@ -236,7 +251,7 @@ export const CampaignPlayPanel: React.FC<Props> = ({
           </div>
 
           <ChessBoard
-            fen={match.currentFen}
+            fen={shownFen}
             flipped={flipped}
             interactive={!busy && !pendingRetry && match.status === 'active' && game.turn() === playerColor}
             lastMove={lastMove}
@@ -246,9 +261,9 @@ export const CampaignPlayPanel: React.FC<Props> = ({
 
           <div className="player-bar">
             <div className="player-meta">
-              <PlayerAvatar displayName={playerName} size={42} isMe />
+              <PlayerAvatar userId={playerId} avatarVersion={playerAvatarVersion} displayName={playerName} size={42} isMe />
               <div>
-                <div className="player-name">{playerName}</div>
+                <div className="player-name"><CountryFlag code={playerCountryCode} width={15} height={11} /> {playerName}</div>
                 <div className="captured-row">
                   {(bottomSide === 'w' ? mat.whiteCaptured : mat.blackCaptured).map((p, i) => (
                     <img key={i} src={pieceUrl(bottomSide === 'w' ? 'b' : 'w', p)} alt={p} />
@@ -264,20 +279,33 @@ export const CampaignPlayPanel: React.FC<Props> = ({
           <div className="tiny muted">
             {match.isRewardEligible ? 'Kingdom campaign · Unrated' : 'Practice · Unrated'}
           </div>
+          {finished ? (
+            <div className="notice" role="status">
+              <strong>{match.outcome === 'aborted' ? 'Game aborted' : scoreLabel}</strong>
+              <div className="small">{formatTerminationReason(match.terminationReason, match.outcome, match.playerColor)}</div>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
+                <button className="btn btn-primary btn-sm" onClick={() => setResultOpen(true)}>View Result</button>
+                <button className="btn btn-sm" onClick={onClose}>Kingdom Map</button>
+              </div>
+            </div>
+          ) : (
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <button className="btn btn-sm" disabled={busy || match.status !== 'active'} onClick={() => void handleOfferDraw()}>
+            <button className="btn btn-sm" disabled={busy || Boolean(pendingRetry)} onClick={() => void handleOfferDraw()}>
               <Handshake size={14} /> Offer Draw
             </button>
-            <button className="btn btn-danger btn-sm" disabled={busy || match.status !== 'active'} onClick={()=>setResignPrompt(true)}>
+            <button className="btn btn-danger btn-sm" disabled={busy || Boolean(pendingRetry)} onClick={()=>setResignPrompt(true)}>
               <Flag size={14} /> Resign
             </button>
-            {match.status !== 'active' && (
-              <button className="btn btn-primary btn-sm" onClick={() => setResultOpen(true)}>View Result</button>
-            )}
           </div>
-          <div className="small" style={{ maxHeight: 200, overflowY: 'auto', fontFamily: 'monospace', opacity: 0.85 }}>
-            {match.pgn || 'No moves yet.'}
-          </div>
+          )}
+          {finished && match.moves.length > 0 && <div style={{ display: 'flex', gap: 8 }}>
+            <button className="btn btn-sm" onClick={() => setReviewPly(0)}>Starting position</button>
+            <button className="btn btn-sm" onClick={() => setReviewPly(null)}>Final position</button>
+          </div>}
+          <MoveList moves={match.moves} initialTurn={initialFields[1] === 'b' ? 'b' : 'w'}
+            initialMoveNumber={Number(initialFields[5]) || 1}
+            selectedPly={finished ? (reviewPly ?? match.moves.at(-1)?.ply) : match.moves.at(-1)?.ply}
+            onSelectPly={finished ? setReviewPly : undefined} />
         </div>
       </div>
 
@@ -311,6 +339,9 @@ export const CampaignPlayPanel: React.FC<Props> = ({
         blackName={match.playerColor === 'black' ? playerName : botName}
         moveCount={match.moves.length}
         pgn={match.pgn}
+        pgnEvent={match.mode === 'campaign' ? 'Kingdom Campaign' : 'Kingdom Practice'}
+        pgnStartedAt={match.createdAt}
+        pgnTimeControl="-"
         reviewHref={match.id ? `/review?matchId=${encodeURIComponent(match.id)}` : '/review'}
         analysisHref="/analysis"
       />

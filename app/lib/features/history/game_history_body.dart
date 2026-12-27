@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../domain/models/game_history_entry.dart';
+import '../../data/network/api_client.dart';
 import '../../domain/analysis/game_review_service.dart';
 import '../../state/app_state.dart';
 import '../profile/ai_profile_screen.dart';
@@ -234,6 +235,7 @@ class _GameHistoryBodyState extends ConsumerState<GameHistoryBody> {
                 if (index < entries.length) {
                   final entry = entries[index];
                   return GameHistoryCard(
+                    api: ref.read(appStateProvider.notifier).apiClient,
                     entry: entry,
                     isOwn: widget.publicUserId == null,
                     onTap: () => Navigator.push(
@@ -291,12 +293,14 @@ class GameHistoryCard extends StatelessWidget {
   final VoidCallback? onTap;
   final bool isOwn;
   final ValueChanged<HistoryProfileTarget>? onOpenProfile;
+  final AscendraApiClient? api;
   const GameHistoryCard({
     super.key,
     required this.entry,
     this.onTap,
     this.isOwn = true,
     this.onOpenProfile,
+    this.api,
   });
 
   @override
@@ -343,8 +347,8 @@ class GameHistoryCard extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 5),
-              _HistoryPlayerLabel(entry: entry, side: Side.white, isOwn: isOwn, onOpenProfile: onOpenProfile),
-              _HistoryPlayerLabel(entry: entry, side: Side.black, isOwn: isOwn, onOpenProfile: onOpenProfile),
+              _HistoryPlayerLabel(entry: entry, side: Side.white, isOwn: isOwn, onOpenProfile: onOpenProfile, api: api),
+              _HistoryPlayerLabel(entry: entry, side: Side.black, isOwn: isOwn, onOpenProfile: onOpenProfile, api: api),
               const SizedBox(height: 5),
               Text(
                 '${match.terminationReason} · ${entry.fullMoves} moves${delta == null ? "" : " · $ratingLabel ${delta >= 0 ? '+' : ''}${delta.toStringAsFixed(1)}"}',
@@ -382,7 +386,8 @@ class _HistoryPlayerLabel extends StatelessWidget {
   final Side side;
   final bool isOwn;
   final ValueChanged<HistoryProfileTarget>? onOpenProfile;
-  const _HistoryPlayerLabel({required this.entry, required this.side, required this.isOwn, this.onOpenProfile});
+  final AscendraApiClient? api;
+  const _HistoryPlayerLabel({required this.entry, required this.side, required this.isOwn, this.onOpenProfile, this.api});
 
   @override
   Widget build(BuildContext context) {
@@ -390,7 +395,7 @@ class _HistoryPlayerLabel extends StatelessWidget {
     final color = white ? 'White' : 'Black';
     final target = entry.profileTarget(side);
     final label = '$color: ${entry.playerLabel(side)}${isOwn && entry.playerSide == side ? " (You)" : ""}';
-    final text = Text(
+    final labelWidget = Text(
       label,
       style: TextStyle(
         fontWeight: FontWeight.w700,
@@ -398,6 +403,15 @@ class _HistoryPlayerLabel extends StatelessWidget {
         color: target != null ? Theme.of(context).colorScheme.primary : null,
       ),
     );
+    final avatar = entry.avatarFor(side);
+    final url = api?.participantAvatarUrl(userId: avatar.id, avatarUrl: avatar.url,
+      avatarVersion: avatar.version, isAi: avatar.isAi,
+      isCurrentPlayer: isOwn && entry.playerSide == side);
+    final text = url == null ? labelWidget : Row(children: [
+      ClipOval(child: Image.network(url, width: 22, height: 22, fit: BoxFit.cover,
+        errorBuilder: (_, _, _) => const Icon(Icons.person, size: 22))),
+      const SizedBox(width: 6), Expanded(child: labelWidget)
+    ]);
     if (target == null) return text;
     return Semantics(
       link: true,
@@ -562,14 +576,14 @@ class _GameHistoryDetailState extends ConsumerState<GameHistoryDetail> {
       );
     }
     final entry = widget.entry;
-    final match = entry.match;
     final moves = entry.moveLabels;
+    final pgn = entry.exportPgn;
     return Scaffold(
       appBar: AppBar(title: const Text('Game Details')),
       body: ListView(
         padding: const EdgeInsets.all(14),
         children: [
-          GameHistoryCard(entry: entry, isOwn: widget.isOwn),
+          GameHistoryCard(entry: entry, isOwn: widget.isOwn, api: ref.read(appStateProvider.notifier).apiClient),
           Card(
             child: Padding(
               padding: const EdgeInsets.all(14),
@@ -613,13 +627,13 @@ class _GameHistoryDetailState extends ConsumerState<GameHistoryDetail> {
                     SelectableText(moves.join('  ')),
                   if (moves.length < entry.plies)
                     const Text('Full replay unavailable for this record.'),
-                  if (match.pgn.isNotEmpty) ...[
+                  if (pgn != null) ...[
                     const SizedBox(height: 10),
                     OutlinedButton.icon(
                       icon: const Icon(Icons.copy),
                       label: const Text('Copy PGN'),
                       onPressed: () async {
-                        await Clipboard.setData(ClipboardData(text: match.pgn));
+                        await Clipboard.setData(ClipboardData(text: pgn));
                         if (context.mounted) {
                           ScaffoldMessenger.of(context).showSnackBar(
                             const SnackBar(content: Text('PGN copied')),

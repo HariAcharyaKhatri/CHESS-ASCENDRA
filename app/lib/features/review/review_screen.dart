@@ -10,6 +10,7 @@ import '../../domain/analysis/shared_review_client.dart';
 import '../../domain/updates/app_update_service.dart';
 import '../../domain/chess/chess_game_controller.dart';
 import '../../domain/models/bot_model.dart';
+import '../../domain/models/game_history_entry.dart';
 import '../../shared/widgets/chess_board_widget.dart';
 import '../../shared/widgets/move_strip_widget.dart';
 import '../../state/app_state.dart';
@@ -939,13 +940,23 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
       if (report == null) return const SizedBox.shrink();
       Widget playerCard(String name, Side side, double? accuracy) {
         final white = side == Side.white;
+        final record = GameHistoryEntry(widget.match, metadata: widget.match.historyMetadata,
+          playerSide: _playerSide);
+        final avatar = record.avatarFor(side);
+        final url = ref.read(appStateProvider.notifier).apiClient.participantAvatarUrl(
+          userId: avatar.id, avatarUrl: avatar.url, avatarVersion: avatar.version,
+          isAi: avatar.isAi, isCurrentPlayer: _playerSide == side,
+        );
         return Expanded(child: Container(
           padding: const EdgeInsets.fromLTRB(11, 6, 11, 6),
           decoration: BoxDecoration(color: palette.panel,
             border: Border.all(color: palette.border), borderRadius: BorderRadius.circular(12)),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(children: [
-              Container(width: 12, height: 12,
+              if (url != null)
+                ClipOval(child: Image.network(url, width: 18, height: 18, fit: BoxFit.cover,
+                  errorBuilder: (_, _, _) => const Icon(Icons.person, size: 18)))
+              else Container(width: 12, height: 12,
                 decoration: BoxDecoration(color: white ? const Color(0xFFF4F3E9) : const Color(0xFF111517),
                   borderRadius: BorderRadius.circular(3), border: Border.all(color: palette.muted))),
               const SizedBox(width: 6),
@@ -1148,7 +1159,13 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
             tooltip: 'Review actions',
             onSelected: (choice) {
               final isPgn = choice == 'pgn';
-              Clipboard.setData(ClipboardData(text: isPgn ? widget.match.pgn : fen));
+              final pgn = isPgn ? GameHistoryEntry(widget.match, metadata: widget.match.historyMetadata,
+                playerSide: _playerSide).exportPgn : null;
+              if (isPgn && pgn == null) {
+                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Full PGN is unavailable for this record.')));
+                return;
+              }
+              Clipboard.setData(ClipboardData(text: isPgn ? pgn! : fen));
               ScaffoldMessenger.of(context).showSnackBar(
                 SnackBar(content: Text(isPgn ? 'PGN copied to clipboard' : 'FEN copied to clipboard')),
               );

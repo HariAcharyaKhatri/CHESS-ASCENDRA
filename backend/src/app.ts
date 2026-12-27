@@ -548,7 +548,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     requireAuth,
     asyncWrap((req, res) => {
       const botId = typeof req.query.botId === 'string' && req.query.botId.trim() ? req.query.botId.trim() : undefined;
-      const matches = store.listActiveBotMatches(req.auth!.sub, botId);
+      const matches = store.listActiveBotMatches(req.auth!.sub, botId).map(m => store.enrichMatchPayload(m));
       res.json({ matches });
     }),
   );
@@ -603,7 +603,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         }
       }
       await deps.ensurePersisted?.();
-      res.status(201).json(result);
+      res.status(201).json({ ...result, match: store.enrichMatchPayload(result.match) });
     }),
   );
 
@@ -616,7 +616,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         String(req.params.botId),
         String(req.params.matchId),
       );
-      res.json(snapshot);
+      res.json({ ...snapshot, match: store.enrichMatchPayload(snapshot.match) });
     }),
   );
 
@@ -676,7 +676,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       if (out.completion) {
         await deps.ensurePersisted?.();
       }
-      res.json(out);
+      res.json({ ...out, ...(out.match ? { match: store.enrichMatchPayload(out.match as MatchRecord) } : {}) });
     }),
   );
 
@@ -689,7 +689,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         store.resignBotMatch(req.auth!.sub, String(req.params.botId), matchId),
       );
       await deps.ensurePersisted?.();
-      res.json(out);
+      res.json({ ...out, match: store.enrichMatchPayload(out.match) });
     }),
   );
 
@@ -702,7 +702,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         store.claimBotMatchDraw(req.auth!.sub, String(req.params.botId), matchId),
       );
       await deps.ensurePersisted?.();
-      res.json(out);
+      res.json({ ...out, match: store.enrichMatchPayload(out.match) });
     }),
   );
 
@@ -723,7 +723,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       if (out.accepted) {
         await deps.ensurePersisted?.();
       }
-      res.json(out);
+      res.json({ ...out, match: store.enrichMatchPayload(out.match) });
     }),
   );
 
@@ -737,7 +737,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         store.completeBotMatch(req.auth!.sub, matchId, body),
       );
       await deps.ensurePersisted?.();
-      res.json(result);
+      res.json({ ...result, ...(result.match ? { match: store.enrichMatchPayload(result.match) } : {}) });
     }),
   );
 
@@ -1749,7 +1749,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
             ? {
                 id: m.id,
                 initialFen: m.initialFen,
-                pgn: m.pgn,
+                pgn: store.getDisplayPgn(m),
                 uciMoves: m.moves.map((mv) => mv.uci),
                 sanMoves: m.moves.map((mv) => mv.san),
                 timeControlLabel: m.timeControlLabel,
@@ -1949,6 +1949,12 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
   );
 
   const avatarStore: AvatarStorageProvider = deps.avatarStorage ?? new MemoryAvatarStorage();
+  const avatarLocks = new Set<string>();
+  const withAvatarLock = async <T>(userId: string, work: () => Promise<T>): Promise<T> => {
+    if (avatarLocks.has(userId)) throw new DomainError(409, 'Another photo change is in progress. Please retry.', 'AVATAR_BUSY');
+    avatarLocks.add(userId);
+    try { return await work(); } finally { avatarLocks.delete(userId); }
+  };
   const avatarUploadLimiter = createExpressRateLimiter({
     name: 'avatar_upload',
     maxRequests: 8,
@@ -1967,19 +1973,26 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       const profile = store.profiles.get(userId);
       if (!profile) throw new DomainError(404, 'Profile not found');
       const rawBuf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
-      const nextVersion = (profile.avatarVersion ?? 0) + 1;
-      const processed = await processAvatarUpload(rawBuf, userId, nextVersion);
-      await deps.ensurePersisted?.();
-      await avatarStore.put(processed);
-      profile.avatarVersion = nextVersion;
-      res.json({
-        avatarVersion: nextVersion,
-        mimeType: processed.mimeType,
-        width: processed.width,
-        height: processed.height,
-        masterSizeBytes: processed.masterSizeBytes,
-        thumbSizeBytes: processed.thumbSizeBytes,
+      const response = await withAvatarLock(userId, async () => {
+        // A delete followed by upload must not reuse the old immutable image URL.
+        // Versions are opaque positive int32 cache tokens, not counters.
+        let nextVersion: number;
+        do { nextVersion = crypto.randomInt(1_000_000, 2_147_483_647); } while (nextVersion === profile.avatarVersion);
+        const processed = await processAvatarUpload(rawBuf, userId, nextVersion);
+        await deps.ensurePersisted?.(); // guarantee the user/profile FK exists
+        await avatarStore.put(processed);
+        profile.avatarVersion = nextVersion;
+        await deps.ensurePersisted?.(); // acknowledge only after durable snapshot reflects the photo
+        return {
+          avatarVersion: nextVersion,
+          mimeType: processed.mimeType,
+          width: processed.width,
+          height: processed.height,
+          masterSizeBytes: processed.masterSizeBytes,
+          thumbSizeBytes: processed.thumbSizeBytes,
+        };
       });
+      res.json(response);
     }),
   );
 
@@ -1989,8 +2002,11 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     asyncWrap(async (req, res) => {
       const userId = req.auth!.sub;
       const profile = store.profiles.get(userId);
-      await avatarStore.delete(userId);
-      if (profile) profile.avatarVersion = 0;
+      await withAvatarLock(userId, async () => {
+        await avatarStore.delete(userId);
+        if (profile) profile.avatarVersion = 0;
+        await deps.ensurePersisted?.();
+      });
       res.json({ removed: true, avatarVersion: 0 });
     }),
   );
@@ -2000,18 +2016,16 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     asyncWrap(async (req, res) => {
       const userId = String(req.params.userId ?? '');
       const user = store.users.get(userId);
-      if (!user || user.status === 'deleted') return res.status(404).end();
+      if (!user || user.status === 'deleted') return res.setHeader('Cache-Control', 'no-store').status(404).end();
       const avatar = await avatarStore.get(userId);
-      if (!avatar) return res.status(404).end();
+      if (!avatar) return res.setHeader('Cache-Control', 'no-store').status(404).end();
       const wantThumb = req.query.size === 'thumb';
       const bytes = wantThumb ? avatar.thumbBytes : avatar.masterBytes;
       res.setHeader('Content-Type', avatar.mimeType);
       res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
       res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.setHeader(
-        'Cache-Control',
-        req.query.v ? 'public, max-age=31536000, immutable' : 'public, max-age=300',
-      );
+      // A versioned link can outlive removal/replacement. Never cache a stale photo for a year.
+      res.setHeader('Cache-Control', 'public, max-age=300, must-revalidate');
       return res.send(bytes);
     }),
   );

@@ -61,6 +61,11 @@ class GameHistoryEntry {
       case 'draw':
       case '1/2-1/2':
         return '1/2-1/2';
+      case 'aborted':
+        return '*';
+    }
+    if (playerSide != null && (raw == 'win' || raw == 'loss')) {
+      return (raw == 'win') == (playerSide == Side.white) ? '1-0' : '0-1';
     }
     final pgnScore = RegExp(r'\[Result "(1-0|0-1|1/2-1/2|\*)"\]')
         .firstMatch(match.pgn)
@@ -98,6 +103,13 @@ class GameHistoryEntry {
       return HistoryProfileTarget(user);
     }
     return null;
+  }
+
+  ({String? id, String? url, int? version, bool isAi}) avatarFor(Side side) {
+    final color = side == Side.white ? 'white' : 'black';
+    final target = profileTarget(side);
+    return (id: target?.id, url: value('${color}AvatarUrl'),
+      version: number('${color}AvatarVersion')?.toInt(), isAi: target?.isAi == true);
   }
 
   String playerLabel(Side side) {
@@ -191,6 +203,8 @@ class GameHistoryEntry {
       return {
         '${color}UserId': ai ? null : identity(row['${color}UserId']) ?? participantId,
         '${color}AiIdentityId': ai ? participantId : null,
+        '${color}AvatarVersion': ai || p is! Map ? null : p['avatarVersion'],
+        '${color}AvatarUrl': ai || p is! Map ? null : p['avatarUrl'],
       };
     }
     final metadata = <String, dynamic>{
@@ -198,6 +212,10 @@ class GameHistoryEntry {
       ...recordedProfile('black'),
       for (final key in [
         'status',
+        'createdAt',
+        'completedAt',
+        'initialSeconds',
+        'incrementSeconds',
         'timeControlLabel',
         'timeCategory',
         'openingName',
@@ -287,6 +305,81 @@ class GameHistoryEntry {
       metadata: merged,
       playerSide: playerSide ?? local.playerSide,
     );
+  }
+
+  /// Produce a complete legal PGN from recorded game metadata, without
+  /// changing the saved analysis/replay or inventing missing game moves.
+  /// Preserve comments/variations from a valid original when its mainline
+  /// agrees with the authoritative move list.
+  String? get exportPgn {
+    PgnGame? parsed;
+    try {
+      if (match.pgn.trim().isNotEmpty) {
+        final original = PgnGame.parsePgn(match.pgn);
+        Position pos = match.initialFen != null && match.initialFen!.isNotEmpty
+            ? Chess.fromSetup(Setup.parseFen(match.initialFen!))
+            : PgnGame.startingPosition(original.headers);
+        final ucis = <String>[];
+        for (final node in original.moves.mainline()) {
+          final move = pos.parseSan(node.san);
+          if (move is! NormalMove || !pos.isLegal(move)) throw StateError('Illegal PGN move');
+          ucis.add(ChessGameController.toStandardUci(pos, move));
+          pos = pos.playUnchecked(move);
+        }
+        final complete = match.uciMoves.isEmpty ||
+            (ucis.length == match.uciMoves.length &&
+             List.generate(ucis.length, (i) => ucis[i] == match.uciMoves[i]).every((v) => v));
+        if (complete && ucis.length >= plies) parsed = original;
+      }
+    } catch (_) {}
+    if (parsed == null) {
+      try {
+        if (match.uciMoves.length < plies) return null;
+        final timeline = ChessGameController(initialFen: match.initialFen ?? Chess.initial.fen);
+        for (final uci in match.uciMoves) {
+          if (!timeline.playUci(uci)) return null;
+        }
+        // A truly recorded zero-ply aborted game may be exported; an unknown
+        // history record with neither moves nor PGN is not a complete replay.
+        if (match.uciMoves.isEmpty && match.pgn.trim().isEmpty && score != '*') return null;
+        parsed = PgnGame.parsePgn(timeline.exportPgn(
+          whiteName: match.whiteName, blackName: match.blackName,
+          playedAt: match.playedAt, resultOverride: score,
+        ));
+      } catch (_) { return null; }
+    }
+    final headers = parsed.headers;
+    bool unknown(String? value) {
+      final s = value?.trim().toLowerCase() ?? '';
+      return s.isEmpty || s == '?' || s == 'unknown' || s == 'opponent' ||
+          s == 'white' || s == 'black' || s == 'unknown campaign opponent';
+    }
+    void player(String tag, String name) {
+      if (!unknown(name) || unknown(headers[tag])) headers[tag] = name.trim().isEmpty ? '?' : name;
+    }
+    player('White', match.whiteName);
+    player('Black', match.blackName);
+    if (unknown(headers['Event'])) headers['Event'] = 'Chess Ascendra ${match.mode}';
+    if (unknown(headers['Site'])) headers['Site'] = 'Chess Ascendra';
+    final date = DateTime.tryParse(value('createdAt') ?? '')?.toUtc();
+    if (date != null || !RegExp(r'^\d{4}\.\d{2}\.\d{2}$').hasMatch(headers['Date'] ?? '')) {
+      final d = date ?? match.playedAt.toUtc();
+      headers['Date'] = '${d.year.toString().padLeft(4, '0')}.${d.month.toString().padLeft(2, '0')}.${d.day.toString().padLeft(2, '0')}';
+    }
+    headers['Result'] = const {'1-0','0-1','1/2-1/2','*'}.contains(score) ? score : '*';
+    if (match.initialFen != null && match.initialFen!.isNotEmpty && match.initialFen != Chess.initial.fen) {
+      headers['SetUp'] = '1'; headers['FEN'] = match.initialFen!;
+    } else if (match.initialFen == Chess.initial.fen) {
+      headers.remove('SetUp');
+      headers.remove('FEN');
+    }
+    final initial = number('initialSeconds');
+    final increment = number('incrementSeconds');
+    if (initial != null && initial > 0 && increment != null && increment >= 0) {
+      headers['TimeControl'] = '${initial.toInt()}+${increment.toInt()}';
+    }
+    if (eco != null) headers['ECO'] = eco!;
+    return parsed.makePgn();
   }
 
   List<String> get moveLabels {

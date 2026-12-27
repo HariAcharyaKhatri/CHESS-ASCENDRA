@@ -590,7 +590,7 @@ export const GameReviewPage: React.FC = () => {
               return (
                 <Link key={m.id} to={`/review?matchId=${encodeURIComponent(m.id)}`} className="review-list-row">
                   <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-                    <PlayerAvatar userId={w.id} avatarVersion={w.avatarVersion} displayName={w.displayName} size={32} />
+                    <PlayerAvatar userId={w.id} avatarVersion={w.avatarVersion} displayName={w.displayName} isAi={Boolean(w.isAi)} size={32} />
                     <div style={{ minWidth: 0 }}>
                       <div style={{ fontWeight: 700, fontSize: '0.92rem', display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
                         <CountryFlag code={w.countryCode} width={15} height={11} />
@@ -995,7 +995,7 @@ export const GameReviewPage: React.FC = () => {
 
           <div className="gr-player-strip gr-board-aligned">
             <div className="gr-player-left">
-              <PlayerAvatar userId={topPlayer.id} avatarVersion={topPlayer.avatarVersion} displayName={topPlayer.displayName} size={28} />
+              <PlayerAvatar userId={topPlayer.id} avatarVersion={topPlayer.avatarVersion} displayName={topPlayer.displayName} isAi={Boolean(topPlayer.isAi)} size={28} />
               <div className="gr-player-name">
                 <span className={`gr-side-dot ${topIsWhite ? 'white' : 'black'}`} aria-hidden="true" />
                 <CountryFlag code={topPlayer.countryCode} width={15} height={11} />
@@ -1045,7 +1045,7 @@ export const GameReviewPage: React.FC = () => {
 
           <div className="gr-player-strip gr-board-aligned">
             <div className="gr-player-left">
-              <PlayerAvatar userId={bottomPlayer.id} avatarVersion={bottomPlayer.avatarVersion} displayName={bottomPlayer.displayName} size={28} />
+              <PlayerAvatar userId={bottomPlayer.id} avatarVersion={bottomPlayer.avatarVersion} displayName={bottomPlayer.displayName} isAi={Boolean(bottomPlayer.isAi)} size={28} />
               <div className="gr-player-name">
                 <span className={`gr-side-dot ${bottomIsWhite ? 'white' : 'black'}`} aria-hidden="true" />
                 <CountryFlag code={bottomPlayer.countryCode} width={15} height={11} />
@@ -1078,7 +1078,7 @@ export const GameReviewPage: React.FC = () => {
                 <div className="gr-section-caption"><span>Match accuracy</span><span>Engine estimate</span></div>
                 <div className="gr-summary-players">
                   <div className="gr-summary-player">
-                    <PlayerAvatar userId={pWhite.id} avatarVersion={pWhite.avatarVersion} displayName={pWhite.displayName} size={34} />
+                    <PlayerAvatar userId={pWhite.id} avatarVersion={pWhite.avatarVersion} displayName={pWhite.displayName} isAi={Boolean(pWhite.isAi)} size={34} />
                     <span className="gr-summary-name">
                       <span className="gr-side-dot white" style={{ display: 'inline-block', marginRight: 5, verticalAlign: 'middle' }} aria-hidden="true" />
                       {pWhite.displayName}
@@ -1093,7 +1093,7 @@ export const GameReviewPage: React.FC = () => {
                     <span className="tiny muted">{match?.terminationReason?.replace('_', ' ') ?? 'Completed'}</span>
                   </div>
                   <div className="gr-summary-player">
-                    <PlayerAvatar userId={pBlack.id} avatarVersion={pBlack.avatarVersion} displayName={pBlack.displayName} size={34} />
+                    <PlayerAvatar userId={pBlack.id} avatarVersion={pBlack.avatarVersion} displayName={pBlack.displayName} isAi={Boolean(pBlack.isAi)} size={34} />
                     <span className="gr-summary-name">
                       <span className="gr-side-dot black" style={{ display: 'inline-block', marginRight: 5, verticalAlign: 'middle' }} aria-hidden="true" />
                       {pBlack.displayName}

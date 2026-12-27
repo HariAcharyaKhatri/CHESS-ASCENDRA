@@ -502,17 +502,28 @@ class ChessGameController {
     String whiteName = 'White',
     String blackName = 'Black',
     String event = 'Chess Ascendra Game',
+    DateTime? playedAt,
+    String? resultOverride,
+    int? initialSeconds,
+    int? incrementSeconds,
   }) {
     final buffer = StringBuffer();
-    final now = DateTime.now();
+    final now = (playedAt ?? DateTime.now()).toUtc();
+    final result = const {'1-0', '0-1', '1/2-1/2', '*'}.contains(resultOverride)
+        ? resultOverride! : resultString();
+    String escape(String value) => value.replaceAll(r'\', r'\\').replaceAll('"', r'\"')
+        .replaceAll(RegExp(r'[\r\n]+'), ' ');
     final date =
         '${now.year.toString().padLeft(4, '0')}.${now.month.toString().padLeft(2, '0')}.${now.day.toString().padLeft(2, '0')}';
-    buffer.writeln('[Event "$event"]');
+    buffer.writeln('[Event "${escape(event)}"]');
     buffer.writeln('[Site "Chess Ascendra Android"]');
     buffer.writeln('[Date "$date"]');
-    buffer.writeln('[White "$whiteName"]');
-    buffer.writeln('[Black "$blackName"]');
-    buffer.writeln('[Result "${resultString()}"]');
+    buffer.writeln('[White "${escape(whiteName)}"]');
+    buffer.writeln('[Black "${escape(blackName)}"]');
+    buffer.writeln('[Result "$result"]');
+    if (initialSeconds != null && initialSeconds > 0 && incrementSeconds != null && incrementSeconds >= 0) {
+      buffer.writeln('[TimeControl "$initialSeconds+$incrementSeconds"]');
+    }
     if (initialFen != Chess.initial.fen) {
       buffer.writeln('[SetUp "1"]');
       buffer.writeln('[FEN "$initialFen"]');
@@ -521,7 +532,7 @@ class ChessGameController {
     for (int i = 0; i < _moves.length; i++) {
       buffer.write('${moveLabelAt(i)} ');
     }
-    buffer.write(resultString());
+    buffer.write(result);
     return buffer.toString().trim();
   }
 

@@ -39,7 +39,9 @@ class AscendraApiClient {
   String? _socketToken;
   String? _socketUrl;
   Future<io.Socket?>? _socketInFlight;
-  int cachedAvatarVersion = 0;
+  int? _cachedAvatarVersion;
+  int get cachedAvatarVersion => _cachedAvatarVersion ?? 0;
+  set cachedAvatarVersion(int value) => _cachedAvatarVersion = value < 0 ? 0 : value;
   io.Socket? _socket;
   void Function(String? token)? onTokenChanged;
   void Function()? onRealtimeConnected;
@@ -88,6 +90,26 @@ class AscendraApiClient {
     if (v <= 0) return null;
     final size = thumb ? 'thumb' : 'master';
     return '$_baseUrl/api/v1/profiles/${userId.trim()}/avatar?size=$size&v=$v';
+  }
+
+  /// Prefer the current owner's latest known photo over a stale match snapshot.
+  /// Never borrow the owner's avatar for an opponent or a synthetic AI identity.
+  String? participantAvatarUrl({
+    String? userId, String? avatarUrl, int? avatarVersion,
+    bool isCurrentPlayer = false, bool isAi = false, bool thumb = true,
+  }) {
+    if (isAi) return null;
+    final ownId = authenticatedUserId;
+    if (isCurrentPlayer && ownId != null) {
+      if (_cachedAvatarVersion != null) {
+        return avatarUrlForUser(ownId, _cachedAvatarVersion, thumb: thumb);
+      }
+      if (userId != null && userId != ownId) return null;
+      return resolveAbsoluteUrl(avatarUrl) ??
+          avatarUrlForUser(ownId, avatarVersion, thumb: thumb);
+    }
+    return resolveAbsoluteUrl(avatarUrl) ??
+        avatarUrlForUser(userId, avatarVersion, thumb: thumb);
   }
 
   static String _normalizeUrl(String raw) {
@@ -167,7 +189,7 @@ class AscendraApiClient {
     _cachedToken = token;
     if (prev != token || token == null) {
       disconnectRealtime(emitLogout: token == null);
-      cachedAvatarVersion = 0;
+      _cachedAvatarVersion = null;
     }
     // Serialize keystore writes so a delayed delete cannot erase a newer login.
     final operation = _secureWriteTail.then((_) async {

@@ -12,6 +12,8 @@ import { usePremoveQueue } from '../utils/usePremoveQueue';
 import { resolvePremove } from '../chess/premove';
 import { ChessBoard, computeCapturedMaterial, pieceUrl } from '../components/ChessBoard';
 import { PostGameResultModal } from '../components/PostGameResultModal';
+import { PlayerAvatar } from '../components/PlayerAvatar';
+import { CountryFlag } from '../components/CountryFlag';
 import { StockfishWorkerClient } from '../engine/stockfishWorker';
 import { replayOnlineAiMoves, boardTermination } from '../chess/onlineAiGame';
 import { scoreToCentipawns } from '../chess/accuracyCore.mjs';
@@ -70,7 +72,7 @@ export const PlayComputerPage: React.FC = () => {
   const botReplyRef=useRef<string|null>(null);
   const moveHandlerRef=useRef<(f:string,t:string,p?:string,queued?:boolean)=>boolean>(()=>false);
   const sfRef = useRef<StockfishWorkerClient | null>(null);
-  type Session = { key: string; color: 'w' | 'b'; opponent: AiOpp; ply: number; finished: boolean };
+  type Session = { startedAt: string; key: string; color: 'w' | 'b'; opponent: AiOpp; ply: number; finished: boolean };
   const sessionRef = useRef<Session | null>(null);
   const invalidateSession = () => {
     sessionRef.current = null;
@@ -266,10 +268,10 @@ export const PlayComputerPage: React.FC = () => {
     }
   };
 
-  const startGame = (color: 'w' | 'b') => {
-    if (!selected) return;
+  const startGame = (color: 'w' | 'b', chosen = selected) => {
+    if (!chosen) return;
     invalidateSession();
-    const session: Session = { key: `web-ai-${Date.now()}-${Math.random().toString(36).slice(2)}`, color, opponent: selected, ply: 0, finished: false };
+    const session: Session = { startedAt: new Date().toISOString(), key: `web-ai-${Date.now()}-${Math.random().toString(36).slice(2)}`, color, opponent: chosen, ply: 0, finished: false };
     sessionRef.current = session;
     const g = new Chess();
     setThinking(false);
@@ -319,6 +321,11 @@ export const PlayComputerPage: React.FC = () => {
   const lastMove = uciHistory.length ? { from: uciHistory[uciHistory.length - 1].slice(0, 2), to: uciHistory[uciHistory.length - 1].slice(2, 4) } : null;
   const topSide = flipped ? 'w' : 'b';
   const botSide = flipped ? 'b' : 'w';
+  const gameOpponent = sessionRef.current?.opponent ?? selected;
+  const me = { id: user?.id, avatarVersion: user?.profile.avatarVersion, countryCode: user?.profile.countryCode, displayName: user?.profile.displayName ?? 'You' };
+  const opponent = { displayName: gameOpponent?.displayName ?? 'AI', countryCode: gameOpponent?.countryCode, isAi: true, rating: gameOpponent?.calibratedStrengthElo };
+  const topMeta = topSide === playerColor ? me : opponent;
+  const bottomMeta = botSide === playerColor ? me : opponent;
 
   return (
     <div>
@@ -331,11 +338,12 @@ export const PlayComputerPage: React.FC = () => {
 
           <div className="player-bar">
             <div className="player-meta">
-              <div className="player-avatar">{selected?.countryFlag || '🤖'}</div>
+              <PlayerAvatar {...topMeta} isMe={topSide === playerColor} size={36} />
               <div>
                 <div className="player-name">
-                  {selected?.displayName ?? 'Select AI'} <span className="badge badge-ai">AI</span>{' '}
-                  {selected && <span className="muted small">· {Math.round(selected.calibratedStrengthElo)}</span>}
+                  <CountryFlag code={topMeta.countryCode} width={15} height={11} /> {topMeta.displayName}
+                  {topSide !== playerColor && <span className="badge badge-ai">AI</span>}
+                  {topSide !== playerColor && gameOpponent && <span className="muted small"> · {Math.round(gameOpponent.calibratedStrengthElo)}</span>}
                 </div>
                 <div className="captured-row">
                   {(topSide === 'w' ? mat.whiteCaptured : mat.blackCaptured).map((p, i) => <img key={i} src={pieceUrl(topSide === 'w' ? 'b' : 'w', p)} alt={p} />)}
@@ -354,15 +362,15 @@ export const PlayComputerPage: React.FC = () => {
 
           <div className="player-bar">
             <div className="player-meta">
-              <div className="player-avatar me">{user?.profile.countryFlag || '♟'}</div>
+              <PlayerAvatar {...bottomMeta} isMe={botSide === playerColor} size={36} />
               <div>
-                <div className="player-name">{user?.profile.displayName ?? 'You'}</div>
+                <div className="player-name"><CountryFlag code={bottomMeta.countryCode} width={15} height={11} /> {bottomMeta.displayName} {botSide !== playerColor && <span className="badge badge-ai">AI</span>}</div>
                 <div className="captured-row">
                   {(botSide === 'w' ? mat.whiteCaptured : mat.blackCaptured).map((p, i) => <img key={i} src={pieceUrl(botSide === 'w' ? 'b' : 'w', p)} alt={p} />)}
                 </div>
               </div>
             </div>
-            <span className="tiny muted">{playing ? (game.turn() === playerColor ? 'Your turn' : 'AI turn') : 'Ready'}</span>
+            <span className="tiny muted">{playing ? (botSide === playerColor ? (game.turn() === playerColor ? 'Your turn' : '') : (thinking ? 'Thinking…' : 'AI')) : (resultMeta ? 'Finished' : 'Ready')}</span>
           </div>
         </div>
 
@@ -480,18 +488,21 @@ export const PlayComputerPage: React.FC = () => {
         title={resultMeta?.title ?? ''}
         subtitle={resultMeta?.subtitle ?? ''}
         scoreLabel={resultMeta?.score ?? ''}
-        whiteName={playerColor === 'w' ? (user?.profile.displayName ?? 'You') : (selected?.displayName ?? 'AI')}
-        blackName={playerColor === 'b' ? (user?.profile.displayName ?? 'You') : (selected?.displayName ?? 'AI')}
+        whiteName={playerColor === 'w' ? me.displayName : opponent.displayName}
+        blackName={playerColor === 'b' ? me.displayName : opponent.displayName}
         myColor={playerColor === 'w' ? 'white' : 'black'}
-        whiteMeta={playerColor === 'w' ? { id: user?.id, displayName: user?.profile.displayName ?? 'You' } : { displayName: selected?.displayName ?? 'AI', isAi: true, rating: selected?.calibratedStrengthElo }}
-        blackMeta={playerColor === 'b' ? { id: user?.id, displayName: user?.profile.displayName ?? 'You' } : { displayName: selected?.displayName ?? 'AI', isAi: true, rating: selected?.calibratedStrengthElo }}
+        whiteMeta={playerColor === 'w' ? me : opponent}
+        blackMeta={playerColor === 'b' ? me : opponent}
         ratingScopeLabel="Practice · Unrated"
         moveCount={uciHistory.length}
         pgn={game.pgn()}
+        pgnEvent="Computer Practice"
+        pgnStartedAt={sessionRef.current?.startedAt}
+        pgnTimeControl="-"
         reviewHref={savedMatchId ? `/review?matchId=${encodeURIComponent(savedMatchId)}` : '/review'}
         analysisHref="/analysis"
-        opponentProfileHref={selected ? `/ai/${selected.id}` : undefined}
-        onRematch={() => startGame(playerColor)}
+        opponentProfileHref={gameOpponent ? `/ai/${gameOpponent.id}` : undefined}
+        onRematch={() => startGame(playerColor, gameOpponent)}
         onNewGame={() => { invalidateSession(); setPlaying(false); setThinking(false); setResultOpen(false); }}
       />
     </div>

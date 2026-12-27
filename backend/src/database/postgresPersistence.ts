@@ -300,6 +300,13 @@ export class PostgresPersistence implements AvatarStorageProvider {
       for (const tx of store.apTransactions) this.persistedApTxIds.add(tx.id);
     }
 
+    // The independently committed avatar blob is authoritative if a crash occurred
+    // between its write/delete and the next runtime-state snapshot.
+    const avatars = await this.pool.query<{ user_id: string; version: number }>(
+      'SELECT user_id, version FROM user_avatars',
+    );
+    reconcileStoredAvatarVersions(store, avatars.rows);
+
     // Overlay newer normalized active-match moves before restarting clocks.
     await this.hydrateActiveMatchesAndIdempotency(store);
 
@@ -500,8 +507,18 @@ export class PostgresPersistence implements AvatarStorageProvider {
   }
 
   public async delete(userId: string): Promise<void> {
-    await this.pool.query(`DELETE FROM user_avatars WHERE user_id = $1`, [userId]);
-    await this.pool.query(`UPDATE profiles SET avatar_version = 0, updated_at = NOW() WHERE user_id = $1`, [userId]);
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(`DELETE FROM user_avatars WHERE user_id = $1`, [userId]);
+      await client.query(`UPDATE profiles SET avatar_version = 0, updated_at = NOW() WHERE user_id = $1`, [userId]);
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
   }
 
   /**
@@ -1351,6 +1368,13 @@ export interface PersistedStorePayload {
   passwordResetTokens?: Array<[string, unknown]>;
   legalAcceptances?: unknown[];
   accountDeletionRequests?: unknown[];
+}
+
+export function reconcileStoredAvatarVersions(store: AscendraStore, rows: ReadonlyArray<{ user_id: string; version: number }>): void {
+  const versions = new Map(rows.map(row => [row.user_id, row.version]));
+  for (const [userId, profile] of store.profiles) {
+    profile.avatarVersion = versions.get(userId) ?? 0;
+  }
 }
 
 export function serializeStorePayload(store: AscendraStore): PersistedStorePayload {

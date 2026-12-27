@@ -67,6 +67,7 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
   const clockRef = useRef<RunningClock | null>(null);
   const clockHistoryRef = useRef<Array<RunningClock | null>>([]);
   const gameTimeControlRef = useRef(0);
+  const gameStartedAtRef = useRef(new Date().toISOString());
   const [gameSerial,setGameSerial]=useState(0);
   const [resignPrompt,setResignPrompt]=useState(false);
   const premoves=usePremoveQueue();
@@ -178,6 +179,7 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
     clockRef.current = null;
     clockHistoryRef.current = [];
     gameTimeControlRef.current = tcIdx;
+    gameStartedAtRef.current = new Date().toISOString();
     setGame(next);
     setFen(next.fen());
     setLastMove(null);
@@ -302,6 +304,8 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
   const topIsWhite = flipped;
   const topIsBot = isBotMode && (topIsWhite ? playerColor !== 'w' : playerColor !== 'b');
   const bottomIsBot = isBotMode && !topIsBot;
+  const topIsMe = isBotMode && !topIsBot;
+  const bottomIsMe = isBotMode && !bottomIsBot;
   const myName = user?.profile.displayName ?? 'You';
   const botLabel = selectedBot ? `${selectedBot.kingName} (${selectedBot.targetElo})` : 'Bot';
   const whiteName = isBotMode ? (playerColor === 'w' ? myName : botLabel) : 'White';
@@ -316,7 +320,7 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
         </div>
         <div className="player-bar">
           <div className="player-meta">
-            <PlayerAvatar displayName={topIsWhite ? whiteName : blackName} isAi={topIsBot} size={32} />
+            <PlayerAvatar userId={topIsMe ? user?.id : undefined} avatarVersion={topIsMe ? user?.profile.avatarVersion : undefined} displayName={topIsWhite ? whiteName : blackName} isAi={topIsBot} isMe={topIsMe} size={32} />
             <div style={{ minWidth: 0 }}>
               <div className="player-name">
                 {topIsWhite ? whiteName : blackName}
@@ -357,16 +361,16 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
         <div className="player-bar">
           <div className="player-meta">
             <PlayerAvatar
-              userId={!bottomIsBot ? user?.id : undefined}
-              avatarVersion={!bottomIsBot ? (user?.profile.avatarVersion ?? 0) : undefined}
+              userId={bottomIsMe ? user?.id : undefined}
+              avatarVersion={bottomIsMe ? user?.profile.avatarVersion : undefined}
               displayName={topIsWhite ? blackName : whiteName}
               isAi={bottomIsBot}
               size={32}
-              isMe={!bottomIsBot}
+              isMe={bottomIsMe}
             />
             <div style={{ minWidth: 0 }}>
               <div className="player-name" style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                {!bottomIsBot && user && <CountryFlag code={user.profile.countryCode} width={15} height={11} />}
+                {bottomIsMe && user && <CountryFlag code={user.profile.countryCode} width={15} height={11} />}
                 <span>{topIsWhite ? blackName : whiteName}</span>
               </div>
               <div className="captured-row">
@@ -469,19 +473,26 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
         blackRating={isBotMode && playerColor === 'w' ? `${selectedBot?.targetElo ?? 400}` : undefined}
         whiteMeta={{
           displayName: whiteName,
-          countryCode: playerColor === 'w' ? (user?.profile.countryCode ?? 'UN') : 'UN',
+          id: isBotMode && playerColor === 'w' ? user?.id : undefined,
+          avatarVersion: isBotMode && playerColor === 'w' ? user?.profile.avatarVersion : undefined,
+          countryCode: isBotMode && playerColor === 'w' ? (user?.profile.countryCode ?? 'UN') : 'UN',
           isAi: isBotMode && playerColor === 'b',
           rating: isBotMode && playerColor === 'b' ? selectedBot?.targetElo ?? null : null,
         }}
         blackMeta={{
           displayName: blackName,
-          countryCode: playerColor === 'b' ? (user?.profile.countryCode ?? 'UN') : 'UN',
+          id: isBotMode && playerColor === 'b' ? user?.id : undefined,
+          avatarVersion: isBotMode && playerColor === 'b' ? user?.profile.avatarVersion : undefined,
+          countryCode: isBotMode && playerColor === 'b' ? (user?.profile.countryCode ?? 'UN') : 'UN',
           isAi: isBotMode && playerColor === 'w',
           rating: isBotMode && playerColor === 'w' ? selectedBot?.targetElo ?? null : null,
         }}
         ratingScopeLabel={isBotMode ? 'Practice · Unrated' : 'Pass & Play'}
         moveCount={moveItems.length}
         pgn={game.pgn()}
+        pgnEvent={isBotMode ? 'Bot Practice' : 'Pass & Play'}
+        pgnStartedAt={gameStartedAtRef.current}
+        pgnTimeControl={TIME_OPTIONS[gameTimeControlRef.current].seconds > 0 ? `${TIME_OPTIONS[gameTimeControlRef.current].seconds}+${TIME_OPTIONS[gameTimeControlRef.current].inc}` : '-'}
         analysisHref="/analysis"
         onClose={() => setResultOpen(false)}
         onNewGame={startFreshGame}

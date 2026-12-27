@@ -59,10 +59,11 @@ describe('Phase 6 — Secure Compressed Profile Photos (WebP, EXIF-strip, SVG-bl
     expect(up.body.masterSizeBytes).toBeGreaterThan(0);
     expect(up.body.masterSizeBytes).toBeLessThanOrEqual(AVATAR_MAX_MASTER_BYTES);
     expect(up.body.thumbSizeBytes).toBeLessThanOrEqual(AVATAR_MAX_THUMB_BYTES);
-    expect(up.body.avatarVersion).toBe(1);
+    expect(up.body.avatarVersion).toBeGreaterThan(0);
+    const version = up.body.avatarVersion;
 
     // Serves WebP master with cross-origin policy header and NO EXIF leak
-    const getRes = await request(app).get(`/api/v1/profiles/${userId}/avatar?v=1`).buffer(true).parse((res, cb) => {
+    const getRes = await request(app).get(`/api/v1/profiles/${userId}/avatar?v=${version}`).buffer(true).parse((res, cb) => {
       const chunks: Buffer[] = [];
       res.on('data', (c) => chunks.push(c));
       res.on('end', () => cb(null, Buffer.concat(chunks)));
@@ -75,7 +76,7 @@ describe('Phase 6 — Secure Compressed Profile Photos (WebP, EXIF-strip, SVG-bl
     expect(outMeta.exif).toBeUndefined();
 
     // Thumb endpoint serves 64x64 WebP
-    const thumbRes = await request(app).get(`/api/v1/profiles/${userId}/avatar?size=thumb&v=1`).buffer(true).parse((res, cb) => {
+    const thumbRes = await request(app).get(`/api/v1/profiles/${userId}/avatar?size=thumb&v=${version}`).buffer(true).parse((res, cb) => {
       const chunks: Buffer[] = [];
       res.on('data', (c) => chunks.push(c));
       res.on('end', () => cb(null, Buffer.concat(chunks)));

@@ -21,6 +21,7 @@ import { CATEGORY_RATING_SYSTEM, RATING_CATEGORIES, categoryRatingAfter, classif
 import { evaluateArmyUnlock, evaluateOnlineGate, resolveAetherionTitles } from '../modules/armies/unlockEvaluator.js';
 import { replayAndValidateMoves, validateAndApplyMove, adjudicateTimeout, validateFenString, isStandardStartFen, STANDARD_START_FEN, countPositionRepetitions, getHalfmoveClock } from '../modules/chess/chessRules.js';
 import { selectBotMove } from '../modules/chess/botEngine.js';
+import { formatMatchPgn, recoverMoveHistory } from '../modules/chess/matchPgn.js';
 import type { BotMoveTelemetry } from '../modules/chess/botEngine.js';
 import { screenMatchForFairPlay } from '../modules/fairplay/fairPlayEngine.js';
 import {
@@ -1574,14 +1575,14 @@ export class AscendraStore {
     match.pgn = replay.pgn;
     if (match.moves.length === 0 && payload.uciMoves.length > 0) {
       const nowIso = new Date().toISOString();
-      match.moves = payload.uciMoves.map((u, idx) => ({
-        ply: idx + 1,
-        san: u,
-        uci: u,
-        fenAfter: idx === payload.uciMoves.length - 1 ? replay.finalFen : match.initialFen,
-        elapsedMs: payload.moveElapsedMs?.[idx] ?? 0,
-        serverTimestamp: nowIso,
+      const rawMoves = payload.uciMoves.map((u, idx) => ({
+        ply: idx + 1, san: u, uci: u, fenAfter: match.initialFen,
+        elapsedMs: payload.moveElapsedMs?.[idx] ?? 0, serverTimestamp: nowIso,
       }));
+      const history = recoverMoveHistory(match.initialFen, rawMoves, replay.finalFen);
+      if (!history) throw new DomainError(400, 'Could not reconstruct validated game history', 'INVALID_MOVES');
+      match.moves = history.moves;
+      match.fenHistory = history.fenHistory;
     }
 
     // PHASE 15 SECURITY INVARIANT: Client-submitted replays can NEVER claim server_authoritative status
@@ -1671,6 +1672,7 @@ export class AscendraStore {
     match.terminationReason = terminationReason;
     match.completedAt = new Date().toISOString();
     match.outcome = outcome;
+    match.pgn = this.getDisplayPgn(match);
     match.verificationLevel = customFen
       ? 'custom_position_practice'
       : isUnverified
@@ -2296,6 +2298,7 @@ export class AscendraStore {
     match.outcome = outcome;
     match.terminationReason = terminationReason;
     match.completedAt = new Date().toISOString();
+    match.pgn = this.getDisplayPgn(match);
     match.pgnHash = computeCanonicalPgnHash(match.initialFen, match.moves.map((m) => m.uci));
     match.durationSeconds = Math.max(0, Math.round((Date.parse(match.completedAt) - Date.parse(match.createdAt)) / 1000));
     match.matchClassification =
@@ -3474,6 +3477,21 @@ export class AscendraStore {
         }
       }
       if (!uid) {
+        const bot = match.botId ? this.getBotById(match.botId) : undefined;
+        if (bot) {
+          return {
+            id: null,
+            username: bot.kingName,
+            displayName: bot.kingName,
+            countryCode: 'UN',
+            countryFlag: getCountryByCode('UN').flag,
+            rating: bot.targetElo,
+            avatarVersion: 0,
+            avatarUrl: null,
+            isAi: true,
+            online: false,
+          };
+        }
         return {
           id: null,
           username: 'Opponent',
@@ -3531,11 +3549,22 @@ export class AscendraStore {
    * Single authoritative match-state contract shared identically across
    * REST responses, Socket.IO events, reconnects, and recovery cards.
    */
+  public getDisplayPgn(match: MatchRecord) {
+    return formatMatchPgn(match, this.getMatchParticipantsMeta(match));
+  }
+
   public enrichMatchPayload(match: MatchRecord) {
     const activeColor: 'white' | 'black' = match.currentFen.split(' ')[1] === 'b' ? 'black' : 'white';
     const participants = this.getMatchParticipantsMeta(match);
+    // Historical client replay rows sometimes stored UCI as SAN and repeated
+    // the initial board for every ply. Restore only if the entire replay is legal
+    // and reaches the recorded final FEN; no scores or verification are changed.
+    const legacy = match.status === 'completed' && match.moves.some(m => m.san === m.uci)
+      ? recoverMoveHistory(match.initialFen, match.moves, match.currentFen) : null;
     return {
       ...match,
+      ...(legacy ?? {}),
+      pgn: formatMatchPgn(match, participants),
       matchId: match.id,
       whitePlayerId: match.whiteUserId,
       blackPlayerId: match.blackUserId,
@@ -3950,10 +3979,18 @@ export class AscendraStore {
     } = {},
     viewerId: string | null = userId,
   ) {
-    const safePage = Math.max(1, page);
-    const safeLimit = Math.max(1, Math.min(50, limit));
+    const safePage = Number.isFinite(page) ? Math.max(1, Math.trunc(page)) : 1;
+    const safeLimit = Number.isFinite(limit) ? Math.max(1, Math.min(50, Math.trunc(limit))) : 20;
     const all = [...this.matches.values()]
       .filter((m) => m.whiteUserId === userId || m.blackUserId === userId)
+      .filter((m) => {
+        // Match history must enforce the same participant/private-game rules as
+        // GET /matches/:matchId, including when browsing someone else's profile.
+        if (viewerId && (m.whiteUserId === viewerId || m.blackUserId === viewerId)) return true;
+        if (m.status !== 'completed') return false;
+        return ![m.whiteUserId, m.blackUserId].some(id =>
+          id && this.profiles.get(id)?.privacySettings?.showRecentGames === false);
+      })
       .filter((m) => {
         const isAiMatch = Boolean(
           m.aiIdentityId ||
@@ -4204,6 +4241,7 @@ export class AscendraStore {
     match.ratingScope = 'unrated';
     match.opponentFixedRating = true;
 
+    match.pgn = this.getDisplayPgn(match);
     this.matches.set(match.id, match);
     this.rewardClaims.set(scopedKey, {
       id: crypto.randomUUID(),

@@ -63,7 +63,7 @@ const SECTIONS: Array<{ id: SectionId; label: string; keywords: string; icon: Re
 const PREVIEW_FEN = new Chess().fen();
 
 export const SettingsPage: React.FC = () => {
-  const { user, refreshUser, logout } = useAuth();
+  const { user, token, refreshUser, confirmAvatarVersion, logout } = useAuth();
   const { prefs, draftPrefs, activePrefs, setDraftPatch, applyDraft, cancelDraft, updateImmediate, resetToDefault } = useThemePrefs();
   const nav = useNavigate();
 
@@ -646,8 +646,9 @@ export const SettingsPage: React.FC = () => {
           open={avatarOpen}
           hasCustomAvatar={avatarVersion > 0}
           onClose={() => setAvatarOpen(false)}
-          onUpdated={async (info) => {
-            await refreshUser();
+          onUpdated={(info) => {
+            if (!confirmAvatarVersion(user.id, token, info.avatarVersion)) return;
+            void refreshUser();
             setMsg(info.avatarVersion > 0
               ? `Profile photo saved (${((info.masterSizeBytes ?? 0) / 1024).toFixed(1)} KB master, ${((info.thumbSizeBytes ?? 0) / 1024).toFixed(1)} KB thumb).`
               : 'Profile photo removed.');

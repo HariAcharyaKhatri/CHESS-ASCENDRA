@@ -478,6 +478,13 @@ class AppStateNotifier extends Notifier<AppState> {
   late final AppState _initialState;
   String _ownerKey = 'guest';
   String get localOwnerKey => _ownerKey;
+  // Photo version is an API cache token rather than a persisted preference.
+  // Rebuild subscribers after a confirmed upload/removal even if profile sync
+  // is temporarily unavailable.
+  void notifyAvatarChanged() {
+    if (ref.mounted) state = state.copyWith();
+  }
+
   late final AiResultOutbox _aiOutbox;
   final Map<String, ({int brilliant, int great})> _reviewCounts = {};
   String get _stateKey => 'player_state_v2:$_ownerKey';

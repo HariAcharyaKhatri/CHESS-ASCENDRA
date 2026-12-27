@@ -10,6 +10,7 @@ import '../../data/network/api_client.dart';
 import '../../domain/analysis/game_review_service.dart';
 import '../../domain/chess/chess_game_controller.dart';
 import '../../domain/models/bot_model.dart';
+import '../../domain/models/game_history_entry.dart';
 import '../../domain/models/country_catalog.dart';
 import '../../domain/services/ai_fallback_offer.dart';
 import '../../domain/services/online_clock_snapshot.dart';
@@ -965,24 +966,26 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       );
     }
 
-    final outcome = data['outcome']?.toString() ?? 'draw';
+    final outcome = data['outcome']?.toString() ?? '';
     final reason = data['terminationReason']?.toString() ?? 'completed';
     final isAbort = data['status'] == 'aborted' || outcome == 'aborted';
     final isDraw = !isAbort && (outcome.contains('draw') || outcome == '1/2-1/2');
     final whiteWon = outcome == 'white_win' || outcome == '1-0';
     final myWin = (_mySide == Side.white && whiteWon) || (_mySide == Side.black && (outcome == 'black_win' || outcome == '0-1'));
-    final score = isAbort ? '*' : isDraw ? '1/2-1/2' : (whiteWon ? '1-0' : '0-1');
+    final blackWon = outcome == 'black_win' || outcome == '0-1';
+    final knownResult = isDraw || whiteWon || blackWon;
+    final score = isAbort || !knownResult ? '*' : isDraw ? '1/2-1/2' : (whiteWon ? '1-0' : '0-1');
 
     final isCategoryRating = data['ratingSystem'] == 'category_v2';
     final resultCategory = data['timeCategory']?.toString() ?? _activeTc.category.name;
-    final settledRating = !isAbort && data['ratingScope'] == 'human_competitive' &&
+    final settledRating = !isAbort && knownResult && data['ratingScope'] == 'human_competitive' &&
         (isCategoryRating || data['ratingSystem'] == 'overall_v1');
     _ratingDeltaWhite = settledRating ? (data['ratingDeltaWhite'] as num?)?.toDouble() : null;
     _ratingDeltaBlack = settledRating ? (data['ratingDeltaBlack'] as num?)?.toDouble() : null;
     _xpAwardedMe = ((_mySide == Side.white ? data['xpAwardedWhite'] : data['xpAwardedBlack']) as num?)?.toInt() ?? 0;
     _apAwardedMe = ((_mySide == Side.white ? data['apAwardedWhite'] : data['apAwardedBlack']) as num?)?.toInt() ?? 0;
 
-    if (_matchId != null && !isAbort) {
+    if (_matchId != null && !isAbort && knownResult) {
       ref.read(appStateProvider.notifier).playSound(
             isDraw
                 ? AscendraSoundEvent.draw
@@ -1002,14 +1005,12 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     final blackCode = _blackParticipant?.countryCode ?? (_mySide == Side.black ? app.countryCode : 'UN');
     final whiteFlag = _whiteParticipant?.countryFlag ?? '🏳️';
     final blackFlag = _blackParticipant?.countryFlag ?? '🏳️';
-    final whiteAvUrl = _whiteParticipant?.isAi == true
-        ? null
-        : (api.resolveAbsoluteUrl(_whiteParticipant?.avatarUrl) ??
-            api.avatarUrlForUser(_whiteParticipant?.id, _whiteParticipant?.avatarVersion));
-    final blackAvUrl = _blackParticipant?.isAi == true
-        ? null
-        : (api.resolveAbsoluteUrl(_blackParticipant?.avatarUrl) ??
-            api.avatarUrlForUser(_blackParticipant?.id, _blackParticipant?.avatarVersion));
+    final whiteAvUrl = api.participantAvatarUrl(userId: _whiteParticipant?.id ?? _whiteUserId,
+      avatarVersion: _whiteParticipant?.avatarVersion, avatarUrl: _whiteParticipant?.avatarUrl,
+      isCurrentPlayer: _mySide == Side.white, isAi: _whiteParticipant?.isAi == true, thumb: false);
+    final blackAvUrl = api.participantAvatarUrl(userId: _blackParticipant?.id ?? _blackUserId,
+      avatarVersion: _blackParticipant?.avatarVersion, avatarUrl: _blackParticipant?.avatarUrl,
+      isCurrentPlayer: _mySide == Side.black, isAi: _blackParticipant?.isAi == true, thumb: false);
     final wBefore = (data['whiteRatingBefore'] as num?)?.round();
     final wAfter = (data['whiteRatingAfter'] as num?)?.round();
     final bBefore = (data['blackRatingBefore'] as num?)?.round();
@@ -1022,9 +1023,20 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     final durationSec = (data['durationSeconds'] as num?)?.toInt() ??
         (_matchStartedAt != null ? DateTime.now().difference(_matchStartedAt!).inSeconds : 0);
     final durationText = durationSec > 0 ? '${durationSec ~/ 60}m ${durationSec % 60}s' : null;
-    final pgn = (data['pgn']?.toString().isNotEmpty == true)
-        ? data['pgn'].toString()
-        : _game.exportPgn(whiteName: whiteName, blackName: blackName);
+    final playedAt = DateTime.tryParse(data['completedAt']?.toString() ?? '') ?? DateTime.now();
+    final createdAt = DateTime.tryParse(data['createdAt']?.toString() ?? '') ?? _matchStartedAt;
+    final rawPgn = data['pgn']?.toString() ?? '';
+    final exportRecord = StoredMatchSummary(
+      id: _matchId ?? endedMatchId ?? 'result',
+      mode: 'Online', whiteName: whiteName, blackName: blackName, result: score,
+      terminationReason: reason, pgn: rawPgn, initialFen: _game.initialFen, finalFen: _game.fen,
+      uciMoves: _game.uciMoves, playedAt: playedAt,
+    );
+    final pgn = GameHistoryEntry(exportRecord, metadata: {
+      if (createdAt != null) 'createdAt': createdAt.toUtc().toIso8601String(),
+      'initialSeconds': _activeTc.initialSeconds, 'incrementSeconds': _activeTc.incrementSeconds,
+      'outcome': score,
+    }, playerSide: _mySide).exportPgn ?? '';
     final opening = _matchOpeningName ??
         data['openingName']?.toString() ??
         GameReviewService.identifyOpening(_game.uciMoves);
@@ -1032,7 +1044,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     final resultMode = data['mode']?.toString() ?? _serverMatchMode ?? (widget.mode == 'ranked' ? 'ranked_online' : 'casual_online');
 
     final resultData = PostGameResultData(
-      title: isAbort ? 'Aborted' : isDraw ? 'Draw' : (myWin ? 'Victory' : 'Defeat'),
+      title: isAbort ? 'Aborted' : !knownResult ? 'Result unavailable' : isDraw ? 'Draw' : (myWin ? 'Victory' : 'Defeat'),
       score: score,
       terminationReason: friendlyReason,
       matchClassification: resultMode == 'ranked_online' ? 'Ranked · ${_activeTc.label}' : resultMode == 'friend_online' ? 'Friend · ${_activeTc.label}' : 'Casual · ${_activeTc.label}',
@@ -1053,7 +1065,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       whiteIsAi: _whiteParticipant?.isAi == true,
       blackIsAi: _blackParticipant?.isAi == true,
       reducedMotion: app.reducedMotion,
-      isAbort: isAbort,
+      isAbort: isAbort || !knownResult,
       isVictory: myWin,
       isDraw: isDraw,
       ratingBefore: ratingBefore,
@@ -1093,6 +1105,14 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
           'blackAiIdentityId': _blackParticipant?.id
         else
           'blackUserId': _blackUserId ?? _blackParticipant?.id,
+        if (_whiteParticipant?.isAi != true) 'whiteAvatarVersion': _whiteParticipant?.avatarVersion,
+        if (_blackParticipant?.isAi != true) 'blackAvatarVersion': _blackParticipant?.avatarVersion,
+        if (_whiteParticipant?.isAi != true) 'whiteAvatarUrl': whiteAvUrl,
+        if (_blackParticipant?.isAi != true) 'blackAvatarUrl': blackAvUrl,
+        if (createdAt != null) 'createdAt': createdAt.toUtc().toIso8601String(),
+        'completedAt': playedAt.toUtc().toIso8601String(),
+        'initialSeconds': _activeTc.initialSeconds,
+        'incrementSeconds': _activeTc.incrementSeconds,
         'playerColor': _mySide == Side.white ? 'white' : 'black',
         'timeControlLabel': _activeTc.label,
         'timeCategory': resultCategory,
@@ -1108,7 +1128,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
         if (_ratingDeltaWhite != null) 'ratingDeltaWhite': _ratingDeltaWhite,
         if (_ratingDeltaBlack != null) 'ratingDeltaBlack': _ratingDeltaBlack,
       },
-      playedAt: DateTime.tryParse(data['completedAt']?.toString() ?? '') ?? DateTime.now(),
+      playedAt: playedAt,
     );
 
     AppUpdateService.setActiveGame(false);
@@ -1465,15 +1485,11 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     final capturedArmyId = side == _mySide ? oppArmy : myArmy;
 
     final api = ref.read(appStateProvider.notifier).apiClient;
-    final avatarUrl = participant?.isAi == true
-        ? null
-        : (api.resolveAbsoluteUrl(participant?.avatarUrl) ??
-            api.avatarUrlForUser(
-              participant?.id ?? (isCurrentPlayer ? api.authenticatedUserId : null),
-              (participant?.avatarVersion ?? 0) > 0
-                  ? participant!.avatarVersion
-                  : (isCurrentPlayer ? api.cachedAvatarVersion : 0),
-            ));
+    final avatarUrl = api.participantAvatarUrl(
+      userId: participant?.id ?? (side == Side.white ? _whiteUserId : _blackUserId),
+      avatarVersion: participant?.avatarVersion, avatarUrl: participant?.avatarUrl,
+      isCurrentPlayer: isCurrentPlayer, isAi: participant?.isAi == true,
+    );
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),

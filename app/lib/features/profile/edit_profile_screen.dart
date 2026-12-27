@@ -187,7 +187,9 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
                               }
                               final changed = await showAvatarUploadSheet(context, apiClient: api, hasExistingPhoto: api.cachedAvatarVersion > 0);
                               if (changed == true && mounted) {
-                                await ref.read(appStateProvider.notifier).refreshServerProfile();
+                                final notifier = ref.read(appStateProvider.notifier);
+                                notifier.notifyAvatarChanged();
+                                await notifier.refreshServerProfile();
                               }
                             },
                           ),

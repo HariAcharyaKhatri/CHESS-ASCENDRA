@@ -47,7 +47,7 @@ type ProfileTab = 'overview' | 'games' | 'stats' | 'friends' | 'awards' | 'kingd
 
 export const HumanProfilePage: React.FC = () => {
   const { userId = '' } = useParams();
-  const { user, refreshUser } = useAuth();
+  const { user, token, refreshUser, confirmAvatarVersion } = useAuth();
   const [data, setData] = useState<any | null>(null);
   const [matches, setMatches] = useState<HistoryMatchRow[]>([]);
   const [matchesLoading, setMatchesLoading] = useState(false);
@@ -201,7 +201,7 @@ export const HumanProfilePage: React.FC = () => {
           >
             <PlayerAvatar
               userId={data.userId ?? userId}
-              avatarVersion={data.avatarVersion ?? data.profile?.avatarVersion}
+              avatarVersion={isMe ? (user?.profile?.avatarVersion ?? data.avatarVersion) : (data.avatarVersion ?? data.profile?.avatarVersion)}
               displayName={data.displayName}
               size={80}
               isMe={isMe}
@@ -516,9 +516,14 @@ export const HumanProfilePage: React.FC = () => {
 
       <AvatarUploadModal
         open={avatarOpen}
-        hasCustomAvatar={Number(data.avatarVersion ?? 0) > 0}
+        hasCustomAvatar={Number(isMe ? (user?.profile?.avatarVersion ?? data.avatarVersion ?? 0) : (data.avatarVersion ?? 0)) > 0}
         onClose={() => setAvatarOpen(false)}
-        onUpdated={() => { void refreshUser(); void load(); }}
+        onUpdated={(info) => {
+          if (!isMe || !user || currentScope.current !== scopeKey || !confirmAvatarVersion(user.id, token, info.avatarVersion)) return;
+          setData((old: any) => old ? { ...old, avatarVersion: info.avatarVersion, profile: { ...old.profile, avatarVersion: info.avatarVersion } } : old);
+          void refreshUser();
+          void load();
+        }}
       />
     </div>
   );
@@ -779,6 +784,9 @@ export const CampaignPage: React.FC = () => {
           bots={bots}
           onNextOpponent={(botId) => { setOpenMatch(null); void handleStartBot(botId, 'campaign'); }}
           playerName={user.profile.displayName || user.username}
+          playerId={user.id}
+          playerAvatarVersion={user.profile.avatarVersion}
+          playerCountryCode={user.profile.countryCode}
           onClose={() => { setOpenMatch(null); loadCampaign(); }}
           onMatchUpdated={(m) => {
             setOpenMatch(m);

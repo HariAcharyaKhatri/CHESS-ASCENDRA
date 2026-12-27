@@ -100,6 +100,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
   late String _matchId;
   late String _matchOwner;
   late String _matchPlayerName;
+  late DateTime _localMatchStartedAt;
   StoredMatchSummary? _onlineAiSummary;
   bool _flipped = false;
   bool _aiThinking = false;
@@ -272,7 +273,9 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     _showVoicePanel = false;
     _matchId = _uuid.v4();
     _matchOwner = ref.read(appStateProvider.notifier).localOwnerKey;
-    _matchPlayerName = ref.read(appStateProvider).username;
+    final player = ref.read(appStateProvider);
+    _matchPlayerName = player.displayName.trim().isNotEmpty ? player.displayName : player.username;
+    _localMatchStartedAt = DateTime.now().toUtc();
     _onlineAiSummary = null;
     _resumedSide = null;
     _resultShown = false;
@@ -911,13 +914,24 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     final localUnverifiedCampaign = !app.isGuest && serverCompletion == null && !widget.config.isOnlineAi;
 
     final whiteName = widget.config.bot != null
-        ? (_playerSide == Side.white ? (widget.config.isOnlineAi ? _matchPlayerName : app.username) : widget.config.bot!.kingName)
+        ? (_playerSide == Side.white ? _matchPlayerName : widget.config.bot!.kingName)
         : 'White Player';
     final blackName = widget.config.bot != null
-        ? (_playerSide == Side.black ? (widget.config.isOnlineAi ? _matchPlayerName : app.username) : widget.config.bot!.kingName)
+        ? (_playerSide == Side.black ? _matchPlayerName : widget.config.bot!.kingName)
         : 'Black Player';
+    final pgn = _game.exportPgn(whiteName: whiteName, blackName: blackName,
+      playedAt: _localMatchStartedAt, initialSeconds: widget.config.timeControl.initialSeconds,
+      incrementSeconds: widget.config.timeControl.incrementSeconds);
 
+    final myUserId = notifier.apiClient.authenticatedUserId;
     final historyMetadata = <String, dynamic>{
+      if (!app.isGuest && !widget.config.isPassAndPlay && myUserId != null) ...{
+        (_playerSide == Side.white ? 'whiteUserId' : 'blackUserId'): myUserId,
+        (_playerSide == Side.white ? 'whiteAvatarVersion' : 'blackAvatarVersion'): notifier.apiClient.cachedAvatarVersion,
+      },
+      'createdAt': _localMatchStartedAt.toIso8601String(),
+      'initialSeconds': widget.config.timeControl.initialSeconds,
+      'incrementSeconds': widget.config.timeControl.incrementSeconds,
       'timeControlLabel': widget.config.timeControl.label,
       'timeCategory': widget.config.timeControl.category.name,
       if (!widget.config.isPassAndPlay) 'playerColor': _playerSide == Side.white ? 'white' : 'black',
@@ -935,7 +949,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       final localSummary = StoredMatchSummary(
         id: finishedId, mode: 'Online AI Practice', whiteName: whiteName, blackName: blackName,
         result: result, terminationReason: _game.terminationLabel(),
-        pgn: _game.exportPgn(whiteName: whiteName, blackName: blackName),
+        pgn: pgn,
         initialFen: _game.initialFen, finalFen: _game.fen, uciMoves: List<String>.of(_game.uciMoves),
         whiteArmyId: armies.whiteArmyId, blackArmyId: armies.blackArmyId,
         historyMetadata: historyMetadata,
@@ -977,7 +991,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
               result: resStr,
               historyMetadata: historyMetadata,
               terminationReason: _game.terminationLabel(),
-              pgn: _game.exportPgn(whiteName: whiteName, blackName: blackName),
+              pgn: pgn,
               initialFen: _game.initialFen,
               finalFen: _game.fen,
               uciMoves: _game.uciMoves,
@@ -994,7 +1008,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
               requestedPractice: widget.config.isPractice || isCustomFen || !app.isGuest,
               historyMetadata: historyMetadata,
               terminationReason: _game.terminationLabel(),
-              pgn: _game.exportPgn(whiteName: whiteName, blackName: blackName),
+              pgn: pgn,
               initialFen: _game.initialFen,
               finalFen: _game.fen,
               uciMoves: _game.uciMoves,
@@ -1024,7 +1038,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
         result: resStr,
         historyMetadata: historyMetadata,
               terminationReason: _game.terminationLabel(),
-        pgn: _game.exportPgn(whiteName: whiteName, blackName: blackName),
+        pgn: pgn,
         initialFen: _game.initialFen,
         finalFen: _game.fen,
         uciMoves: _game.uciMoves,
@@ -1051,7 +1065,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       blackName: blackName,
       result: _game.resultString(),
       terminationReason: _game.terminationLabel(),
-      pgn: _game.exportPgn(whiteName: whiteName, blackName: blackName),
+      pgn: pgn,
       initialFen: _game.initialFen,
       finalFen: _game.fen,
       uciMoves: _game.uciMoves,
@@ -1062,7 +1076,6 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       playedAt: DateTime.now(),
     );
 
-    final pgn = _game.exportPgn(whiteName: whiteName, blackName: blackName);
     final myFlag = CountryInfo.byCode(app.countryCode).flag;
     final aiFlag = widget.config.onlineAiOpponent?['countryFlag']?.toString() ?? '🤖';
     final aiCountry = widget.config.onlineAiOpponent?['countryCode']?.toString() ?? 'UN';
@@ -1090,9 +1103,8 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       neutral: widget.config.isPassAndPlay,
     );
     final api = ref.read(appStateProvider.notifier).apiClient;
-    final myAvatarUrl = app.isGuest
-        ? null
-        : api.avatarUrlForUser(api.authenticatedUserId, api.cachedAvatarVersion, thumb: false);
+    final myAvatarUrl = app.isGuest || widget.config.isPassAndPlay
+        ? null : api.participantAvatarUrl(isCurrentPlayer: true, thumb: false);
     // The unlocked opponent and the army earned from the defeated opponent
     // are separate entitlements. Never use the defeated bot's art to depict
     // the newly unlocked king, or fabricate an unlock on a practice game.
@@ -1248,6 +1260,12 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     final topDiff = _materialScore(topSide) - _materialScore(topSide.opposite);
     final bottomDiff = -topDiff;
     final playerRelic = RelicSystem.tierById(app.cosmetics.equippedRelicId, tiers: boot.config.relicTiers);
+    final api = ref.read(appStateProvider.notifier).apiClient;
+    final myAvatarUrl = app.isGuest || widget.config.isPassAndPlay ? null :
+        api.participantAvatarUrl(isCurrentPlayer: true);
+    String playerName(Side side, bool isBot) => isBot ? widget.config.bot!.kingName :
+        widget.config.isPassAndPlay ? (side == Side.white ? 'White Player' : 'Black Player') :
+        _matchPlayerName;
 
     return Scaffold(
       appBar: AppBar(
@@ -1271,7 +1289,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
               ),
               onPressed: _toggleVoicePanel,
             ),
-          if (!widget.config.isOnlineAi && (widget.config.isPractice || (gate != null && gate.isPracticeOnly) ||
+          if (!widget.config.isPassAndPlay && !widget.config.isOnlineAi && (widget.config.isPractice || (gate != null && gate.isPracticeOnly) ||
               (!app.isGuest && !_serverAuthoritativeActive && !_serverStarting)))
             _ModeBadge('PRACTICE ONLY', AscendraColors.warning)
           else if (widget.config.isRewardEligibleConquest)
@@ -1286,41 +1304,6 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
               moves: _game.moves,
               labelAt: _game.moveLabelAt,
               activeIndex: _game.moves.length - 1,
-            ),
-            _PlayerBar(
-              name: topSide == Side.white
-                  ? (widget.config.bot != null && _playerSide == Side.black
-                      ? widget.config.bot!.kingName
-                      : app.username)
-                  : (widget.config.bot != null && _playerSide == Side.white
-                      ? widget.config.bot!.kingName
-                      : 'Black Player'),
-              subtitle: _aiThinking && topIsBot && _game.turn == topSide
-                  ? 'Thinking...'
-                  : (topIsBot
-                      ? (widget.config.isOnlineAi ? 'Rating $_opponentDisplayRating' : widget.config.bot!.armyName)
-                      : (topSide == Side.white ? 'White' : 'Black')),
-              isAiOpponent: topIsBot && widget.config.isOnlineAi,
-              countryCode: widget.config.isOnlineAi
-                  ? (topIsBot ? CountryInfo.byCode(widget.config.onlineAiOpponent?['countryCode']?.toString()).code : app.countryCode)
-                  : null,
-              useKingAvatar: topIsBot && !widget.config.isOnlineAi,
-              avatarArmyId: topIsBot
-                  ? widget.config.bot!.armyId
-                  : app.cosmetics.avatarArmyId,
-              avatarColor: topIsBot ? topSide : app.cosmetics.avatarPieceColor,
-              avatarRole: topIsBot ? Role.king : app.cosmetics.avatarPieceRole,
-              relic: !topIsBot && (widget.config.bot != null || topSide == Side.white) ? playerRelic : null,
-              frameColor: boardTheme.accentColor,
-              clockText: widget.config.timeControl.initialSeconds > 0
-                  ? _formatClock(topSide == Side.white ? _whiteMs : _blackMs)
-                  : null,
-              isTurn: _game.turn == topSide && !_game.isGameOver,
-              materialAdv: topDiff,
-              captured: _game.capturedPiecesBy(topSide),
-              resolver: resolver,
-              capturedArmyId: topSide == Side.white ? blackArmyId : whiteArmyId,
-              capturedColor: topSide.opposite,
             ),
             if (_serverStatusNote != null)
               Container(
@@ -1368,10 +1351,42 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
                 ),
               ),
             Expanded(
-              child: Center(
-                child: Padding(
-                  padding: EdgeInsets.zero,
-                  child: () {
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  _PlayerBar(
+                    name: playerName(topSide, topIsBot),
+                    avatarUrl: topIsBot ? null : myAvatarUrl,
+                    subtitle: _aiThinking && topIsBot && _game.turn == topSide
+                        ? 'Thinking...'
+                        : (topIsBot
+                            ? (widget.config.isOnlineAi ? 'Rating $_opponentDisplayRating' : widget.config.bot!.armyName)
+                            : (topSide == Side.white ? 'White' : 'Black')),
+                    isAiOpponent: topIsBot && widget.config.isOnlineAi,
+                    countryCode: widget.config.isOnlineAi
+                        ? (topIsBot ? CountryInfo.byCode(widget.config.onlineAiOpponent?['countryCode']?.toString()).code : app.countryCode)
+                        : null,
+                    useKingAvatar: topIsBot && !widget.config.isOnlineAi,
+                    avatarArmyId: topIsBot
+                        ? widget.config.bot!.armyId
+                        : app.cosmetics.avatarArmyId,
+                    avatarColor: topIsBot ? topSide : app.cosmetics.avatarPieceColor,
+                    avatarRole: topIsBot ? Role.king : app.cosmetics.avatarPieceRole,
+                    relic: !topIsBot && widget.config.bot != null ? playerRelic : null,
+                    frameColor: boardTheme.accentColor,
+                    clockText: widget.config.timeControl.initialSeconds > 0
+                        ? _formatClock(topSide == Side.white ? _whiteMs : _blackMs)
+                        : null,
+                    isTurn: _game.turn == topSide && !_game.isGameOver,
+                    materialAdv: topDiff,
+                    captured: _game.capturedPiecesBy(topSide),
+                    resolver: resolver,
+                    capturedArmyId: topSide == Side.white ? blackArmyId : whiteArmyId,
+                    capturedColor: topSide.opposite,
+                  ),
+                  Flexible(
+                    fit: FlexFit.loose,
+                    child: () {
                     Widget buildBoard() {
                       final confirmMove = _voice?.pendingConfirmMove;
                       final clarifyMoves = (_voice != null && !_voice!.awaitingPromotion)
@@ -1437,41 +1452,37 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
                         ? buildBoard()
                         : ListenableBuilder(listenable: v, builder: (_, _) => buildBoard());
                   }(),
-                ),
+                  ),
+                  _PlayerBar(
+                    name: playerName(bottomSide, bottomIsBot),
+                    avatarUrl: bottomIsBot ? null : myAvatarUrl,
+                    subtitle: _aiThinking && bottomIsBot && _game.turn == bottomSide
+                        ? 'Thinking...'
+                        : (bottomIsBot
+                            ? (widget.config.isOnlineAi ? 'Rating $_opponentDisplayRating' : widget.config.bot!.armyName)
+                            : (bottomSide == Side.white ? 'White' : 'Black')),
+                    isAiOpponent: bottomIsBot && widget.config.isOnlineAi,
+                    countryCode: widget.config.isOnlineAi
+                        ? (bottomIsBot ? CountryInfo.byCode(widget.config.onlineAiOpponent?['countryCode']?.toString()).code : app.countryCode)
+                        : null,
+                    useKingAvatar: bottomIsBot && !widget.config.isOnlineAi,
+                    avatarArmyId: bottomIsBot ? widget.config.bot!.armyId : app.cosmetics.avatarArmyId,
+                    avatarColor: bottomIsBot ? bottomSide : app.cosmetics.avatarPieceColor,
+                    avatarRole: bottomIsBot ? Role.king : app.cosmetics.avatarPieceRole,
+                    relic: widget.config.bot != null && !bottomIsBot ? playerRelic : null,
+                    frameColor: boardTheme.accentColor,
+                    clockText: widget.config.timeControl.initialSeconds > 0
+                        ? _formatClock(bottomSide == Side.white ? _whiteMs : _blackMs)
+                        : null,
+                    isTurn: _game.turn == bottomSide && !_game.isGameOver,
+                    materialAdv: bottomDiff,
+                    captured: _game.capturedPiecesBy(bottomSide),
+                    resolver: resolver,
+                    capturedArmyId: bottomSide == Side.white ? blackArmyId : whiteArmyId,
+                    capturedColor: bottomSide.opposite,
+                  ),
+                ],
               ),
-            ),
-            _PlayerBar(
-              name: bottomSide == Side.white
-                  ? (widget.config.bot != null && _playerSide == Side.black
-                      ? widget.config.bot!.kingName
-                      : app.username)
-                  : (widget.config.bot != null && _playerSide == Side.white
-                      ? widget.config.bot!.kingName
-                      : (widget.config.isPassAndPlay ? 'Black Player' : app.username)),
-              subtitle: _aiThinking && bottomIsBot && _game.turn == bottomSide
-                  ? 'Thinking...'
-                  : (bottomIsBot
-                      ? (widget.config.isOnlineAi ? 'Rating $_opponentDisplayRating' : widget.config.bot!.armyName)
-                      : (bottomSide == Side.white ? 'White' : 'Black')),
-              isAiOpponent: bottomIsBot && widget.config.isOnlineAi,
-              countryCode: widget.config.isOnlineAi
-                  ? (bottomIsBot ? CountryInfo.byCode(widget.config.onlineAiOpponent?['countryCode']?.toString()).code : app.countryCode)
-                  : null,
-              useKingAvatar: bottomIsBot && !widget.config.isOnlineAi,
-              avatarArmyId: bottomIsBot ? widget.config.bot!.armyId : app.cosmetics.avatarArmyId,
-              avatarColor: bottomIsBot ? bottomSide : app.cosmetics.avatarPieceColor,
-              avatarRole: bottomIsBot ? Role.king : app.cosmetics.avatarPieceRole,
-              relic: widget.config.bot != null && !bottomIsBot ? playerRelic : null,
-              frameColor: boardTheme.accentColor,
-              clockText: widget.config.timeControl.initialSeconds > 0
-                  ? _formatClock(bottomSide == Side.white ? _whiteMs : _blackMs)
-                  : null,
-              isTurn: _game.turn == bottomSide && !_game.isGameOver,
-              materialAdv: bottomDiff,
-              captured: _game.capturedPiecesBy(bottomSide),
-              resolver: resolver,
-              capturedArmyId: bottomSide == Side.white ? blackArmyId : whiteArmyId,
-              capturedColor: bottomSide.opposite,
             ),
             if (_game.pendingDrawOfferBy != null && widget.config.isPassAndPlay && !_game.isGameOver)
               Container(
@@ -1614,6 +1625,7 @@ class _PlayerBar extends StatelessWidget {
   final bool useKingAvatar;
   final bool isAiOpponent;
   final String? countryCode;
+  final String? avatarUrl;
   final String avatarArmyId;
   final Side avatarColor;
   final Role avatarRole;
@@ -1633,6 +1645,7 @@ class _PlayerBar extends StatelessWidget {
     this.useKingAvatar = false,
     this.isAiOpponent = false,
     this.countryCode,
+    this.avatarUrl,
     required this.avatarArmyId,
     required this.avatarColor,
     required this.avatarRole,
@@ -1668,6 +1681,7 @@ class _PlayerBar extends StatelessWidget {
               armyId: avatarArmyId,
               pieceColor: avatarColor,
               pieceRole: avatarRole,
+              avatarUrl: avatarUrl,
               frameColor: isTurn ? AscendraColors.gold : frameColor.withValues(alpha: 0.45),
               size: 40,
             ),
@@ -1705,17 +1719,20 @@ class _PlayerBar extends StatelessWidget {
                 ),
                 Row(
                   children: [
-                    Text(subtitle, style: const TextStyle(fontSize: 10.5, color: Colors.grey)),
-                    const SizedBox(width: 6),
-                    ...captured.take(7).map(
+                    Flexible(child: Text(subtitle, maxLines: 1, overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 11.5, color: Theme.of(context).colorScheme.onSurfaceVariant))),
+                    if (captured.isNotEmpty) ...[
+                      const SizedBox(width: 4),
+                      Flexible(child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Row(mainAxisSize: MainAxisSize.min, children: captured.take(7).map(
                           (r) => PieceAssetWidget(
-                            resolver: resolver,
-                            armyId: capturedArmyId,
-                            color: capturedColor,
-                            role: r,
-                            size: 13,
+                            resolver: resolver, armyId: capturedArmyId,
+                            color: capturedColor, role: r, size: 13,
                           ),
-                        ),
+                        ).toList()),
+                      )),
+                    ],
                     if (materialAdv > 0) ...[
                       const SizedBox(width: 4),
                       Text('+$materialAdv', style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, color: AscendraColors.gold)),

@@ -94,7 +94,14 @@ class _AvatarUploadSheetState extends State<_AvatarUploadSheet> {
       img.dispose();
       if (byteData == null) throw StateError('Could not encode cropped photo');
       final pngBytes = byteData.buffer.asUint8List();
-      await widget.apiClient.putBytes('/profiles/me/avatar', pngBytes, contentType: 'image/png');
+      final revision = widget.apiClient.authRevision;
+      final response = await widget.apiClient.putBytes('/profiles/me/avatar', pngBytes, contentType: 'image/png');
+      if (revision != widget.apiClient.authRevision) {
+        if (mounted) Navigator.pop(context, false);
+        return;
+      }
+      final version = response['avatarVersion'];
+      if (version is num) widget.apiClient.cachedAvatarVersion = version.toInt();
       if (!mounted) return;
       Navigator.pop(context, true);
     } on ApiException catch (e) {
@@ -118,7 +125,13 @@ class _AvatarUploadSheetState extends State<_AvatarUploadSheet> {
       _status = 'Removing profile photo...';
     });
     try {
+      final revision = widget.apiClient.authRevision;
       await widget.apiClient.deleteJson('/profiles/me/avatar');
+      if (revision != widget.apiClient.authRevision) {
+        if (mounted) Navigator.pop(context, false);
+        return;
+      }
+      widget.apiClient.cachedAvatarVersion = 0;
       if (!mounted) return;
       Navigator.pop(context, true);
     } catch (e) {

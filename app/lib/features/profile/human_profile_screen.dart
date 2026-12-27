@@ -123,8 +123,10 @@ class _HumanProfileScreenState extends ConsumerState<HumanProfileScreen> {
     final isPending = p?['hasPendingRequest'] == true;
     final isBlocked = p?['isBlocked'] == true;
     final api = ref.read(appStateProvider.notifier).apiClient;
-    final avUrl = api.resolveAbsoluteUrl(p?['avatarUrl']?.toString() ?? profileMap?['avatarUrl']?.toString()) ??
-        api.avatarUrlForUser(widget.userId, (p?['avatarVersion'] as num?)?.toInt() ?? (profileMap?['avatarVersion'] as num?)?.toInt(), thumb: false);
+    final avUrl = api.participantAvatarUrl(userId: widget.userId,
+      avatarUrl: p?['avatarUrl']?.toString() ?? profileMap?['avatarUrl']?.toString(),
+      avatarVersion: (p?['avatarVersion'] as num?)?.toInt() ?? (profileMap?['avatarVersion'] as num?)?.toInt(),
+      isCurrentPlayer: isSelf, thumb: false);
 
     return Scaffold(
       appBar: AppBar(title: Text(displayName)),
