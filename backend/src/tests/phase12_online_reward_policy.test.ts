@@ -53,7 +53,7 @@ describe('Phase12 online reward policy',()=>{
     }
     expect(newer.onlineRewardTierSnapshot).toEqual(tier);
   });
-  it('does not snapshot casual matches or apply overrides to another category',()=>{
+  it('awards reduced casual XP without AP or ranked overrides; does not apply overrides to another category',()=>{
     const {store,make,mod}=setup();
     opsState(store).settings={...defaultRemoteSettings,onlineRewardOverrides:{blitz:tier}};
     const casual=make(0,'casual_online');
@@ -61,7 +61,7 @@ describe('Phase12 online reward policy',()=>{
     expect(casual.onlineRewardTierSnapshot).toBeUndefined();
     expect(rapid.onlineRewardTierSnapshot).toEqual(store.config.economy.onlineRewards.rapid);
     finish(store,casual,mod.id);
-    expect(casual.xpAwardedWhite).toBe(0);
+    expect(casual.xpAwardedWhite).toBe(50);
     expect(casual.apAwardedWhite).toBe(0);
     finish(store,rapid,mod.id);
     expect(rapid.xpAwardedWhite).toBe(200);

@@ -137,5 +137,10 @@ void main() {
     expect(await prefs.getHumanOnly(), isFalse);
     await prefs.setHumanOnly(true);
     expect(await LocalPreferences().getHumanOnly(), isTrue);
+    expect(await prefs.getPremoveLimit(),1);
+    await prefs.setPremoveLimit(5);
+    expect(await LocalPreferences().getPremoveLimit(),5);
+    await prefs.setPremoveLimit(99);
+    expect(await LocalPreferences().getPremoveLimit(),1);
   });
 }

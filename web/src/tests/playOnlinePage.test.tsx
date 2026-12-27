@@ -31,7 +31,7 @@ vi.mock('../components/PlayerAvatar', () => ({ PlayerAvatar: () => null }));
 vi.mock('../components/CountryFlag', () => ({ CountryFlag: () => null }));
 vi.mock('../components/MoveList', () => ({ MoveList: () => null }));
 vi.mock('../components/PostGameResultModal', () => ({
-  PostGameResultModal: (props: any) => props.open ? <div data-testid="result" data-rating-delta={props.ratingDelta ?? ""} data-rating-scope={props.ratingScopeLabel ?? ""}>{props.title}<span>{props.terminationReason}</span><span>{props.subtitle}</span><pre data-testid="result-pgn">{props.pgn}</pre>{props.onRematch && <button onClick={props.onRematch}>Rematch</button>}{props.onClose && <button onClick={props.onClose}>Close Result</button>}{props.reviewHref && <a href={props.reviewHref}>Review</a>}</div> : null,
+  PostGameResultModal: (props: any) => props.open ? <div data-testid="result" data-rating-delta={props.ratingDelta ?? ""} data-rating-scope={props.ratingScopeLabel ?? ""} data-xp={props.xpAwarded ?? ""} data-ap={props.apAwarded ?? ""} data-reward-note={props.rewardNote ?? ""}>{props.title}<span>{props.terminationReason}</span><span>{props.subtitle}</span><pre data-testid="result-pgn">{props.pgn}</pre>{props.onRematch && <button onClick={props.onRematch}>Rematch</button>}{props.onClose && <button onClick={props.onClose}>Close Result</button>}{props.reviewHref && <a href={props.reviewHref}>Review</a>}</div> : null,
 }));
 vi.mock('../components/ChessBoard', () => ({
   ChessBoard: (props: any) => <div>
@@ -78,10 +78,12 @@ describe('PlayOnlinePage regressions', () => {
       },
     };
     emit('matchmaking:matched', { ...aiData, isAi: true, match: base, participants: base.participants });
-    expect(screen.getByLabelText('AI opponent')).toBeTruthy();
-    expect(screen.getByLabelText('AI opponent').closest('.match-lobby-layout')).toBeNull();
+    expect(screen.queryByLabelText('AI opponent')).toBeNull();
+    expect(screen.queryByText('Test AI')).toBeNull();
     expect(mocks.emitter).toHaveBeenCalledWith('match:ready', { matchId: 'server-ai', revision: 1 });
     emit('match:started', { match: { ...base, status: 'active', revision: 2 } });
+    expect(screen.getByLabelText('AI opponent')).toBeTruthy();
+    expect(screen.getByLabelText('AI opponent').closest('.match-lobby-layout')).toBeNull();
     fireEvent.click(screen.getByText('e2e4'));
     expect(mocks.emitter).toHaveBeenCalledWith('match:move', { matchId: 'server-ai', expectedPly:0, uci: 'e2e4' }, expect.any(Function));
     expect(screen.getByTestId('fen').textContent).toBe(initialFen);
@@ -96,10 +98,12 @@ describe('PlayOnlinePage regressions', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Resign' }));
     fireEvent.click(screen.getByRole('button', { name: 'Resign Match' }));
     expect(mocks.emitter).toHaveBeenCalledWith('match:resign', { matchId: 'server-ai' });
-    const ended = { ...latest, status: 'completed', outcome: 'black_win', terminationReason: 'resignation', ratingSystem: 'category_v2', timeCategory: 'bullet', ratingScope: 'human_competitive', whiteRatingBefore: 1240, whiteRatingAfter: 1220, ratingDeltaWhite: -20, pgn: '1. e4 e5 0-1', revision: 5 };
+    const ended = { ...latest, status: 'completed', outcome: 'black_win', terminationReason: 'resignation', ratingSystem: 'category_v2', timeCategory: 'bullet', ratingScope: 'human_competitive', whiteRatingBefore: 1240, whiteRatingAfter: 1220, ratingDeltaWhite: -20, xpAwardedWhite: 12, apAwardedWhite: 0, pgn: '1. e4 e5 0-1', revision: 5 };
     emit('match:ended', { match: ended });
     expect(screen.getByText('Review').getAttribute('href')).toBe('/review?matchId=server-ai');
     expect(screen.getByTestId('result').getAttribute('data-rating-delta')).toBe('-20');
+    expect(screen.getByTestId('result').getAttribute('data-xp')).toBe('12');
+    expect(screen.getByTestId('result').getAttribute('data-ap')).toBe('0');
     fireEvent.click(screen.getByRole('button', { name: 'Close Result' }));
     emit('match:ended', { match: ended });
     expect(screen.queryByTestId('result')).toBeNull();
@@ -134,6 +138,21 @@ describe('PlayOnlinePage regressions', () => {
     expect(mocks.emitter.mock.calls.filter(c=>c[0]==='match:move').map(c=>c[1].expectedPly)).toEqual([0,2,4]);
   });
 
+  it('drops an illegal queued move and every dependent intent rather than submitting or retrying',()=>{
+    localStorage.setItem('ascendra_gameplay_prefs_v1',JSON.stringify({enablePremoves:true,premoveLimit:5}));
+    setup();
+    const game=new Chess('4k3/8/8/8/8/8/3q4/4K1N1 b - - 0 1');
+    const base={id:'pm-illegal',whiteUserId:'human',blackUserId:'opponent',status:'active',initialSeconds:180,whiteTimeMs:180000,blackTimeMs:180000,mode:'ranked_online'};
+    const snapshot=(revision:number)=>({...base,revision,currentFen:game.fen(),moves:game.history({verbose:true}).map(m=>({san:m.san,uci:m.from+m.to}))});
+    emit('match:state',snapshot(1));
+    fireEvent.click(screen.getByText('Queue Nf3'));
+    fireEvent.click(screen.getByText('Queue Ng1'));
+    expect(screen.getByText(/Premoves \(2\/5\)/)).toBeTruthy();
+    game.move('Qe2+');emit('match:moved',snapshot(2));
+    expect(screen.queryByText(/Premoves \(/)).toBeNull();
+    expect(mocks.emitter.mock.calls.filter(c=>c[0]==='match:move')).toHaveLength(0);
+  });
+
   it('keeps settings to the five primary controls and clears premoves on disable',()=>{
     setup();
     const game=new Chess();game.move('e4');
@@ -144,8 +163,15 @@ describe('PlayOnlinePage regressions', () => {
     expect((screen.getByRole('switch',{name:'Voice Chess'}) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByRole('switch',{name:'Auto Queen'}).getAttribute('aria-checked')).toBe('false');
     expect(screen.getAllByRole('switch').length).toBeLessThanOrEqual(5);
-    fireEvent.click(screen.getByRole('switch',{name:'Premove'}));
+    const size=screen.getByRole('combobox',{name:'Premove queue size'});
+    fireEvent.change(size,{target:{value:'5'}});
     expect(screen.queryByText(/Premoves \(1\/1\)/)).toBeNull();
+    fireEvent.click(screen.getByText('Queue Nf3'));
+    fireEvent.click(screen.getByText('Queue Ng1'));
+    expect(screen.getByText(/Premoves \(2\/5\)/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('switch',{name:'Premove'}));
+    expect(screen.queryByText(/Premoves \(2\/5\)/)).toBeNull();
+    expect((size as HTMLSelectElement).disabled).toBe(true);
   });
 
   it('never starts local fallback even when an old server acknowledges a legacy offer', () => {
@@ -154,7 +180,7 @@ describe('PlayOnlinePage regressions', () => {
     const offer = { offerId: 'legacy', aiOpponent: { id: 'ai-1', displayName: 'Legacy AI', rating: 1200 } };
     emit('matchmaking:fallback_ready', offer);
     emit('matchmaking:ai_matched', offer);
-    expect(screen.getByText(/server does not yet support online AI/)).toBeTruthy();
+    expect(screen.getByText(/Could not start this match/)).toBeTruthy();
     expect(mocks.analyze).not.toHaveBeenCalled();
     expect(mocks.apiRequest).not.toHaveBeenCalled();
   });
@@ -282,7 +308,7 @@ describe('PlayOnlinePage regressions', () => {
     expect(screen.queryByTestId('result')).toBeNull();
   });
 
-  it('auto-accepts only once, ignores cancelled offers, and remembers Human only', () => {
+  it('auto-accepts only once, ignores cancelled offers, and ignores stale human-only preferences', () => {
     setup();
     const offer = { offerId: 'offer-test', aiOpponent: { id: 'ai-1', displayName: 'Test AI', rating: 1200 }, color: 'black', timeCategory: 'bullet', timeControlLabel: '1+1', initialSeconds: 60, incrementSeconds: 1 };
     fireEvent.click(screen.getByRole('button', { name: 'Play' }));
@@ -293,15 +319,29 @@ describe('PlayOnlinePage regressions', () => {
     fireEvent.click(screen.getByText('Cancel Search'));
     emit('matchmaking:ai_matched', offer);
     expect(mocks.analyze).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByText('Match options'));
-    fireEvent.click(screen.getByLabelText('Human only'));
-    expect(localStorage.getItem('ascendra.matchmaking.humanOnly')).toBe('1');
+    expect(screen.queryByText('Match options')).toBeNull();
+    localStorage.setItem('ascendra.matchmaking.humanOnly','1');
     cleanup(); setup();
-    expect((screen.getByLabelText('Human only') as HTMLInputElement).checked).toBe(true);
+    expect(screen.queryByLabelText('Human only')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Play' }));
     emit('matchmaking:fallback_ready', offer);
-    expect(acceptCalls()).toHaveLength(1);
-    expect(screen.getByText('Finding an opponent')).toBeTruthy();
-    expect(mocks.emitter).toHaveBeenCalledWith('matchmaking:join', expect.objectContaining({ humanOnly: true }));
+    expect(acceptCalls()).toHaveLength(2);
+    expect(screen.getByText('Opponent found')).toBeTruthy();
+    expect(mocks.emitter).toHaveBeenCalledWith('matchmaking:join', expect.objectContaining({ humanOnly: false }));
+  });
+  it('shows only authoritative own-side rewards and suppresses held awards', () => {
+    setup();
+    const base={id:'reward-match',whiteUserId:'other',blackUserId:'human',status:'completed',
+      initialSeconds:180,incrementSeconds:0,currentFen:initialFen,moves:[],outcome:'black_win',terminationReason:'resignation',
+      xpAwardedWhite:2,xpAwardedBlack:18,apAwardedWhite:0,apAwardedBlack:3,mode:'casual_online'};
+    emit('match:ended',{match:{...base,revision:1,fairPlayStatus:'pending_verification'}});
+    const modal=screen.getByTestId('result');
+    expect(modal.getAttribute('data-xp')).toBe('');
+    expect(modal.getAttribute('data-ap')).toBe('');
+    expect(modal.getAttribute('data-reward-note')).toContain('pending');
+    emit('match:ended',{match:{...base,revision:2,fairPlayStatus:'clear'}});
+    expect(modal.getAttribute('data-xp')).toBe('18');
+    expect(modal.getAttribute('data-ap')).toBe('3');
+    expect(modal.getAttribute('data-reward-note')).toBe('');
   });
 });

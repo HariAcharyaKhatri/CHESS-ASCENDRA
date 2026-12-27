@@ -84,17 +84,13 @@ interface AiOffer {
   offerId: string;
   aiOpponent: { id: string; displayName: string; rating: number; personality?: string };
 }
-const HUMAN_ONLY_KEY = 'ascendra.matchmaking.humanOnly';
-function rememberedHumanOnly() {
-  try { return localStorage.getItem(HUMAN_ONLY_KEY) === '1'; } catch { return false; }
-}
 interface QueueRequest {
   mode: 'ranked' | 'casual';
   timeCategory: TimeCat;
   timeControlLabel: string;
   initialSeconds: number;
   incrementSeconds: number;
-  humanOnly: boolean;
+  humanOnly: false;
   serverAi: true;
 }
 
@@ -146,7 +142,6 @@ export const PlayOnlinePage: React.FC = () => {
   const [customMin, setCustomMin] = useState(10);
   const [customInc, setCustomInc] = useState(5);
   const [mode, setMode] = useState<'ranked' | 'casual'>(params.get('mode') === 'casual' ? 'casual' : 'ranked');
-  const [humanOnly, setHumanOnly] = useState(() => params.has('humanOnly') ? params.get('humanOnly') === '1' : rememberedHumanOnly());
   const [acceptingAi, setAcceptingAi] = useState(false);
   const [serverWaking, setServerWaking] = useState(false);
   const queueRef = useRef<QueueRequest | null>(null);
@@ -160,7 +155,6 @@ export const PlayOnlinePage: React.FC = () => {
     setAcceptingAi(false);
   };
   const clearQueue = () => { queueRef.current = null; clearOffer(); setServerWaking(false); };
-  useEffect(() => { try { localStorage.setItem(HUMAN_ONLY_KEY, humanOnly ? '1' : '0'); } catch {} }, [humanOnly]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const [opponentDiscSeconds, setOpponentDiscSeconds] = useState<number | null>(null);
@@ -486,6 +480,7 @@ export const PlayOnlinePage: React.FC = () => {
         if (s.connected) s.emit('matchmaking:join', queueRef.current);
         return;
       }
+      if (pendingRef.current) { clearPending(); resetQueuedMoves(); joinIfNeeded(); }
       setErrorMsg(err?.message ?? 'Action rejected by server.');
     };
     const onQueued = () => {
@@ -493,7 +488,7 @@ export const PlayOnlinePage: React.FC = () => {
       clearOffer(); setServerWaking(false); setStatus('queued'); setErrorMsg(null); setInfoMsg(null);
     };
     const onFallbackReady = (data: AiOffer) => {
-      if (!queueRef.current || queueRef.current.humanOnly || !s.connected ||
+      if (!queueRef.current || !s.connected ||
           acceptedOfferRef.current || !data?.offerId || !data.aiOpponent?.id) return;
       offerRef.current = data;
       acceptedOfferRef.current = data.offerId;
@@ -539,7 +534,7 @@ export const PlayOnlinePage: React.FC = () => {
       if (!queueRef.current || !acceptedOfferRef.current) return;
       clearQueue();
       setStatus('idle');
-      setErrorMsg('The game server does not yet support online AI. Try Human only or retry later.');
+      setErrorMsg('Could not start this match. Please try again.');
     };
     const onState = (data: any) => applyMatchRef.current(data, false, 'state');
     const onMoved = (data: any) => applyMatchRef.current(data, false, 'move');
@@ -548,12 +543,13 @@ export const PlayOnlinePage: React.FC = () => {
     const onDrawDeclined = () => { setDrawIncoming(false); setDrawSent(false); };
     const onOppDisc = (data: any) => {
       if (data?.userId && data.userId !== user.id) {
+        resetQueuedMoves();
         const secs = Math.max(1, Math.round((Number(data.deadlineMs ?? Date.now() + 20_000) - Date.now()) / 1000));
         setOpponentDiscSeconds(secs);
       }
     };
     const onOppReconn = (data: any) => {
-      if (data?.userId && data.userId !== user.id) setOpponentDiscSeconds(null);
+      if (data?.userId && data.userId !== user.id) { resetQueuedMoves(); setOpponentDiscSeconds(null); }
     };
 
     s.on('connect', onConnect);
@@ -649,6 +645,7 @@ export const PlayOnlinePage: React.FC = () => {
   useEffect(() => {
     if (status !== 'active' || !connected || !gPrefs.enablePremoves) resetQueuedMoves();
   }, [status, connected, requestedMatchId, gPrefs.enablePremoves, resetQueuedMoves]);
+  useEffect(() => { resetQueuedMoves(); }, [gPrefs.premoveLimit, resetQueuedMoves]);
 
   // Countdown opponent disconnect grace period
   useEffect(() => {
@@ -681,7 +678,7 @@ export const PlayOnlinePage: React.FC = () => {
 
   const joinQueue = () => {
     if (!user) {
-      nav(`/login?next=/play&tc=${encodeURIComponent(selectedPreset.label)}&mode=${mode}${humanOnly ? '&humanOnly=1' : ''}`);
+      nav(`/login?next=/play&tc=${encodeURIComponent(selectedPreset.label)}&mode=${mode}`);
       return;
     }
     setErrorMsg(null);
@@ -697,7 +694,7 @@ export const PlayOnlinePage: React.FC = () => {
       timeControlLabel: selectedPreset.label,
       initialSeconds: selectedPreset.initialSeconds,
       incrementSeconds: selectedPreset.incrementSeconds,
-      humanOnly,
+      humanOnly: false,
       serverAi: true,
     };
     setStatus('queued');
@@ -779,12 +776,22 @@ export const PlayOnlinePage: React.FC = () => {
   const pBlack = match?.participants?.black ?? { displayName: status === 'idle' || status === 'queued' ? 'Opponent' : 'Loading…', countryCode: 'UN', rating: 0, avatarVersion: 0, isAi: false };
   const aiOpponent = match && (myColor === 'white' ? pBlack : pWhite);
   const isAiMatch = Boolean(aiOpponent?.isAi || match?.aiIdentityId || match?.isAi);
+  const rewardHeld = ['pending_verification', 'flagged'].includes(match?.fairPlayStatus);
+  const rewardInvalid = match?.fairPlayStatus === 'invalidated' || match?.status === 'invalidated';
+  const xpAwarded = rewardHeld || rewardInvalid ? undefined : myColor === 'white' ? match?.xpAwardedWhite : match?.xpAwardedBlack;
+  const apAwarded = rewardHeld || rewardInvalid ? undefined : myColor === 'white' ? match?.apAwardedWhite : match?.apAwardedBlack;
+  const rewardNote = rewardHeld ? 'Progression rewards pending fair-play verification.' : rewardInvalid ? 'No progression rewards: game invalidated.' : (typeof xpAwarded === 'number' && xpAwarded === 0 && !(apAwarded > 0) ? 'No progression rewards awarded for this game.' : undefined);
   const isCategoryRated = match?.ratingSystem === 'category_v2' && match?.ratingScope === 'human_competitive';
 
   const topSide: 'white' | 'black' = flipped ? 'white' : 'black';
   const botSide: 'white' | 'black' = flipped ? 'black' : 'white';
-  const topPlayer = topSide === 'white' ? pWhite : pBlack;
-  const botPlayer = botSide === 'white' ? pWhite : pBlack;
+  // An opponent's identity and AI badge are shown only when play starts.
+  const pendingOpponent = { id: undefined, displayName: 'Opponent', countryCode: 'UN', rating: null, avatarVersion: 0, isAi: false };
+  const visiblePlayer = (side: 'white' | 'black') =>
+    ['active','ended'].includes(status) ? (side === 'white' ? pWhite : pBlack)
+      : side === (myColor ?? 'white') ? meMeta : pendingOpponent;
+  const topPlayer = visiblePlayer(topSide);
+  const botPlayer = visiblePlayer(botSide);
   const topMs = status === 'idle' || status === 'queued' ? selectedPreset.initialSeconds * 1000 : (topSide === 'white' ? whiteMs : blackMs);
   const botMs = status === 'idle' || status === 'queued' ? selectedPreset.initialSeconds * 1000 : (botSide === 'white' ? whiteMs : blackMs);
   const topCaps = topSide === 'white' ? mat.whiteCaptured : mat.blackCaptured;
@@ -840,7 +847,7 @@ export const PlayOnlinePage: React.FC = () => {
             fen={fen}
             flipped={flipped}
             interactive={canMove}
-            allowPremove={gPrefs.enablePremoves && status === 'active' && connected && !myTurn && Boolean(myColor)}
+            allowPremove={gPrefs.enablePremoves && status === 'active' && connected && !myTurn && Boolean(myColor) && !resignPrompt && opponentDiscSeconds == null}
             premoves={premoves.queue}
             projectQueuedMoves={gPrefs.premoveLimit > 1}
             lastMove={lastMove}
@@ -849,7 +856,7 @@ export const PlayOnlinePage: React.FC = () => {
             animateMoves={true}
             onMove={handleMove}
             onPremove={(f,t,promotion) => {
-              if (myColor && !myTurn && connected && gPrefs.enablePremoves && confirmedRef.current?.active) {
+              if (myColor && !myTurn && connected && gPrefs.enablePremoves && confirmedRef.current?.active && !resignPrompt && opponentDiscSeconds == null) {
                 premoves.enqueue(confirmedRef.current.fen,{from:f,to:t,promotion},myColor === 'white' ? 'w' : 'b',gPrefs.premoveLimit);
               }
             }}
@@ -922,14 +929,7 @@ export const PlayOnlinePage: React.FC = () => {
             <button className="btn btn-primary btn-lg btn-block" onClick={joinQueue}>
               <Swords size={18} /> {user ? 'Play' : 'Sign In & Play'}
             </button>
-            <details className="match-options">
-              <summary className="tiny secondary">Match options{humanOnly ? ' · Human only' : ''}</summary>
-              <label className="tiny secondary" style={{ display: 'flex', gap: 7, alignItems: 'center', cursor: 'pointer', marginTop: 8 }}>
-                <input type="checkbox" checked={humanOnly} onChange={(e) => setHumanOnly(e.target.checked)} />
-                Human only
-              </label>
-              <p className="tiny muted">When off, the server may match you with an AI opponent. Ranked games update the selected time category Elo; casual games do not.</p>
-            </details>
+            <p className="tiny muted">Ranked games update your selected time category Elo. Casual games are unrated.</p>
             <Link to="/rooms" className="btn btn-block"><Users size={16} /> Play a Friend</Link>
             <button className="btn btn-block"  onClick={() => setShowCustom(!showCustom)}>
               <SlidersHorizontal size={16} /> Custom Game
@@ -1005,7 +1005,7 @@ export const PlayOnlinePage: React.FC = () => {
                     <Handshake size={15} /> {drawSent ? 'Draw Sent' : 'Draw'}
                   </button>
                 )}
-                <button className="btn btn-danger btn-sm" onClick={() => setResignPrompt(true)}>
+                <button className="btn btn-danger btn-sm" onClick={() => { resetQueuedMoves(); setResignPrompt(true); }}>
                   <Flag size={15} /> {(match?.moves?.length ?? 0) < 2 && (status === 'active' || status === 'waiting_opponent') ? 'Abort' : 'Resign'}
                 </button>
               </div>
@@ -1033,7 +1033,7 @@ export const PlayOnlinePage: React.FC = () => {
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
               <button className="btn" onClick={() => setResignPrompt(false)}>Cancel</button>
               <button className="btn btn-danger" onClick={() => {
-                if ((status === 'active' || status === 'waiting_opponent') && match) socket?.emit('match:resign', { matchId: match.id });
+                if ((status === 'active' || status === 'waiting_opponent') && match) { resetQueuedMoves(); socket?.emit('match:resign', { matchId: match.id }); }
                 setResignPrompt(false);
               }}>
                 {(match?.moves?.length ?? 0) < 2 && (status === 'active' || status === 'waiting_opponent') ? 'Abort Game' : 'Resign Match'}
@@ -1084,8 +1084,9 @@ export const PlayOnlinePage: React.FC = () => {
         ratingDelta={isCategoryRated ? (myColor === 'white' ? match?.ratingDeltaWhite : match?.ratingDeltaBlack) : null}
         ratingBefore={myColor === 'white' ? match?.whiteRatingBefore : match?.blackRatingBefore}
         ratingAfter={myColor === 'white' ? match?.whiteRatingAfter : match?.blackRatingAfter}
-        xpAwarded={myColor === 'white' ? match?.xpAwardedWhite : match?.xpAwardedBlack}
-        apAwarded={myColor === 'white' ? match?.apAwardedWhite : match?.apAwardedBlack}
+        xpAwarded={xpAwarded}
+        rewardNote={rewardNote}
+        apAwarded={apAwarded}
         opening={match?.openingName}
         moveCount={moveItems.length}
         pgn={match?.pgn ?? ''}

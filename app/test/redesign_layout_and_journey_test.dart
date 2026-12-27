@@ -231,13 +231,9 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Opponent preference is kept out of the waiting screen, but still easy to set.
-      await tester.tap(find.byTooltip('Match options'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Human only'));
-      await tester.pumpAndSettle();
-      expect(await boot.prefs.getHumanOnly(), isTrue);
-      expect(find.byTooltip('Match options · Human only'), findsOneWidget);
+      // Automatic matchmaking is the only pregame mode.
+      expect(find.byTooltip('Match options'), findsNothing);
+      expect(find.text('Human only'), findsNothing);
 
       await tester.tap(find.text('5 min (Blitz)'));
       await tester.pumpAndSettle();

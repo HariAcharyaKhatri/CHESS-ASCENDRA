@@ -47,6 +47,9 @@ class ChessBoardWidget extends StatefulWidget {
   final Square? confirmFrom;
   final Square? confirmTo;
   final bool allowPremove;
+  final Board? premoveBoard;
+  final Set<Square> premoveSquares;
+  final Map<Square, int> premoveOrder;
   final Square? premoveFrom;
   final Square? premoveTo;
   final void Function(Square from, Square to, Role? promotion)? onPremove;
@@ -82,6 +85,9 @@ class ChessBoardWidget extends StatefulWidget {
     this.confirmFrom,
     this.confirmTo,
     this.allowPremove = false,
+    this.premoveBoard,
+    this.premoveSquares = const {},
+    this.premoveOrder = const {},
     this.premoveFrom,
     this.premoveTo,
     this.onPremove,
@@ -148,7 +154,7 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> with TickerProvider
   @override
   void didUpdateWidget(covariant ChessBoardWidget oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.board != widget.board || oldWidget.sideToMove != widget.sideToMove || !widget.interactive) {
+    if (oldWidget.board != widget.board || oldWidget.sideToMove != widget.sideToMove || oldWidget.premoveBoard != widget.premoveBoard || oldWidget.flipped != widget.flipped || (!widget.interactive && !widget.allowPremove)) {
       _selectedSquare = null;
       _legalTargets = const {};
     }
@@ -206,20 +212,19 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> with TickerProvider
     super.dispose();
   }
 
+  Board get _displayBoard => widget.allowPremove
+      ? widget.premoveBoard ?? widget.board : widget.board;
+
   void _selectOrMove(Square sq) {
     if (widget.numberedSquares.containsKey(sq) && widget.onNumberedSquareTap != null) {
       widget.onNumberedSquareTap!(sq);
       return;
     }
-    final piece = widget.board.pieceAt(sq);
+    final piece = _displayBoard.pieceAt(sq);
     if (!widget.interactive) {
       if (!widget.allowPremove || widget.onPremove == null) return;
-      if ((widget.premoveFrom == sq || widget.premoveTo == sq) && _selectedSquare == null) {
-        widget.onCancelPremove?.call();
-        return;
-      }
       if (_selectedSquare != null && _selectedSquare != sq) {
-        final moving = widget.board.pieceAt(_selectedSquare!);
+        final moving = _displayBoard.pieceAt(_selectedSquare!);
         final isPawnPromo = moving?.role == Role.pawn &&
             ((moving?.color == Side.white && sq.rank == Rank.eighth) ||
                 (moving?.color == Side.black && sq.rank == Rank.first));
@@ -244,7 +249,6 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> with TickerProvider
           _selectedSquare = null;
           _legalTargets = const {};
         });
-        widget.onCancelPremove?.call();
       }
       return;
     }
@@ -369,7 +373,7 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> with TickerProvider
       );
     }
     final sqSize = boardSide / 8.0;
-    final animActive = !widget.blindfoldHidePieces &&
+    final animActive = !widget.blindfoldHidePieces && !(widget.allowPremove && widget.premoveSquares.isNotEmpty) &&
         _moveAnimCtrl.isAnimating &&
         _animPiece != null &&
         _animFrom != null &&
@@ -395,13 +399,14 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> with TickerProvider
                       final isLight = (sq.file.value + sq.rank.value) % 2 == 1;
                       final isSelected = _selectedSquare == sq;
                       final isLast = widget.lastFrom == sq || widget.lastTo == sq;
-                      final isPremoveSq = widget.premoveFrom == sq || widget.premoveTo == sq;
+                      final isPremoveSq = widget.premoveSquares.contains(sq) || widget.premoveFrom == sq || widget.premoveTo == sq;
+                      final premoveNumber = widget.premoveOrder[sq];
                       final isConfirmFrom = widget.confirmFrom == sq;
                       final isConfirmTo = widget.confirmTo == sq;
                       final numberLabel = widget.numberedSquares[sq];
                       final isCheck = widget.checkedKingSquare == sq;
                       final isLegalTarget = widget.showLegalHighlights && _legalTargets.contains(sq);
-                      final piece = widget.board.pieceAt(sq);
+                      final piece = _displayBoard.pieceAt(sq);
                       final hideForAnim = animActive && (sq == _animTo || sq == _animRookTo);
 
                       Color bg = isLight
@@ -412,7 +417,7 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> with TickerProvider
                       } else if (isConfirmTo) {
                         bg = Color.lerp(bg, const Color(0xFF4CA873), 0.60)!;
                       } else if (isPremoveSq) {
-                        bg = Color.lerp(bg, const Color(0xFFE0B35F), 0.56)!;
+                        bg = Color.lerp(bg, const Color(0xFF9B43D9), 0.78)!;
                       } else if (isSelected) {
                         bg = Color.lerp(bg, widget.boardTheme.selectedSquare, 0.72)!;
                       } else if (isLast) {
@@ -431,7 +436,7 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> with TickerProvider
                             if (widget.interactive) {
                               _executeMove(details.data, sq);
                             } else if (widget.allowPremove && widget.onPremove != null) {
-                              final moving = widget.board.pieceAt(details.data);
+                              final moving = _displayBoard.pieceAt(details.data);
                               final isPawnPromo = moving?.role == Role.pawn &&
                                   ((moving?.color == Side.white && sq.rank == Rank.eighth) ||
                                       (moving?.color == Side.black && sq.rank == Rank.first));
@@ -572,6 +577,18 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> with TickerProvider
                                             size: sqSize * _pieceScale,
                                           ),
                                   ),
+                                if (premoveNumber != null)
+                                  Positioned(right: 2, top: 2, child: IgnorePointer(
+                                    child: Container(
+                                      key: ValueKey('premove-order-${sq.name}'),
+                                      width: (sqSize * .42).clamp(17.0,24.0),
+                                      height: (sqSize * .42).clamp(17.0,24.0),
+                                      alignment: Alignment.center,
+                                      decoration: BoxDecoration(color: const Color(0xFF40116D),
+                                        shape: BoxShape.circle, border: Border.all(color: Colors.white,width: 1.5)),
+                                      child: Text('$premoveNumber',style: const TextStyle(color:Colors.white,fontWeight:FontWeight.w900,fontSize:11)),
+                                    ),
+                                  )),
                                 // Optional floating badge (Game Review quality indicator)
                                 if (widget.squareBadgeBuilder != null)
                                   if (widget.squareBadgeBuilder!(sq, sqSize) case final badge?)
@@ -644,7 +661,9 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> with TickerProvider
                                                 ? Border.all(color: const Color(0xFF1ECAD3), width: 3.0)
                                                 : isConfirmTo
                                                     ? Border.all(color: const Color(0xFF4CA873), width: 3.0)
-                                                    : numberLabel != null
+                                                    : isPremoveSq
+                                                        ? Border.all(color: const Color(0xFFF3BCFF), width: 2.4)
+                                                        : numberLabel != null
                                                         ? Border.all(color: const Color(0xFF1ECAD3), width: 2.5)
                                                         : null,
                                       ),

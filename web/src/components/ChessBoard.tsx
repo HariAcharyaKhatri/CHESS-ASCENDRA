@@ -415,6 +415,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
             const isLast = lastMove && (lastMove.from === sq || lastMove.to === sq);
             const preIndices = queued.flatMap((m,i) => m.from === sq || m.to === sq ? [i+1] : []);
             const isPre = preIndices.length > 0;
+            const isPreDest = queued.some(m => m.to === sq);
             const isSel = selected === sq;
             const isChk = kingInCheckSq === sq;
             const isHover = Boolean(dragState?.startedMoving && dragState.hoverSq === sq);
@@ -425,7 +426,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
               <div
                 key={sq}
                 data-square={sq}
-                className={`sq ${isLight ? 'light' : 'dark'} ${isLast ? 'last' : ''} ${isPre ? 'premove' : ''} ${isSel ? 'selected' : ''} ${isChk ? 'check' : ''} ${isHover ? 'hover-target' : ''}`}
+                className={`sq ${isLight ? 'light' : 'dark'} ${isLast ? 'last' : ''} ${isPre ? 'premove' : ''} ${isPreDest ? 'premove-destination' : ''} ${isSel ? 'selected' : ''} ${isChk ? 'check' : ''} ${isHover ? 'hover-target' : ''}`}
                 onClick={(e) => {
                   if (suppressClickRef.current) { suppressClickRef.current = false; return; }
                   const pointerType = (e.nativeEvent as PointerEvent).pointerType;

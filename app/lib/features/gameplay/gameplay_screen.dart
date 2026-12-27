@@ -675,6 +675,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     if (bot == null || _game.isGameOver) return;
     setState(() => _aiThinking = true);
     final generation = _matchId;
+    final startingFen = _game.fen;
     final depthCap = ref.read(appStateProvider).aiDepthCap;
     final move = await _ai.pickMove(
       fen: _game.fen,
@@ -683,8 +684,10 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       initialFen: _game.initialFen,
       depthCapOverride: bot.targetElo >= 2200 ? depthCap.clamp(2, 3) : null,
       simulateHumanDelay: true,
+      remainingClockMs: widget.config.timeControl.initialSeconds > 0
+          ? (_game.turn == Side.white ? _whiteMs : _blackMs) : null,
     );
-    if (!mounted || _matchId != generation || _game.isGameOver) return;
+    if (!mounted || _matchId != generation || _game.isGameOver || _game.fen != startingFen) return;
     _settleClock();
     if (_game.isGameOver) { setState(() => _aiThinking = false); _handleGameFinished(); return; }
     if (move != null) {

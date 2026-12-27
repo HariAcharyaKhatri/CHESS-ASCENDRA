@@ -13,6 +13,7 @@ import '../../domain/models/bot_model.dart';
 import '../../domain/models/game_history_entry.dart';
 import '../../domain/models/country_catalog.dart';
 import '../../domain/services/ai_fallback_offer.dart';
+import '../../domain/services/premove_queue.dart';
 import '../../domain/services/online_clock_snapshot.dart';
 import '../../domain/relics/relic_system.dart';
 import '../../domain/updates/app_update_service.dart';
@@ -156,13 +157,60 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
   MatchParticipant? _blackParticipant;
   double? _ratingDeltaWhite;
   double? _ratingDeltaBlack;
-  Square? _premoveFrom;
-  Square? _premoveTo;
-  Role? _premovePromo;
+  final _premoves = PremoveQueue();
+  int? _pendingMovePly;
+  Timer? _moveConfirmTimer;
+  bool _boardSyncing = true;
+
+  bool get _canInteract => _connected && _socket?.connected == true &&
+      !_boardSyncing && !_resignInFlight && _endedBanner == null &&
+      _identityConfirmed && !_waitingForPlayers && _matchId != null &&
+      !_game.isGameOver && _pendingMovePly == null;
+
+  void _clearMovePlan() {
+    _premoves.clear();
+    _pendingMovePly = null;
+    _moveConfirmTimer?.cancel();
+  }
+
+  void _sendReadyIfConnected(String id) {
+    final socket = _socket;
+    if (!_waitingForPlayers || !_identityConfirmed || socket?.connected != true ||
+        _readySentForMatchId == id || _matchId != id) { return; }
+    _readySentForMatchId = id;
+    socket!.emitWithAck('match:ready', {'matchId': id, 'revision': _lastRevision}, ack: (response) {
+      if (!mounted || _matchId != id) return;
+      if (response is Map && response['ok'] == false) _readySentForMatchId = null;
+    });
+  }
+
+  Future<void> _setPremoveLimit(int limit) async {
+    final previous = _premoves.limit;
+    setState(() => _premoves.setLimit(limit));
+    try {
+      await ref.read(bootstrapProvider).prefs.setPremoveLimit(limit);
+    } catch (_) {
+      if (mounted) {
+        setState(() => _premoves.setLimit(previous));
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not save premove preference.')));
+      }
+    }
+  }
+
+  void _queuePremove(Square from, Square to, Role? promo) {
+    if (!_canInteract || _game.turn == _mySide) return;
+    final ok = _premoves.enqueue(_game.board, _mySide, QueuedPremove(from,to,promo));
+    if (ok) {
+      setState(() {});
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(_premoves.isFull ? 'Premove queue full (${_premoves.limit}). Clear it to change your plan.' : 'That premove is not possible in the planned position.')));
+    }
+  }
+
   int _xpAwardedMe = 0;
   int _apAwardedMe = 0;
   String? _matchOpeningName;
-  bool _humanOnly = false;
   late final String _historyOwner;
   int _searchSeconds = 0;
   Map<String, dynamic>? _aiFallbackOffer;
@@ -205,10 +253,11 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     _whiteMs = _activeTc.initialSeconds * 1000;
     _blackMs = _activeTc.initialSeconds * 1000;
     Future.microtask(() async {
-      final saved = await ref.read(bootstrapProvider).prefs.getHumanOnly();
-      if (!mounted) return;
-      setState(() => _humanOnly = saved);
-      await _connect();
+      try {
+        final limit = await ref.read(bootstrapProvider).prefs.getPremoveLimit();
+        if (mounted) setState(() => _premoves.setLimit(limit));
+      } catch (_) {}
+      if (mounted) await _connect();
     });
     // Phase 3: NEVER auto-initialize or activate Voice Chess on match start!
   }
@@ -321,7 +370,13 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused || state == AppLifecycleState.inactive) {
       _voice?.deactivateSession();
-      if (_showVoicePanel && mounted) setState(() => _showVoicePanel = false);
+      if (mounted) {
+        setState(() {
+          _showVoicePanel = false;
+          _boardSyncing = true;
+          _clearMovePlan();
+        });
+      }
     } else if (state == AppLifecycleState.resumed && ModalRoute.of(context)?.isCurrent == true) {
       final s = _socket;
       if (s != null && !s.connected) {
@@ -329,8 +384,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       } else if (_matchId != null && _endedBanner == null) {
         s?.emit('match:join', {'matchId': _matchId});
         if (_waitingForPlayers && _identityConfirmed && _readySentForMatchId != _matchId) {
-          _readySentForMatchId = _matchId;
-          s?.emit('match:ready', {'matchId': _matchId, 'revision': _lastRevision});
+          _sendReadyIfConnected(_matchId!);
         }
       }
     }
@@ -340,7 +394,11 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     try {
       final res = await ref.read(appStateProvider.notifier).apiClient.getJson('/matches/$matchId');
       if (!mounted || _matchId != matchId) return;
+      final revision=(res['revision'] as num?)?.toInt() ?? 0;
+      if (revision > 0 && revision < _lastRevision) return;
       setState(() {
+        if (revision > _lastRevision) _lastRevision = revision;
+        if (res['status'] == 'waiting_for_players') _waitingForPlayers = true;
         _applyParticipantsMap(res['participants']);
         _syncIdentityAndTimeControl(res);
         _applyDrawOfferSnapshot(res);
@@ -348,8 +406,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
         _applyServerClocks(res);
       });
       if (_identityConfirmed && res['status'] == 'waiting_for_players' && _readySentForMatchId != matchId) {
-        _readySentForMatchId = matchId;
-        _socket?.emit('match:ready', {'matchId': matchId, 'revision': _lastRevision});
+        _sendReadyIfConnected(matchId);
       }
       if (res['status'] != 'active' && res['status'] != 'waiting_for_players' && _endedBanner == null && res['outcome'] != null) {
         _handleMatchEnded(res);
@@ -438,7 +495,11 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
 
   void _onSocketConnected(io.Socket sock) {
     if (!mounted) return;
-    setState(() => _connected = true);
+    setState(() {
+      _connected = true;
+      _boardSyncing = true;
+      _clearMovePlan();
+    });
     if (_matchId != null) {
       _readySentForMatchId = null;
       sock.emit('match:join', {'matchId': _matchId});
@@ -475,7 +536,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
         'timeControlLabel': widget.timeControl.label,
         'initialSeconds': widget.timeControl.initialSeconds,
         'incrementSeconds': widget.timeControl.incrementSeconds,
-        'humanOnly': _humanOnly,
+        'humanOnly': false,
         'serverAi': true,
       });
     }
@@ -484,7 +545,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
   void _acceptAiOffer() {
     final offer = _aiFallbackOffer;
     final socket = _socket;
-    if (offer == null || socket == null || !socket.connected || _humanOnly || _pendingAiOfferId != null) return;
+    if (offer == null || socket == null || !socket.connected || _pendingAiOfferId != null) return;
     final id = offer['offerId'] as String;
     setState(() {
       _pendingAiOfferId = id;
@@ -579,9 +640,8 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
         _aiFallbackOffer = null;
         _pendingAiOfferId = null;
         _aiAcceptanceTimeout?.cancel();
-        _premoveFrom = null;
-        _premoveTo = null;
-        _premovePromo = null;
+        _clearMovePlan();
+        _boardSyncing = true;
         if (_endedBanner == null) _status = 'Disconnected — attempting reconnect...';
       });
       _voice?.onTurnChanged();
@@ -597,7 +657,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     });
 
     _bind(sock, 'matchmaking:fallback_ready', (data) {
-      if (!mounted || !_searching || _humanOnly || _matchId != null || _pendingAiOfferId != null) return;
+      if (!mounted || !_searching || _matchId != null || _pendingAiOfferId != null) return;
       final offer = parseAiFallbackOffer(data, widget.mode, widget.timeControl);
       if (offer != null) {
         setState(() => _aiFallbackOffer = offer);
@@ -638,6 +698,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
         _syncIdentityAndTimeControl(data);
         _applyDrawOfferSnapshot(data);
         _waitingForPlayers = false;
+        _boardSyncing = false;
         _opponentDiscSeconds = null;
         _applyServerClocks(data);
         _clockElapsed..reset()..start();
@@ -665,11 +726,12 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       if (_matchId != null && data['matchId']?.toString() != _matchId) return;
       final deadlineMs = (data['deadlineMs'] as num?)?.toInt();
       final secs = deadlineMs != null
-          ? ((deadlineMs - DateTime.now().millisecondsSinceEpoch) / 1000).ceil().clamp(1, 120)
-          : ((data['graceSeconds'] as num?)?.toInt() ?? 20);
+          ? ((deadlineMs - DateTime.now().millisecondsSinceEpoch) / 1000).ceil().clamp(0, 120)
+          : ((data['graceSeconds'] as num?)?.toInt() ?? 120).clamp(0,120);
       final discUser = data['userId']?.toString();
       final opp = _mySide == Side.white ? _blackParticipant : _whiteParticipant;
       if (discUser != null && opp?.id != null && discUser != opp!.id) return;
+      final deadline = deadlineMs ?? DateTime.now().millisecondsSinceEpoch + secs * 1000;
       _discTimer?.cancel();
       setState(() => _opponentDiscSeconds = secs);
       _discTimer = Timer.periodic(const Duration(seconds: 1), (t) {
@@ -677,7 +739,8 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
           t.cancel();
           return;
         }
-        setState(() => _opponentDiscSeconds = _opponentDiscSeconds! - 1);
+        setState(() => _opponentDiscSeconds =
+          ((deadline - DateTime.now().millisecondsSinceEpoch) / 1000).ceil().clamp(0,120));
       });
     });
 
@@ -710,8 +773,11 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
           );
           final waiting = data['status'] == 'waiting_for_players';
           setState(() {
+            // A full state sync is not an opponent turn confirmation.
+            if (_boardSyncing || _pendingMovePly != null || _game.fen != rebuilt.fen) _clearMovePlan();
             _game = rebuilt;
-            _lastProcessedPly = rebuilt.moves.length;
+            _boardSyncing = false;
+            _lastProcessedPly = (data['ply'] as num?)?.toInt() ?? rebuilt.moves.length;
             _applyServerClocks(data);
             _timeoutClaimSent = false;
             _waitingForPlayers = waiting;
@@ -727,8 +793,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
             }
           });
           if (waiting && _matchId != null && _identityConfirmed && _readySentForMatchId != _matchId) {
-            _readySentForMatchId = _matchId;
-            sock.emit('match:ready', {'matchId': _matchId, 'revision': _lastRevision});
+            _sendReadyIfConnected(_matchId!);
           } else if (data['status'] != null && data['status'] != 'active' && data['outcome'] != null) {
             _handleMatchEnded(data);
           } else {
@@ -755,8 +820,10 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
         final serverMoves = match['moves'];
         final serverPly = (match['ply'] as num?)?.toInt() ??
             (serverMoves is List ? serverMoves.length : _game.moves.length + 1);
-        // Deduplicate repeated socket events so clocks/sounds/board never double-fire.
-        if (serverPly > 0 && serverPly <= _lastProcessedPly && _game.fen == fen) {
+        // Never let repeated / older authoritative plies execute another
+        // premove or roll the board backwards.
+        final previousPly = _lastProcessedPly;
+        if (serverPly > 0 && serverPly <= previousPly) {
           return;
         }
 
@@ -795,6 +862,12 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
 
         setState(() {
           _game = candidate;
+          if (serverPly != previousPly + 1 || _boardSyncing) _clearMovePlan();
+          _boardSyncing = false;
+          if (_pendingMovePly != null && serverPly > _pendingMovePly!) {
+            _pendingMovePly = null;
+            _moveConfirmTimer?.cancel();
+          }
           _lastProcessedPly = serverPly > 0 ? serverPly : candidate.moves.length;
           _applyServerClocks(match);
           _timeoutClaimSent = false;
@@ -806,19 +879,17 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
           }
         });
 
-        // Phase 10: Execute queued single premove immediately once opponent move confirms our turn.
-        if (_endedBanner == null && _game.turn == _mySide && _premoveFrom != null && _premoveTo != null) {
-          final pFrom = _premoveFrom!;
-          final pTo = _premoveTo!;
-          final pPromo = _premovePromo;
-          setState(() {
-            _premoveFrom = null;
-            _premoveTo = null;
-            _premovePromo = null;
-          });
-          if (_game.legalDestinationsFrom(pFrom).contains(pTo)) {
-            _onMove(pFrom, pTo, _game.isPromotionMove(pFrom, pTo) ? (pPromo ?? Role.queen) : null);
-          }
+        // Consume at most one queued move on a fresh, contiguous server
+        // confirmation that the opponent has moved and our turn is active.
+        final next = _premoves.takeForTurn(previousPly: previousPly, currentPly: serverPly,
+          previousTurn: prevSide, currentTurn: candidate.turn, mySide: _mySide,
+          active: match['status'] == 'active' && _canInteract,
+          legal: (move) => candidate.legalDestinationsFrom(move.from).contains(move.to));
+        if (next != null) {
+          _onMove(next.from,next.to,candidate.isPromotionMove(next.from,next.to)
+            ? next.promotion ?? Role.queen : null);
+        } else if (prevSide != _mySide && candidate.turn == _mySide) {
+          setState(() {});
         }
 
         if (_matchId != null && _lastProcessedPly > 0) {
@@ -850,7 +921,11 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
         }
       } catch (_) {
         if (!mounted) return;
-        setState(() => _status = 'Syncing board state from server...');
+        setState(() {
+          _boardSyncing = true;
+          _clearMovePlan();
+          _status = 'Syncing board state from server...';
+        });
         if (_matchId != null) _socket?.emit('match:join', {'matchId': _matchId});
       }
     });
@@ -895,6 +970,13 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
         });
         if (sock.connected && _matchId == null) _onSocketConnected(sock);
         return;
+      }
+      if (_pendingMovePly != null) {
+        setState(() {
+          _clearMovePlan();
+          _boardSyncing = true;
+        });
+        if (_matchId != null) sock.emit('match:join', {'matchId': _matchId});
       }
       final msg = data is Map ? data['message']?.toString() : data?.toString();
       ScaffoldMessenger.of(context).showSnackBar(
@@ -982,8 +1064,17 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
         (isCategoryRating || data['ratingSystem'] == 'overall_v1');
     _ratingDeltaWhite = settledRating ? (data['ratingDeltaWhite'] as num?)?.toDouble() : null;
     _ratingDeltaBlack = settledRating ? (data['ratingDeltaBlack'] as num?)?.toDouble() : null;
-    _xpAwardedMe = ((_mySide == Side.white ? data['xpAwardedWhite'] : data['xpAwardedBlack']) as num?)?.toInt() ?? 0;
+    final reportedXp = _mySide == Side.white ? data['xpAwardedWhite'] : data['xpAwardedBlack'];
+    _xpAwardedMe = reportedXp is num ? reportedXp.toInt() : 0;
     _apAwardedMe = ((_mySide == Side.white ? data['apAwardedWhite'] : data['apAwardedBlack']) as num?)?.toInt() ?? 0;
+    final rewardNote = isAbort ? 'No XP - game aborted.' :
+        !knownResult ? 'XP unavailable - result not confirmed.' :
+        _xpAwardedMe > 0 ? null :
+        reportedXp is! num ? 'XP unavailable - server did not report rewards.' :
+        data['fairPlayStatus'] == 'pending_verification' ? 'XP pending fair-play verification.' :
+        data['fairPlayStatus'] == 'flagged' || data['fairPlayStatus'] == 'invalidated'
+          ? 'No XP - result is not eligible for rewards.'
+          : 'No XP awarded for this game.';
 
     if (_matchId != null && !isAbort && knownResult) {
       ref.read(appStateProvider.notifier).playSound(
@@ -1072,8 +1163,9 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       ratingAfter: ratingAfter,
       ratingCategory: isCategoryRating ? resultCategory : null,
       ratingPending: !isAbort && data['fairPlayStatus'] == 'pending_verification',
-      xpAwarded: isAbort ? 0 : _xpAwardedMe,
-      apAwarded: isAbort ? 0 : _apAwardedMe,
+      xpAwarded: isAbort || !knownResult ? 0 : _xpAwardedMe,
+      rewardNote: rewardNote,
+      apAwarded: isAbort || !knownResult ? 0 : _apAwardedMe,
       openingName: opening,
       totalMoves: (_game.moves.length / 2).ceil(),
       durationText: durationText,
@@ -1135,9 +1227,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     setState(() {
       _drawOfferedByMe = false;
       _drawOfferedByOpponent = false;
-      _premoveFrom = null;
-      _premoveTo = null;
-      _premovePromo = null;
+      _clearMovePlan();
       _endedBanner = isAbort ? friendlyReason : '$friendlyReason ($score)';
       _status = _endedBanner!;
       _lastResultData = resultData;
@@ -1270,10 +1360,27 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
   }
 
   void _onMove(Square from, Square to, Role? promo) {
-    if (_matchId == null || _endedBanner != null || !_identityConfirmed || _waitingForPlayers) return;
-    if (_game.turn != _mySide) return;
+    if (!_canInteract || _game.turn != _mySide ||
+        !_game.legalDestinationsFrom(from).contains(to)) { return; }
+    final id = _matchId!;
+    final expectedPly = _lastProcessedPly;
     final uci = '${from.name}${to.name}${promo?.letter ?? ''}';
-    _socket?.emit('match:move', {'matchId': _matchId, 'uci': uci});
+    setState(() => _pendingMovePly = expectedPly);
+    _socket!.emitWithAck('match:move', {'matchId': id, 'uci': uci, 'expectedPly': expectedPly},
+      ack: (response) {
+        if (!mounted || _matchId != id || _pendingMovePly != expectedPly) return;
+        if (response is Map && response['ok'] == false) {
+          setState(() { _clearMovePlan(); _boardSyncing = true; });
+          _socket?.emit('match:join', {'matchId': id});
+        }
+      });
+    _moveConfirmTimer?.cancel();
+    _moveConfirmTimer = Timer(const Duration(seconds: 5), () {
+      if (!mounted || _matchId != id || _pendingMovePly != expectedPly) return;
+      // Do not resend an uncertain move. Cancel dependent premoves and sync.
+      setState(() { _clearMovePlan(); _boardSyncing = true; });
+      _socket?.emit('match:join', {'matchId': id});
+    });
   }
 
   void _enterMatchedState(Map data) {
@@ -1283,6 +1390,8 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     if (id == null || id.isEmpty || _matchId == id) return;
     setState(() {
       _searching = false;
+      _clearMovePlan();
+      _boardSyncing = false;
       _matchId = id;
       _lastRevision = (match?['revision'] as num?)?.toInt() ?? 0;
       if (data['color'] == 'black') {
@@ -1318,8 +1427,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     });
     _socket?.emit('match:join', {'matchId': id});
     if (_identityConfirmed && _waitingForPlayers && _readySentForMatchId != id) {
-      _readySentForMatchId = id;
-      _socket?.emit('match:ready', {'matchId': id, 'revision': _lastRevision});
+      _sendReadyIfConnected(id);
     }
     if (_whiteParticipant == null || _blackParticipant == null || !_identityConfirmed) {
       unawaited(_fetchMatchParticipantsIfNeeded(id));
@@ -1405,7 +1513,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     );
     if (confirmed != true || !mounted || _endedBanner != null) return;
     final id = _matchId!;
-    setState(() => _resignInFlight = true);
+    setState(() { _resignInFlight = true; _clearMovePlan(); });
     _socket?.emit('match:resign', {'matchId': id});
 
     // Reliable fallback: if Socket.IO doesn't deliver `match:ended` within 1.8s, resign over REST!
@@ -1456,6 +1564,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     _searchTimer?.cancel();
     _aiAcceptanceTimeout?.cancel();
     _resignFallbackTimer?.cancel();
+    _clearMovePlan();
     _voice?.dispose();
     if (_searching && widget.waitingRoomCode == null) _socket?.emit('matchmaking:leave');
     _unbindAll();
@@ -1525,7 +1634,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                       const SizedBox(width: 5),
                       Text('($rating)', style: TextStyle(fontSize: 11.5, color: Colors.grey.shade400)),
                     ],
-                    if (participant?.isAi == true) ...[
+                    if (participant?.isAi == true && !_waitingForPlayers && _matchStartedAt != null) ...[
                       const SizedBox(width: 5),
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
@@ -1657,11 +1766,18 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                 Navigator.push(context, MaterialPageRoute(builder: (_) => const ProfileCustomizationScreen()));
               } else if (v == 'voice') {
                 _openVoiceSettings();
+              } else if (v == 'premove-single' || v == 'premove-multiple') {
+                unawaited(_setPremoveLimit(v == 'premove-single' ? 1 : 5));
               }
             },
-            itemBuilder: (_) => const [
-              PopupMenuItem(value: 'cosmetics', child: Text('Cosmetics Studio')),
-              PopupMenuItem(value: 'voice', child: Text('Voice Chess Settings')),
+            itemBuilder: (_) => [
+              const PopupMenuItem(value: 'cosmetics', child: Text('Cosmetics Studio')),
+              const PopupMenuItem(value: 'voice', child: Text('Voice Chess Settings')),
+              const PopupMenuDivider(),
+              CheckedPopupMenuItem(value: 'premove-single',checked: _premoves.limit == 1,
+                child: const Text('Single premove')),
+              CheckedPopupMenuItem(value: 'premove-multiple',checked: _premoves.limit == 5,
+                child: const Text('Multiple premoves (up to 5)')),
             ],
           ),
           if (_endedBanner == null)
@@ -1874,20 +1990,13 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                               app.voicePreferences.blindfoldHideMode == BlindfoldHideMode.hidePieces,
                           blindfoldHideBoard: app.voicePreferences.isBlindfold &&
                               app.voicePreferences.blindfoldHideMode == BlindfoldHideMode.hideBoard,
-                          interactive: _endedBanner == null && _identityConfirmed && !_waitingForPlayers && _game.turn == _mySide,
-                          allowPremove: _endedBanner == null && _identityConfirmed && !_waitingForPlayers && _game.turn != _mySide,
-                          premoveFrom: _premoveFrom,
-                          premoveTo: _premoveTo,
-                          onPremove: (from, to, promo) => setState(() {
-                            _premoveFrom = from;
-                            _premoveTo = to;
-                            _premovePromo = promo;
-                          }),
-                          onCancelPremove: () => setState(() {
-                            _premoveFrom = null;
-                            _premoveTo = null;
-                            _premovePromo = null;
-                          }),
+                          interactive: _canInteract && _game.turn == _mySide,
+                          allowPremove: _canInteract && _game.turn != _mySide,
+                          premoveBoard: _premoves.isNotEmpty ? _premoves.projected(_game.board, _mySide) : null,
+                          premoveSquares: {for (final move in _premoves.moves) ...[move.from,move.to]},
+                          premoveOrder: {for (var i=0;i<_premoves.moves.length;i++) _premoves.moves[i].to:i+1},
+                          onPremove: _queuePremove,
+                          onCancelPremove: () => setState(_premoves.clear),
                           lastFrom: _game.lastMove?.from,
                           lastTo: _game.lastMove?.to,
                           checkedKingSquare: _game.checkedKingSquare,
@@ -1986,20 +2095,15 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                           icon: const Icon(Icons.flip, size: 20),
                           onPressed: () => setState(() => _flipped = !_flipped),
                         ),
-                        if (_premoveFrom != null && _premoveTo != null && _endedBanner == null)
-                          TextButton.icon(
+                        if (_premoves.isNotEmpty && _endedBanner == null)
+                          Flexible(child: TextButton.icon(
                             style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
-                            icon: const Icon(Icons.close, size: 15, color: AscendraColors.warning),
-                            label: Text(
-                              'Premove ${_premoveFrom!.name}→${_premoveTo!.name}',
-                              style: const TextStyle(fontSize: 11, color: AscendraColors.warning),
-                            ),
-                            onPressed: () => setState(() {
-                              _premoveFrom = null;
-                              _premoveTo = null;
-                              _premovePromo = null;
-                            }),
-                          )
+                            icon: const Icon(Icons.close, size: 15, color: Color(0xFFDAA1FF)),
+                            label: Text('Clear ${_premoves.moves.length} premove${_premoves.moves.length == 1 ? '' : 's'}',
+                              maxLines: 1, overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 12, color: Color(0xFFDAA1FF))),
+                            onPressed: () => setState(_premoves.clear),
+                          ))
                         else if (_endedBanner != null && _lastResultData != null)
                           TextButton.icon(
                             icon: const Icon(Icons.emoji_events_outlined, size: 17),

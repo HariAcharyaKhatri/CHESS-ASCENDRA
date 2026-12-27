@@ -57,7 +57,8 @@ export function enqueuePremove(fen: string, current: readonly Premove[], move: P
   if (!piece || piece.color !== color || !plausiblePremove(piece, move)) return [...current];
   const isPromotion = piece.type === 'p' && (move.to[1] === (color === 'w' ? '8' : '1'));
   if (isPromotion && !['q','r','b','n'].includes(move.promotion ?? '')) return [...current];
-  if (prefix.some(m => m.from === move.from && m.to === move.to && m.promotion === move.promotion)) return [...current];
+  // A repeated intent after a complete projected cycle is valid (e.g. Nf3, Ng1, Nf3).
+  // Immediate duplicates are already rejected by projected source ownership.
   return [...prefix, { from: move.from, to: move.to, promotion: isPromotion ? move.promotion : undefined }];
 }
 

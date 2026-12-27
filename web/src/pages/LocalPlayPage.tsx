@@ -105,6 +105,7 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
     fen,move:(f,t,p)=>moveHandlerRef.current(f,t,p),
   });
   const gPrefs=controls.prefs;
+  useEffect(()=>{premoves.clear();},[gPrefs.premoveLimit,premoves.clear]);
   useEffect(()=>{
     if(!started||isGameOver||tc.seconds<=0)return;
     for(const [color,ms] of [['w',whiteMs],['b',blackMs]] as const) {

@@ -257,6 +257,13 @@ class LocalPreferences {
   static const _autoRotateKey = 'ascendra_auto_rotate_pnp';
   static const _soundEnabledKey = 'ascendra_sound_enabled';
   static const _depthCapKey = 'ascendra_ai_depth_cap';
+  static const _premoveLimitKey = 'ascendra_premove_limit';
+  Future<int> getPremoveLimit() async =>
+      (await SharedPreferences.getInstance()).getInt(_premoveLimitKey) == 5 ? 5 : 1;
+  Future<void> setPremoveLimit(int limit) async {
+    await (await SharedPreferences.getInstance()).setInt(_premoveLimitKey,limit == 5 ? 5 : 1);
+  }
+
   static const _humanOnlyKey = 'ascendra_matchmaking_human_only';
 
   Future<bool> getHumanOnly() async =>

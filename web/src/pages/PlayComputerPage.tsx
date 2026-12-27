@@ -88,6 +88,7 @@ export const PlayComputerPage: React.FC = () => {
     move:(f,t,p)=>moveHandlerRef.current(f,t,p),
   });
   const gPrefs=controls.prefs;
+  useEffect(()=>{premoves.clear();},[gPrefs.premoveLimit,premoves.clear]);
 
   const fetchOpponents = () => {
     setLoadingOpps(true);

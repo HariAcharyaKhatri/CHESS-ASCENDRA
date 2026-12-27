@@ -175,6 +175,10 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
       }
       final matchId = match['id']?.toString();
       if (matchId == null || _openedChallengeMatchIds.contains(matchId) || !mounted) continue;
+      if (widget.realtime != null) {
+        widget.realtime!.openAcceptedChallenge(item);
+        return;
+      }
       _openedChallengeMatchIds.add(matchId);
       final catalog = ref.read(bootstrapProvider).config.timeControls;
       final tc = _presetFromMatchJson(match, catalog);
@@ -443,6 +447,7 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
         },
       );
       if (!mounted) return;
+      widget.realtime?.outgoingChallengeSent();
       setState(() {
         _socialStatusNote = '${pending['mode'] == 'ranked' ? 'Rated' : 'Casual'} challenge pending for ${friend['username']} (${pending['timeControlLabel'] ?? confirmed.label}). Waiting for reply until expiry.';
       });
@@ -469,6 +474,11 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
   }
 
   Future<void> _respondChallenge(Map<String, dynamic> challenge, bool accept, List<TimeControlPreset> catalog) async {
+    if (widget.realtime != null) {
+      await widget.realtime!.respondChallenge(challenge['id'].toString(), accept, ranked: challenge['mode'] == 'ranked');
+      if (mounted) await _loadSocialData(silent: true);
+      return;
+    }
     try {
       final res = await ref.read(appStateProvider.notifier).apiClient.postJson(
         '/friends/challenges/${challenge['id']}/respond',

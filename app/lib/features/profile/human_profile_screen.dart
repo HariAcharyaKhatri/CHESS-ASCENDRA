@@ -1,3 +1,4 @@
+import '../../data/network/realtime_coordinator.dart';
 import '../../shared/widgets/overall_rating_card.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -282,7 +283,10 @@ class _HumanProfileScreenState extends ConsumerState<HumanProfileScreen> {
                                   'mode': challengeMode,
                                 });
                                 if (!context.mounted) return;
-                                if (res['match'] is Map) {
+                                RealtimeCoordinator.current?.outgoingChallengeSent();
+                                if (res['match'] is Map && RealtimeCoordinator.current != null) {
+                                  RealtimeCoordinator.current!.openAcceptedChallenge(res);
+                                } else if (res['match'] is Map) {
                                   final m = Map<String, dynamic>.from(res['match'] as Map);
                                   Navigator.push(
                                     context,

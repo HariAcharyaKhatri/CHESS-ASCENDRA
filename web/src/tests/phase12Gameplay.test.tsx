@@ -64,6 +64,8 @@ describe('Phase 12 time category, premove and voice legal commands',()=>{
     expect(onPremove).toHaveBeenCalledWith('g1','f3',undefined);
     view.rerender(<ChessBoard fen={game.fen()} interactive={false} allowPremove premoves={[{from:'g1',to:'f3'},{from:'f3',to:'g1'}]} projectQueuedMoves onCancelPremove={cancel}/>);
     expect(screen.getAllByLabelText(/Premove /).length).toBeGreaterThan(0);
+    expect(sq('f3').classList.contains('premove-destination')).toBe(true);
+    expect(sq('g1').classList.contains('premove-destination')).toBe(true);
     fireEvent.keyDown(window,{key:'Escape'});
     fireEvent.contextMenu(screen.getByRole('grid',{name:'Chessboard'}));
     expect(cancel).toHaveBeenCalledTimes(2);

@@ -19,6 +19,7 @@ describe('Phase 10 — Termination Copy, Gameplay Defaults & Country Suggestion'
     expect(formatTerminationReason('ai_engine_timeout', 'aborted', 'white')).toBe('Game interrupted by server engine. No rating change.');
     expect(formatTerminationReason('aborted', 'aborted', 'white')).toBe('Game aborted. No rating change.');
     expect(formatTerminationReason('readiness_timeout', 'aborted', 'white')).toBe('Game aborted before play began');
+    expect(formatTerminationReason('disconnect_abort', 'aborted', 'white')).toBe('Game aborted due to disconnection. No rating change.');
   });
 
   it('defaults board interaction to simultaneous Tap & Drag with single premoves and animations enabled', () => {

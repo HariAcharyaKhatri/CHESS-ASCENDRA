@@ -854,12 +854,33 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     }),
   );
 
+  const settleRestDeadline = async (matchId: string, userId: string) => {
+    const match = store.matches.get(matchId);
+    if (!match) throw new DomainError(404, 'Match not found');
+    if (match.whiteUserId !== userId && match.blackUserId !== userId) throw new DomainError(403, 'Not a participant');
+    const result = store.settleOnlineDeadline(match);
+    if (!result) return null;
+    deps.onMutate?.(true);
+    await deps.ensurePersisted?.();
+    const a = result.abortInfo;
+    const payload = a ? {
+      matchId: a.matchId, status: 'aborted', outcome: 'aborted', terminationReason: a.reason,
+      mode: a.mode, plyCount: a.plyCount, abortedByUserId: a.abortedByUserId,
+      abortWarning: a.abortWarning, participants: a.participants,
+    } : store.enrichMatchPayload(result.match);
+    const event = a ? 'match:aborted' : 'match:ended';
+    if (match.whiteUserId) store.emitToUser?.(match.whiteUserId,event,payload);
+    if (match.blackUserId) store.emitToUser?.(match.blackUserId,event,payload);
+    return payload;
+  };
   app.post(
     '/api/v1/matches/:matchId/move',
     requireAuth,
     asyncWrap(async (req, res) => {
       const schema = z.object({ uci: z.string().min(4).max(5), expectedPly:z.number().int().nonnegative().max(1000000).optional() });
       const body = schema.parse(req.body);
+      const expired = await settleRestDeadline(String(req.params.matchId), req.auth!.sub);
+      if (expired) return res.json(expired);
       const result = store.applyOnlineMove(String(req.params.matchId), req.auth!.sub, body.uci,body.expectedPly);
       if ('aborted' in result && result.aborted && result.abortInfo) {
         const payload = {
@@ -894,6 +915,8 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     '/api/v1/matches/:matchId/resign',
     requireAuth,
     asyncWrap(async (req, res) => {
+      const expired = await settleRestDeadline(String(req.params.matchId), req.auth!.sub);
+      if (expired) return res.json(expired);
       const match = store.resignOnlineMatch(String(req.params.matchId), req.auth!.sub);
       await deps.ensurePersisted?.();
       const enriched = store.enrichMatchPayload(match);
@@ -917,6 +940,8 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       if (match.whiteUserId !== userId && match.blackUserId !== userId) {
         throw new DomainError(403, 'Not a participant');
       }
+      const expired = await settleRestDeadline(match.id, userId);
+      if (expired) return res.json({status: expired.status, match: expired});
       if (body.action === 'offer') {
         if (isAuthoritativeAi(match)) {
           store.emitToUser?.(userId, 'match:draw_declined', { matchId: match.id, by: match.aiIdentityId });

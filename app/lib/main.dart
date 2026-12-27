@@ -81,6 +81,8 @@ Future<void> main() async {
 }
 
 final _idleReviewRoutes = RouteObserver<ModalRoute<dynamic>>();
+final _appRealtime = ValueNotifier<RealtimeCoordinator?>(null);
+VoidCallback? _openSocialFromOverlay;
 
 final _router = GoRouter(
   observers: [_idleReviewRoutes],
@@ -126,6 +128,16 @@ class ChessAscendraApp extends ConsumerWidget {
       themeMode: appThemeId.isLight ? ThemeMode.light : ThemeMode.dark,
       themeAnimationDuration: animPolicy.normal,
       routerConfig: _router,
+      builder: (context, child) => ValueListenableBuilder<RealtimeCoordinator?>(
+        valueListenable: _appRealtime,
+        builder: (context, coordinator, _) => GlobalChallengeHost(
+          coordinator: coordinator,
+          onOpenSocial: () {
+            if (!AppUpdateService.isInActiveGame) _openSocialFromOverlay?.call();
+          },
+          child: child ?? const SizedBox.shrink(),
+        ),
+      ),
     );
   }
 }
@@ -174,7 +186,7 @@ class _MainShellState extends MainShellControllerMixin<MainShell> with WidgetsBi
   }
 
   @override
-  void didPopNext() { _routeVisible = true; }
+  void didPopNext() { _routeVisible = true; _realtime?.reconcileState(); }
 
   void _initBackgroundReview() {
     if (!mounted || _backgroundReview != null) return;
@@ -203,6 +215,12 @@ class _MainShellState extends MainShellControllerMixin<MainShell> with WidgetsBi
       timeControlsProvider: () => container.read(bootstrapProvider).config.timeControls,
     );
     setState(() => _realtime = rt);
+    _appRealtime.value = rt;
+    _openSocialFromOverlay = () {
+      if (!mounted || AppUpdateService.isInActiveGame) return;
+      RealtimeCoordinator.rootNavigatorKey.currentState?.popUntil((route) => route.isFirst);
+      selectTab(3);
+    };
     rt.start();
   }
 
@@ -219,6 +237,10 @@ class _MainShellState extends MainShellControllerMixin<MainShell> with WidgetsBi
   void dispose() {
     _backgroundReview?.dispose();
     _idleReviewRoutes.unsubscribe(this);
+    if (identical(_appRealtime.value, _realtime)) {
+      _appRealtime.value = null;
+      _openSocialFromOverlay = null;
+    }
     _realtime?.dispose();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
@@ -276,16 +298,7 @@ class _MainShellState extends MainShellControllerMixin<MainShell> with WidgetsBi
     ];
 
     return Scaffold(
-      body: Stack(
-        children: [
-          IndexedStack(index: _index, children: pages),
-          if (_realtime != null)
-            ChallengePopupOverlay(
-              coordinator: _realtime!,
-              onOpenSocial: () => selectTab(3),
-            ),
-        ],
-      ),
+      body: IndexedStack(index: _index, children: pages),
       bottomNavigationBar: Container(
         decoration: BoxDecoration(
           border: Border(

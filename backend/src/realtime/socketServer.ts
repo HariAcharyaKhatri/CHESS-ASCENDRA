@@ -120,6 +120,22 @@ const aiToMove = (m: MatchRecord): boolean =>
   ((m.currentFen.split(' ')[1] === 'w' && !m.whiteUserId) ||
    (m.currentFen.split(' ')[1] === 'b' && !m.blackUserId));
 
+/** Intentional think time is bounded by the clock, not added to engine runtime. */
+export function onlineAiThinkDelayMs(initialSeconds: number, remainingMs: number, ply: number, roll = Math.random()): number {
+  if (ply === 0 || remainingMs <= 5000) return 0;
+  const range = initialSeconds <= 120 ? [180, 650] : initialSeconds <= 300 ? [350, 1500] : initialSeconds <= 900 ? [650, 3000] : [1000, 5000];
+  const target = range[0] + (range[1] - range[0]) * Math.max(0, Math.min(1, roll));
+  return Math.floor(Math.max(0, Math.min(target, remainingMs * 0.08, remainingMs - 4500)));
+}
+
+function waitOrAbort(ms: number, signal: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal.aborted) return Promise.resolve();
+  return new Promise(resolve => {
+    const done = () => { clearTimeout(timer); signal.removeEventListener('abort', done); resolve(); };
+    const timer = setTimeout(done, ms);
+    signal.addEventListener('abort', done, { once: true });
+  });
+}
 const MAX_SOCKET_BUFFER_BYTES = 64 * 1024; // 64 KB cap for chess JSON events
 
 export function attachSocketServer(
@@ -246,6 +262,9 @@ export function attachSocketServer(
     if (closed || !original || !aiToMove(original) || aiTurns.has(matchId)) return;
     const expectedPly = original.moves.length;
     const expectedFen = original.currentFen;
+    const startedAt = original.lastMoveAtMs ?? Date.now();
+    const remainingAtStart = expectedFen.split(' ')[1] === 'w' ? original.whiteTimeMs : original.blackTimeMs;
+    const targetThinkMs = onlineAiThinkDelayMs(original.initialSeconds, remainingAtStart, expectedPly);
     const ai = original.aiIdentityId ? store.aiIdentities.get(original.aiIdentityId) : undefined;
     if (!ai?.active) {
       const aborted = store.abortOnlineMatch(matchId, 'ai_engine_unavailable', null);
@@ -269,6 +288,15 @@ export function attachSocketServer(
             const move = await botEngine.selectMove(expectedFen, ai.calibratedStrengthElo, undefined, controller.signal);
             if (closed || controller.signal.aborted || !stillSameTurn()) return;
             if (!move?.uci) throw new Error('AI engine returned no legal move');
+            const elapsed = Math.max(0, Date.now() - startedAt);
+            const remaining = remainingAtStart - elapsed;
+            // The engine already consumed clock time. Wait only for the rest of
+            // the target, never deliberately enter low time, including after restart.
+            const pause = remaining <= 5000 ? 0 : Math.max(0, Math.min(targetThinkMs - elapsed, remaining - 5000));
+            await waitOrAbort(pause, controller.signal);
+            if (closed || controller.signal.aborted || !stillSameTurn()) return;
+            const current = store.matches.get(matchId);
+            if (current && settleExpiredMatch(current, Date.now())) return;
             const res = store.applyOnlineAiMove(matchId, expectedPly, move.uci.toLowerCase());
             await applyMoveAndPublish(res);
             return;
@@ -282,7 +310,7 @@ export function attachSocketServer(
               if (aborted) emitAborted(aborted);
               return;
             }
-            await new Promise<void>(resolve => setTimeout(resolve, 250 * (attempt + 1)));
+            await waitOrAbort(250 * (attempt + 1), controller.signal);
           }
         }
       } finally {
@@ -291,6 +319,20 @@ export function attachSocketServer(
     })();
   };
 
+  const graceSecondsFor = (m: MatchRecord) => store.onlineDisconnectGraceSeconds(m);
+  const settleExpiredMatch = (m: MatchRecord, now: number): boolean => {
+    const result = store.settleOnlineDeadline(m, now);
+    if (!result) return false;
+    if (result.abortInfo) emitAborted(result.abortInfo);
+    else publishEndedEventually(result.match);
+    return true;
+  };
+  const settleActionDeadline = async (m: MatchRecord, ack?: AckFn): Promise<boolean> => {
+    if (!settleExpiredMatch(m, Date.now())) return false;
+    if (m.status === 'completed' && pendingEnded.has(m.id)) await publishEnded(m);
+    ack?.({ ok: true, status: store.matches.has(m.id) ? m.status : 'aborted' });
+    return true;
+  };
   // Single lightweight 1s tick handles clock timeouts, challenge expiry, readiness timeout,
   // disconnect grace expiry, and human-first AI fallback strictly in memory (ZERO Redis commands per tick!).
   const timeoutSweep = setInterval(() => {
@@ -319,39 +361,8 @@ export function attachSocketServer(
 
       if (m.status !== 'active') continue;
 
-      // Disconnect grace period expiry (multi-socket aware!)
-      const graceMs = (m.disconnectGraceSeconds ?? 20) * 1000;
-      const whiteDiscAt = m.disconnectedWhiteAtMs;
-      const blackDiscAt = m.disconnectedBlackAtMs;
-      const whiteExpired = whiteDiscAt != null && now - whiteDiscAt >= graceMs;
-      const blackExpired = blackDiscAt != null && now - blackDiscAt >= graceMs;
-      if (whiteExpired || blackExpired) {
-        if (m.moves.length < 2) {
-          const by =
-            whiteExpired && !blackExpired ? m.whiteUserId : blackExpired && !whiteExpired ? m.blackUserId : null;
-          const aborted = store.abortOnlineMatch(m.id, 'disconnect_abort', by);
-          if (aborted) emitAborted(aborted);
-        } else {
-          const outcome = whiteExpired && blackExpired ? 'draw' : whiteExpired ? 'black_win' : 'white_win';
-          store.finalizeOnlineMatch(m, outcome, 'disconnect_timeout');
-          publishEndedEventually(m);
-        }
-        continue;
-      }
-
-      if (m.initialSeconds <= 0) continue;
-      const check = store.claimOnlineTimeout(m.id);
-      if (check.timedOut) {
-        if (check.aborted && check.abortInfo) {
-          emitAborted(check.abortInfo);
-        } else {
-          publishEndedEventually(check.match);
-        }
-      } else {
-        scheduleAiTurn(m.id);
-      }
+      if (!settleExpiredMatch(m, now)) scheduleAiTurn(m.id);
     }
-
     for (const [key, list] of queues.entries()) {
       for (let i = list.length - 1; i >= 0; i--) {
         const ticket = list[i];
@@ -552,6 +563,7 @@ export function attachSocketServer(
     if (wasOffline) {
       for (const m of store.matches.values()) {
         if (m.status !== 'active' && m.status !== 'waiting_for_players') continue;
+        if ((m.whiteUserId === userId || m.blackUserId === userId) && settleExpiredMatch(m, Date.now())) continue;
         let cleared = false;
         if (m.whiteUserId === userId && m.disconnectedWhiteAtMs != null) {
           m.disconnectedWhiteAtMs = null;
@@ -562,6 +574,7 @@ export function attachSocketServer(
           cleared = true;
         }
         if (cleared) {
+          deps.onPersist?.(false);
           io.to(`match:${m.id}`).emit('match:opponent_reconnected', { matchId: m.id, userId });
         }
       }
@@ -827,6 +840,7 @@ export function attachSocketServer(
       // STRICT AUTHORIZATION BEFORE socket.join!
       const m = requireParticipantMatch(payload.matchId, uid);
       socket.join(`match:${payload.matchId}`);
+      if (await settleActionDeadline(m, ack)) return;
       if (m.status === 'active') {
         const check = store.claimOnlineTimeout(payload.matchId);
         if (check.timedOut) {
@@ -877,7 +891,8 @@ export function attachSocketServer(
     });
 
     bindSafe(socket, 'match:claim_timeout', matchIdSchema, async ({ userId: uid, payload, ack }) => {
-      requireParticipantMatch(payload.matchId, uid);
+      const m = requireParticipantMatch(payload.matchId, uid);
+      if (await settleActionDeadline(m, ack)) return;
       const check = store.claimOnlineTimeout(payload.matchId);
       if (!check.timedOut) {
         throw new DomainError(400, 'Opponent still has time on clock', 'NOT_TIMED_OUT');
@@ -892,7 +907,12 @@ export function attachSocketServer(
     });
 
     bindSafe(socket, 'match:move', matchMoveSchema, async ({ userId: uid, payload, ack }) => {
-      requireParticipantMatch(payload.matchId, uid);
+      const current = requireParticipantMatch(payload.matchId, uid);
+      if (settleExpiredMatch(current, Date.now())) {
+        if (current.status === 'completed' && pendingEnded.has(current.id)) await publishEnded(current);
+        ack?.({ ok: false, status: store.matches.has(current.id) ? current.status : 'aborted', code: 'MATCH_ENDED' });
+        return;
+      }
       const res = store.applyOnlineMove(payload.matchId, uid, payload.uci.toLowerCase(), payload.expectedPly);
       await applyMoveAndPublish(res);
       ack?.({ ok: true, status: res.match.status, ply: res.match.moves.length });
@@ -913,6 +933,7 @@ export function attachSocketServer(
         ack?.({ ok: true, status: existing.status, idempotent: true });
         return;
       }
+      if (await settleActionDeadline(existing, ack)) return;
       const match = store.resignOnlineMatch(payload.matchId, uid);
       if (match.status === 'aborted') {
         const abortPayload = {
@@ -938,6 +959,8 @@ export function attachSocketServer(
     });
 
     bindSafe(socket, 'match:claim_draw', matchIdSchema, async ({ userId: uid, payload, ack }) => {
+      const m = requireParticipantMatch(payload.matchId, uid);
+      if (await settleActionDeadline(m, ack)) return;
       const result = store.claimOnlineDraw(payload.matchId, uid);
       if (result.aborted && result.abortInfo) {
         emitAborted(result.abortInfo);
@@ -965,6 +988,7 @@ export function attachSocketServer(
 
     bindSafe(socket, 'match:accept_draw', matchIdSchema, async ({ userId: uid, payload, ack }) => {
       const m = requireParticipantMatch(payload.matchId, uid);
+      if (await settleActionDeadline(m, ack)) return;
       if (m.status !== 'active') throw new DomainError(409, 'Match is not active');
       if (isAuthoritativeAi(m) || !m.drawOfferedBy || m.drawOfferedBy === uid) {
         throw new DomainError(400, 'No draw offer to accept');
@@ -1010,7 +1034,7 @@ export function attachSocketServer(
       let inActiveOrWaiting = false;
       for (const m of store.matches.values()) {
         if (m.status !== 'active' && m.status !== 'waiting_for_players') continue;
-        const graceSeconds = m.disconnectGraceSeconds ?? 20;
+        const graceSeconds = graceSecondsFor(m);
         if (m.whiteUserId === userId) {
           inActiveOrWaiting = true;
           m.disconnectedWhiteAtMs = discNow;
@@ -1032,6 +1056,7 @@ export function attachSocketServer(
         }
       }
       if (inActiveOrWaiting) {
+        deps.onPersist?.(false);
         store.reconnectingPresence.set(userId, discNow);
       }
       void deps.redis?.clearPresenceHeartbeat(userId).catch((err) => {

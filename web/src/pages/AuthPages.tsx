@@ -10,7 +10,7 @@ function buildReturnUrl(params: URLSearchParams): string {
   const next = params.get('next');
   if (!next || !next.startsWith('/')) return '/';
   const carry = new URLSearchParams();
-  for (const k of ['tc', 'mode', 'humanOnly']) {
+  for (const k of ['tc', 'mode']) {
     const v = params.get(k);
     if (v) carry.set(k, v);
   }

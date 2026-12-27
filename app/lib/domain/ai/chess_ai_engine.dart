@@ -584,7 +584,9 @@ class HybridChessAiOrchestrator {
     String? initialFen,
     int? depthCapOverride,
     bool simulateHumanDelay = true,
+    int? remainingClockMs,
   }) async {
+    final thinking = Stopwatch()..start();
     EngineMoveSuggestion? suggestion;
 
     if (bot.targetElo >= StockfishUciAdapter.minStockfishElo) {
@@ -621,8 +623,12 @@ class HybridChessAiOrchestrator {
     );
 
     if (suggestion != null && simulateHumanDelay) {
-      final delayMs = suggestion.simulatedThinkMs.clamp(250, 1500);
-      await Future<void>.delayed(Duration(milliseconds: delayMs));
+      final desiredTotal = suggestion.simulatedThinkMs.clamp(650, 3500);
+      final elapsed = thinking.elapsedMilliseconds;
+      final clockBudget = remainingClockMs == null ? desiredTotal :
+          math.max(0, math.min(desiredTotal, remainingClockMs - 150));
+      final delayMs = math.max(0, clockBudget - elapsed);
+      if (delayMs > 0) await Future<void>.delayed(Duration(milliseconds: delayMs));
     }
     return suggestion;
   }

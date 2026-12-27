@@ -99,9 +99,11 @@ class PresenceInfo {
 /// abort broadcasts, live multi-session presence heartbeats, and >=10-minute active-game recovery.
 class RealtimeCoordinator extends ChangeNotifier {
   static final GlobalKey<NavigatorState> rootNavigatorKey = GlobalKey<NavigatorState>();
+  static RealtimeCoordinator? current;
 
   final AscendraApiClient apiClient;
   final List<TimeControlPreset> Function() timeControlsProvider;
+  final Widget Function(String matchId, Map payload)? matchPageBuilder;
 
   io.Socket? _socket;
   bool _connected = false;
@@ -117,6 +119,13 @@ class RealtimeCoordinator extends ChangeNotifier {
   final List<String> _popupQueue = [];
   final Set<String> _seenChallengeIds = {};
   final Set<String> _navigatedMatchIds = {};
+  final Set<String> _responding = {};
+  String? _popupTimerFor;
+  Timer? _challengePollTimer;
+  bool _pollingChallenges = false;
+  DateTime? _lastChallengePoll;
+  bool _hasOutgoingChallenge = false;
+  int _challengeRevision = 0;
   Map<String, dynamic>? _recoverableMatch;
   String? _lastNotice;
   Timer? _pruneTimer;
@@ -128,11 +137,34 @@ class RealtimeCoordinator extends ChangeNotifier {
   RealtimeCoordinator({
     required this.apiClient,
     required this.timeControlsProvider,
+    this.matchPageBuilder,
   }) {
+    current = this;
     apiClient.onTokenChanged = (token) {
       if (_disposed) return;
       _authRejected = false;
       _lastError = null;
+      ++_challengeRevision;
+      _incoming.clear();
+      _popupQueue.clear();
+      _seenChallengeIds.clear();
+      _navigatedMatchIds.clear();
+      _responding.clear();
+      _hasOutgoingChallenge = false;
+      _lastChallengePoll = null;
+      _recoverableMatch = null;
+      _popupTimer?.cancel();
+      _popupTimerFor = null;
+      _challengePollTimer?.cancel();
+      _challengePollTimer = null;
+      _presence.clear();
+      _connected = false;
+      _reconnecting = false;
+      _unbindAll();
+      _socket = null;
+      _heartbeatTimer?.cancel();
+      _heartbeatTimer = null;
+      notifyListeners();
       if (token == null || token.isEmpty) {
         _connected = false;
         _reconnecting = false;
@@ -232,10 +264,17 @@ class RealtimeCoordinator extends ChangeNotifier {
       unawaited(start());
       unawaited(reconcileState());
       _syncHeartbeatTimer();
+      _syncChallengePoll();
+      _schedulePopupAutoDismiss();
     } else {
       _heartbeatTimer?.cancel();
       _heartbeatTimer = null;
+      _challengePollTimer?.cancel();
+      _challengePollTimer = null;
+      _popupTimer?.cancel();
+      _popupTimerFor = null;
     }
+    if (!_disposed) notifyListeners();
   }
 
   void _syncHeartbeatTimer() {
@@ -258,7 +297,7 @@ class RealtimeCoordinator extends ChangeNotifier {
   String? get lastNotice => _lastNotice;
 
   IncomingChallenge? get activePopup {
-    if (AppUpdateService.isInActiveGame) return null;
+    if (!_inForeground || AppUpdateService.isInActiveGame) return null;
     final now = DateTime.now();
     for (final id in _popupQueue) {
       for (final c in _incoming) {
@@ -276,14 +315,17 @@ class RealtimeCoordinator extends ChangeNotifier {
 
   void dismissPopup(String challengeId) {
     _popupTimer?.cancel();
+    _popupTimerFor = null;
     _popupQueue.remove(challengeId);
     _schedulePopupAutoDismiss();
     if (!_disposed) notifyListeners();
   }
 
   void _schedulePopupAutoDismiss() {
-    _popupTimer?.cancel();
     final cur = activePopup;
+    if (cur?.id == _popupTimerFor && _popupTimer?.isActive == true) return;
+    _popupTimer?.cancel();
+    _popupTimerFor = cur?.id;
     if (cur == null) return;
     final leftMs = cur.expiresAt.difference(DateTime.now()).inMilliseconds;
     final waitMs = leftMs.clamp(0, 8000);
@@ -332,8 +374,11 @@ class RealtimeCoordinator extends ChangeNotifier {
       return;
     }
 
+    _syncChallengePoll();
+    unawaited(_pollChallenges());
+    final auth = apiClient.authRevision;
     final sock = await apiClient.ensureRealtimeSocket(connectIfDisconnected: false);
-    if (sock == null || _disposed) return;
+    if (sock == null || _disposed || !apiClient.isCurrentAuth(token, auth)) return;
     if (!identical(_socket, sock)) {
       _unbindAll();
       _socket = sock;
@@ -501,6 +546,7 @@ class RealtimeCoordinator extends ChangeNotifier {
   }
 
   void _enqueueChallenge(dynamic raw) {
+    ++_challengeRevision;
     final item = IncomingChallenge.tryParse(raw);
     if (item == null) return;
     if (_incoming.any((c) => c.expiresAt.isAfter(DateTime.now()) &&
@@ -527,30 +573,50 @@ class RealtimeCoordinator extends ChangeNotifier {
   }
 
   void _removeChallenge(String id) {
+    ++_challengeRevision;
     _incoming.removeWhere((c) => c.id == id);
     _popupQueue.remove(id);
     _schedulePopupAutoDismiss();
     notifyListeners();
   }
 
-  Future<void> reconcileState() async {
-    final token = await apiClient.loadToken();
-    if (token == null || token.isEmpty || _disposed) return;
-    try {
-      final results = await Future.wait([
-        apiClient.getJson('/friends/challenges'),
-        apiClient.getJson('/matches'),
-      ]);
-      if (_disposed) return;
+  void _syncChallengePoll() {
+    if (_disposed || !_inForeground || _authRejected || apiClient.authenticatedUserId == null) return;
+    _challengePollTimer ??= Timer.periodic(const Duration(seconds: 3), (_) {
+      // Socket events are the fast path. Healthy idle connections only need a
+      // periodic safety reconciliation; pending/disconnected sessions poll faster.
+      final last = _lastChallengePoll;
+      if (_connected && !_hasOutgoingChallenge && _incoming.isEmpty &&
+          last != null && DateTime.now().difference(last) < const Duration(seconds: 9)) {
+        return;
+      }
+      unawaited(_pollChallenges());
+    });
+  }
 
-      final incRaw = results[0]['incoming'];
-      if (incRaw is List) {
-        _incoming.clear();
-        final seenSenders = <String>{};
-        for (final r in incRaw) {
-          final parsed = IncomingChallenge.tryParse(r);
-          if (parsed != null) {
-            if (parsed.challengerId.isNotEmpty && !seenSenders.add(parsed.challengerId)) {
+  Future<void> _pollChallenges() async {
+    if (_disposed || !_inForeground || _authRejected || _pollingChallenges) return;
+    _pollingChallenges = true;
+    try {
+      final token = await apiClient.loadToken();
+      final auth = apiClient.authRevision;
+      final revision = _challengeRevision;
+      if (token == null || token.isEmpty || _disposed) return;
+      _lastChallengePoll = DateTime.now();
+      final result = await apiClient.getJson('/friends/challenges', timeout: const Duration(seconds: 8));
+      if (_disposed || !_inForeground || !apiClient.isCurrentAuth(token, auth)) return;
+      final outgoing = result['outgoing'];
+      _hasOutgoingChallenge = outgoing is List && outgoing.isNotEmpty;
+      // A late REST response must not undo a newer socket removal or enqueue.
+      if (revision == _challengeRevision) {
+        final incRaw = result['incoming'];
+        if (incRaw is List) {
+          _incoming.clear();
+          final senders = <String>{};
+          for (final raw in incRaw) {
+            final parsed = IncomingChallenge.tryParse(raw);
+            if (parsed == null ||
+                (parsed.challengerId.isNotEmpty && !senders.add(parsed.challengerId))) {
               continue;
             }
             _incoming.add(parsed);
@@ -558,46 +624,57 @@ class RealtimeCoordinator extends ChangeNotifier {
               _popupQueue.add(parsed.id);
             }
           }
+          final validIds = _incoming.map((c) => c.id).toSet();
+          _popupQueue.removeWhere((id) => !validIds.contains(id));
+          _schedulePopupAutoDismiss();
         }
-        _schedulePopupAutoDismiss();
       }
-
-      final acceptedRaw = results[0]['recentlyAccepted'];
-      if (acceptedRaw is List) {
-        for (final item in acceptedRaw) {
-          if (item is Map && item['match'] is Map) {
-            final m = item['match'] as Map;
-            final mid = m['id']?.toString();
-            if (mid != null && m['status'] == 'waiting_for_players') {
-              _navigateToMatchOnce(mid, item);
-              break;
-            }
+      final accepted = result['recentlyAccepted'];
+      if (accepted is List) {
+        for (final item in accepted) {
+          if (item is! Map || item['match'] is! Map) continue;
+          final match = item['match'] as Map;
+          final id = match['id']?.toString();
+          if (id != null && match['status'] == 'waiting_for_players') {
+            _navigateToMatchOnce(id, item);
           }
         }
       }
+      notifyListeners();
+    } catch (_) {
+      // Socket events continue to work. Retry on the next foreground poll.
+    } finally {
+      _pollingChallenges = false;
+    }
+  }
 
-      // Phase 8: Active-game recovery strictly requires base time >= 600s (10 min)!
-      final matchesRaw = results[1]['matches'];
+  Future<void> reconcileState() async {
+    await _pollChallenges();
+    final token = await apiClient.loadToken();
+    final auth = apiClient.authRevision;
+    if (token == null || token.isEmpty || _disposed) return;
+    try {
+      final result = await apiClient.getJson('/matches');
+      if (_disposed || !apiClient.isCurrentAuth(token, auth)) return;
+      final matchesRaw = result['matches'];
       Map<String, dynamic>? eligible;
       if (matchesRaw is List) {
         for (final item in matchesRaw) {
-          if (item is Map<String, dynamic>) {
-            final status = item['status']?.toString() ?? '';
-            final initSec = (item['initialSeconds'] as num?)?.toInt() ?? 0;
-            if ((status == 'active' || status == 'waiting_for_players') && initSec >= 600) {
-              eligible = item;
-              break;
-            }
+          if (item is! Map<String, dynamic>) continue;
+          final status = item['status']?.toString() ?? '';
+          final initSec = (item['initialSeconds'] as num?)?.toInt() ?? 0;
+          if ((status == 'active' || status == 'waiting_for_players') && initSec >= 600) {
+            eligible = item;
+            break;
           }
         }
       }
       _recoverableMatch = eligible;
       notifyListeners();
     } catch (_) {
-      // Transient cold start / offline — ignore cleanly.
+      // Match recovery failure must never suppress incoming challenges.
     }
   }
-
   TimeControlPreset _presetFromMatch(Map match) {
     final initSec = (match['initialSeconds'] as num?)?.toInt() ?? 300;
     final incSec = (match['incrementSeconds'] as num?)?.toInt() ?? 0;
@@ -618,13 +695,20 @@ class RealtimeCoordinator extends ChangeNotifier {
   }
 
   void _navigateToMatchOnce(String matchId, Map payload) {
-    if (_navigatedMatchIds.contains(matchId)) return;
+    if (_disposed || !_inForeground || apiClient.authenticatedUserId == null || _navigatedMatchIds.contains(matchId) || AppUpdateService.isInActiveGame) return;
     final nav = rootNavigatorKey.currentState;
     if (nav == null) return;
     _navigatedMatchIds.add(matchId);
-    Timer(const Duration(seconds: 20), () => _navigatedMatchIds.remove(matchId));
+    final authRevision = apiClient.authRevision;
 
     final match = payload['match'] is Map ? Map<String, dynamic>.from(payload['match'] as Map) : <String, dynamic>{};
+    final identity = apiClient.authenticatedUserId;
+    final whiteId = (match['whiteUserId'] ?? match['whitePlayerId'] ?? payload['whiteUserId'] ?? payload['whitePlayerId'])?.toString();
+    final blackId = (match['blackUserId'] ?? match['blackPlayerId'] ?? payload['blackUserId'] ?? payload['blackPlayerId'])?.toString();
+    if (whiteId != null && blackId != null && identity != whiteId && identity != blackId) {
+      _navigatedMatchIds.remove(matchId);
+      return;
+    }
     final tc = _presetFromMatch(match.isNotEmpty ? match : payload);
     // Phase 9: NEVER hardcode or trust navigation color blindly — let OnlineGameplayScreen
     // derive local player color strictly from server whitePlayerId/blackPlayerId vs JWT sub!
@@ -632,26 +716,40 @@ class RealtimeCoordinator extends ChangeNotifier {
         ? Map<String, dynamic>.from(payload['participants'] as Map)
         : (match['participants'] is Map ? Map<String, dynamic>.from(match['participants'] as Map) : null);
 
-    nav.push(
-      MaterialPageRoute(
-        builder: (_) => OnlineGameplayScreen(
-          mode: (match['mode']?.toString() == 'ranked_online') ? 'ranked' : 'casual',
-          timeControl: tc,
-          existingMatchId: matchId,
-          assignedColor: null,
-          initialFen: match['currentFen']?.toString() ?? payload['initialFen']?.toString(),
-          initialParticipants: parts,
-        ),
-      ),
-    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_disposed || !_inForeground || authRevision != apiClient.authRevision || !nav.mounted || AppUpdateService.isInActiveGame) {
+        _navigatedMatchIds.remove(matchId);
+        return;
+      }
+      try {
+        nav.push(
+          MaterialPageRoute(
+            builder: (_) => matchPageBuilder?.call(matchId, payload) ?? OnlineGameplayScreen(
+              mode: (match['mode']?.toString() == 'ranked_online') ? 'ranked' : 'casual',
+              timeControl: tc,
+              existingMatchId: matchId,
+              assignedColor: null,
+              initialFen: match['currentFen']?.toString() ?? payload['initialFen']?.toString(),
+              initialParticipants: parts,
+            ),
+          ),
+        );
+      } catch (_) {
+        _navigatedMatchIds.remove(matchId);
+      }
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
-
   Future<void> respondChallenge(String challengeId, bool accept, {bool ranked = false}) async {
+    if (_disposed || !_responding.add(challengeId)) return;
+    final revision = apiClient.authRevision;
+    notifyListeners();
     try {
       final res = await apiClient.postJson(
         '/friends/challenges/$challengeId/respond',
         {'accept': accept, if (accept && ranked) 'mode': 'ranked'},
       );
+      if (_disposed || revision != apiClient.authRevision) return;
       _removeChallenge(challengeId);
       if (accept && res['match'] is Map) {
         final m = Map<String, dynamic>.from(res['match'] as Map);
@@ -661,10 +759,29 @@ class RealtimeCoordinator extends ChangeNotifier {
         }
       }
     } catch (e) {
-      _removeChallenge(challengeId);
+      if (_disposed || revision != apiClient.authRevision) return;
       _lastNotice = 'Challenge unavailable: $e';
-      notifyListeners();
+      unawaited(_pollChallenges());
+    } finally {
+      _responding.remove(challengeId);
+      if (!_disposed) notifyListeners();
     }
+  }
+
+  bool responsePending(String id) => _responding.contains(id);
+
+  /// Sends force immediate reconciliation, even when initiated from a pushed profile.
+  void outgoingChallengeSent() {
+    _hasOutgoingChallenge = true;
+    _syncChallengePoll();
+    unawaited(_pollChallenges());
+  }
+
+  void openAcceptedChallenge(Map payload) {
+    final match = payload['match'];
+    if (match is! Map) return;
+    final id = match['id']?.toString();
+    if (id != null && id.isNotEmpty) _navigateToMatchOnce(id, payload);
   }
 
   void openRecoverableMatch() {
@@ -672,14 +789,17 @@ class RealtimeCoordinator extends ChangeNotifier {
     if (m == null) return;
     final mid = m['id']?.toString();
     if (mid == null || mid.isEmpty) return;
+    if (!AppUpdateService.isInActiveGame) _navigatedMatchIds.remove(mid);
     _navigateToMatchOnce(mid, {'match': m, 'participants': m['participants']});
   }
 
   @override
   void dispose() {
     _disposed = true;
+    if (identical(current, this)) current = null;
     apiClient.onTokenChanged = null;
     _pruneTimer?.cancel();
+    _challengePollTimer?.cancel();
     _heartbeatTimer?.cancel();
     _popupTimer?.cancel();
     _unbindAll();
@@ -687,7 +807,38 @@ class RealtimeCoordinator extends ChangeNotifier {
   }
 }
 
-/// Compact non-stacking floating challenge popup rendered above MainShell.
+/// Keep challenge presentation above the root Navigator, not inside an obscured tab.
+class GlobalChallengeHost extends StatefulWidget {
+  final Widget child;
+  final RealtimeCoordinator? coordinator;
+  final VoidCallback onOpenSocial;
+  const GlobalChallengeHost({super.key, required this.child, required this.coordinator, required this.onOpenSocial});
+  @override
+  State<GlobalChallengeHost> createState() => _GlobalChallengeHostState();
+}
+
+class _GlobalChallengeHostState extends State<GlobalChallengeHost> {
+  late final OverlayEntry _entry = OverlayEntry(
+    builder: (_) => Stack(
+      fit: StackFit.expand,
+      children: [
+        widget.child,
+        if (widget.coordinator != null)
+          ChallengePopupOverlay(coordinator: widget.coordinator!, onOpenSocial: widget.onOpenSocial),
+      ],
+    ),
+  );
+
+  @override
+  void didUpdateWidget(covariant GlobalChallengeHost oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _entry.markNeedsBuild();
+  }
+
+  @override
+  Widget build(BuildContext context) => Overlay(initialEntries: [_entry]);
+}
+/// Compact non-stacking floating challenge popup rendered above the root Navigator.
 class ChallengePopupOverlay extends StatelessWidget {
   final RealtimeCoordinator coordinator;
   final VoidCallback onOpenSocial;
@@ -831,14 +982,14 @@ class ChallengePopupOverlay extends StatelessWidget {
                       children: [
                         Expanded(
                           child: ElevatedButton(
-                            onPressed: () => coordinator.respondChallenge(ch.id, true, ranked: ch.ranked),
+                            onPressed: coordinator.responsePending(ch.id) ? null : () => coordinator.respondChallenge(ch.id, true, ranked: ch.ranked),
                             child: Text(ch.ranked ? 'Accept ranked' : 'Accept'),
                           ),
                         ),
                         const SizedBox(width: 8),
                         Expanded(
                           child: OutlinedButton(
-                            onPressed: () => coordinator.respondChallenge(ch.id, false),
+                            onPressed: coordinator.responsePending(ch.id) ? null : () => coordinator.respondChallenge(ch.id, false),
                             child: const Text('Decline'),
                           ),
                         ),

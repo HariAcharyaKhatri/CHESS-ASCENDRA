@@ -14,10 +14,10 @@ String formatTerminationReason(
   if (r == 'ai_engine_unavailable' || r == 'ai_engine_timeout') {
     return 'Game interrupted by server engine. No rating change.';
   }
+  if (r == 'disconnect_abort') return 'Game aborted due to disconnection. No rating change.';
   if (r.contains('readiness') ||
       r == 'aborted_by_player' ||
       r == 'aborted_timeout' ||
-      r == 'disconnect_abort' ||
       r == 'aborted_agreement') {
     return 'Game aborted before play began';
   }
@@ -97,6 +97,7 @@ class PostGameResultData {
   final int? ratingBefore, ratingAfter, unlockedOpponentRating;
   final String? ratingCategory;
   final int xpAwarded, apAwarded;
+  final String? rewardNote;
   final bool ratingPending;
   final String? openingName,
       durationText,
@@ -139,6 +140,7 @@ class PostGameResultData {
     this.ratingPending = false,
     this.xpAwarded = 0,
     this.apAwarded = 0,
+    this.rewardNote,
     this.openingName,
     required this.totalMoves,
     this.durationText,
@@ -412,6 +414,11 @@ Future<void> showPostGameResultModal(
                     ),
                 ],
               ),
+          ],
+          if (data.rewardNote != null) ...[
+            const SizedBox(height: 8),
+            Text(data.rewardNote!, textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 12, color: s.onSurfaceVariant)),
           ],
           if (!abort && (hasUnlock || data.progression != null)) ...[
             const Divider(height: 24),
@@ -790,6 +797,11 @@ class _VictoryResultBody extends StatelessWidget {
                       ),
                   ],
                 ),
+              ],
+              if (data.rewardNote != null) ...[
+                const SizedBox(height: 8),
+                Text(data.rewardNote!, textAlign: TextAlign.center,
+                  style: const TextStyle(fontSize: 12, color: _victoryMuted)),
               ],
               if (hasUnlock) ...[
                 const SizedBox(height: 10),

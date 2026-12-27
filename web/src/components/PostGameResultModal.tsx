@@ -21,7 +21,8 @@ export function formatTerminationReason(
   if (r === 'ai_engine_unavailable' || r === 'ai_engine_timeout') {
     return 'Game interrupted by server engine. No rating change.';
   }
-  if (r.includes('readiness') || ['aborted_by_player', 'aborted_timeout', 'disconnect_abort', 'aborted_agreement'].includes(r)) {
+  if (r === 'disconnect_abort') return 'Game aborted due to disconnection. No rating change.';
+  if (r.includes('readiness') || ['aborted_by_player', 'aborted_timeout', 'aborted_agreement'].includes(r)) {
     return 'Game aborted before play began';
   }
   if (outcome === 'aborted' || r.includes('abort')) return 'Game aborted. No rating change.';
@@ -103,6 +104,7 @@ export interface PostGameResultProps {
   ratingBefore?: number | null;
   ratingAfter?: number | null;
   xpAwarded?: number;
+  rewardNote?: string;
   apAwarded?: number;
   opening?: string | null;
   moveCount: number; // plies; formatted cleanly as full moves!
@@ -143,6 +145,7 @@ export const PostGameResultModal: React.FC<PostGameResultProps> = ({
   ratingBefore,
   ratingAfter,
   xpAwarded,
+  rewardNote,
   apAwarded,
   opening,
   moveCount,
@@ -271,6 +274,7 @@ export const PostGameResultModal: React.FC<PostGameResultProps> = ({
             <p className="small secondary">Your army is ready.</p>
             {kingdomUnlock.artSrc ? <img className="kingdom-unlock-art" src={kingdomUnlock.artSrc} alt={`${kingdomUnlock.armyName} chess pieces`} /> : <Crown size={72} />}
             {rewards.length > 0 && <div className="result-rewards">{rewards.map(r => <div key={r.label}><strong>+{r.value}</strong><span>{r.label}</span></div>)}</div>}
+            {rewardNote && <p className="small secondary" role="status">{rewardNote}</p>}
             {kingdomUnlock.nextBotName && (
               <div className="result-unlock-row">
                 {kingdomUnlock.nextBotAvatarSrc ? <img src={kingdomUnlock.nextBotAvatarSrc} alt="" /> : <Crown size={32} />}
@@ -310,6 +314,7 @@ export const PostGameResultModal: React.FC<PostGameResultProps> = ({
               </div>
             )}
             {rewards.length > 0 && <div className="result-rewards">{rewards.map(r => <div key={r.label}><strong>+{r.value}</strong><span>{r.label}</span></div>)}</div>}
+            {rewardNote && <p className="small secondary" role="status">{rewardNote}</p>}
             {kingdomUnlock && (
               <div className="result-unlock-row">
                 {kingdomUnlock.avatarSrc ? <img src={kingdomUnlock.avatarSrc} alt="" /> : <Crown size={32} />}

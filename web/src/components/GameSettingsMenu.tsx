@@ -24,6 +24,15 @@ export const GameSettingsMenu: React.FC<Props> = ({controls:c,premovesSupported=
       <header><strong>Game settings</strong><button className="btn btn-sm btn-ghost btn-icon" type="button" aria-label="Close game settings" onClick={()=>setOpen(false)}><X size={17}/></button></header>
       {row('Sound',<Volume2 size={17}/>,c.soundOn,c.toggleSound)}
       {row('Premove',<FastForward size={17}/>,c.prefs.enablePremoves,()=>c.updatePrefs({enablePremoves:!c.prefs.enablePremoves}),!premovesSupported,!premovesSupported?'Unavailable in this mode':undefined)}
+      {premovesSupported && <label className="game-setting-queue">
+        <span>Multiple premoves</span>
+        <select aria-label="Premove queue size" className="select" value={c.prefs.premoveLimit} disabled={!c.prefs.enablePremoves}
+          onChange={e=>c.updatePrefs({premoveLimit:e.target.value==='5'?5:1})}>
+          <option value={1}>Single move</option>
+          <option value={5}>Up to 5 moves</option>
+        </select>
+        <small>One queued move executes per turn, if still legal.</small>
+      </label>}
       {row('Voice Chess',<Mic size={17}/>,c.voiceOn,c.toggleVoice,!c.voiceAvailable,!c.remoteVoiceEnabled?'Temporarily unavailable by server policy':!c.voiceSupported?'Browser does not support speech recognition':!c.voiceAvailable?'Available in games with 10+ minute base time':undefined)}
       {row('Auto Queen',<Crown size={17}/>,c.prefs.autoQueen,()=>c.updatePrefs({autoQueen:!c.prefs.autoQueen}))}
       {c.vibrationSupported&&row('Vibration',<Vibrate size={17}/>,c.prefs.vibration,()=>c.updatePrefs({vibration:!c.prefs.vibration}))}

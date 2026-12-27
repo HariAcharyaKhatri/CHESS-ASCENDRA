@@ -195,12 +195,46 @@ export class AscendraStore {
   }
 
   public getDisconnectGraceSeconds(timeCategory: TimeCategory | 'untimed', initialSeconds: number): number {
+    if (initialSeconds >= 600) return 120;
     if (timeCategory === 'bullet') return 10;
     if (timeCategory === 'blitz') return 20;
     if (timeCategory === 'rapid') return 30;
     return 60;
   }
 
+  public onlineDisconnectGraceSeconds(match: MatchRecord): number {
+    return match.initialSeconds >= 600 ? 120 :
+      (match.disconnectGraceSeconds ?? this.getDisconnectGraceSeconds(match.timeCategory, match.initialSeconds));
+  }
+
+  /** Shared deadline policy for socket and REST paths. Caller publishes result. */
+  public settleOnlineDeadline(match: MatchRecord, now = Date.now()):
+    { match: MatchRecord; abortInfo?: NonNullable<ReturnType<AscendraStore['abortOnlineMatch']>> } | null {
+    if (match.status !== 'active' || ((!match.whiteUserId || !match.blackUserId) && !this.isOnlineAiMatch(match))) return null;
+    const graceMs = this.onlineDisconnectGraceSeconds(match) * 1000;
+    const whiteDeadline = match.disconnectedWhiteAtMs != null ? match.disconnectedWhiteAtMs + graceMs : Infinity;
+    const blackDeadline = match.disconnectedBlackAtMs != null ? match.disconnectedBlackAtMs + graceMs : Infinity;
+    const disconnectDeadline = Math.min(whiteDeadline, blackDeadline);
+    const clockDeadline = match.initialSeconds > 0 && match.lastMoveAtMs != null
+      ? match.lastMoveAtMs + (match.currentFen.split(' ')[1] === 'w' ? match.whiteTimeMs : match.blackTimeMs)
+      : Infinity;
+    if (Math.min(disconnectDeadline, clockDeadline) > now) return null;
+    const abort = (by: string | null) => {
+      const abortInfo = this.abortOnlineMatch(match.id, 'disconnect_abort', by);
+      return abortInfo ? {match, abortInfo} : null;
+    };
+    if (match.disconnectedWhiteAtMs != null && match.disconnectedBlackAtMs != null) return abort(null);
+    if (clockDeadline <= disconnectDeadline) {
+      const check = this.claimOnlineTimeout(match.id);
+      if (!check.timedOut) return null;
+      return {match: check.match, ...(check.abortInfo ? {abortInfo:check.abortInfo} : {})};
+    }
+    const whiteExpired = whiteDeadline <= now;
+    const by = whiteExpired ? match.whiteUserId : match.blackUserId;
+    if (match.moves.length < 2 || !by) return abort(by);
+    this.finalizeOnlineMatch(match, whiteExpired ? 'black_win' : 'white_win', 'disconnect_timeout');
+    return {match};
+  }
   public areUsersBlocked(a: string, b: string): boolean {
     return Boolean(this.blocks.get(a)?.has(b) || this.blocks.get(b)?.has(a));
   }
@@ -1970,6 +2004,9 @@ export class AscendraStore {
       disconnectGraceSeconds: this.getDisconnectGraceSeconds(classifyTimeControl(params.initialSeconds, params.incrementSeconds), params.initialSeconds),
       status: waiting ? 'waiting_for_players' : 'active', outcome: null, terminationReason: null,
       isRewardEligible: params.mode === 'ranked_online', isCustomPosition: false,
+      onlineRewardTierSnapshot: params.mode === 'ranked_online'
+        ? captureOnlineRewardTier(this.config.economy, classifyTimeControl(params.initialSeconds, params.incrementSeconds), getAdminRemoteConfig(this).onlineRewardOverrides)
+        : undefined,
       verificationLevel: 'server_authoritative', fairPlayStatus: 'clear', drawOfferedBy: null,
       moves: [], fenHistory: [START_FEN], ratingDeltaWhite: null, ratingDeltaBlack: null,
       xpAwardedWhite: 0, xpAwardedBlack: 0, apAwardedWhite: 0, apAwardedBlack: 0,
@@ -2336,11 +2373,12 @@ export class AscendraStore {
       return;
     }
 
-    // Casual (including friend/private) matches never affect rating. Explicitly ranked
-    // challenges and private rooms use the same anti-farming screening as matchmaking.
+    // Casual games remain unrated and never grant AP or ranked unlock credit.
+    // Genuine completed games can receive participation XP under the same anti-farming safeguards.
     if (match.mode !== 'ranked_online' || match.timeCategory === 'untimed' || match.moves.length < 2 ||
         match.isCustomPosition || !isStandardStartFen(match.initialFen)) {
       match.ratingScope = 'unrated';
+      if (match.mode === 'casual_online' || match.mode === 'friend_online') this.awardOnlineParticipationXp(match, false);
       return;
     }
 
@@ -2513,6 +2551,11 @@ export class AscendraStore {
       if (match.status === 'aborted') progress.abortedGames++;
     }
     match.opponentFixedRating = true;
+    if (match.mode === 'casual_online') {
+      match.ratingScope = 'unrated';
+      this.awardOnlineParticipationXp(match, false);
+      return;
+    }
     if (match.status !== 'completed' || match.mode !== 'ranked_online' || !match.isRewardEligible ||
         match.moves.length < 2 || match.isCustomPosition || match.fairPlayStatus !== 'clear') {
       match.ratingScope = 'unrated';
@@ -2590,8 +2633,82 @@ export class AscendraStore {
     else if (result === 0) { ai.wins++; stats.wins++; }
     else { ai.draws++; stats.draws++; }
     ai.lastMatchAt = match.completedAt;
-    // No campaign/Veteran unlock credit. Those retain their verified human-only requirements.
+    // Ranked AI grants XP for a genuine completed game, but never AP or
+    // campaign/Veteran credit; those retain their verified human-only requirements.
+    this.awardOnlineParticipationXp(match, true, before.rating);
     return true;
+  }
+
+  /**
+   * Participation XP for completed authoritative online AI and casual games.
+   * This does not change rating, AP, ranked counters, or offline campaign gates.
+   * Award once per match/player; cap repeated same-opponent XP across modes.
+   * A genuine fast checkmate can earn XP, but two-move resign/timeout loops cannot.
+   */
+  private awardOnlineParticipationXp(match: MatchRecord, rankedAi: boolean, humanRatingBefore?: number): void {
+    const aiMatch = this.isOnlineAiMatch(match);
+    if (rankedAi && (!aiMatch || match.ratingScope !== 'human_competitive' || !match.isRewardEligible)) return;
+    if (!rankedAi && match.mode !== 'casual_online' && match.mode !== 'friend_online') return;
+    if (match.status !== 'completed' || match.fairPlayStatus !== 'clear' ||
+        match.timeCategory === 'untimed' || match.isCustomPosition || !isStandardStartFen(match.initialFen) ||
+        !['white_win','black_win','draw'].includes(match.outcome ?? '') || match.moves.length < 2 ||
+        (!aiMatch && match.verificationLevel !== 'human_online_authoritative')) return;
+    const af = this.config.economy.antiFarming;
+    if (match.terminationReason !== 'checkmate' && match.moves.length <= af.suspiciousResignPliesThreshold) return;
+    const w = match.whiteUserId;
+    const b = match.blackUserId;
+    if (!aiMatch && (!w || !b || w === b)) return;
+    const ai = aiMatch && match.aiIdentityId ? this.aiIdentities.get(match.aiIdentityId) : null;
+    if (aiMatch && !ai) return;
+    const cat = match.timeCategory as TimeCategory;
+    const resultFor = (white: boolean) => match.outcome === 'draw' ? 'draw' as const :
+      match.outcome === (white ? 'white_win' : 'black_win') ? 'win' as const : 'loss' as const;
+    const cutoff = Date.now() - af.sameOpponentCollusionWindowHours * 3_600_000;
+    const samePair = (m: MatchRecord) => aiMatch
+      ? m.aiIdentityId === match.aiIdentityId && (m.whiteUserId === (w ?? b) || m.blackUserId === (w ?? b))
+      : (m.whiteUserId === w && m.blackUserId === b) || (m.whiteUserId === b && m.blackUserId === w);
+    const prior = [...this.matches.values()].filter(m =>
+      m.id !== match.id && m.status === 'completed' && samePair(m) &&
+      Date.parse(m.completedAt ?? m.createdAt) >= cutoff &&
+      (m.xpAwardedWhite > 0 || m.xpAwardedBlack > 0)).length;
+    if (prior >= af.sameOpponentRankedGamesThreshold) return;
+    const players = [{uid:w,white:true},{uid:b,white:false}].filter(
+      (p): p is {uid:string;white:boolean} => !!p.uid);
+    // The ranked AI result already passed screening or a moderator explicitly cleared it.
+    if (!rankedAi) {
+      const blocked = players.some(({uid,white}) => {
+        const quickLoss = resultFor(white) === 'loss' && match.terminationReason === 'resignation' &&
+          match.moves.length <= af.suspiciousResignPliesThreshold;
+        const screened = screenMatchForFairPlay(this.config.economy, {
+          userId: uid, opponentUserId: ai?.id ?? (white ? b : w),
+          mode:match.mode, plyCount:match.moves.length, terminationReason:match.terminationReason ?? 'unknown',
+          moveElapsedMs:match.moves.filter(m => (m.ply % 2 === 1) === white).map(m => m.elapsedMs),
+          recentQuickLossesInWindow: quickLoss ? Math.max(0,this.countRecentQuickLosses(uid)-1) : 0,
+          recentGamesVsSameOpponent:prior, playerReportCount:this.countReportsAgainst(uid),
+        });
+        return screened.recommendedAction !== 'clear';
+      });
+      if (blocked) return;
+    }
+    const economy = rankedAi ? economyWithOnlineRewardTier(this.config.economy,cat,match.onlineRewardTierSnapshot) : this.config.economy;
+    for (const {uid,white} of players) {
+      // Award marker also lives in the XP ledger so a stale replay cannot double-credit.
+      if ((white ? match.xpAwardedWhite : match.xpAwardedBlack) > 0 ||
+          this.xpTransactions.some(tx => tx.matchId === match.id && tx.userId === uid && tx.amount > 0)) continue;
+      const opponentId=white ? b : w;
+      const playerRating=rankedAi && humanRatingBefore !== undefined ? humanRatingBefore : this.getCategoryRating(uid,cat).rating;
+      const opponentRating=ai?.calibratedStrengthElo ?? (opponentId ? this.getCategoryRating(opponentId,cat).rating : playerRating);
+      const result=resultFor(white);
+      const reward=computeOnlineReward(economy,{
+        timeCategory:cat,result,plyCount:match.moves.length,opponentRating,playerRating,
+        wasComeback:false,isLegitimateCompletion:true,isRewardEligible:true,
+      });
+      // Casual is lower stakes; only ranked AI receives full category XP.
+      const xp=rankedAi ? reward.xp : Math.floor(reward.xp / 2);
+      if (xp <= 0) continue;
+      if (white) match.xpAwardedWhite=xp; else match.xpAwardedBlack=xp;
+      this.creditXp(uid,xp,`online_${rankedAi ? 'ranked_ai' : 'casual'}_${cat}_${result}`,match.id);
+    }
   }
 
   private releasePendingCounters(match: MatchRecord): void {
@@ -3563,6 +3680,8 @@ export class AscendraStore {
       ? recoverMoveHistory(match.initialFen, match.moves, match.currentFen) : null;
     return {
       ...match,
+      ...((match.status === 'active' || match.status === 'waiting_for_players') && ['ranked_online','casual_online','friend_online'].includes(match.mode)
+        ? { disconnectGraceSeconds: this.onlineDisconnectGraceSeconds(match) } : {}),
       ...(legacy ?? {}),
       pgn: formatMatchPgn(match, participants),
       matchId: match.id,

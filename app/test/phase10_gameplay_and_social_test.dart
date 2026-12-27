@@ -21,6 +21,8 @@ void main() {
           'Game interrupted by server engine. No rating change.');
       expect(formatTerminationReason('ai_engine_timeout', isDraw: false, isWin: false, isAbort: true),
           'Game interrupted by server engine. No rating change.');
+      expect(formatTerminationReason('disconnect_abort', isDraw: false, isWin: false, isAbort: true),
+        'Game aborted due to disconnection. No rating change.');
       expect(formatTerminationReason('aborted', isDraw: false, isWin: false, isAbort: true),
           'Game aborted. No rating change.');
       expect(formatTerminationReason('readiness_timeout', isDraw: false, isWin: false, isAbort: true),

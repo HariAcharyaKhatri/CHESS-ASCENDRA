@@ -362,8 +362,8 @@ class HelpSupportScreen extends StatelessWidget {
           Card(
             child: ListTile(
               leading: Icon(Icons.sports_esports_outlined, color: AscendraColors.mint),
-              title: Text('Match options'),
-              subtitle: Text('Choose Human only in New Game options to play only other people.'),
+              title: Text('Online matchmaking'),
+              subtitle: Text('New Game finds an opponent automatically. The board and opponent profile identify AI opponents after the match starts.'),
             ),
           ),
           SizedBox(height: 8),
