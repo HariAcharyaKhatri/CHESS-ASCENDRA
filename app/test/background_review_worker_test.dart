@@ -26,7 +26,7 @@ class FakeApi extends AscendraApiClient {
             'initialFen': fen, 'uciMoves': ['e2e4']}},
       ]};
     }
-    return {'normal': existing ? {'id': 'saved'} : null};
+    return {'normal': existing ? {'id': 'saved', 'accuracyFormulaVersion': GameReviewService.accuracyFormulaVersion} : null};
   }
 
   @override

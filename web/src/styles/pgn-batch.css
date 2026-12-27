@@ -1,0 +1,19 @@
+.pgn-batch h3{margin:0;font-size:.96rem}
+.pgn-batch-header{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.pgn-batch-header p{margin:4px 0 0}
+.pgn-batch-actions{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
+.pgn-batch-progress{margin:6px 0 10px}
+.pgn-batch-list{display:grid;gap:6px;max-height:440px;overflow-y:auto;overscroll-behavior:contain}
+.pgn-batch-game{border:1px solid var(--border);border-radius:8px;padding:8px;min-width:0}
+.pgn-batch-game.active{border-color:var(--accent);background:var(--primary-soft)}
+.pgn-batch-game-top{display:flex;gap:7px;align-items:flex-start}
+.pgn-batch-game-top input{margin-top:5px;flex-shrink:0}
+.pgn-batch-open{display:grid;gap:3px;flex:1;min-width:0;text-align:left;border:0;background:transparent;color:inherit;padding:0;cursor:pointer;overflow-wrap:anywhere}
+.pgn-batch-open:not(:disabled):hover strong{text-decoration:underline;color:var(--accent)}
+.pgn-batch-open:disabled{cursor:default}
+.pgn-batch-open strong{font-size:.82rem}
+.pgn-batch-warning{margin:5px 0 0;color:var(--text-secondary);overflow-wrap:anywhere}
+.pgn-batch-game progress{width:100%;height:8px;accent-color:var(--accent)}
+.pgn-batch-score{display:flex;gap:8px;flex-wrap:wrap;margin:7px 0 0}
+@media(max-width:600px){.pgn-batch-list{max-height:380px}.pgn-batch-game-top .badge{max-width:95px;white-space:normal;text-align:center}}
+@media(min-width:901px){.pgn-analysis-layout .board-col{position:sticky;top:12px;align-self:start}}

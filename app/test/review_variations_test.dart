@@ -5,25 +5,25 @@ import 'package:dartchess/dartchess.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  test('standard accuracy numerical parity with web accuracyCore.mjs', () {
+  test('Ascendra v4 numerical parity across clients', () {
     final fixtures = [(50.0,49.5,10),(70.0,55.0,100),(15.0,5.0,150),(97.0,96.5,100),(92.0,92.0,0)];
     final values = fixtures.map((f) => GameReviewService.calculateStandardMoveAccuracy(f.$1, f.$2, f.$3)).toList();
-    expect(values, [100.0,51.8,50.9,100.0,100.0]);
-    expect(GameReviewService.aggregateStandardAccuracy(values), 80.5);
+    expect(values, [97.8,50.5,63.6,97.8,100.0]);
+    expect(GameReviewService.aggregateStandardAccuracy(values), 78.9);
     expect(GameReviewService.aggregateStandardAccuracy([]), isNull);
     expect(GameReviewService.standardScoreToCp(4000), 2000);
     expect(GameReviewService.standardScoreToCp(-4000), -2000);
-    expect(GameReviewService.standardScoreToCp(0,isMate:true,mateIn:3), 2350);
-    expect(GameReviewService.standardScoreToCp(0,isMate:true,mateIn:-3), -2350);
+    expect(GameReviewService.standardScoreToCp(0,isMate:true,mateIn:3), 30000);
+    expect(GameReviewService.standardScoreToCp(0,isMate:true,mateIn:-3), -30000);
     // Same White-POV scores and turn as web core; mover-normalize before probability/CPL.
-    final scores = [(120,-35,1,false),(-250,30,-1,false),(-2350,-400,-1,false),(600,40,1,true)];
+    final scores = [(120,-35,1,false),(-250,30,-1,false),(-30000,-400,-1,false),(600,40,1,true)];
     final perMove = scores.map((f) {
       final before = f.$1 * f.$3, after = f.$2 * f.$3;
       return GameReviewService.calculateStandardMoveAccuracy(
         GameReviewService.standardWinProbability(before), GameReviewService.standardWinProbability(after),
         (before - after).clamp(0, 5000), isBest: f.$4);
     }).toList();
-    expect(perMove, [54.1,33.6,43.8,100.0]);
+    expect(perMove, [52.7,32.7,42.6,18.0]);
   });
   test('MultiPV preserves legal moves, actual depth and White-root eval', () {
     final pos = Chess.initial;

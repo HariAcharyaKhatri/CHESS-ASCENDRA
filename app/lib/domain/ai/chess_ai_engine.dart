@@ -93,10 +93,13 @@ class StockfishPvLine {
 class StockfishSearchResult {
   final String bestMoveUci;
   final List<StockfishPvLine> lines;
+  /// Exact completed lines by depth retained for comparable searchmoves review.
+  final List<StockfishPvLine> exactLines;
 
   const StockfishSearchResult({
     required this.bestMoveUci,
     required this.lines,
+    this.exactLines = const [],
   });
 }
 
@@ -250,12 +253,16 @@ class SharedStockfishService {
       if (isCancelled?.call() == true) return null;
       final bestCompleter = Completer<String?>();
       final linesByPv = <int, StockfishPvLine>{};
+      final exactByDepth = <(int, int), StockfishPvLine>{};
       final sub = engine.stdout.listen((raw) {
         final line = raw.trim();
         if (line.startsWith('info ')) {
           final parsed = parseInfoLine(line);
           if (parsed != null && !parsed.isBound) {
             linesByPv[parsed.multipv] = parsed;
+            if ((parsed.depth ?? 0) > 0 && parsed.pvUci.isNotEmpty) {
+              exactByDepth[(parsed.depth!, parsed.multipv)] = parsed;
+            }
           }
         } else if (line.startsWith('bestmove')) {
           final mv = StockfishUciAdapter.parseBestMove(line);
@@ -285,7 +292,8 @@ class SharedStockfishService {
         if (best == null || best.isEmpty) return null;
         final sorted = linesByPv.values.toList()
           ..sort((a, b) => a.multipv.compareTo(b.multipv));
-        return StockfishSearchResult(bestMoveUci: best, lines: sorted);
+        return StockfishSearchResult(bestMoveUci: best, lines: sorted,
+            exactLines: List.unmodifiable(exactByDepth.values));
       } on TimeoutException {
         try {
           engine.send('stop');

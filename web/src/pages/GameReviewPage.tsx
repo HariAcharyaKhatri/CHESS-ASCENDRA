@@ -23,6 +23,7 @@ import { PlayerAvatar } from '../components/PlayerAvatar';
 import { StockfishWorkerClient } from '../engine/stockfishWorker';
 import { replayVariation, type VariationPly } from '../chess/variation';
 import { formatWhiteScore, LABEL_META, type EngineScore, type MoveLabel } from '../chess/classifier';
+import { ASCENDRA_ACCURACY_VERSION } from '../chess/ascendraAccuracy';
 import { estimatePerformanceRatingDetails, scoreToCentipawns, formatAccuracy } from '../chess/accuracyCore.mjs';
 import { apiRequest } from '../services/api';
 import { useAuth } from '../services/authContext';
@@ -168,7 +169,7 @@ export const GameReviewPage: React.FC = () => {
   const [wdlAvailablePlies, setWdlAvailablePlies] = useState<Set<number> | null>(null);
   const [whiteAcc, setWhiteAcc] = useState<number | null>(null);
   const [blackAcc, setBlackAcc] = useState<number | null>(null);
-  const [accuracyModel, setAccuracyModel] = useState('chess-review-v3.2-standard');
+  const [accuracyModel, setAccuracyModel] = useState(ASCENDRA_ACCURACY_VERSION);
   const [whitePerf, setWhitePerf] = useState<number | null>(null);
   const [blackPerf, setBlackPerf] = useState<number | null>(null);
   const [openingInfo, setOpeningInfo] = useState<{ eco: string; name: string } | null>(null);
@@ -226,6 +227,8 @@ export const GameReviewPage: React.FC = () => {
     setWdlAvailablePlies(null);
     setWhitePerf(null);
     setBlackPerf(null);
+    setWhiteAcc(null);
+    setBlackAcc(null);
     setViewMode('summary');
     setClassFilter(null);
     setPanelTab('coach');
@@ -244,7 +247,7 @@ export const GameReviewPage: React.FC = () => {
         let pref = requestedReview === 'full' ? revData?.full : (revData?.preferred ?? revData?.normal);
         // Real shared normal analysis avoids downloading/starting a second engine.
         // Website's explicit Full NNUE still remains available client-side.
-        if(requestedReview==='normal'&&pref?.executionEnv!=='server_stockfish_v1') {
+        if(requestedReview==='normal'&&(pref?.executionEnv!=='server_stockfish_v1'||pref?.accuracyFormulaVersion!==ASCENDRA_ACCURACY_VERSION||pref?.verificationStatus!=='verified'||pref?.provenance!=='server_worker')) {
           setStageMsg('Preparing shared server review…');
           const shared=await requestSharedReview(matchId,'normal',()=>cancelled,(done,total)=>{
             if(!cancelled){setDoneCount(done);setTotalCount(total);setStageMsg('Analyzing game…');}
@@ -253,10 +256,11 @@ export const GameReviewPage: React.FC = () => {
           if(shared)pref=shared;
         }
         const hasStrongCached =
-          pref &&
+          pref && pref.accuracyFormulaVersion===ASCENDRA_ACCURACY_VERSION &&
+          (pref.executionEnv!=='server_stockfish_v1'||(pref.verificationStatus==='verified'&&pref.provenance==='server_worker')) &&
           Array.isArray(pref.positions) &&
           pref.positions.length > 0 &&
-          (pref.analysisLevel === 'full' || (requestedReview === 'normal' && (pref.executionEnv === 'server_stockfish_v1' || Number(pref.actualAvgDepth ?? 0) >= profile.depth)));
+          (pref.analysisLevel === 'full' || (requestedReview === 'normal' && (pref.executionEnv === 'server_stockfish_v1' || Number(pref.requestedTargetDepth ?? 0) >= profile.depth && Number(pref.actualMinDepth ?? 0) >= 5)));
 
         const cachedRows = hasStrongCached ? reconstructCachedReview(m, pref) : null;
         if (cachedRows) {
@@ -292,8 +296,8 @@ export const GameReviewPage: React.FC = () => {
             );
           }
           setOpeningInfo(pref.openingName ? { eco: pref.ecoCode ?? '', name: pref.openingName } : null);
-          setEngineLabel(pref.executionEnv==='server_stockfish_v1' ? 'Verified shared Stockfish 18 Lite' : `${pref.engineVersion || 'Stockfish 18'}`);
-          setActualDepthLabel(`avg depth ${pref.actualAvgDepth ?? '—'}`);
+          setEngineLabel(pref.executionEnv==='server_stockfish_v1' ? 'Verified shared Stockfish 18 Lite' : `Private local · ${pref.engineVersion || 'Stockfish 18'}`);
+          setActualDepthLabel(`avg depth ${pref.actualAvgDepth ?? '—'} · d${pref.actualMinDepth ?? '—'}–${pref.actualMaxDepth ?? '—'}`);
           setStage('ready');
           return;
         }
@@ -321,6 +325,7 @@ export const GameReviewPage: React.FC = () => {
         const targetDepth = profile.depth;
         const result = await runPositionByPositionAnalysis({
           initialFen: m.initialFen,
+          terminationReason: m.terminationReason,
           uciOrPgnMoves: Array.isArray(m.moves) && m.moves.length ? { uciMoves: m.moves.map((x: any) => x.uci) } : { pgn: pgnText },
           targetDepth,
           multipv: profile.multipv,
@@ -344,7 +349,7 @@ export const GameReviewPage: React.FC = () => {
         setRows(result.rows);
         setSelPly(result.rows.length);
         setCompletedLevel(client.engineVariant === 'full' ? 'full' : 'normal');
-        setAccuracyModel('chess-review-v3.2-standard');
+        setAccuracyModel(ASCENDRA_ACCURACY_VERSION);
         setWhiteAcc(result.whiteAccuracy);
         setBlackAcc(result.blackAccuracy);
         setOpeningInfo(result.opening);
@@ -368,8 +373,8 @@ export const GameReviewPage: React.FC = () => {
             accuracyMode: 'standard',
           }).rating,
         );
-        setEngineLabel(`${result.engineVersion} (${client.engineVariant === 'full' ? 'Full NNUE' : requestedReview === 'full' ? 'Lite fallback' : 'Lite'})`);
-        setActualDepthLabel(`avg depth ${result.avgDepth}`);
+        setEngineLabel(`Private local · ${result.engineVersion} (${client.engineVariant === 'full' ? 'Full NNUE' : requestedReview === 'full' ? 'Lite fallback' : 'Lite'})`);
+        setActualDepthLabel(`avg depth ${result.avgDepth} · d${result.minDepth}–${result.maxDepth}`);
         setStage('ready');
 
         await submitReviewToServer({
@@ -379,6 +384,7 @@ export const GameReviewPage: React.FC = () => {
           multipv: profile.multipv,
           mode: 'standard',
           result,
+          isCancelled:()=>cancelled,
         }).catch(() => {});
       } catch (e: any) {
         if (cancelled || e?.message === 'CANCELLED') return;

@@ -1,9 +1,5 @@
 // Adapted from HariAcharyaKhatri/Chess-Review (MIT License) using isomorphic accuracyCore.mjs
-import {
-  calculateCentipawnLoss,
-  computeSingleMoveAccuracy,
-  getPlayerWinProbability,
-} from './accuracyCore.mjs';
+import { accuracyCentipawns, ascendraMoveAccuracy, moverWinProbability, scoreInMoverPerspective } from './ascendraAccuracy';
 
 export type EngineScore = { type: 'cp' | 'mate'; value: number };
 
@@ -44,41 +40,39 @@ export function classifyReviewedMove(params: {
   legalMoveCount: number;
   isBook: boolean;
   isSacrifice: boolean;
+  secondBest?: EngineScore;
+  comparableDepth?:number;
   mode: 'standard' | 'balanced' | 'lichess';
 }): { label: MoveLabel; accuracy: number; cpl: number; winProbBefore: number; winProbAfter: number; commentary: string } {
   const { san, uci, bestMoveUci, turn, evalBefore, evalAfter, legalMoveCount, isBook, isSacrifice, mode } = params;
-  const wpBefore = getPlayerWinProbability(evalBefore, turn);
-  const wpAfter = getPlayerWinProbability(evalAfter, turn);
-  const cpl = calculateCentipawnLoss(evalBefore, evalAfter, turn);
   const isBest = Boolean(bestMoveUci && uci.toLowerCase() === bestMoveUci.toLowerCase());
-  const acc = computeSingleMoveAccuracy(mode, {
-    winProbBefore: wpBefore,
-    winProbAfter: wpAfter,
-    centipawnLoss: cpl,
-    evalBefore,
-    evalAfter,
-    turn,
-    isBest,
-  }) ?? 100;
+  const played = evalAfter;
+  const bestScore = scoreInMoverPerspective(evalBefore,turn);
+  const playedScore = scoreInMoverPerspective(played,turn);
+  const wpBefore = moverWinProbability(bestScore);
+  const wpAfter = moverWinProbability(playedScore);
+  const cpl = Math.max(0,accuracyCentipawns(bestScore)-accuracyCentipawns(playedScore));
+  const acc = ascendraMoveAccuracy({best:bestScore,played:playedScore,depth:params.comparableDepth??5});
 
   if (legalMoveCount === 1) {
     return { label: 'forced', accuracy: 100, cpl: 0, winProbBefore: wpBefore, winProbAfter: wpAfter, commentary: 'Only legal move.' };
   }
   const hasMateBefore = evalBefore.type === 'mate' && (turn === 'w' ? evalBefore.value > 0 : evalBefore.value < 0);
-  const hasMateAfter = evalAfter.type === 'mate' && (turn === 'w' ? evalAfter.value > 0 : evalAfter.value < 0);
+  const hasMateAfter = playedScore.type === 'mate' && playedScore.value > 0;
   const deltaWp = Math.max(0, wpBefore - wpAfter);
 
-  if ((isBest || cpl <= 10) && isSacrifice && wpBefore < 92 && (wpAfter >= 60 || hasMateAfter)) {
-    return { label: 'brilliant', accuracy: 100, cpl, winProbBefore: wpBefore, winProbAfter: wpAfter, commentary: `Sound tactical sacrifice (${san}) keeping strong compensation.` };
+  const gap=params.secondBest?Math.max(0,wpBefore-moverWinProbability(scoreInMoverPerspective(params.secondBest,turn))):0;
+  if ((isBest || cpl <= 10) && isSacrifice && wpBefore < 92 && wpAfter >= 60 && gap>=8 && (params.comparableDepth??0)>=10) {
+    return { label: 'brilliant', accuracy: acc, cpl, winProbBefore: wpBefore, winProbAfter: wpAfter, commentary: `Sound tactical sacrifice (${san}) keeping strong compensation.` };
   }
-  if ((isBest || cpl <= 8) && legalMoveCount >= 3 && ((wpBefore <= 38 && wpAfter >= 50) || wpAfter - wpBefore >= 12)) {
-    return { label: 'great', accuracy: 100, cpl, winProbBefore: wpBefore, winProbAfter: wpAfter, commentary: `Critical move (${san}) shifting the position.` };
+  if ((isBest||cpl<=8) && legalMoveCount >= 3 && gap>=12 && deltaWp<=2) {
+    return { label: 'great', accuracy: acc, cpl, winProbBefore: wpBefore, winProbAfter: wpAfter, commentary: `Critical move (${san}); alternatives lose substantial winning chances.` };
   }
   if (isBook && cpl <= 25 && deltaWp <= 4) {
-    return { label: 'book', accuracy: 100, cpl, winProbBefore: wpBefore, winProbAfter: wpAfter, commentary: `Known opening theory (${san}).` };
+    return { label: 'book', accuracy: acc, cpl, winProbBefore: wpBefore, winProbAfter: wpAfter, commentary: `Known opening theory (${san}).` };
   }
   if (isBest || cpl <= 10) {
-    return { label: 'best', accuracy: 100, cpl, winProbBefore: wpBefore, winProbAfter: wpAfter, commentary: `Top engine choice (${san}).` };
+    return { label: 'best', accuracy: acc, cpl, winProbBefore: wpBefore, winProbAfter: wpAfter, commentary: `Top engine choice (${san}).` };
   }
   if ((hasMateBefore && !hasMateAfter) || (wpBefore >= 75 && wpAfter <= 55 && (deltaWp >= 20 || cpl >= 180))) {
     return { label: 'missed_win', accuracy: acc, cpl, winProbBefore: wpBefore, winProbAfter: wpAfter, commentary: `Missed a winning continuation.` };

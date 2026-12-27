@@ -452,7 +452,8 @@ class _GameHistoryDetailState extends ConsumerState<GameHistoryDetail> {
   }
 
   (double?, double?)? _validatedAccuracy(Map raw) {
-    if (raw['accuracyFormulaVersion'] !=
+    if (raw['source'] == GameReviewService.dartFallbackSource ||
+        raw['accuracyFormulaVersion'] !=
             GameReviewService.accuracyFormulaVersion ||
         raw['positions'] is! List) {
       return null;
@@ -475,7 +476,10 @@ class _GameHistoryDetailState extends ConsumerState<GameHistoryDetail> {
       }
       final accuracy = (row['accuracy'] as num).toDouble();
       if (!accuracy.isFinite || accuracy < 0 || accuracy > 100) return null;
-      (side == 'w' ? white : black).add(accuracy);
+      final input = ReviewAccuracyInput.fromJson(row['accuracyInput']);
+      if (input == null || row['depth'] != input.depth ||
+          (input.accuracy - accuracy).abs() > 0.11) { return null; }
+      (side == 'w' ? white : black).add(input.accuracy);
     }
     final w = GameReviewService.aggregateStandardAccuracy(white);
     final b = GameReviewService.aggregateStandardAccuracy(black);
@@ -492,8 +496,9 @@ class _GameHistoryDetailState extends ConsumerState<GameHistoryDetail> {
     final notifier = ref.read(appStateProvider.notifier);
     bool current() => mounted && notifier.localOwnerKey == widget.owner;
     if (!current()) return;
-    num? w = widget.entry.number('whiteAccuracy'),
-        b = widget.entry.number('blackAccuracy');
+    // Listing metadata may refer to a legacy formula. Only a validated v4
+    // completed review provides an accuracy percentage.
+    num? w, b;
     try {
       final uid = notifier.apiClient.authenticatedUserId;
       if (widget.onReview != null &&
@@ -504,7 +509,7 @@ class _GameHistoryDetailState extends ConsumerState<GameHistoryDetail> {
             .read(bootstrapProvider)
             .database
             .getJson(
-              'game-review-v3:${uid ?? 'guest'}:${widget.entry.match.id}',
+              'game-review-v4:${uid ?? 'guest'}:${widget.entry.match.id}',
             );
         if (cached != null) {
           final valid = _validatedAccuracy(cached);

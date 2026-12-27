@@ -10,6 +10,8 @@ export interface MoveListItem {
 
 interface MoveListProps {
   moves: MoveListItem[];
+  initialMoveNumber?: number;
+  initialTurn?: 'w' | 'b';
   selectedPly?: number; // 1-indexed ply; 0 or undefined = none
   onSelectPly?: (ply: number) => void;
   autoFollowLatest?: boolean;
@@ -27,6 +29,8 @@ interface MoveListProps {
 export const MoveList: React.FC<MoveListProps> = ({
   moves,
   selectedPly,
+  initialMoveNumber = 1,
+  initialTurn = 'w',
   onSelectPly,
   autoFollowLatest = true,
   height = 220,
@@ -51,7 +55,8 @@ export const MoveList: React.FC<MoveListProps> = ({
     prevCountRef.current = moves.length;
   }, [moves.length, autoFollowLatest]);
 
-  const rows = Math.ceil(moves.length / 2);
+  const offset = initialTurn === 'b' ? 1 : 0;
+  const rows = Math.ceil((moves.length + offset) / 2);
 
   return (
     <div
@@ -66,12 +71,12 @@ export const MoveList: React.FC<MoveListProps> = ({
         <div className="move-empty muted tiny">{emptyText}</div>
       ) : (
         Array.from({ length: rows }).map((_, i) => {
-          const w = moves[i * 2];
-          const b = moves[i * 2 + 1];
+          const w = moves[i * 2 - offset];
+          const b = moves[i * 2 + 1 - offset];
           return (
-            <React.Fragment key={`m-${i + 1}-${w.ply}-${w.san}`}>
-              <div className="move-num">{i + 1}.</div>
-              <button
+            <React.Fragment key={`m-${i + initialMoveNumber}-${w?.ply??b?.ply}`}>
+              <div className="move-num">{i + initialMoveNumber}.</div>
+              {w ? <button
                 type="button"
                 className={`move-cell ${selectedPly === w.ply ? 'active' : ''}`}
                 onClick={() => onSelectPly?.(w.ply)}
@@ -84,7 +89,7 @@ export const MoveList: React.FC<MoveListProps> = ({
                     <MoveBadgeGlyph label={w.label} size={11} color={LABEL_META[w.label].color} />
                   </span>
                 )}
-              </button>
+              </button> : <div className="move-cell-spacer"/>}
               {b ? (
                 <button
                   type="button"

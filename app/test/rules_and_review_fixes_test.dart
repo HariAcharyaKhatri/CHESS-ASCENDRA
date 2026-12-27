@@ -383,7 +383,7 @@ void main() {
       expect(combined, closeTo(26.2, 0.1));
     });
 
-    test('uses Stockfish MultiPV 2 bounded normal nodes, negates next score, includes book/forced, and reports real analysisSource', () async {
+    test('uses Stockfish MultiPV 2 bounded normal nodes, reuses scored root choice and reports real analysisSource', () async {
       final runner = _FakeReviewStockfishRunner();
       final sf = SharedStockfishService(runnerFactory: () async => runner);
       final report = await GameReviewService.analyzeGameAsync(
@@ -393,7 +393,7 @@ void main() {
         stockfishService: sf,
       );
       expect(runner.sent.contains('setoption name MultiPV value 2'), isTrue);
-      expect(runner.sent.contains('go nodes 40000'), isTrue);
+      expect(runner.sent.contains('go depth 12 nodes 40000'), isTrue);
       expect(report.analysisSource, GameReviewService.stockfishSource);
       expect(report.moves.every((m) => m.analysisSource == GameReviewService.stockfishSource), isTrue);
       // Both moves are book moves, and book moves are now included with non-null accuracy.
@@ -401,9 +401,9 @@ void main() {
       expect(report.moves[0].moveAccuracy, isNotNull);
       expect(report.moves[1].isBookMove, isTrue);
       expect(report.moves[1].moveAccuracy, isNotNull);
-      // pos0=30, pos1=-20 (negated -> played e4 = +20), pos2=+40 (negated -> played e5 = -40).
-      expect(report.moves[0].evalAfterCp, 20);
-      expect(report.moves[1].evalAfterCp, 40);
+      // Best moves reuse their own exact root scores, not a different position.
+      expect(report.moves[0].evalAfterCp, 30);
+      expect(report.moves[1].evalAfterCp, 20);
       await sf.dispose();
 
       final failSf = SharedStockfishService(runnerFactory: () async => throw Exception('offline'));

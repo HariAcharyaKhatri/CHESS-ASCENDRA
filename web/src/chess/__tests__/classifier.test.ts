@@ -31,7 +31,8 @@ describe('Web Chess Review & Phase 5 Regression Suite', () => {
 
     const brilliant = classifyReviewedMove({
       san: 'Qxh7+', uci: 'd3h7', bestMoveUci: 'd3h7', turn: 'w',
-      evalBefore: { type: 'cp', value: 120 }, evalAfter: { type: 'mate', value: 3 },
+      evalBefore: { type: 'cp', value: 120 }, evalAfter: { type: 'cp', value: 120 },
+      secondBest:{type:'cp',value:-300},comparableDepth:12,
       legalMoveCount: 24, isBook: false, isSacrifice: true, mode: 'standard',
     });
     expect(brilliant.label).toBe('brilliant');

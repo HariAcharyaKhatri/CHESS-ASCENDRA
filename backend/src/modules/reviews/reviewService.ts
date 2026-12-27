@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
 import { z } from 'zod';
+import { accuracyInputSchema, ACCURACY_V4 } from './accuracyV4.js';
 
-export const ACCURACY_FORMULA_VERSION = 'ascendra_lichess_v1';
+export const ACCURACY_FORMULA_VERSION = ACCURACY_V4;
 export const CLASSIFICATION_FORMULA_VERSION = 'ascendra_tactical_v2';
 export const WDL_MODEL_VERSION = 'stockfish_wdl_or_logistic_v1';
 
@@ -112,6 +113,7 @@ export const compactPositionSchema = z.object({
     .optional(),
   classification: z.string().min(1).max(24),
   accuracy: z.number().min(0).max(100).nullable().optional(),
+  accuracyInput: accuracyInputSchema.optional(),
   isCritical: z.boolean().optional().default(false),
 });
 

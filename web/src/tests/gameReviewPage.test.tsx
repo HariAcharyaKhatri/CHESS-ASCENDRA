@@ -2,6 +2,7 @@ import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { ascendraMoveAccuracy, ascendraAggregate } from '../chess/ascendraAccuracy';
 import { GameReviewPage, savedReviewVariation, terminalReviewPosition } from '../pages/GameReviewPage';
 
 const mockUser = {
@@ -48,6 +49,25 @@ vi.mock('../services/reviewSync', async () => {
     runPositionByPositionAnalysis: (...args: any[]) => runReviewMock(...args),
   };
 });
+
+
+function v4Cache(cache:any) {
+  cache.accuracyFormulaVersion='ascendra_accuracy_v4';
+  cache.requestedTargetDepth=cache.analysisLevel==='full'?20:12;
+  cache.actualMinDepth=Math.min(...cache.positions.map((p:any)=>p.depth));
+  for(const p of cache.positions){
+    p.side??=(p.ply%2===1?'w':'b');
+    const sign=p.side==='w'?1:-1;
+    const best={type:'cp',value:p.evalBeforeCp*sign};
+    const played={type:'cp',value:p.evalAfterCp*sign};
+    if(p.bestUci===p.playedUci)p.evalBeforeCp=p.evalAfterCp;
+    p.accuracyInput=p.accuracyInput??{best:p.bestUci===p.playedUci?played:best,played,depth:p.depth};
+    p.accuracy=ascendraMoveAccuracy(p.accuracyInput);
+  }
+  cache.whiteAccuracy=ascendraAggregate(cache.positions.filter((p:any)=>p.side==='w').map((p:any)=>p.accuracy));
+  cache.blackAccuracy=ascendraAggregate(cache.positions.filter((p:any)=>p.side==='b').map((p:any)=>p.accuracy));
+  return cache;
+}
 
 describe('GameReviewPage Summary + Move-by-Move Chess.com flow', () => {
   beforeEach(() => {
@@ -139,7 +159,7 @@ describe('GameReviewPage Summary + Move-by-Move Chess.com flow', () => {
     };
     apiRequestMock.mockImplementation(async (path: string) => {
       if (path === '/api/v1/matches/m-cached') return match;
-      if (path === '/api/v1/matches/m-cached/review') return { full: cached, preferred: cached };
+      if (path === '/api/v1/matches/m-cached/review') return { full: v4Cache(cached), preferred: cached };
       return {};
     });
 
@@ -225,7 +245,7 @@ describe('GameReviewPage Summary + Move-by-Move Chess.com flow', () => {
   it('filters matching moves by side and steps through every occurrence without touching other plies', async () => {
     const match={id:'m-filter',whiteUserId:'u-white',blackUserId:'u-black',initialFen:'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',moves:['e2e4','e7e5','g1f3','b8c6'].map(uci=>({uci}))};
     const cached={analysisLevel:'normal',actualAvgDepth:10,positions:match.moves.map((m,i)=>({ply:i+1,playedUci:m.uci,bestUci:m.uci,classification:'best',evalBeforeCp:20,evalAfterCp:20,depth:10}))};
-    apiRequestMock.mockImplementation(async (path:string)=>path.endsWith('/review')?{preferred:cached}:match);
+    apiRequestMock.mockImplementation(async (path:string)=>path.endsWith('/review')?{preferred:v4Cache(cached)}:match);
     render(<MemoryRouter initialEntries={['/review?matchId=m-filter']}><Routes><Route path="/review" element={<GameReviewPage/>}/></Routes></MemoryRouter>);
     await waitFor(()=>expect(screen.getByRole('button',{name:'White Best (2)'})).toBeTruthy());
     fireEvent.click(screen.getByRole('button',{name:'White Best (2)'}));
@@ -246,8 +266,8 @@ describe('GameReviewPage Summary + Move-by-Move Chess.com flow', () => {
     const moves=['f2f3','e7e5','g2g4','d8h4'];
     const match={id:'m-mate',whiteUserId:'u-black',blackUserId:'u-white',outcome:'black_win',terminationReason:'checkmate',
       initialFen:'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',moves:moves.map(uci=>({uci}))};
-    const cached={analysisLevel:'normal',actualAvgDepth:8,positions:moves.map((uci,i)=>({ply:i+1,playedUci:uci,bestUci:uci,classification:'best',evalBeforeCp:10,evalAfterCp:i===3?-2500:20,depth:8,wdl:{white:20,draw:30,black:50},...(i===1?{alternatives:[{uci:'e7e5',san:'e5',evalWhiteCp:10,pvUci:['e7e5','g2g4','d8h4'],depth:8}]}:{})}))};
-    apiRequestMock.mockImplementation(async (path:string)=>path.endsWith('/review')?{preferred:cached}:match);
+    const cached={analysisLevel:'normal',actualAvgDepth:8,positions:moves.map((uci,i)=>({ply:i+1,playedUci:uci,bestUci:uci,classification:'best',evalBeforeCp:10,evalAfterCp:i===3?-2500:20,depth:8,...(i===3?{accuracyInput:{best:{type:'mate',value:1},played:{type:'mate',value:1},depth:8}}:{}),wdl:{white:20,draw:30,black:50},...(i===1?{alternatives:[{uci:'e7e5',san:'e5',evalWhiteCp:10,pvUci:['e7e5','g2g4','d8h4'],depth:8}]}:{})}))};
+    apiRequestMock.mockImplementation(async (path:string)=>path.endsWith('/review')?{preferred:v4Cache(cached)}:match);
     render(<MemoryRouter initialEntries={['/review?matchId=m-mate']}><Routes><Route path="/review" element={<GameReviewPage/>}/></Routes></MemoryRouter>);
     await waitFor(()=>expect(screen.getByLabelText('Evaluation 0-1 · Checkmate')).toBeTruthy());
     expect(screen.getByLabelText('Win draw loss probabilities').textContent).toContain('Black 100.0%');
@@ -267,7 +287,7 @@ describe('GameReviewPage Summary + Move-by-Move Chess.com flow', () => {
     expect(screen.getByLabelText('Win draw loss probabilities').textContent).toContain('Black 100.0%');
     // The explicitly requested Best preview refers to the position BEFORE mate.
     fireEvent.click(screen.getAllByRole('button',{name:'Show best move'})[0]);
-    expect(screen.getByLabelText('Evaluation +0.10')).toBeTruthy();
+    expect(screen.getByLabelText('Evaluation -M1')).toBeTruthy();
     expect(screen.getByLabelText('Saved engine continuation')).toBeTruthy();
   });
 

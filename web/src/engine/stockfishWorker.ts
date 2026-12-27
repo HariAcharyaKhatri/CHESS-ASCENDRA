@@ -49,6 +49,8 @@ export interface SearchResult {
   depth: number;
   nodes: number;
   durationMs: number;
+  /** Exact PV snapshots retained by completed iteration for comparable reviews. */
+  exactLinesByDepth?: EngineLine[];
 }
 
 /**
@@ -75,6 +77,8 @@ export class StockfishWorkerClient {
   private nnueId = 'stockfish-18-lite-single-embedded';
   private pendingResolve: ((res: SearchResult) => void) | null = null;
   private linesByPv = new Map<number, EngineLine>();
+  private exactLinesByDepth = new Map<string, EngineLine>();
+  private resetReady: (() => void) | null = null;
   private currentTurn: 'w' | 'b' = 'w';
   private searchStart = 0;
   private onLineCallback?: (lines: EngineLine[]) => void;
@@ -162,6 +166,8 @@ export class StockfishWorkerClient {
             this.onLoadProgress?.(`${this.version} ready (${this.activeVariant === 'full' ? 'Full NNUE' : 'Lite'})`, 100);
             this.initReject = null;
             resolve();
+          } else if (line === 'readyok' && this.resetReady) {
+            this.resetReady();
           } else if (line.startsWith('info ')) {
             if (this.pendingResolve) this.handleInfo(line);
           } else if (line.startsWith('bestmove ')) {
@@ -179,6 +185,7 @@ export class StockfishWorkerClient {
                 depth: sorted[0]?.depth ?? 0,
                 nodes: sorted[0]?.nodes ?? 0,
                 durationMs: Date.now() - this.searchStart,
+                exactLinesByDepth: [...this.exactLinesByDepth.values()],
               });
             }
           }
@@ -248,15 +255,22 @@ export class StockfishWorkerClient {
       pv,
     };
     this.linesByPv.set(multipv, entry);
+    if (!entry.bound && entry.pv.length) this.exactLinesByDepth.set(`${depth}:${multipv}`, entry);
     this.onLineCallback?.([...this.linesByPv.values()].sort((a, b) => a.multipv - b.multipv));
   }
 
   async analyze(params: {
     fen: string;
+    /** Full replay lets Stockfish detect repetition and preserve root history. */
+    initialFen?: string;
+    history?: readonly string[];
     depth?: number;
     movetimeMs?: number;
     multipv?: number;
     skillLevel?: number;
+    nodes?: number;
+    searchmoves?: string[];
+    resetHash?: boolean;
     onLine?: (lines: EngineLine[]) => void;
   }): Promise<SearchResult> {
     const generation = ++this.searchGeneration;
@@ -267,21 +281,26 @@ export class StockfishWorkerClient {
     const w = this.worker!;
     this.currentTurn = params.fen.split(' ')[1] === 'b' ? 'b' : 'w';
     this.linesByPv.clear();
+    this.exactLinesByDepth.clear();
     this.onLineCallback = params.onLine;
     this.searchStart = Date.now();
 
+    if (params.resetHash) w.postMessage('ucinewgame');
+    w.postMessage(`setoption name MultiPV value ${params.multipv ?? 1}`);
+    w.postMessage(`setoption name Skill Level value ${Math.max(0, Math.min(20,params.skillLevel ?? 20))}`);
+    if (params.resetHash) {
+      await new Promise<void>(resolve => {
+        this.resetReady = () => { this.resetReady = null; resolve(); };
+        w.postMessage('isready');
+      });
+      if (generation !== this.searchGeneration || this.disposed) throw new Error('CANCELLED');
+    }
     return new Promise<SearchResult>((resolve, reject) => {
       this.pendingResolve = resolve;
       this.pendingReject = reject;
-      w.postMessage(`setoption name MultiPV value ${params.multipv ?? 1}`);
-      if (params.skillLevel !== undefined) {
-        w.postMessage(`setoption name Skill Level value ${Math.max(0, Math.min(20, params.skillLevel))}`);
-      } else {
-        w.postMessage('setoption name Skill Level value 20');
-      }
-      w.postMessage(`position fen ${params.fen}`);
+      w.postMessage(`position fen ${params.initialFen ?? params.fen}${params.history?.length ? ` moves ${params.history.join(' ')}` : ''}`);
       if (params.movetimeMs) w.postMessage(`go movetime ${params.movetimeMs}`);
-      else w.postMessage(`go depth ${params.depth ?? 10}`);
+      else w.postMessage(`go depth ${params.depth ?? 10}${params.nodes ? ` nodes ${Math.floor(params.nodes)}` : ''}${params.searchmoves?.length ? ` searchmoves ${params.searchmoves.join(' ')}` : ''}`);
     });
   }
 
@@ -312,6 +331,7 @@ export class StockfishWorkerClient {
 
   dispose(): void {
     this.disposed = true;
+    this.resetReady?.();
     this.initReject?.(new Error('CANCELLED'));
     this.initReject = null;
     this.pendingReject?.(new Error('CANCELLED'));

@@ -113,6 +113,41 @@ class MoveAlternative {
   });
 }
 
+/// Exact same-root accuracy evidence, in the mover's perspective. Display
+/// evaluation is a separate White-POV quantity and must not be used to
+/// reconstruct accuracy from capped graph points.
+class ReviewAccuracyInput {
+  final ({String type, int value}) best, played;
+  final int depth;
+  const ReviewAccuracyInput({required this.best, required this.played, required this.depth});
+
+  Map<String, dynamic> toJson() => {
+    'best': {'type': best.type, 'value': best.value},
+    'played': {'type': played.type, 'value': played.value},
+    'depth': depth,
+  };
+
+  static ReviewAccuracyInput? fromJson(dynamic raw) {
+    if (raw is! Map || raw['depth'] is! int || (raw['depth'] as int) <= 0) return null;
+    ({String type, int value})? parse(dynamic value) {
+      if (value is! Map || value['value'] is! int) return null;
+      final score = value['value'] as int;
+      final type = value['type'];
+      if (type == 'cp' && score.abs() <= 30000) return (type: 'cp', value: score);
+      if (type == 'mate' && score != 0 && score.abs() <= 1000) return (type: 'mate', value: score);
+      return null;
+    }
+    final best = parse(raw['best']), played = parse(raw['played']);
+    return best == null || played == null ? null : ReviewAccuracyInput(
+      best: best, played: played, depth: raw['depth'] as int,
+    );
+  }
+
+  double get bestWin => GameReviewService.accuracyWinProbability(best);
+  double get playedWin => GameReviewService.accuracyWinProbability(played);
+  double get accuracy => GameReviewService.moveAccuracyFromScores(best, played);
+}
+
 class AnalyzedMove {
   final int ply;
   final String san;
@@ -124,6 +159,7 @@ class AnalyzedMove {
   final int evalAfterCp;
   final double winPercentAfter;
   final double? moveAccuracy;
+  final ReviewAccuracyInput? accuracyInput;
   final bool isBookMove;
   final int cpLoss;
   final int materialSacrificeCp;
@@ -148,6 +184,7 @@ class AnalyzedMove {
     required this.evalAfterCp,
     required this.winPercentAfter,
     this.moveAccuracy,
+    this.accuracyInput,
     this.isBookMove = false,
     required this.cpLoss,
     this.materialSacrificeCp = 0,
@@ -243,8 +280,8 @@ void _reviewIsolateEntry(_IsolateReviewRequest req) {
 /// via the shared singleton queue when available, falling back cleanly to pure-Dart
 /// `hybrid_local_depth3` search and reporting the real engine in `analysisSource`.
 ///
-/// Standard accuracy matches the web v3.2 formula (same score normalization,
-/// Win% conversion, per-move scoring and arithmetic aggregation).
+/// Ascendra v4 accuracy uses same-root, comparable-depth exact engine scores,
+/// win-probability loss and a mean/harmonic-mean aggregate.
 /// Classification and graph retain the independently validated tactical thresholds
 /// and ±1000 cp scale; historical Lichess helpers remain available for comparison.
 ///
@@ -259,8 +296,8 @@ class GameReviewService {
   static int normalReviewNodes(int plies) => plies <= 40 ? 40000 : plies <= 100 ? 30000 : 24000;
 
   /// Documented version tags for analysis provenance and permanent review caching.
-  static const String accuracyFormulaVersion = 'chess-review-v3.2-standard';
-  static const String classificationFormulaVersion = 'ascendra_tactical_v3';
+  static const String accuracyFormulaVersion = 'ascendra_accuracy_v4';
+  static const String classificationFormulaVersion = 'ascendra_tactical_v4';
   static const String wdlModelVersion = 'stockfish_wdl_or_logistic_v1';
   static const int minMovesForPerfEstimate = 10;
 
@@ -329,54 +366,63 @@ class GameReviewService {
     return 50.0 + 50.0 * (2.0 / (1.0 + math.exp(-0.00368208 * clampedCp)) - 1.0);
   }
 
-  /// Standard web accuracyCore.mjs v3.2 score transform (mover perspective).
-  /// Mate distance is used only when actually reported by the engine.
+  /// Shared v4 metric: score type and mover POV must be retained. CP is
+  /// normalized to +/-2000; forced mate represents certainty, not a CP proxy.
   static int standardScoreToCp(int rawCp, {bool isMate = false, int? mateIn}) {
     if (!isMate) return rawCp.clamp(-2000, 2000);
-    if (mateIn == null || mateIn == 0) return rawCp < 0 ? -2500 : 2500;
-    if (mateIn > 0) return math.max(1000, 2500 - mateIn * 50);
-    return math.min(-1000, -2500 - mateIn * 50);
+    return ((mateIn ?? rawCp) < 0) ? -30000 : 30000;
   }
 
   static double standardWinProbability(int cp) {
-    final clamped = cp.clamp(-3000, 3000);
+    if (cp.abs() >= 29000) return cp > 0 ? 100.0 : 0.0;
+    final clamped = cp.clamp(-2000, 2000);
     return (50 + 50 * (2 / (1 + math.exp(-0.00368208 * clamped)) - 1)).clamp(0.0, 100.0);
   }
 
   static double? calculateStandardMoveAccuracy(double before, double after, int cpLoss, {bool isBest = false}) {
     if (!before.isFinite || !after.isFinite) return null;
-    if (isBest) return 100;
-    final cpl = math.max(0, cpLoss);
-    final delta = math.max(0.0, before - after);
-    if (delta <= 0.65 && cpl <= 12) return 100;
-    final effectiveDelta = math.max(0.0, delta - 0.55);
-    final wpAccuracy = 103.1668 * math.exp(-0.04354 * effectiveDelta) - 3.1668;
-    final cplAccuracy = before < 20 && cpl > 60 ? 100 * math.exp(-0.0045 * cpl) : 100.0;
-    return ((math.min(wpAccuracy, cplAccuracy) * 10).round() / 10).clamp(0.0, 100.0);
+    final loss = math.max(0.0, before - after);
+    return ((moveAccuracyFromWinLoss(before, before - loss) * 10).round() / 10).clamp(0.0, 100.0);
   }
+
+  static double accuracyWinProbability(({String type, int value}) score) =>
+      score.type == 'mate' ? (score.value > 0 ? 100.0 : 0.0)
+          : standardWinProbability(score.value.clamp(-2000, 2000));
+
+  static double moveAccuracyFromScores(
+    ({String type, int value}) best, ({String type, int value}) played,
+  ) => calculateStandardMoveAccuracy(accuracyWinProbability(best), accuracyWinProbability(played), 0)!;
 
   static double? aggregateStandardAccuracy(Iterable<double?> values) {
-    final valid = values.whereType<double>().where((v) => v.isFinite).toList();
+    final valid = values.whereType<double>().where((v) => v.isFinite && v >= 0 && v <= 100).toList();
     if (valid.isEmpty) return null;
-    final total = valid.fold<double>(0, (sum, value) => sum + value.clamp(0.0, 100.0));
-    return ((total / valid.length) * 10).round() / 10;
+    final mean = valid.fold<double>(0, (sum, value) => sum + value) / valid.length;
+    final reciprocalSum = valid.fold<double>(0, (sum, value) => sum + 1 / math.max(1.0, value));
+    final harmonic = valid.length / reciprocalSum;
+    return (((mean + harmonic) / 2) * 10).round() / 10;
   }
 
-  static double _standardReviewedMoveAccuracy({
-    required int beforeCp, required int afterCp, required bool isBest,
-    required bool forced, required bool isBook, required int totalLegal,
-    required bool sacrifice,
-  }) {
-    final before = standardWinProbability(beforeCp), after = standardWinProbability(afterCp);
-    final cpl = math.max(0, beforeCp - afterCp);
-    final delta = math.max(0.0, before - after);
-    // Match the web classifier's perfect-accuracy overrides, without replacing
-    // Android's independently validated classification/teaching annotations.
-    final perfect = forced || isBest || cpl <= 10 ||
-        (isBook && cpl <= 25 && delta <= 4) ||
-        ((isBest || cpl <= 8) && totalLegal >= 3 && ((before <= 38 && after >= 50) || after - before >= 12)) ||
-        ((isBest || cpl <= 10) && sacrifice && before < 92 && after >= 60);
-    return calculateStandardMoveAccuracy(before, after, cpl, isBest: perfect) ?? 100;
+  static ({String type, int value}) _lineScore(StockfishPvLine line) => line.isMate
+      ? (type: 'mate', value: line.mateIn!)
+      : (type: 'cp', value: line.scoreCp.clamp(-30000, 30000));
+
+  static ({String type, int value}) _fallbackScore(int value) => value.abs() >= 29000
+      ? (type: 'mate', value: value > 0 ? 1 : -1)
+      : (type: 'cp', value: value.clamp(-30000, 30000));
+
+  static int _graphCp(({String type, int value}) score) =>
+      capScoreCp(score.value, isMate: score.type == 'mate', mateIn: score.type == 'mate' ? score.value : null);
+
+  static bool _exactScore(StockfishPvLine line) =>
+      !line.isBound && (line.depth ?? 0) > 0 && line.pvUci.isNotEmpty &&
+      (!line.isMate || line.mateIn != null && line.mateIn != 0);
+
+  static String? _legalRootUci(Position position, String raw) {
+    try {
+      final move = position.normalizeMove(NormalMove.fromUci(raw));
+      return move is NormalMove && position.isLegal(move)
+        ? ChessGameController.toStandardUci(position, move) : null;
+    } catch (_) { return null; }
   }
 
   static double moveAccuracyFromWinLoss(double winBefore, double winAfter) {
@@ -735,13 +781,18 @@ class GameReviewService {
   /// silently inflate accuracy by omitting the player's later mistakes.
   static void validateReviewReplay(String initialFen, List<String> uciMoves) {
     Position pos = Chess.fromSetup(Setup.parseFen(initialFen));
+    final repetitions = <String,int>{ChessGameController.repetitionKey(pos.fen): 1};
     for (var i = 0; i < uciMoves.length; i++) {
       try {
         final move = pos.normalizeMove(NormalMove.fromUci(uciMoves[i].trim().toLowerCase()));
-        if (pos.isGameOver || move is! NormalMove || !pos.isLegal(move)) {
+        if (pos.isGameOver || pos.halfmoves >= 150 ||
+            (repetitions[ChessGameController.repetitionKey(pos.fen)] ?? 0) >= 5 ||
+            move is! NormalMove || !pos.isLegal(move)) {
           throw const FormatException('Illegal move');
         }
         pos = pos.playUnchecked(move);
+        final key = ChessGameController.repetitionKey(pos.fen);
+        repetitions[key] = (repetitions[key] ?? 0) + 1;
       } catch (_) {
         throw FormatException('Invalid review replay at ply ${i + 1}');
       }
@@ -796,6 +847,8 @@ class GameReviewService {
     final evals = <({
       int bestCp,
       int standardCp,
+      ReviewAccuracyInput? accuracyInput,
+      List<String> playedPvSan,
       int secondCp,
       int? depth,
       String? bestUci,
@@ -805,13 +858,14 @@ class GameReviewService {
     })>[];
     final history = <String>[];
 
-    for (int k = 0; k < positions.length; k++) {
+    for (int k = 0; k < moves.length; k++) {
       if (isCancelled?.call() == true) return null;
       final p = positions[k];
       if (p.isCheckmate) {
         evals.add((
           bestCp: -maxEvalCp,
-          standardCp: -2500,
+          standardCp: -30000,
+          accuracyInput: null, playedPvSan: const [],
           secondCp: -maxEvalCp,
           depth: null,
           bestUci: null,
@@ -823,6 +877,7 @@ class GameReviewService {
         evals.add((
           bestCp: 0,
           standardCp: 0,
+          accuracyInput: null, playedPvSan: const [],
           secondCp: 0,
           depth: null,
           bestUci: null,
@@ -837,53 +892,100 @@ class GameReviewService {
         final res = await service.searchUci(
           setOptions: const [
             'setoption name Threads value 1',
-            'setoption name Hash value 32',
+            'setoption name Hash value 16',
             'setoption name UCI_LimitStrength value false',
             'setoption name MultiPV value 2',
+            'ucinewgame',
           ],
           positionCommand: posCmd,
-          goCommand: 'go nodes $budget',
+          goCommand: 'go depth ${deeper ? 16 : 12} nodes $budget',
           isCancelled: isCancelled,
         );
         if (res == null || isCancelled?.call() == true) return null;
 
-        final line1 = res.lines.where((l) => l.multipv == 1).firstOrNull;
-        if (line1 == null || (line1.depth ?? 0) <= 0 || line1.pvUci.isEmpty) return null;
-        final line2 = res.lines.where((l) => l.multipv == 2 && l.depth == line1.depth).firstOrNull;
-
-        final bestCp = capScoreCp(line1.scoreCp, isMate: line1.isMate, mateIn: line1.mateIn);
-        final secondCp = line2 != null
-            ? capScoreCp(line2.scoreCp, isMate: line2.isMate, mateIn: line2.mateIn)
-            : bestCp;
-
-        final alts = parseEngineAlternatives(p, res, maxLines: 2);
-
-        String? bestUci;
-        String? bestSan;
-        final rawBest = line1.pvUci.first;
-        try {
-          final norm = p.normalizeMove(NormalMove.fromUci(rawBest));
-          if (norm is NormalMove && p.isLegal(norm)) {
-            bestUci = ChessGameController.toStandardUci(p, norm);
-            final (_, san) = p.makeSan(norm);
-            bestSan = san;
+        final rootLines = res.exactLines.isEmpty ? res.lines : res.exactLines;
+        final viable = rootLines.where((l) => l.multipv == 1 &&
+            (l.depth ?? 0) >= 5 && _exactScore(l) &&
+            _legalRootUci(p, l.pvUci.first) != null).toList()
+            ..sort((a,b) => b.depth!.compareTo(a.depth!));
+        if (viable.isEmpty) return null;
+        final played = moves[k];
+        ({String type, int value})? terminal;
+        if (played.after.isCheckmate) {
+          terminal = (type: 'mate', value: 1);
+        } else if (played.after.isStalemate || played.after.isInsufficientMaterial ||
+            played.after.halfmoves >= 150 ||
+            positions.take(k + 2).where((position) =>
+                ChessGameController.repetitionKey(position.fen) ==
+                ChessGameController.repetitionKey(played.after.fen)).length >= 5) {
+          terminal = (type: 'cp', value: 0);
+        }
+        StockfishPvLine? secondAt(StockfishPvLine root) => rootLines.where((l) =>
+          l.multipv == 2 && l.depth == root.depth && _exactScore(l) &&
+          _legalRootUci(p, l.pvUci.first) != null &&
+          _legalRootUci(p, l.pvUci.first) != _legalRootUci(p, root.pvUci.first)).firstOrNull;
+        ({StockfishPvLine best, StockfishPvLine? second,
+          ({String type, int value}) playedScore, List<String> playedPv})? selectPair(
+            List<StockfishPvLine> restrictedLines) {
+          for (final root in viable) {
+            final other = secondAt(root);
+            final reused = _legalRootUci(p, root.pvUci.first) == played.stdUci ? root
+                : other != null && _legalRootUci(p, other.pvUci.first) == played.stdUci ? other : null;
+            final restricted = restrictedLines.where((line) =>
+              line.multipv == 1 && line.depth == root.depth && _exactScore(line) &&
+              _legalRootUci(p, line.pvUci.first) == played.stdUci).firstOrNull;
+            final selected = reused ?? restricted;
+            if (terminal != null) {
+              return (best: root, second: other, playedScore: terminal, playedPv: [played.san]);
+            }
+            if (selected != null) {
+              return (best: root, second: other,
+                playedScore: _lineScore(selected), playedPv: _pvUciToSan(p, selected.pvUci));
+            }
           }
-        } catch (_) {}
-
-        if (bestUci == null) return null;
-        // An interrupted/stale search can emit a different bestmove from its
-        // scored PV. Never attach that score to the wrong legal root choice.
-        try {
-          final finalMove = p.normalizeMove(NormalMove.fromUci(res.bestMoveUci));
-          if (finalMove is! NormalMove || !p.isLegal(finalMove) ||
-              ChessGameController.toStandardUci(p, finalMove) != bestUci) {
-            return null;
+          return null;
+        }
+        var pair = selectPair(const []);
+        if (pair == null || pair.best.depth != viable.first.depth) {
+          final restricted = await service.searchUci(
+            setOptions: const [
+              'setoption name Threads value 1',
+              'setoption name Hash value 16',
+              'setoption name UCI_LimitStrength value false',
+              'setoption name MultiPV value 1',
+              'ucinewgame',
+            ],
+            positionCommand: posCmd,
+            goCommand: 'go depth ${viable.first.depth} nodes $budget searchmoves ${played.stdUci}',
+            isCancelled: isCancelled,
+          );
+          if (isCancelled?.call() == true) return null;
+          if (restricted != null) {
+            pair = selectPair(restricted.exactLines.isEmpty ? restricted.lines : restricted.exactLines);
           }
-        } catch (_) { return null; }
+          // If no restricted exact score, an already scored earlier PV remains valid.
+        }
+        if (pair == null) return null;
+        final line1 = pair.best, line2 = pair.second;
+        final bestUci = _legalRootUci(p, line1.pvUci.first)!;
         final pvSan = _pvUciToSan(p, line1.pvUci);
+        if (pvSan.isEmpty) return null;
+        final bestSan = pvSan.first;
+        final input = ReviewAccuracyInput(
+          best: terminal != null && bestUci == played.stdUci ? terminal : _lineScore(line1),
+          played: pair.playedScore, depth: line1.depth!,
+        );
+        final playedPv = pair.playedPv;
+        final bestCp = _graphCp(input.best);
+        final secondCp = line2 != null ? _graphCp(_lineScore(line2)) : bestCp;
+        final alts = parseEngineAlternatives(p, StockfishSearchResult(
+          bestMoveUci: bestUci,
+          lines: [line1, ?line2],
+        ), maxLines: 2);
         evals.add((
           bestCp: bestCp,
-          standardCp: standardScoreToCp(line1.scoreCp, isMate: line1.isMate, mateIn: line1.mateIn),
+          standardCp: standardScoreToCp(input.best.value, isMate: input.best.type == 'mate'),
+          accuracyInput: input, playedPvSan: playedPv,
           secondCp: secondCp,
           depth: line1.depth,
           bestUci: bestUci,
@@ -893,9 +995,7 @@ class GameReviewService {
         ));
       }
 
-      if (k > 0) {
-        onProgress?.call(math.min(k, total), total);
-      }
+      onProgress?.call(k + 1, total);
       if (k < moves.length) {
         history.add(moves[k].stdUci);
       }
@@ -905,7 +1005,8 @@ class GameReviewService {
         ? evals.first.bestCp
         : -evals.first.bestCp;
     final evalGraphCp = <int>[initialWhiteCp];
-    final evalGraphWinPct = <double>[winPercentFromCp(initialWhiteCp)];
+    final initialInput = evals.first.accuracyInput!;
+    final evalGraphWinPct = <double>[positions.first.turn == Side.white ? initialInput.bestWin : 100.0 - initialInput.bestWin];
     final moveAccList = <({Side playedBy, double accuracy})>[];
     final analyzed = <AnalyzedMove>[];
     final playedHistory = <String>[];
@@ -919,23 +1020,26 @@ class GameReviewService {
       final isBook = initialFen == Chess.initial.fen && isOpeningBookMove(playedHistory, mv.stdUci);
 
       final beforeEval = evals[i];
-      final afterEval = evals[i + 1];
       final bestForSideCp = beforeEval.bestCp;
       final secondForSideCp = beforeEval.secondCp;
-      // Played move's score is the next position's score, negated (mate = +1000 cp).
-      final playedForSideCp = nextPos.isCheckmate ? maxEvalCp : capScoreCp(-afterEval.bestCp);
-      final cpLoss = math.max(0, beforeEval.standardCp - (nextPos.isCheckmate ? 2500 : -afterEval.standardCp));
+      final input = beforeEval.accuracyInput;
+      if (input == null) return null;
+      final playedForSideCp = _graphCp(input.played);
+      final playedStandardCp = standardScoreToCp(input.played.value,
+          isMate: input.played.type == 'mate');
+      final cpLoss = math.max(0, beforeEval.standardCp - playedStandardCp);
 
       final evalBeforeWhiteCp = side == Side.white ? bestForSideCp : -bestForSideCp;
       final whiteEvalAfterCp = nextPos.isCheckmate
           ? (side == Side.white ? maxEvalCp : -maxEvalCp)
           : (side == Side.white ? playedForSideCp : -playedForSideCp);
-      final winBeforeSide = winPercentFromCp(bestForSideCp);
-      final winSecondSide = winPercentFromCp(secondForSideCp);
-      final winAfterSide = nextPos.isCheckmate ? 100.0 : winPercentFromCp(playedForSideCp);
-      final whiteWinAfter = nextPos.isCheckmate
-          ? (side == Side.white ? 100.0 : 0.0)
-          : winPercentFromCp(whiteEvalAfterCp);
+      final winBeforeSide = standardWinProbability(beforeEval.standardCp);
+      final winSecondSide = beforeEval.alternatives.length >= 2
+          ? standardWinProbability(standardScoreToCp(side == Side.white
+              ? beforeEval.alternatives[1].evalWhiteCp : -beforeEval.alternatives[1].evalWhiteCp,
+              isMate: beforeEval.alternatives[1].mateInWhite != null)) : winBeforeSide;
+      final winAfterSide = standardWinProbability(playedStandardCp);
+      final whiteWinAfter = side == Side.white ? input.playedWin : 100.0 - input.playedWin;
 
       final winLoss = math.max(0.0, winBeforeSide - winAfterSide);
       final onlyStrongMoveGap = math.max(0.0, winBeforeSide - winSecondSide);
@@ -954,11 +1058,7 @@ class GameReviewService {
               nextPos.isCheckmate ||
               (secondForSideCp <= 100 && playedForSideCp >= 200));
 
-      final double moveAcc = _standardReviewedMoveAccuracy(
-        beforeCp: beforeEval.standardCp, afterCp: nextPos.isCheckmate ? 2500 : -afterEval.standardCp,
-        isBest: beforeEval.bestUci == mv.stdUci, forced: totalLegal == 1,
-        isBook: isBook, totalLegal: totalLegal, sacrifice: sacrificeCp > 0,
-      );
+      final double moveAcc = input.accuracy;
       final MoveQuality quality;
       final String explanation;
       final bestSan = beforeEval.bestSan;
@@ -972,7 +1072,7 @@ class GameReviewService {
       } else if (totalLegal == 1) {
         quality = MoveQuality.forced;
         explanation = 'Forced move — the only legal continuation in this position.';
-      } else if (isBook) {
+      } else if (isBook && winLoss <= 2.0) {
         quality = MoveQuality.book;
         explanation = 'Standard opening book theory move.';
       } else if (qualifiesBrilliant) {
@@ -1020,17 +1120,18 @@ class GameReviewService {
         evalBeforeCp: evalBeforeWhiteCp,
         evalAfterCp: whiteEvalAfterCp,
         winPercentAfter: whiteWinAfter,
-        moveAccuracy: (moveAcc * 10).round() / 10.0,
+        moveAccuracy: moveAcc,
+        accuracyInput: input,
         isBookMove: isBook,
         cpLoss: cpLoss,
         materialSacrificeCp: sacrificeCp,
         isDeepVerified: isDeepVerified,
-        principalVariationSan: [mv.san, ...afterEval.pvSan],
+        principalVariationSan: beforeEval.playedPvSan.isEmpty ? [mv.san] : beforeEval.playedPvSan,
         alternatives: beforeEval.alternatives,
         bestAlternativeUci: beforeEval.bestUci,
         bestAlternativeSan: bestSan,
         analysisSource: stockfishSource,
-        actualDepth: beforeEval.depth == null ? afterEval.depth : afterEval.depth == null ? beforeEval.depth : math.min(beforeEval.depth!, afterEval.depth!),
+        actualDepth: input.depth,
         quality: quality,
         explanation: explanation,
       ));
@@ -1082,9 +1183,12 @@ class GameReviewService {
 
     final analyzed = <AnalyzedMove>[];
     final evalGraphCp = <int>[initialWhiteCp];
-    final evalGraphWinPct = <double>[winPercentFromCp(initialWhiteCp)];
+    final initialWin = accuracyWinProbability(_fallbackScore(initialRoot.isNotEmpty
+        ? initialRoot.first.scoreCp : initialSideCp));
+    final evalGraphWinPct = <double>[pos.turn == Side.white ? initialWin : 100.0 - initialWin];
     final moveAccList = <({Side playedBy, double accuracy})>[];
     final playedHistory = <String>[];
+    final repetitions = <String, int>{ChessGameController.repetitionKey(pos.fen): 1};
 
     for (int i = 0; i < uciMoves.length; i++) {
       final fenBefore = pos.fen;
@@ -1113,15 +1217,23 @@ class GameReviewService {
 
       final evalBeforeWhiteCp = side == Side.white ? bestForSideCp : -bestForSideCp;
       final (nextPos, san) = pos.makeSan(normalized);
+      final key = ChessGameController.repetitionKey(nextPos.fen);
+      repetitions[key] = (repetitions[key] ?? 0) + 1;
+      final input = ReviewAccuracyInput(
+        best: _fallbackScore(bestEntry.scoreCp),
+        played: nextPos.isCheckmate ? (type: 'mate', value: 1)
+            : nextPos.isStalemate || nextPos.isInsufficientMaterial || nextPos.halfmoves >= 150 ||
+                repetitions[key]! >= 5
+              ? (type: 'cp', value: 0) : _fallbackScore(playedEntry.scoreCp),
+        depth: 3,
+      );
       final whiteEvalAfterCp = nextPos.isCheckmate
           ? (side == Side.white ? maxEvalCp : -maxEvalCp)
           : (side == Side.white ? playedForSideCp : -playedForSideCp);
-      final winBeforeSide = winPercentFromCp(bestForSideCp);
-      final winSecondSide = winPercentFromCp(secondForSideCp);
-      final winAfterSide = nextPos.isCheckmate ? 100.0 : winPercentFromCp(playedForSideCp);
-      final whiteWinAfter = nextPos.isCheckmate
-          ? (side == Side.white ? 100.0 : 0.0)
-          : winPercentFromCp(whiteEvalAfterCp);
+      final winBeforeSide = input.bestWin;
+      final winSecondSide = accuracyWinProbability(_fallbackScore(secondEntry?.scoreCp ?? bestEntry.scoreCp));
+      final winAfterSide = input.playedWin;
+      final whiteWinAfter = side == Side.white ? input.playedWin : 100.0 - input.playedWin;
 
       final winLoss = math.max(0.0, winBeforeSide - winAfterSide);
       final onlyStrongMoveGap = math.max(0.0, winBeforeSide - winSecondSide);
@@ -1183,14 +1295,7 @@ class GameReviewService {
               nextPos.isCheckmate ||
               (secondForSideCp <= 100 && verifiedAfterForSideCp >= 200));
 
-      final rawBest = bestEntry.scoreCp;
-      final rawPlayed = playedEntry.scoreCp;
-      final double moveAcc = _standardReviewedMoveAccuracy(
-        beforeCp: standardScoreToCp(rawBest, isMate: rawBest.abs() >= 29000),
-        afterCp: nextPos.isCheckmate ? 2500 : standardScoreToCp(rawPlayed, isMate: rawPlayed.abs() >= 29000),
-        isBest: bestEntry.uci == stdUci, forced: totalLegal == 1,
-        isBook: isBook, totalLegal: totalLegal, sacrifice: sacrificeCp > 0,
-      );
+      final double moveAcc = input.accuracy;
       final MoveQuality quality;
       final String explanation;
 
@@ -1204,7 +1309,7 @@ class GameReviewService {
       } else if (totalLegal == 1) {
         quality = MoveQuality.forced;
         explanation = 'Forced move — the only legal continuation in this position.';
-      } else if (isBook) {
+      } else if (isBook && winLoss <= 2.0) {
         quality = MoveQuality.book;
         explanation = 'Standard opening book theory move.';
       } else {
@@ -1254,7 +1359,9 @@ class GameReviewService {
         evalBeforeCp: evalBeforeWhiteCp,
         evalAfterCp: whiteEvalAfterCp,
         winPercentAfter: whiteWinAfter,
-        moveAccuracy: (moveAcc * 10).round() / 10.0,
+        moveAccuracy: moveAcc,
+        accuracyInput: input,
+        actualDepth: 3,
         isBookMove: isBook,
         cpLoss: cpLoss,
         materialSacrificeCp: sacrificeCp,

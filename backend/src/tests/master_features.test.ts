@@ -8,7 +8,6 @@ import { createApp } from '../app.js';
 import { attachSocketServer } from '../realtime/socketServer.js';
 import { signAccessToken } from '../auth/authService.js';
 import {
-  ACCURACY_FORMULA_VERSION,
   CLASSIFICATION_FORMULA_VERSION,
   WDL_MODEL_VERSION,
   computeCanonicalPgnHash,
@@ -170,7 +169,7 @@ describe('Master Production Features: AI Population, Dynamic Ratings, Profiles, 
       pgnHash,
       engineName: 'Stockfish',
       engineVersion: 'light-test',
-      accuracyFormulaVersion: ACCURACY_FORMULA_VERSION,
+      accuracyFormulaVersion: 'ascendra_lichess_v1',
       classificationFormulaVersion: CLASSIFICATION_FORMULA_VERSION,
       wdlModelVersion: WDL_MODEL_VERSION,
       executionEnv: 'android_arm64',

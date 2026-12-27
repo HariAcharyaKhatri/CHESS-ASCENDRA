@@ -1,3 +1,4 @@
+import { ACCURACY_V4, accuracyEvidenceValid, roundAccuracy } from '../modules/reviews/accuracyV4.js';
 import { SHARED_ENV, sharedCacheMatches } from '../modules/reviews/sharedReview.js';
 import { assertEmailNotReserved, assertNoEmailChangeInProgress } from '../admin/emailReservation.js';
 import { effectiveArmyIds, effectiveKingdomIds, effectiveKingdomUnlocked, ownerEntitlements, manualArmyOwned, manualKingdomUnlocked, kingdomEnabled, kingdomArmyAvailable, kingdomChanging, aiOpponentChanging, getAdminRemoteConfig, grantedRelics } from '../admin/adminOpsState.js';
@@ -4289,7 +4290,7 @@ export class AscendraStore {
       (review.verificationStatus !== 'rejected' && viewerId !== null && review.submittedByUserId === viewerId);
   }
 
-  public getReviewsForMatch(matchId: string, viewerId: string | null): {
+  public getReviewsForMatch(matchId: string, viewerId: string | null, currentOnly = false): {
     preferred: StoredGameReviewRecord | null;
     normal: StoredGameReviewRecord | null;
     full: StoredGameReviewRecord | null;
@@ -4300,10 +4301,16 @@ export class AscendraStore {
     const expectedHash = match && computeCanonicalPgnHash(match.initialFen, match.moves.map(m => m.uci));
     const list = [...this.gameReviews.values()].filter((r) => r.matchId === matchId &&
       r.pgnHash === expectedHash && this.reviewVisibleTo(r, viewerId) &&
-      (r.executionEnv !== SHARED_ENV || (participant && sharedCacheMatches(r, match!, r.analysisLevel))));
-    const normal = pickPreferredReview(list.filter((r) => r.analysisLevel === 'normal'));
-    const full = pickPreferredReview(list.filter((r) => r.analysisLevel === 'full'));
-    const preferred = pickPreferredReview(list);
+      (r.executionEnv !== SHARED_ENV || (participant && sharedCacheMatches(r, match!, r.analysisLevel))) &&
+      (r.accuracyFormulaVersion !== ACCURACY_V4 || accuracyEvidenceValid(r.positions,r.whiteAccuracy,r.blackAccuracy)) &&
+      (!currentOnly || r.accuracyFormulaVersion === ACCURACY_V4));
+    const preferCurrent = (rows: StoredGameReviewRecord[]) => {
+      const current = rows.filter(r => r.accuracyFormulaVersion === ACCURACY_V4);
+      return pickPreferredReview(current.length ? current : rows);
+    };
+    const normal = preferCurrent(list.filter((r) => r.analysisLevel === 'normal'));
+    const full = preferCurrent(list.filter((r) => r.analysisLevel === 'full'));
+    const preferred = preferCurrent(list);
     const jobs = [...this.analysisJobs.values()].filter((j) => j.matchId === matchId && viewerId !== null && j.requestedByUserId === viewerId);
     return { preferred, normal, full, jobs };
   }
@@ -4326,9 +4333,26 @@ export class AscendraStore {
       throw new DomainError(400, `Expected ${match.moves.length} analyzed positions, got ${record.positions.length}`, 'POSITION_COUNT_MISMATCH');
     }
 
+    if (record.accuracyFormulaVersion === ACCURACY_V4) {
+      const initial = match.initialFen.trim().split(/\s+/);
+      const startsBlack = initial[1] === 'b';
+      if (!accuracyEvidenceValid(record.positions,record.whiteAccuracy,record.blackAccuracy) ||
+          record.positions.some((p,i)=>p.ply!==i+1||p.playedUci!==match.moves[i].uci||
+            p.side!==((i+(startsBlack?1:0))%2===0?'w':'b')||
+            p.moveNumber!==Number(initial[5])+Math.floor((i+(startsBlack?1:0))/2))) {
+        throw new DomainError(400,'Accuracy evidence must cover the exact replay and recompute consistently','ACCURACY_EVIDENCE_INVALID');
+      }
+      // Quality metadata comes from the actual comparable depth evidence,
+      // not a caller's claimed Full/depth number.
+      const depths=record.positions.map(p=>p.accuracyInput!.depth).sort((a,b)=>a-b);
+      record={...record,actualMinDepth:depths[0],actualMaxDepth:depths.at(-1)!,
+        actualAvgDepth:roundAccuracy(depths.reduce((n,d)=>n+d,0)/depths.length),
+        actualMedianDepth:depths[Math.floor(depths.length/2)]};
+    }
+
     const existingSameLevel = pickPreferredReview(
       [...this.gameReviews.values()].filter(
-        (r) => r.matchId === matchId && r.pgnHash === expectedHash && r.analysisLevel === record.analysisLevel && this.reviewVisibleTo(r, userId) &&
+        (r) => r.matchId === matchId && r.pgnHash === expectedHash && r.analysisLevel === record.analysisLevel && r.accuracyFormulaVersion === record.accuracyFormulaVersion && this.reviewVisibleTo(r, userId) &&
           (record.executionEnv !== SHARED_ENV || r.verificationStatus === 'verified' && sharedCacheMatches(r, match, record.analysisLevel)),
       ),
     );
@@ -4365,16 +4389,16 @@ export class AscendraStore {
     return { accepted: true, reason: 'Saved permanently to review cache.', review: saved };
   }
 
-  public getPendingAnalysisJobsForUser(userId: string, limit = 10): AnalysisJobRecord[] {
+  public getPendingAnalysisJobsForUser(userId: string, limit = 10, currentOnly = false): AnalysisJobRecord[] {
     const now = Date.now();
     // Existing saves may predate per-participant jobs. Create an independent
     // baseline job only for eligible completed games lacking a visible review.
     for (const match of this.matches.values()) {
       if (match.status === 'completed' && match.outcome !== 'aborted' && match.moves.length >= 2 &&
         (match.whiteUserId === userId || match.blackUserId === userId) &&
-        !this.getReviewsForMatch(match.id, userId).preferred) {
+        !this.getReviewsForMatch(match.id, userId, currentOnly).preferred) {
         const job = this.ensureAnalysisJob(match, 'normal', 3, userId);
-        if (job.status === 'COMPLETED') { // legacy global completion with no owned result
+        if (job.status === 'COMPLETED') { // Legacy completion without the requested current formula
           job.status = 'PENDING'; job.attemptCount = 0; job.progressPct = 0; job.completedPositions = 0; job.lastCheckpoint = 0;
         }
       }
@@ -4392,7 +4416,7 @@ export class AscendraStore {
       .filter((j) => j.status === 'PENDING' || j.status === 'PAUSED' || j.status === 'QUEUED')
       .filter((j) => {
         const m = this.matches.get(j.matchId);
-        return m && j.requestedByUserId === userId && (m.whiteUserId === userId || m.blackUserId === userId) && !this.getReviewsForMatch(m.id, userId)[j.analysisLevel];
+        return m && j.requestedByUserId === userId && (m.whiteUserId === userId || m.blackUserId === userId) && !this.getReviewsForMatch(m.id, userId, currentOnly)[j.analysisLevel];
       })
       .sort((a, b) => a.priority - b.priority || a.createdAt.localeCompare(b.createdAt))
       .slice(0, limit);

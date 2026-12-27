@@ -88,7 +88,7 @@ class BackgroundReviewWorker {
       _guard = Timer.periodic(const Duration(milliseconds: 100), (_) {
         if (!current()) interrupt();
       });
-      final pending = await api.getJson('/reviews/jobs/pending?limit=20');
+      final pending = await api.getJson('/reviews/jobs/pending?limit=20&formulaVersion=${GameReviewService.accuracyFormulaVersion}');
       if (!current()) return false;
       final jobs = pending['jobs'];
       if (jobs is! List) return false;
@@ -148,7 +148,7 @@ class BackgroundReviewWorker {
       // No duplicate submission if another foreground review has already completed.
       final existing = await api.getJson('/matches/$matchId/review');
       if (!current() || !leaseValid()) return false;
-      if (existing['normal'] != null) { completed = true; return true; }
+      if (existing['normal'] is Map && (existing['normal'] as Map)['accuracyFormulaVersion'] == GameReviewService.accuracyFormulaVersion) { completed = true; return true; }
       await api.postJson('/matches/$matchId/review/submit', reviewPayload(report, fen, ucis, hash));
       completed = true;
       return current();
@@ -208,6 +208,7 @@ class BackgroundReviewWorker {
           'classification': m.quality.name,
           if (m.actualDepth != null) 'depth': m.actualDepth,
           if (m.moveAccuracy != null) 'accuracy': m.moveAccuracy,
+          if (m.accuracyInput != null) 'accuracyInput': m.accuracyInput!.toJson(),
           'isCritical': m.quality == MoveQuality.brilliant || m.quality == MoveQuality.blunder ||
               m.quality == MoveQuality.missedOpportunity,
         };

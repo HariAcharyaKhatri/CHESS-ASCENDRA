@@ -296,7 +296,7 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
     final app = ref.read(appStateProvider);
     final id = ref.read(appStateProvider.notifier).apiClient.authenticatedUserId;
     if (!app.isGuest && id == null) return null;
-    return 'game-review-v3:${id ?? 'guest'}:${widget.match.id}${_requestedFull ? ':full' : ''}';
+    return 'game-review-v4:${id ?? 'guest'}:${widget.match.id}${_requestedFull ? ':full' : ''}';
   }
 
   Future<void> _loadCachedOrAnalyze() async {
@@ -392,6 +392,7 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
 
   Future<void> _saveLocalReview(GameReviewReport report, String? key) async {
     if (key == null || !mounted || key != _reviewCacheKey || widget.reviewStreamFactory != null ||
+        report.analysisSource == GameReviewService.dartFallbackSource ||
         (_requestedFull && !_completedFull)) { return; }
     try {
       await ref.read(bootstrapProvider).database.putJson(key, {
@@ -403,6 +404,7 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
           'ply': m.ply, 'playedUci': m.uci, 'side': m.playedBy == Side.white ? 'w' : 'b',
           'evalBeforeCp': m.evalBeforeCp, 'evalAfterCp': m.evalAfterCp,
           'classification': m.quality.name, 'accuracy': m.moveAccuracy, 'depth': m.actualDepth,
+          if (m.accuracyInput != null) 'accuracyInput': m.accuracyInput!.toJson(),
           'bestUci': m.bestAlternativeUci, 'bestSan': m.bestAlternativeSan,
           'pvSan': m.principalVariationSan, 'explanation': m.explanation,
           'alternatives': ReviewVariation.alternativesPayload(m),
@@ -450,6 +452,9 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
           row['accuracy'] == null || !validAccuracy(row['accuracy'])) {
         return null;
       }
+      final input = ReviewAccuracyInput.fromJson(row['accuracyInput']);
+      if (input == null || (input.accuracy - (row['accuracy'] as num)).abs() > 0.11 ||
+          row['depth'] != input.depth) { return null; }
       final classification = row['classification'].toString().toLowerCase()
           .replaceAll(RegExp(r'[^a-z]'), '');
       final quality = MoveQuality.values.where((q) =>
@@ -460,10 +465,10 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
       final beforeCp = before.toInt();
       final afterCp = after.toInt();
       final moverDelta = move.movedBy == Side.white ? beforeCp - afterCp : afterCp - beforeCp;
-      final win = GameReviewService.winPercentFromCp(afterCp);
+      final win = move.movedBy == Side.white ? input.playedWin : 100.0 - input.playedWin;
       if (i == 0) {
         graph.add(beforeCp);
-        graphWin.add(GameReviewService.winPercentFromCp(beforeCp));
+        graphWin.add(move.movedBy == Side.white ? input.bestWin : 100.0 - input.bestWin);
       }
       graph.add(afterCp);
       graphWin.add(win);
@@ -477,7 +482,8 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
         evalBeforeCp: beforeCp,
         evalAfterCp: afterCp,
         winPercentAfter: win,
-        moveAccuracy: (row['accuracy'] as num?)?.toDouble(),
+        moveAccuracy: input.accuracy,
+        accuracyInput: input,
         cpLoss: moverDelta < 0 ? 0 : moverDelta,
         isBookMove: quality == MoveQuality.book,
         principalVariationSan: (row['pvSan'] is List)
@@ -586,7 +592,7 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
   /// Strictly skipped for offline/local-only matches; never marks client data as verified.
   Future<void> _syncReviewToServer(GameReviewReport report) async {
     final mode = widget.match.mode.toLowerCase();
-    if (!mode.contains('online')) return;
+    if (!mode.contains('online') || report.analysisSource == GameReviewService.dartFallbackSource) return;
     final api = ref.read(appStateProvider.notifier).apiClient;
     try {
       final token = await api.loadToken();
@@ -598,7 +604,9 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
         pgnHash = (jobs.first as Map)['pgnHash']?.toString();
       }
       if (pgnHash == null || pgnHash.length < 32) return;
-      if (existing['full'] != null || (!_completedFull && existing['normal'] != null)) return;
+      bool currentFormula(dynamic review) => review is Map &&
+          review['accuracyFormulaVersion'] == GameReviewService.accuracyFormulaVersion;
+      if (currentFormula(existing['full']) || (!_completedFull && currentFormula(existing['normal']))) return;
 
       final positions = report.moves.map((m) {
         final wdl = GameReviewService.computeWdlPercentages(m.evalAfterCp);
@@ -618,6 +626,7 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
           'classification': m.quality.name,
           if (m.actualDepth != null) 'depth': m.actualDepth,
           if (m.moveAccuracy != null) 'accuracy': m.moveAccuracy,
+          if (m.accuracyInput != null) 'accuracyInput': m.accuracyInput!.toJson(),
           'isCritical': m.quality == MoveQuality.brilliant ||
               m.quality == MoveQuality.blunder ||
               m.quality == MoveQuality.missedOpportunity,
@@ -949,7 +958,7 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
               Expanded(child: Text(accuracy == null ? 'N/A' : '${accuracy.toStringAsFixed(1)}%',
                 maxLines: 1, overflow: TextOverflow.ellipsis,
                 style: TextStyle(fontSize: 23, height: 1.04, fontWeight: FontWeight.w900, color: palette.accent))),
-              Text('ACCURACY', style: TextStyle(fontSize: 8, color: palette.muted, fontWeight: FontWeight.w700, letterSpacing: .3)),
+              Text(report.analysisSource == GameReviewService.dartFallbackSource ? 'ESTIMATE' : 'ACCURACY', style: TextStyle(fontSize: 8, color: palette.muted, fontWeight: FontWeight.w700, letterSpacing: .3)),
             ]),
             Semantics(label: '${white ? "White" : "Black"} Accuracy: ${accuracy == null ? "N/A" : "${accuracy.toStringAsFixed(1)}%"}',
               container: true, child: const SizedBox.shrink()),
@@ -1241,7 +1250,7 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
                                       Padding(
                                         padding: const EdgeInsets.fromLTRB(10, 6, 10, 0),
                                         child: Text(
-                                          '${report.openingName} · ${(moveCount + 1) ~/ 2} moves\n${report.analysisSource} · ${report.accuracyVersion}',
+                                          '${report.openingName} · ${(moveCount + 1) ~/ 2} moves\n${report.analysisSource == GameReviewService.dartFallbackSource ? 'Approximate local depth 3 (Stockfish unavailable)' : report.analysisSource} · ${report.accuracyVersion}',
                                           textAlign: TextAlign.center,
                                           style: const TextStyle(fontSize: 11, color: Colors.grey),
                                         ),
@@ -1320,7 +1329,7 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
                         ),
                         Padding(
                           padding: const EdgeInsets.fromLTRB(14, 6, 14, 0),
-                          child: Text('${report.analysisSource} · ${report.accuracyVersion}',
+                          child: Text('${report.analysisSource == GameReviewService.dartFallbackSource ? 'Approximate local depth 3 (Stockfish unavailable)' : report.analysisSource} · ${report.accuracyVersion}',
                             textAlign: TextAlign.center, style: TextStyle(fontSize: 9, color: palette.muted)),
                         ),
                       ],

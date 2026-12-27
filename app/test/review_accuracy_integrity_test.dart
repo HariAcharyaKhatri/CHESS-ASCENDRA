@@ -4,7 +4,8 @@ import 'dart:io';
 
 import 'package:chess_ascendra/domain/ai/chess_ai_engine.dart';
 import 'package:chess_ascendra/domain/analysis/game_review_service.dart';
-import 'package:dartchess/dartchess.dart';
+import 'package:chess_ascendra/domain/chess/chess_game_controller.dart';
+import 'package:dartchess/dartchess.dart' hide File;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/foundation.dart' show debugPrint;
 
@@ -12,6 +13,7 @@ class _ReviewRunner implements StockfishSessionRunner {
   final _output = StreamController<String>.broadcast();
   final List<List<String>> responses;
   int calls = 0;
+  final List<String> commands = [];
   _ReviewRunner(this.responses);
   @override
   bool get isReady => !_output.isClosed;
@@ -19,6 +21,7 @@ class _ReviewRunner implements StockfishSessionRunner {
   Stream<String> get stdout => _output.stream;
   @override
   void send(String command) {
+    commands.add(command);
     if (command == 'isready') {
       _output.add('readyok');
     } else if (command.startsWith('go ')) {
@@ -77,6 +80,57 @@ void main() {
     debugPrint('Stockfish fixture: W=${report.whiteAccuracy}, B=${report.blackAccuracy}, '
         'g4=${report.moves[2].moveAccuracy}, depths=${report.moves.map((m) => m.actualDepth).toList()}');
   }, skip: wasm == null ? 'Set ASC_TEST_STOCKFISH_JS to Stockfish Lite WASM CLI' : false);
+
+  final pgnFile = Platform.environment['ASC_TEST_USER_PGN'];
+  test('provided legal PGN rounds use actual same-root Stockfish evidence', () async {
+    final pgn = File(pgnFile!).readAsStringSync().replaceAll(RegExp(r'```pgn|```'), '');
+    final games = PgnGame.parseMultiGamePgn(pgn);
+    final selected = games.where((g) => ['1','2'].contains(g.headers['Round'])).toList();
+    expect(selected, hasLength(2));
+    final process = await Process.start('node', [wasm!]);
+    final runner = _ProcessStockfishRunner(process);
+    final ready = runner.stdout.firstWhere((line) => line == 'uciok');
+    runner.send('uci');
+    await ready.timeout(const Duration(seconds: 10));
+    final engine = SharedStockfishService(runnerFactory: () async => runner);
+    addTearDown(engine.dispose);
+    for (final game in selected) {
+      Position position = PgnGame.startingPosition(game.headers);
+      final fen = position.fen;
+      final ucis = <String>[];
+      for (final node in game.moves.mainline()) {
+        final move = position.parseSan(node.san);
+        expect(move, isA<NormalMove>());
+        ucis.add(ChessGameController.toStandardUci(position, move as NormalMove));
+        position = position.playUnchecked(move);
+      }
+      expect(ucis, isNotEmpty);
+      final report = await GameReviewService.analyzeGameAsync(
+        initialFen: fen, uciMoves: ucis, isActiveRankedGame: false,
+        stockfishService: engine);
+      expect(report.analysisSource, GameReviewService.stockfishSource);
+      expect(report.moves.length, ucis.length);
+      for (final move in report.moves) {
+        expect(move.accuracyInput, isNotNull);
+        expect(move.actualDepth, greaterThanOrEqualTo(5));
+        expect(move.moveAccuracy, move.accuracyInput!.accuracy);
+      }
+      debugPrint('Supplied round ${game.headers['Round']}: ${ucis.length} plies W=${report.whiteAccuracy} B=${report.blackAccuracy}');
+      final outputDir = Platform.environment['ASC_TEST_REVIEW_EVIDENCE_DIR'];
+      if (outputDir != null) {
+        Directory(outputDir).createSync(recursive: true);
+        File('$outputDir/android-r${game.headers['Round']}.json').writeAsStringSync(jsonEncode({
+          'round': game.headers['Round'],
+          'whiteAccuracy': report.whiteAccuracy, 'blackAccuracy': report.blackAccuracy,
+          'positions': report.moves.map((m) => {
+            'ply': m.ply, 'playedUci':m.uci, 'accuracy':m.moveAccuracy,
+            'accuracyInput': m.accuracyInput!.toJson(),
+          }).toList(),
+        }));
+      }
+    }
+  }, skip: wasm == null || pgnFile == null ? 'Set ASC_TEST_STOCKFISH_JS and ASC_TEST_USER_PGN' : false,
+  timeout: const Timeout(Duration(minutes: 3)));
 
   test('missing root evaluation cannot generate a fake Stockfish 100%', () async {
     final runner = _ReviewRunner([
@@ -137,10 +191,10 @@ void main() {
     ), throwsFormatException);
   });
 
-  test('standard formula sees large losses beyond the graph cap', () async {
+  test('same-root restricted search catches large loss and ignores next-position score', () async {
     final runner = _ReviewRunner([
-      ['info depth 12 multipv 1 score cp -1000 pv d2d4', 'bestmove d2d4'],
-      ['info depth 12 multipv 1 score cp 2000 pv e7e5', 'bestmove e7e5'],
+      ['info depth 12 multipv 1 score cp 100 pv d2d4', 'bestmove d2d4'],
+      ['info depth 12 multipv 1 score cp -2000 pv e2e4', 'bestmove e2e4'],
     ]);
     final service = SharedStockfishService(runnerFactory: () async => runner);
     addTearDown(service.dispose);
@@ -149,9 +203,40 @@ void main() {
       isActiveRankedGame: false, stockfishService: service,
     );
     expect(report.analysisSource, GameReviewService.stockfishSource);
-    expect(report.moves.single.cpLoss, 1000);
+    expect(report.moves.single.cpLoss, 2100);
     expect(report.whiteAccuracy, lessThan(10));
     expect(report.blackAccuracy, isNull);
+    expect(report.moves.single.accuracyInput!.best.value, 100);
+    expect(report.moves.single.accuracyInput!.played.value, -2000);
+    expect(runner.commands.where((s) => s.startsWith('position ')).toSet(), hasLength(1));
+    expect(runner.commands.where((s) => s.contains('searchmoves e2e4')), hasLength(1));
+  });
+
+  test('restricted search can use a common completed depth, ignoring bounds', () async {
+    final runner = _ReviewRunner([
+      ['info depth 9 multipv 1 score cp 60 pv d2d4',
+       'info depth 12 multipv 1 score cp 900 pv d2d4', 'bestmove d2d4'],
+      ['info depth 9 multipv 1 score cp -80 pv e2e4',
+       'info depth 12 multipv 1 score cp 700 lowerbound pv e2e4', 'bestmove e2e4'],
+    ]);
+    final service = SharedStockfishService(runnerFactory: () async => runner);
+    addTearDown(service.dispose);
+    final report = await GameReviewService.analyzeGameAsync(
+      initialFen: Chess.initial.fen, uciMoves: ['e2e4'],
+      isActiveRankedGame: false, stockfishService: service);
+    expect(report.analysisSource, GameReviewService.stockfishSource);
+    expect(report.moves.single.actualDepth, 9);
+    expect(report.moves.single.accuracyInput!.best.value, 60);
+    expect(report.moves.single.accuracyInput!.played.value, -80);
+  });
+
+  test('mate certainty and major errors lower aggregate; no zero evidence or blanket book credit', () {
+    final best = (type:'cp', value:0);
+    final mateLoss = (type:'mate', value:-1);
+    final acc = GameReviewService.moveAccuracyFromScores(best,mateLoss);
+    expect(acc, 8.5);
+    expect(GameReviewService.aggregateStandardAccuracy([100,100,100,acc]), lessThan(60));
+    expect(ReviewAccuracyInput.fromJson({'best':{'type':'cp','value':0}, 'played':{'type':'mate','value':0},'depth':12}), isNull);
   });
 
   test('completed search timeout cannot leak its late score to the next request', () async {

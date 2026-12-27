@@ -1,5 +1,6 @@
 import 'dart:async';
 import '../../data/network/api_client.dart';
+import 'game_review_service.dart';
 
 /// Both participants request the same canonical server-engine job. The server
 /// never trusts an opponent's uploaded evals; failure falls back to own device.
@@ -19,6 +20,7 @@ Future<Map<String, dynamic>?> requestSharedReview(
       final review = response['review'];
       if (response['status'] == 'ready' && review is Map &&
           review['verificationStatus'] == 'verified' &&
+          review['accuracyFormulaVersion'] == GameReviewService.accuracyFormulaVersion &&
           review['provenance'] == 'server_worker' &&
           review['executionEnv'] == 'server_stockfish_v1' &&
           review['matchId'] == matchId && review['analysisLevel'] == level) {

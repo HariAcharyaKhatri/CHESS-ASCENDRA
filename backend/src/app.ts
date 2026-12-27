@@ -1,3 +1,4 @@
+import { ACCURACY_V4 } from './modules/reviews/accuracyV4.js';
 import { SharedReviewQueue } from './modules/reviews/sharedReviewQueue.js';
 import { effectiveArmyOwned, kingdomEnabled, kingdomArmyAvailable } from './admin/adminOpsState.js';
 import crypto from 'node:crypto';
@@ -1740,7 +1741,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     requireAuth,
     asyncWrap((req, res) => {
       const limit = Number(req.query.limit ?? 10) || 10;
-      const jobs = store.getPendingAnalysisJobsForUser(req.auth!.sub, limit).map((job) => {
+      const jobs = store.getPendingAnalysisJobsForUser(req.auth!.sub, Math.max(1,Math.min(100,Math.trunc(limit))), req.query.formulaVersion===ACCURACY_V4).map((job) => {
         const m = store.matches.get(job.matchId);
         return {
           ...job,

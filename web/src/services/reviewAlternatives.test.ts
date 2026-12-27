@@ -7,8 +7,8 @@ const fen = new Chess().fen();
 const line = (multipv:number,pv:string[],value:number,depth=8):EngineLine => ({multipv,depth,score:{type:'cp',value},pv});
 const result = (lines:EngineLine[],bestMove='e2e4'):SearchResult=>({bestMove,lines,depth:8,nodes:100,durationMs:10});
 describe('review scored alternatives',()=>{
-  it('normal remains depth 8 while requesting two real lines',()=>{
-    expect(REVIEW_PROFILES.normal).toMatchObject({depth:8,multipv:2,variant:'lite'});
+  it('normal requests depth 12 and two real lines',()=>{
+    expect(REVIEW_PROFILES.normal).toMatchObject({depth:12,multipv:2,variant:'lite'});
     const data=collectReviewAlternatives(fen,result([line(2,['d2d4','d7d5'],14),line(1,['e2e4','e7e5'],25)]));
     expect(data.primary.multipv).toBe(1);
     expect(data.alternatives).toEqual([
@@ -34,8 +34,9 @@ describe('review scored alternatives',()=>{
     expect(decodeReviewAlternatives(fen,'e2e4',alternatives)).toEqual(alternatives);
     expect(decodeReviewAlternatives(fen,'e2e4',[alternatives[1]])).toEqual([]);
     const match={initialFen:fen,moves:[{uci:'e2e4'}]};
-    const position={ply:1,playedUci:'e2e4',bestUci:'e2e4',evalBeforeCp:25,evalAfterCp:20,alternatives};
-    expect(reconstructCachedReview(match,{positions:[position]})?.[0].alternatives).toEqual(alternatives);
-    expect(reconstructCachedReview(match,{positions:[{...position,evalAfterCp:null}]})).toBeNull();
+    const position={ply:1,side:'w',playedUci:'e2e4',bestUci:'e2e4',evalBeforeCp:25,evalAfterCp:25,classification:'best',depth:8,accuracy:100,accuracyInput:{best:{type:'cp',value:25},played:{type:'cp',value:25},depth:8},alternatives};
+    const cache={accuracyFormulaVersion:'ascendra_accuracy_v4',whiteAccuracy:100,blackAccuracy:null};
+    expect(reconstructCachedReview(match,{...cache,positions:[position]})?.[0].alternatives).toEqual(alternatives);
+    expect(reconstructCachedReview(match,{...cache,positions:[{...position,evalAfterCp:null}]})).toBeNull();
   });
 });
