@@ -379,9 +379,13 @@ class PlayerAvatarWidget extends StatelessWidget {
             width: size,
             height: size,
             fit: BoxFit.cover,
-            gaplessPlayback: true,
+            // Before the first decoded frame the loading event may be null;
+            // keep a visible piece instead of an empty ring. Never retain a
+            // previous user's photo across URL/owner changes.
+            key: ValueKey(url),
+            frameBuilder: (_, child, frame, synchronous) =>
+                synchronous || frame != null ? child : fallback,
             errorBuilder: (_, _, _) => fallback,
-            loadingBuilder: (ctx, child, progress) => progress == null ? child : fallback,
           ),
         ),
       );

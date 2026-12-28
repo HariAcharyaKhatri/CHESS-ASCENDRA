@@ -284,6 +284,45 @@ class RealtimeCoordinator extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
+  Future<void>? _retryInFlight;
+
+  /// Retry the live connection and wake the backend via its lightweight
+  /// health endpoint. Do not replace the shared socket while a game is active.
+  Future<void> retryConnection() {
+    if (_disposed || _authRejected || _connected) return Future<void>.value();
+    final existing = _retryInFlight;
+    if (existing != null) return existing;
+    final task = _retryConnectionOnce();
+    _retryInFlight = task;
+    return task.whenComplete(() {
+      if (identical(_retryInFlight, task)) _retryInFlight = null;
+    });
+  }
+
+  Future<void> _retryConnectionOnce() async {
+    final token = await apiClient.loadToken();
+    final revision = apiClient.authRevision;
+    bool current() => !_disposed && !_authRejected &&
+        token != null && apiClient.isCurrentAuth(token, revision);
+    if (!current()) return;
+    _reconnecting = true;
+    _lastError = 'Checking connection…';
+    notifyListeners();
+    final healthy = await apiClient.checkHealth(onStatus: (message) {
+      if (current() && !_connected) {
+        _lastError = 'Server is waking up. Reconnecting…';
+        notifyListeners();
+      }
+    });
+    if (!current() || _connected) return;
+    _lastError = healthy
+        ? 'Live connection interrupted. Reconnecting…'
+        : 'Server temporarily unavailable. Retrying automatically…';
+    notifyListeners();
+    await start();
+    if (current()) await reconcileState();
+  }
+
   void _syncHeartbeatTimer() {
     _heartbeatTimer?.cancel();
     _heartbeatTimer = null;
@@ -415,7 +454,7 @@ class RealtimeCoordinator extends ChangeNotifier {
             sock.disconnect();
           } catch (_) {}
         } else {
-          _lastError = redacted;
+          _lastError = AscendraApiClient.connectionErrorMessage(err);
           _reconnecting = _inForeground && apiClient.authenticatedUserId != null;
         }
         notifyListeners();
@@ -435,7 +474,7 @@ class RealtimeCoordinator extends ChangeNotifier {
         if (_disposed) return;
         final redacted = AscendraApiClient.redactForLog(err);
         debugPrint('[Realtime] reconnect_error err=$redacted');
-        _lastError = redacted;
+        _lastError = AscendraApiClient.connectionErrorMessage(err);
         notifyListeners();
       });
       _bindManager(sock, 'error', (err) {

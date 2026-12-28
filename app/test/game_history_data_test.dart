@@ -1,6 +1,7 @@
 import 'dart:io' as io;
 
 import 'package:chess_ascendra/data/local/app_database.dart';
+import 'package:chess_ascendra/shared/widgets/country_flag_widget.dart';
 import 'package:chess_ascendra/domain/models/bot_model.dart';
 import 'package:chess_ascendra/domain/models/game_history_entry.dart';
 import 'package:dartchess/dartchess.dart';
@@ -148,6 +149,27 @@ void main() {
     expect(rowTaps,0);
     await tester.tap(find.text(entry.score));
     expect(rowTaps,1);
+    expect(tester.takeException(),isNull);
+  });
+
+  testWidgets('history has both identity placeholders and never invents an unknown flag', (tester) async {
+    final entry = GameHistoryEntry.local(
+      sample('local-old',metadata:{
+        'whiteCountryCode':'IN', 'blackAiIdentityId':'ai-identity',
+      }), username:'Hari',displayName:'',
+    );
+    await tester.pumpWidget(MaterialApp(home:Scaffold(body:GameHistoryCard(
+      entry:entry, isOwn:false, currentPlayerCountryCode:'US',
+    ))));
+    expect(find.byKey(const ValueKey('history-avatar-white')),findsOneWidget);
+    expect(find.byKey(const ValueKey('history-avatar-black')),findsOneWidget);
+    final whiteFlag = tester.widget<CountryFlagWidget>(find.byKey(const ValueKey('history-country-white')));
+    final blackFlag = tester.widget<CountryFlagWidget>(find.byKey(const ValueKey('history-country-black')));
+    expect(whiteFlag.countryCode,'IN', reason:'public record must not show current viewer country');
+    expect(blackFlag.countryCode,isNull, reason:'missing flag stays neutral');
+    expect(find.byIcon(Icons.smart_toy_outlined),findsOneWidget);
+    expect(find.textContaining('· AI'),findsOneWidget);
+    await tester.pumpAndSettle();
     expect(tester.takeException(),isNull);
   });
 

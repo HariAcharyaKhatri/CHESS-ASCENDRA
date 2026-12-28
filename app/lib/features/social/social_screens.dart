@@ -587,9 +587,7 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
                             ? 'Offline (guest mode)'
                             : (widget.realtime!.authRejected
                                 ? 'Offline — session expired, sign in again'
-                                : (lastErr != null
-                                    ? 'Offline ($lastErr)'
-                                    : 'Offline (server unreachable)')),
+                                : (lastErr ?? 'Offline (server unreachable)')),
                       };
                       return Card(
                         child: Padding(
@@ -607,7 +605,7 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
                               TextButton(
                                 onPressed: () {
                                   ref.read(appStateProvider.notifier).pingBackend();
-                                  widget.realtime?.setForeground(true);
+                                  widget.realtime?.retryConnection();
                                   _loadSocialData();
                                 },
                                 child: Text(_loadingSocial ? 'Loading' : 'Refresh'),

@@ -1,9 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' as native;
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:socket_io_client/socket_io_client.dart' as io;
+import 'package:web_socket/io_web_socket.dart' show IOWebSocket;
 
 class ApiException implements Exception {
   final int statusCode;
@@ -140,6 +142,47 @@ class AscendraApiClient {
         .replaceAll(RegExp(r'eyJ[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+'), '[JWT_REDACTED]');
   }
 
+  /// socket_io_client strips default WebSocket ports from the transport URI.
+  /// Dart's native Uri defaults ws/wss to port 0, not 80/443. Make the
+  /// transport handshake explicit; preserve custom development ports and TLS.
+  static Uri normalizeWebSocketHandshakeUri(Uri uri) {
+    if (uri.scheme != 'ws' && uri.scheme != 'wss') {
+      throw ArgumentError('Expected a WebSocket URI');
+    }
+    return uri.port == 0
+        ? uri.replace(port: uri.scheme == 'wss' ? 443 : 80)
+        : uri;
+  }
+
+  static Future<IOWebSocket> connectWebSocket(
+    Uri uri, {
+    Iterable<String>? protocols,
+    Map<String, String>? headers,
+  }) async {
+    final socket = await native.WebSocket.connect(
+      normalizeWebSocketHandshakeUri(uri).toString(),
+      protocols: protocols,
+      headers: headers,
+    );
+    return IOWebSocket.fromWebSocket(socket);
+  }
+
+  /// The native exception contains the HTTP status of a rejected upgrade.
+  /// Keep the useful status for logs, but never show raw URLs or exceptions
+  /// as user-facing connection status.
+  static String connectionErrorMessage(Object? error) {
+    if (isAuthRejectionMessage(error)) return 'Session expired — please sign in again.';
+    final status = error is native.WebSocketException ? error.httpStatusCode : null;
+    final detail = error.toString().toLowerCase();
+    if (status == 429 || detail.contains('hibernate-rate-limited') || detail.contains('429')) {
+      return 'Server is temporarily busy. Retrying automatically…';
+    }
+    if (status == 502 || status == 503 || status == 504 || detail.contains('503')) {
+      return 'Server is waking up or restarting. Retrying automatically…';
+    }
+    return 'Live connection interrupted. Reconnecting…';
+  }
+
   /// Pure option builder so unit tests verify `forceNew`, native `websocket` transport,
   /// `path`, `autoConnect: false`, and token auth without opening a network socket.
   /// NOTE: `forceNew` avoids `socket_io_client` 3.1.x reusing a disposed cached `Manager`
@@ -148,6 +191,7 @@ class AscendraApiClient {
     return io.OptionBuilder()
         .setPath('/socket.io')
         .setTransports(['websocket'])
+        .setWebSocketConnector(connectWebSocket)
         .disableAutoConnect()
         .enableForceNew()
         .enableReconnection()
@@ -288,11 +332,36 @@ class AscendraApiClient {
   }
 
   Map<String, dynamic> _decode(http.Response res) {
-    final decoded = res.body.isNotEmpty
-        ? jsonDecode(res.body) as Map<String, dynamic>
-        : <String, dynamic>{};
+    return decodeResponse(res);
+  }
+
+  @visibleForTesting
+  static Map<String, dynamic> decodeResponse(http.Response res) {
+    Map<String, dynamic> decoded = {};
+    // Render/proxies may return HTML or text (429/502/503) rather than our
+    // JSON envelope. Preserve the status so callers can recover correctly.
+    try {
+      if (res.body.isNotEmpty) {
+        final value = jsonDecode(res.body);
+        if (value is Map<String, dynamic>) {
+          decoded = value;
+        } else if (res.statusCode < 400) {
+          throw const FormatException('Expected JSON object');
+        }
+      }
+    } on FormatException {
+      if (res.statusCode < 400) {
+        throw ApiException(res.statusCode, 'Invalid response from server');
+      }
+    }
     if (res.statusCode >= 400) {
-      throw ApiException(res.statusCode, decoded['error']?.toString() ?? 'Request failed', code: decoded['code']?.toString());
+      final fallback = res.statusCode == 429
+          ? 'Server is temporarily busy. Please retry.'
+          : res.statusCode >= 500
+              ? 'Server temporarily unavailable. Please retry.'
+              : 'Request failed';
+      throw ApiException(res.statusCode, decoded['error']?.toString() ?? fallback,
+          code: decoded['code']?.toString());
     }
     return decoded;
   }

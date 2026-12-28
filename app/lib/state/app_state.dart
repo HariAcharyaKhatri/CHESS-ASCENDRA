@@ -8,6 +8,7 @@ import '../core/audio/sound_haptics_service.dart';
 import '../core/config/app_config.dart';
 import '../core/theme/design_tokens.dart';
 import '../data/local/app_database.dart';
+import '../data/local/owner_avatar_version_cache.dart';
 import '../data/network/api_client.dart';
 import '../domain/cosmetics/cosmetics_models.dart';
 import '../domain/models/bot_model.dart';
@@ -482,11 +483,17 @@ class AppStateNotifier extends Notifier<AppState> {
   final Map<String, Map<String,dynamic>> _pendingPreferences = {};
   Future<void> _preferenceTail = Future.value();
   String get localOwnerKey => _ownerKey;
-  // Photo version is an API cache token rather than a persisted preference.
-  // Rebuild subscribers after a confirmed upload/removal even if profile sync
-  // is temporarily unavailable.
+  late final OwnerAvatarVersionCache _avatarVersions;
+  // Preserve the confirmed version per account across offline relaunches.
+  // A confirmed removal records zero rather than reusing an older photo.
   void notifyAvatarChanged() {
-    if (ref.mounted) state = state.copyWith();
+    if (!ref.mounted || apiClient.authenticatedUserId == null ||
+        _ownerKey != 'user:${apiClient.authenticatedUserId}') {
+      return;
+    }
+    ++_profileRequest;
+    unawaited(_avatarVersions.rememberConfirmedVersion(_ownerKey, apiClient.cachedAvatarVersion));
+    state = state.copyWith();
   }
 
   late final AiResultOutbox _aiOutbox;
@@ -516,6 +523,7 @@ class AppStateNotifier extends Notifier<AppState> {
   AppState build() {
     _boot = ref.read(bootstrapProvider);
     apiClient = AscendraApiClient(baseUrl: _boot.backendUrl);
+    _avatarVersions = OwnerAvatarVersionCache(_boot.database, apiClient);
     _aiOutbox = AiResultOutbox(_boot.database);
     apiClient.onRealtimeConnected = () {
       if (ref.mounted) unawaited(refreshServerProfile());
@@ -580,6 +588,8 @@ class AppStateNotifier extends Notifier<AppState> {
       final owner = _ownerKey;
       final matches = await _boot.database.loadMatches(ownerKey: owner);
       final saved = await _boot.database.getJson('player_state_v2:$owner');
+      if (!ref.mounted || _ownerKey != owner) return;
+      await _avatarVersions.restoreForCurrentOwner(owner);
       if (!ref.mounted || _ownerKey != owner) return;
       if (saved != null) {
         if (saved['pendingPreferences'] is Map) _pendingPreferences[owner] = Map<String,dynamic>.from(saved['pendingPreferences'] as Map);
@@ -1475,7 +1485,10 @@ class AppStateNotifier extends Notifier<AppState> {
     final categoryRatings = user['ratingSystem'] == 'category_v2';
     final onlineRaw = user['onlineProgression'] as Map<String, dynamic>;
     final serverPrefs = <String,dynamic>{if (profile['preferences'] is Map) ...Map<String,dynamic>.from(profile['preferences'] as Map), ...?_pendingPreferences[_ownerKey]};
-    apiClient.cachedAvatarVersion = (profile['avatarVersion'] as num?)?.toInt() ?? 0;
+    final avatarVersion = profile['avatarVersion'];
+    if (avatarVersion is num && avatarVersion.isFinite && avatarVersion >= 0) {
+      unawaited(_avatarVersions.rememberConfirmedVersion(_ownerKey, avatarVersion.toInt()));
+    }
     final syncedThemeKey = serverPrefs['appTheme'];
     final syncedTheme = syncedThemeKey is String && AscendraThemeId.values.any((t) => t.key == syncedThemeKey)
         ? AscendraThemeIdMeta.fromKey(syncedThemeKey) : state.appThemeId;

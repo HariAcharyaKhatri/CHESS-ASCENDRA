@@ -92,6 +92,19 @@ ChessGameController? onlineMovePreview(ChessGameController authoritative, String
   return preview.playUci(uci) ? preview : null;
 }
 
+/// A REST snapshot may arrive after a newer Socket.IO move. Treat both
+/// revision and authoritative ply as monotonic for nonterminal snapshots.
+bool onlineSnapshotIsStale(Map data, int lastRevision, int lastPly) {
+  if (data['status'] == 'completed' || data['status'] == 'aborted') return false;
+  final revision = (data['revision'] as num?)?.toInt() ?? 0;
+  final moves = data['moves'];
+  final ply = (data['plyCount'] as num?)?.toInt() ??
+      (data['ply'] as num?)?.toInt() ??
+      (moves is List ? moves.length : null);
+  return (revision > 0 && revision < lastRevision) ||
+      (ply != null && ply < lastPly);
+}
+
 /// Real-time server-authoritative Online Chessboard powered by Socket.IO.
 /// STRICT FAIR PLAY: Zero hints, zero undo, zero evaluation, zero coaching during active games.
 ///
@@ -448,7 +461,10 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       }
       if (_settlingResult && res['status'] == 'active') return;
       final revision=(res['revision'] as num?)?.toInt() ?? 0;
-      if (revision > 0 && revision < _lastRevision) return;
+      if (_endedBanner != null ||
+          onlineSnapshotIsStale(res, _lastRevision, _lastProcessedPly)) {
+        return;
+      }
       setState(() {
         if (revision > _lastRevision) _lastRevision = revision;
         if (res['status'] == 'waiting_for_players') _waitingForPlayers = true;
@@ -806,7 +822,8 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
         final stateMatchId = data['id']?.toString();
         if (_matchId != null && stateMatchId != null && stateMatchId != _matchId) return;
         final rev = (data['revision'] as num?)?.toInt() ?? 0;
-        if (rev > 0 && rev < _lastRevision && data['status'] != 'completed' && data['status'] != 'aborted') {
+        if (_endedBanner != null ||
+            onlineSnapshotIsStale(data, _lastRevision, _lastProcessedPly)) {
           return;
         }
         if (rev > _lastRevision) _lastRevision = rev;
@@ -826,7 +843,8 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
             if (_boardSyncing || _pendingMovePly != null || _game.fen != rebuilt.fen) _clearMovePlan();
             _game = rebuilt;
             _boardSyncing = false;
-            _lastProcessedPly = (data['ply'] as num?)?.toInt() ?? rebuilt.moves.length;
+            _lastProcessedPly = (data['plyCount'] as num?)?.toInt() ??
+                (data['ply'] as num?)?.toInt() ?? rebuilt.moves.length;
             _applyServerClocks(data);
             _timeoutClaimSent = false;
             _waitingForPlayers = waiting;
@@ -868,7 +886,13 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
         if (fen == null || fen.isEmpty) return;
 
         final serverMoves = match['moves'];
-        final serverPly = (match['ply'] as num?)?.toInt() ??
+        final revision = (match['revision'] as num?)?.toInt() ?? 0;
+        if (_endedBanner != null ||
+            onlineSnapshotIsStale(match, _lastRevision, _lastProcessedPly)) {
+          return;
+        }
+        final serverPly = (match['plyCount'] as num?)?.toInt() ??
+            (match['ply'] as num?)?.toInt() ??
             (serverMoves is List ? serverMoves.length : _game.moves.length + 1);
         // Never let repeated / older authoritative plies execute another
         // premove or roll the board backwards.
@@ -931,6 +955,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
             _moveConfirmTimer?.cancel();
           }
           _lastProcessedPly = serverPly > 0 ? serverPly : candidate.moves.length;
+          if (revision > _lastRevision) _lastRevision = revision;
           _applyServerClocks(match);
           _timeoutClaimSent = false;
           _applyDrawOfferSnapshot(match);

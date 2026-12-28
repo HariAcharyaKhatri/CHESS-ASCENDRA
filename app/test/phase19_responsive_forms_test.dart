@@ -3,6 +3,9 @@ import 'package:chess_ascendra/features/profile/edit_profile_screen.dart';
 import 'package:chess_ascendra/features/social/social_screens.dart';
 import 'package:chess_ascendra/features/profile/profile_and_settings_screens.dart';
 import 'package:chess_ascendra/shared/widgets/form_field_caption.dart';
+import 'package:chess_ascendra/shared/widgets/ascendra_logo.dart';
+import 'package:chess_ascendra/shared/widgets/country_flag_widget.dart';
+import 'package:chess_ascendra/shared/widgets/piece_asset_widget.dart';
 import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'dart:io' as io;
 import 'dart:ui' as ui;
@@ -11,6 +14,7 @@ import 'package:chess_ascendra/core/config/app_config.dart';
 import 'package:chess_ascendra/core/theme/app_theme.dart';
 import 'package:chess_ascendra/data/local/app_database.dart';
 import 'package:chess_ascendra/data/network/api_client.dart';
+import 'package:chess_ascendra/data/network/realtime_coordinator.dart';
 import 'package:chess_ascendra/domain/models/bot_model.dart';
 import 'package:chess_ascendra/domain/services/asset_resolver.dart';
 import 'package:chess_ascendra/features/home/home_and_play_screens.dart';
@@ -52,6 +56,8 @@ AppBootstrapData _boot() {
 class _PreviewNotifier extends AppStateNotifier {
   final _FixtureApi fixture;
   _PreviewNotifier(this.fixture);
+  @override
+  String get localOwnerKey => fixture.fixtureUserId == null ? 'guest' : 'user:${fixture.fixtureUserId}';
   @override
   AppState build() {
     apiClient = fixture;
@@ -116,7 +122,7 @@ class _PreviewNotifier extends AppStateNotifier {
         'white': {'games': 6, 'wins': 5, 'draws': 0, 'losses': 1},
         'black': {'games': 7, 'wins': 6, 'draws': 0, 'losses': 1},
       },
-      matchHistory: const [],
+      matchHistory: fixture.localHistory,
       titles: const [],
       notifications: const [],
       solvedPuzzleIds: const {},
@@ -160,6 +166,11 @@ class _FixtureApi extends AscendraApiClient {
   _FixtureApi() : super(baseUrl: 'http://127.0.0.1:3000');
   @override
   Future<String?> loadToken() async => 'fixture';
+  @override
+  bool isCurrentAuth(String? token, int revision) => token == 'fixture' && revision == authRevision;
+  List<StoredMatchSummary> localHistory = [];
+  List<Map<String, dynamic>> remoteHistory = [];
+  int recentCalls = 0;
   final Completer<Map<String, dynamic>> firstFriends = Completer();
   final Completer<Map<String, dynamic>> firstSearch = Completer();
   int friendCalls = 0;
@@ -170,6 +181,10 @@ class _FixtureApi extends AscendraApiClient {
   Future<Map<String, dynamic>> getJson(String path, {
     Duration timeout = const Duration(seconds: 25),
   }) async {
+    if (path == '/matches?status=completed&limit=4') {
+      recentCalls++;
+      return {'matches': remoteHistory};
+    }
     if (path == '/friends') {
       friendCalls++;
       if (friendCalls == 1) return firstFriends.future;
@@ -205,6 +220,18 @@ class _FixtureApi extends AscendraApiClient {
       };
     }
     return {};
+  }
+}
+
+class _ConnectedFixture extends RealtimeCoordinator {
+  _ConnectedFixture(AscendraApiClient api)
+      : super(apiClient: api, timeControlsProvider: () => const []);
+  bool _fixtureConnected = false;
+  @override
+  bool get connected => _fixtureConnected;
+  void setConnected(bool next) {
+    _fixtureConnected = next;
+    notifyListeners();
   }
 }
 
@@ -319,13 +346,14 @@ void main() {
         api,boundary,width:width,height:height,scale:scale);
       api.firstFriends.complete({'friends':_friendFixtures});
       await tester.pumpAndSettle();
-      for(final label in ['PRACTICE','KINGDOMS · 0/27','GAME REVIEW']) {
+      for(final label in ['PRACTICE','KINGDOMS · 0/27']) {
         final f=find.text(label);
         expect(f,findsOneWidget);
         final r=tester.getRect(f);
         expect(r.left,greaterThanOrEqualTo(0));
         expect(r.right,lessThanOrEqualTo(width));
       }
+      expect(find.text('GAME REVIEW'), findsNothing);
       if(width==390 || (width==320 && scale==1)){
         await _capture(tester,boundary,'Phase19-Android-Home-${width.toInt()}');
       }
@@ -346,6 +374,92 @@ void main() {
       }
     });
   }
+
+  testWidgets('Home retries failed REST friends and recent history on reconnect', (tester) async {
+    final api = _FixtureApi()..fixtureUserId = 'self';
+    final rt = _ConnectedFixture(api);
+    addTearDown(rt.dispose);
+    await _show(tester, HomeScreen(onOpenPlay: () {}, onOpenKingdoms: () {},
+      onOpenSocial: () {}, onOpenProfile: () {}, realtime: rt),
+      api, GlobalKey());
+    api.firstFriends.completeError(StateError('Offline'));
+    await tester.pumpAndSettle();
+    expect(api.friendCalls, 1);
+    final originalRecentCalls = api.recentCalls;
+    await tester.scrollUntilVisible(find.text('Could not load friends.'), 120,
+      scrollable: _verticalScroll());
+    expect(find.text('Could not load friends.'), findsOneWidget);
+    rt.setConnected(true);
+    await tester.pumpAndSettle();
+    expect(api.friendCalls, 2);
+    expect(api.recentCalls, greaterThan(originalRecentCalls));
+    expect(find.text('Could not load friends.'), findsNothing);
+    expect(find.text('Add friends to play live 1v1'), findsOneWidget);
+    rt.setConnected(true);
+    await tester.pumpAndSettle();
+    expect(api.friendCalls, 2, reason: 'duplicate realtime events are not another reload');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Home enriches Recent Games, displays both photos and flags, no duplicate result card', (tester) async {
+    final api = _FixtureApi()..fixtureUserId = 'self'..cachedAvatarVersion = 9;
+    api.localHistory = [StoredMatchSummary(
+      id: 'recent-game', mode: 'Ranked Online',
+      whiteName: 'synthetic_player_123456', blackName: 'Longopponentname_abcdefghijk',
+      result: '1-0', terminationReason: 'checkmate', pgn: '', finalFen: '',
+      uciMoves: const ['e2e4', 'd7d5'], playedAt: DateTime.utc(2026,12,28),
+      historyMetadata: const {'playerColor':'white'},
+    )];
+    // Older local record has no participant photos/flags. Server provides
+    // trustworthy identifiers without manipulating the local replay.
+    api.remoteHistory = [{
+      'id':'recent-game','status':'completed','mode':'ranked_online',
+      'whiteUserId':'self','blackUserId':'opponent','outcome':'white_win',
+      'completedAt':'2026-12-28T00:00:00Z','createdAt':'2026-12-28T00:00:00Z',
+      'initialSeconds':60,'incrementSeconds':1,'timeControlLabel':'1+1',
+      'participants':{
+        'white':{'id':'self','displayName':'synthetic_player_123456','countryCode':'IN','avatarVersion':4},
+        'black':{'id':'opponent','displayName':'Longopponentname_abcdefghijk','countryCode':'NP','avatarVersion':3},
+      }
+    }];
+    final boundary = GlobalKey();
+    await _show(tester, HomeScreen(onOpenPlay:(){},onOpenKingdoms:(){},onOpenSocial:(){},onOpenProfile:(){}),
+      api, boundary, width:320, height:568, scale:1.6);
+    api.firstFriends.complete({'friends': []});
+    await tester.pumpAndSettle();
+    expect(find.text('GAME REVIEW'), findsNothing);
+    expect(find.text('Victory'), findsNothing);
+    final headerAvatar = tester.widget<PlayerAvatarWidget>(find.byKey(const ValueKey('home-profile-avatar')));
+    expect(headerAvatar.avatarUrl, endsWith('/self/avatar?size=thumb&v=9'));
+    expect(tester.widget<CountryFlagWidget>(find.byKey(const ValueKey('home-profile-country'))).countryCode, 'IN');
+    final row = find.byKey(const ValueKey('home-recent-game-recent-game'));
+    await tester.scrollUntilVisible(row, 140, scrollable:_verticalScroll());
+    await tester.pumpAndSettle();
+    expect(api.recentCalls, greaterThanOrEqualTo(1));
+    expect(row, findsOneWidget);
+    final rowFlags = tester.widgetList<CountryFlagWidget>(find.descendant(of:row,matching:find.byType(CountryFlagWidget)));
+    expect(rowFlags.map((flag)=>flag.countryCode), ['IN','NP']);
+    final rowPhotos = tester.widgetList<Image>(find.descendant(of:row,matching:find.byType(Image)));
+    expect(rowPhotos.where((im)=>im.image is NetworkImage).map((im)=>(im.image as NetworkImage).url),
+      ['http://127.0.0.1:3000/api/v1/profiles/self/avatar?size=thumb&v=9',
+       'http://127.0.0.1:3000/api/v1/profiles/opponent/avatar?size=thumb&v=3']);
+    expect(find.descendant(of:row,matching:find.text('Review')), findsOneWidget);
+    expect(find.descendant(of:row,matching:find.byKey(const ValueKey('history-profile-white'))), findsOneWidget);
+    expect(find.descendant(of:row,matching:find.byKey(const ValueKey('history-profile-black'))), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await _capture(tester,boundary,'Phase22-Android-RecentGames-320-large');
+  });
+
+  testWidgets('Profile photo keeps a visible fallback before the first network frame and on error', (tester) async {
+    await tester.pumpWidget(MaterialApp(home:Scaffold(body:PlayerAvatarWidget(
+      resolver:PieceAssetResolver(availableAssets:const {}),
+      avatarUrl:'http://127.0.0.1:3000/profile-photo',
+    ))));
+    expect(find.byType(PieceAssetWidget), findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(find.byType(PieceAssetWidget), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('Actual sign-in screen uses external captions at large text',(tester) async {
     final api=_FixtureApi();final boundary=GlobalKey();

@@ -239,6 +239,7 @@ class _GameHistoryBodyState extends ConsumerState<GameHistoryBody> {
                     api: ref.read(appStateProvider.notifier).apiClient,
                     entry: entry,
                     isOwn: widget.publicUserId == null,
+                    currentPlayerCountryCode: app.isGuest ? null : app.countryCode,
                     onTap: () => Navigator.push(
                       context,
                       MaterialPageRoute(
@@ -295,6 +296,7 @@ class GameHistoryCard extends StatelessWidget {
   final bool isOwn;
   final ValueChanged<HistoryProfileTarget>? onOpenProfile;
   final AscendraApiClient? api;
+  final String? currentPlayerCountryCode;
   const GameHistoryCard({
     super.key,
     required this.entry,
@@ -302,6 +304,7 @@ class GameHistoryCard extends StatelessWidget {
     this.isOwn = true,
     this.onOpenProfile,
     this.api,
+    this.currentPlayerCountryCode,
   });
 
   @override
@@ -348,8 +351,10 @@ class GameHistoryCard extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 5),
-              _HistoryPlayerLabel(entry: entry, side: Side.white, isOwn: isOwn, onOpenProfile: onOpenProfile, api: api),
-              _HistoryPlayerLabel(entry: entry, side: Side.black, isOwn: isOwn, onOpenProfile: onOpenProfile, api: api),
+              HistoryPlayerLabel(entry: entry, side: Side.white, isOwn: isOwn,
+                onOpenProfile: onOpenProfile, api: api, currentPlayerCountryCode: currentPlayerCountryCode),
+              HistoryPlayerLabel(entry: entry, side: Side.black, isOwn: isOwn,
+                onOpenProfile: onOpenProfile, api: api, currentPlayerCountryCode: currentPlayerCountryCode),
               const SizedBox(height: 5),
               Text(
                 '${match.terminationReason} · ${entry.fullMoves} moves${delta == null ? "" : " · $ratingLabel ${delta >= 0 ? '+' : ''}${delta.toStringAsFixed(1)}"}',
@@ -381,47 +386,81 @@ class GameHistoryCard extends StatelessWidget {
   }
 }
 
-/// Nested gesture opens only the player's profile, not the enclosing game card.
-class _HistoryPlayerLabel extends StatelessWidget {
+/// Shared identity row for Recent Games and full history. Profile links use
+/// recorded IDs, never a guess from a display name.
+class HistoryPlayerLabel extends StatelessWidget {
   final GameHistoryEntry entry;
   final Side side;
   final bool isOwn;
   final ValueChanged<HistoryProfileTarget>? onOpenProfile;
   final AscendraApiClient? api;
-  const _HistoryPlayerLabel({required this.entry, required this.side, required this.isOwn, this.onOpenProfile, this.api});
+  final String? currentPlayerCountryCode;
+  final bool compact;
+  const HistoryPlayerLabel({super.key, required this.entry, required this.side,
+    required this.isOwn, this.onOpenProfile, this.api, this.currentPlayerCountryCode,
+    this.compact = false});
 
   @override
   Widget build(BuildContext context) {
     final white = side == Side.white;
     final color = white ? 'White' : 'Black';
     final target = entry.profileTarget(side);
-    final label = '$color: ${entry.playerLabel(side)}${isOwn && entry.playerSide == side ? " (You)" : ""}';
-    final labelWidget = Text(
-      label,
-      style: TextStyle(
-        fontWeight: FontWeight.w700,
-        decoration: target != null ? TextDecoration.underline : null,
-        color: target != null ? Theme.of(context).colorScheme.primary : null,
-      ),
-    );
     final avatar = entry.avatarFor(side);
+    // Own records can use the authenticated player's latest photo and flag;
+    // public or ambiguous/opponent records must use only recorded metadata.
+    final uid = api?.authenticatedUserId;
+    final own = isOwn && entry.playerSide == side && !avatar.isAi &&
+        uid != null && (avatar.id == null || avatar.id == uid);
     final url = api?.participantAvatarUrl(userId: avatar.id, avatarUrl: avatar.url,
-      avatarVersion: avatar.version, isAi: avatar.isAi,
-      isCurrentPlayer: isOwn && entry.playerSide == side);
-    final country = entry.value('${white ? "white" : "black"}CountryCode');
+      avatarVersion: avatar.version, isAi: avatar.isAi, isCurrentPlayer: own);
+    final recordedCountry = entry.value('${white ? "white" : "black"}CountryCode');
+    final country = own ? currentPlayerCountryCode ?? recordedCountry : recordedCountry;
+    final scheme = Theme.of(context).colorScheme;
+    final label = '$color: ${entry.playerLabel(side)}${isOwn && entry.playerSide == side ? " (You)" : ""}';
+    final fallback = Icon(
+      avatar.isAi ? Icons.smart_toy_outlined : Icons.person,
+      size: 16,
+      color: scheme.onSurfaceVariant,
+    );
     final text = Row(children: [
-      if (url != null) ...[
-        ClipOval(child: Image.network(url, width: 22, height: 22, fit: BoxFit.cover,
-          errorBuilder: (_, _, _) => const Icon(Icons.person, size: 22))),
-        const SizedBox(width: 6),
-      ],
-      if (country != null) ...[
-        CountryFlagWidget(countryCode: country, width: 18, height: 13),
-        const SizedBox(width: 6),
-      ],
-      Expanded(child: labelWidget),
+      CircleAvatar(
+        key: ValueKey('history-avatar-${white ? 'white' : 'black'}'),
+        radius: compact ? 12 : 14,
+        backgroundColor: scheme.surfaceContainerHighest,
+        child: url == null ? fallback : ClipOval(
+          child: Image.network(
+            url, key: ValueKey(url), width: compact ? 24 : 28, height: compact ? 24 : 28,
+            fit: BoxFit.cover,
+            frameBuilder: (_, child, frame, sync) => sync || frame != null ? child : fallback,
+            errorBuilder: (_, _, _) => fallback,
+          ),
+        ),
+      ),
+      const SizedBox(width: 5),
+      CountryFlagWidget(
+        key: ValueKey('history-country-${white ? 'white' : 'black'}'),
+        countryCode: country,
+        width: 18, height: 13,
+      ),
+      const SizedBox(width: 5),
+      Expanded(
+        child: Text(
+          compact ? '${entry.playerLabel(side)}${avatar.isAi ? " · AI" : ""}' : '$label${avatar.isAi ? " · AI" : ""}',
+          softWrap: true,
+          style: TextStyle(
+            fontSize: compact ? 12.5 : null,
+            fontWeight: FontWeight.w700,
+            decoration: !compact && target != null ? TextDecoration.underline : null,
+            color: !compact && target != null ? scheme.primary : null,
+          ),
+        ),
+      ),
     ]);
-    if (target == null) return text;
+    if (target == null) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 3), child: text,
+      );
+    }
     return Semantics(
       link: true,
       child: InkWell(
@@ -592,7 +631,8 @@ class _GameHistoryDetailState extends ConsumerState<GameHistoryDetail> {
       body: ListView(
         padding: const EdgeInsets.all(14),
         children: [
-          GameHistoryCard(entry: entry, isOwn: widget.isOwn, api: ref.read(appStateProvider.notifier).apiClient),
+          GameHistoryCard(entry: entry, isOwn: widget.isOwn, api: ref.read(appStateProvider.notifier).apiClient,
+            currentPlayerCountryCode: ref.read(appStateProvider).countryCode),
           Card(
             child: Padding(
               padding: const EdgeInsets.all(14),
