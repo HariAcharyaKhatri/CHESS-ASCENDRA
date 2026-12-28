@@ -467,7 +467,7 @@ export const PlayOnlinePage: React.FC = () => {
     const m = data?.match ?? data;
     const mid = m?.id ?? m?.matchId;
     const confirmed = confirmedRef.current;
-    if (!mid || confirmed?.id !== mid || !confirmed.active || endedHandledRef.current === mid) return;
+    if (!mid || !confirmed || confirmed.id !== mid || !confirmed.active || endedHandledRef.current === mid) return;
     const rev = Number(m.revision ?? 0);
     if (!Number.isFinite(rev) || rev < lastRevisionRef.current) return;
     lastRevisionRef.current = Math.max(lastRevisionRef.current, rev);
