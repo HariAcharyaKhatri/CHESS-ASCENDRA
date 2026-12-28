@@ -115,13 +115,17 @@ Map<String, dynamic>? onlineDrawSnapshot(
   required bool offered,
 }) {
   if (terminal || data['status'] == 'completed' ||
-      data['status'] == 'aborted' || data['status'] == 'settling') return null;
+      data['status'] == 'aborted' || data['status'] == 'settling') {
+    return null;
+  }
   final match = data['match'];
   final nested = match is Map ? match : const {};
   final eventMatchId = data['matchId'] ?? nested['id'];
   if (eventMatchId != null && eventMatchId.toString() != matchId) return null;
   if (nested['status'] == 'completed' || nested['status'] == 'aborted' ||
-      nested['status'] == 'settling') return null;
+      nested['status'] == 'settling') {
+    return null;
+  }
   final revision = (data['revision'] as num?)?.toInt() ??
       (nested['revision'] as num?)?.toInt() ?? 0;
   final snapshot = <String, dynamic>{
@@ -817,7 +821,9 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       final sid = data['id']?.toString();
       if (_matchId != null && sid != null && sid != _matchId) return;
       if (_endedBanner != null || _settlingResult ||
-          onlineSnapshotIsStale(data, _lastRevision, _lastProcessedPly)) return;
+          onlineSnapshotIsStale(data, _lastRevision, _lastProcessedPly)) {
+        return;
+      }
       final rev = (data['revision'] as num?)?.toInt() ?? 0;
       if (rev > _lastRevision) _lastRevision = rev;
       setState(() {
@@ -1722,7 +1728,9 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     });
     _socket!.emitWithAck('match:offer_draw', {'matchId': id}, ack: (response) {
       if (!mounted || _matchId != id || !_drawRequestPending ||
-          _endedBanner != null || _settlingResult) return;
+          _endedBanner != null || _settlingResult) {
+        return;
+      }
       // Draw state comes from the server event/snapshot, not optimistic UI.
       if (response is Map && (response['ok'] == false || response['status'] == 'draw_declined')) {
         setState(() => _drawRequestPending = false);
