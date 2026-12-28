@@ -41,7 +41,7 @@ export const RatingSparkline: React.FC<RatingSparklineProps> = ({
       className="rating-sparkline"
         style={{ width: '100%', height, display: 'block' }}
         role="img"
-        aria-label={`Rating graph: ${currentRating} (insufficient rated games)`}
+        aria-label={`Rating graph: ${currentRating} (insufficient rating history)`}
       >
         <line
           x1={padX}
@@ -78,7 +78,7 @@ export const RatingSparkline: React.FC<RatingSparklineProps> = ({
       className="rating-sparkline"
       style={{ width: '100%', height, display: 'block' }}
       role="img"
-      aria-label={`Rating trend: ${points[0].rating} to ${last.rating} across ${points.length} games`}
+      aria-label={`Rating trend: ${points[0].rating} to ${last.rating} across ${points.length} rating points`}
     >
       <defs>
         <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">

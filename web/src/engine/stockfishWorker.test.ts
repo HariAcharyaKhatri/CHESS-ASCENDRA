@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { loadFullEngineAsset, StockfishWorkerClient } from './stockfishWorker';
 import { Chess } from 'chess.js';
 
-afterEach(()=>vi.unstubAllGlobals());
+afterEach(()=>{vi.unstubAllGlobals();vi.useRealTimers();});
 describe('engine startup', () => {
   it('coalesces duplicate full asset downloads', async()=>{
     const fetch = vi.fn().mockResolvedValue(new Response('engine'));
@@ -10,6 +10,33 @@ describe('engine startup', () => {
     const [a,b]=await Promise.all([loadFullEngineAsset('https://example.invalid/engine.js'),loadFullEngineAsset('https://example.invalid/engine.js')]);
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(a).toBe(b);
+  });
+  it('terminates a silent search and retries startup after initialization failure', async()=>{
+    vi.useFakeTimers();
+    class MockWorker {
+      static workers:MockWorker[]=[];
+      onmessage?: (e:{data:string})=>void;
+      onerror?: (e:Error)=>void;
+      terminated=false;
+      constructor(){MockWorker.workers.push(this);}
+      postMessage(msg:string){
+        if(MockWorker.workers.length>1 && msg==='uci') queueMicrotask(()=>this.onmessage?.({data:'uciok'}));
+        if(msg==='isready') queueMicrotask(()=>this.onmessage?.({data:'readyok'}));
+      }
+      terminate(){this.terminated=true;}
+    }
+    vi.stubGlobal('Worker',MockWorker);
+    const sf=new StockfishWorkerClient();
+    const first=sf.init().catch(e=>e.message);
+    await vi.advanceTimersByTimeAsync(18000);
+    expect(await first).toContain('timed out');
+    expect(MockWorker.workers[0].terminated).toBe(true);
+    await sf.init();
+    const search=sf.analyze({fen:new Chess().fen(),movetimeMs:1000}).catch(e=>e.message);
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(await search).toContain('search timed out');
+    expect(MockWorker.workers[1].terminated).toBe(true);
+    sf.dispose();
   });
   it('waits for stopped search bestmove before starting replacement', async()=>{
     class MockWorker {

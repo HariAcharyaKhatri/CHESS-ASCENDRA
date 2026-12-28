@@ -88,7 +88,7 @@ class BackgroundReviewWorker {
       _guard = Timer.periodic(const Duration(milliseconds: 100), (_) {
         if (!current()) interrupt();
       });
-      final pending = await api.getJson('/reviews/jobs/pending?limit=20&formulaVersion=${GameReviewService.accuracyFormulaVersion}');
+      final pending = await api.getJson('/reviews/jobs/pending?limit=20&analysisLevel=normal&formulaVersion=${GameReviewService.accuracyFormulaVersion}');
       if (!current()) return false;
       final jobs = pending['jobs'];
       if (jobs is! List) return false;

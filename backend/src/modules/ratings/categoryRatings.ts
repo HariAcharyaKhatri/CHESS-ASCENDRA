@@ -11,6 +11,15 @@ export function classifyTimeControl(initialSeconds: number, incrementSeconds = 0
   return effective < 180 ? 'bullet' : effective < 600 ? 'blitz' : effective < 3600 ? 'rapid' : 'classical';
 }
 
+/** Display the authoritative base time and increment, not a client-supplied label.
+ * Standard whole/half/decimal-minute controls keep familiar notation. When a
+ * minute fraction cannot be represented exactly in decimal, show seconds.
+ */
+export function canonicalTimeControlLabel(initialSeconds: number, incrementSeconds: number): string {
+  const base = initialSeconds % 3 === 0 ? String(initialSeconds / 60) : `${initialSeconds}s`;
+  return `${base}+${incrementSeconds}`;
+}
+
 /** Phase 11 clients used base time alone. Accept only their known stale hints, but derive the actual pool. */
 export function legacyTimeCategory(initialSeconds: number): TimeCategory {
   return initialSeconds <= 120 ? 'bullet' : initialSeconds <= 300 ? 'blitz' :

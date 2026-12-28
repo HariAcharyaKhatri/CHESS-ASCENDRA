@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { ShutdownDrain, closeHttp, withinShutdownDeadline } from './runtime/shutdownDrain.js';
 import { loadConfig } from './config/index.js';
 import { AscendraStore } from './store/inMemoryStore.js';
 import { createApp } from './app.js';
@@ -45,7 +46,8 @@ async function bootstrap() {
     postgres?.markDirty(store, immediate, moveOnly);
   };
 
-  const ensurePersisted = postgres ? () => postgres.flushNow(store) : undefined;
+  const drain = new ShutdownDrain();
+  const ensurePersisted = postgres ? () => drain.track(postgres.flushNow(store)) : undefined;
   const sendPasswordReset = createRecoveryEmailSender(process.env.RESEND_API_KEY, process.env.PASSWORD_RESET_FROM);
   const getHealthStatus = () => {
     const persistence = postgres ? postgres.healthStatus : 'in_memory_dev_mode';
@@ -66,28 +68,43 @@ async function bootstrap() {
     getHealthStatus, getStorageStats, avatarStorage: postgres ?? undefined,
     admin, adminPublicRouter:adminOps.publicRouter, runtimeMetrics,
   });
-  const server = http.createServer(app);
+  const server = http.createServer(drain.http(app));
   const realtimeShutdown = new AbortController();
   const io = attachSocketServer(server, store, config, {
-    redis, onPersist, botEnginePool, shutdownSignal: realtimeShutdown.signal, ensurePersisted,
+    redis, onPersist, botEnginePool, shutdownSignal: realtimeShutdown.signal, ensurePersisted, drain,
   });
   websocketConnections = () => io.sockets.sockets.size;
-  admin.onAccountRevoked = userId => io.in(`user:${userId}`).disconnectSockets(true);
+  admin.onAccountRevoked = userId => store.onCredentialVersionChanged?.(userId);
 
   let shuttingDown = false;
   const shutdown = async () => {
     if (shuttingDown) return;
     shuttingDown = true;
+    drain.begin();
     realtimeShutdown.abort();
-    server.close();
+    const httpClosed = closeHttp(server);
+    // Close the underlying transports, not a namespace-level server
+    // disconnect (which suppresses automatic client reconnect).
+    io.engine.close();
     try {
-      await botEnginePool.close();
-      await admin.close();
-      if (postgres) await postgres.close(store);
-    } finally {
-      await redis.close();
+      await withinShutdownDeadline((async () => {
+        await httpClosed;
+        await drain.wait();
+        // Any accepted request or realtime action has finished, including
+        // asynchronous work whose client disconnected before its response.
+        await botEnginePool.close();
+        await admin.close();
+        if (postgres) await postgres.close(store);
+        await redis.close();
+      })(), 25_000);
+      process.exit(0);
+    } catch (err) {
+      console.error('[Shutdown] Graceful drain failed:', err instanceof Error ? err.message : 'unknown');
+      server.closeAllConnections();
+      // A deadline/failure is NOT a successful final save. Do not close a
+      // database under still-running handlers or promise durability.
+      process.exit(1);
     }
-    process.exit(0);
   };
   process.on('SIGINT', () => void shutdown());
   process.on('SIGTERM', () => void shutdown());

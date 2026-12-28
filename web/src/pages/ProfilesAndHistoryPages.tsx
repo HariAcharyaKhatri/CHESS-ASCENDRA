@@ -549,15 +549,25 @@ export const HumanProfilePage: React.FC = () => {
 export const AiProfilePage: React.FC = () => {
   const { aiId = '' } = useParams();
   const [ai, setAi] = useState<any | null>(null);
+  const [loadedKey, setLoadedKey] = useState('');
+  const [retry, setRetry] = useState(0);
+  const key = aiId + ':' + retry;
   const [err, setErr] = useState<string | null>(null);
 
   useEffect(() => {
-    apiRequest(`/api/v1/ai/opponents/${aiId}`, { auth: false }).then(setAi).catch((e: any) => setErr(e.message));
-  }, [aiId]);
+    let cancelled = false;
+    setAi(null); setErr(null);
+    apiRequest(`/api/v1/ai/opponents/${encodeURIComponent(aiId)}`, { auth: false })
+      .then(data => { if (!cancelled) { setAi(data); setLoadedKey(key); } })
+      .catch((e: any) => { if (!cancelled) { setErr(e.message); setLoadedKey(key); } });
+    return () => { cancelled = true; };
+  }, [key]);
 
-  if (err) return <div className="notice notice-error">{err}</div>;
-  if (!ai) return <div className="card"><div className="skeleton" style={{ width: '55%' }} /></div>;
+  if (loadedKey === key && err) return <div className="notice notice-error" role="alert">{err} <button className="btn btn-sm" onClick={() => setRetry(n=>n+1)}>Retry</button></div>;
+  if (!ai || loadedKey !== key) return <div className="card"><div className="skeleton" style={{ width: '55%' }} /></div>;
 
+  const stats = ai.onlineStats;
+  const value = (field: string) => typeof stats?.[field] === 'number' ? stats[field] : '—';
   return (
     <div>
       <div className="page-header">
@@ -587,7 +597,8 @@ export const AiProfilePage: React.FC = () => {
         <span className="tiny muted">Fixed AI difficulty</span>
       </div>
       <div className="card small">
-        Total Games: <strong>{ai.totalGames}</strong> · Wins: <strong>{ai.wins}</strong> · Losses: <strong>{ai.losses}</strong> · Draws: <strong>{ai.draws}</strong>
+        Online Games: <strong>{value('games')}</strong> · Wins: <strong>{value('wins')}</strong> · Losses: <strong>{value('losses')}</strong> · Draws: <strong>{value('draws')}</strong>
+        <div>Rated Games: {typeof ai.totalGames === 'number' ? ai.totalGames : '—'}</div>
       </div>
     </div>
   );

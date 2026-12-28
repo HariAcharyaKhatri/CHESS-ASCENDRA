@@ -239,6 +239,8 @@ describe('Phase 11 server-authoritative online AI transport', () => {
       expect(reply.ok).toBe(true);
       const event=await matched;
       expect(event.match.timeCategory).toBe('blitz');
+      expect(event.match.timeControlLabel).toBe('2+2');
+      expect(event.timeControlLabel).toBe('2+2');
       expect([event.participants.white.rating,event.participants.black.rating].sort()).toEqual([1700,1701]);
     } finally {second.disconnect();}
   }, 8000);

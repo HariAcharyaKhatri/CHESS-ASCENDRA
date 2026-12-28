@@ -105,6 +105,39 @@ bool onlineSnapshotIsStale(Map data, int lastRevision, int lastPly) {
       (ply != null && ply < lastPly);
 }
 
+/// Reject delayed draw events before they can overwrite current state.
+Map<String, dynamic>? onlineDrawSnapshot(
+  Map data, {
+  required String matchId,
+  required int lastRevision,
+  required int lastPly,
+  required bool terminal,
+  required bool offered,
+}) {
+  if (terminal || data['status'] == 'completed' ||
+      data['status'] == 'aborted' || data['status'] == 'settling') return null;
+  final match = data['match'];
+  final nested = match is Map ? match : const {};
+  final eventMatchId = data['matchId'] ?? nested['id'];
+  if (eventMatchId != null && eventMatchId.toString() != matchId) return null;
+  if (nested['status'] == 'completed' || nested['status'] == 'aborted' ||
+      nested['status'] == 'settling') return null;
+  final revision = (data['revision'] as num?)?.toInt() ??
+      (nested['revision'] as num?)?.toInt() ?? 0;
+  final snapshot = <String, dynamic>{
+    'revision': revision,
+    if (data['plyCount'] != null || nested['plyCount'] != null)
+      'plyCount': data['plyCount'] ?? nested['plyCount'],
+    'drawOfferedBy': data.containsKey('drawOfferedBy')
+        ? data['drawOfferedBy']
+        : nested.containsKey('drawOfferedBy')
+            ? nested['drawOfferedBy']
+            : offered ? data['by'] : null,
+  };
+  if (onlineSnapshotIsStale(snapshot, lastRevision, lastPly)) return null;
+  return snapshot;
+}
+
 /// Real-time server-authoritative Online Chessboard powered by Socket.IO.
 /// STRICT FAIR PLAY: Zero hints, zero undo, zero evaluation, zero coaching during active games.
 ///
@@ -336,6 +369,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
   }
 
   void _applyDrawOfferSnapshot(Map data) {
+    if (_endedBanner != null || _settlingResult) return;
     if (data.containsKey('drawClaimReason')) {
       _drawClaimReason = data['drawClaimReason']?.toString();
     }
@@ -346,6 +380,27 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     final me = ref.read(appStateProvider.notifier).apiClient.authenticatedUserId;
     _drawOfferedByMe = offeredBy != null && me != null && offeredBy == me;
     _drawOfferedByOpponent = offeredBy != null && me != null && offeredBy != me;
+  }
+
+  bool _applyDrawEvent(Map data, {required bool offered}) {
+    final id = _matchId;
+    if (!mounted || id == null) return false;
+    final snapshot = onlineDrawSnapshot(data,
+      matchId: id, lastRevision: _lastRevision, lastPly: _lastProcessedPly,
+      terminal: _endedBanner != null || _settlingResult, offered: offered);
+    if (snapshot == null) return false;
+    setState(() {
+      final revision = snapshot['revision'] as int;
+      if (revision > _lastRevision) _lastRevision = revision;
+      _applyDrawOfferSnapshot(snapshot);
+    });
+    // Recover any position not yet seen by this client, rather than silently
+    // dropping a delayed move whose revision predates the draw event.
+    final ply = (snapshot['plyCount'] as num?)?.toInt();
+    if (ply != null && ply > _lastProcessedPly) {
+      _socket?.emit('match:join', {'matchId': id});
+    }
+    return true;
   }
 
   /// Derives authoritative player color strictly from server whitePlayerId/blackPlayerId
@@ -761,6 +816,8 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       if (!mounted || data is! Map) return;
       final sid = data['id']?.toString();
       if (_matchId != null && sid != null && sid != _matchId) return;
+      if (_endedBanner != null || _settlingResult ||
+          onlineSnapshotIsStale(data, _lastRevision, _lastProcessedPly)) return;
       final rev = (data['revision'] as num?)?.toInt() ?? 0;
       if (rev > _lastRevision) _lastRevision = rev;
       setState(() {
@@ -1021,16 +1078,14 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     _bind(sock, 'match:draw_offered', (data) {
       if (!mounted || data is! Map) return;
       if (_matchId != null && data['matchId']?.toString() != _matchId) return;
-      setState(() => _applyDrawOfferSnapshot({'drawOfferedBy': data['by']}));
+      _applyDrawEvent(data, offered: true);
     });
 
     _bind(sock, 'match:draw_declined', (data) {
       if (!mounted || data is! Map) return;
       if (_matchId != null && data['matchId']?.toString() != _matchId) return;
       final wasMine = _drawOfferedByMe || _drawRequestPending;
-      setState(() {
-        _applyDrawOfferSnapshot({'drawOfferedBy': null});
-      });
+      if (!_applyDrawEvent(data, offered: false)) return;
       if (wasMine) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Draw offer declined.')),
@@ -1666,14 +1721,15 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       _socket?.emit('match:join', {'matchId': id});
     });
     _socket!.emitWithAck('match:offer_draw', {'matchId': id}, ack: (response) {
-      if (!mounted || _matchId != id || !_drawRequestPending) return;
+      if (!mounted || _matchId != id || !_drawRequestPending ||
+          _endedBanner != null || _settlingResult) return;
       // Draw state comes from the server event/snapshot, not optimistic UI.
       if (response is Map && (response['ok'] == false || response['status'] == 'draw_declined')) {
         setState(() => _drawRequestPending = false);
         _drawRequestTimer?.cancel();
       }
       if (response is Map && response['ok'] == true && response['status'] == 'draw_offered') {
-        setState(() => _applyDrawOfferSnapshot({'drawOfferedBy': response['by']}));
+        _applyDrawEvent(response, offered: true);
       }
       _socket?.emit('match:join', {'matchId': id});
     });
@@ -1689,7 +1745,14 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
         _waitingForPlayers || !_drawOfferedByOpponent || _socket?.connected != true) {
       return false;
     }
-    _socket?.emit('match:decline_draw', {'matchId': _matchId});
+    final id = _matchId!;
+    _socket?.emitWithAck('match:decline_draw', {'matchId': id}, ack: (response) {
+      if (!mounted || _matchId != id || response is! Map) return;
+      if (response['ok'] == true) _applyDrawEvent(response, offered: false);
+      if (_endedBanner == null && !_settlingResult) {
+        _socket?.emit('match:join', {'matchId': id});
+      }
+    });
     return true;
   }
 

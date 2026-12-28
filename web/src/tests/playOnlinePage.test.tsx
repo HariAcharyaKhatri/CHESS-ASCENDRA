@@ -198,6 +198,17 @@ describe('PlayOnlinePage regressions', () => {
     expect((screen.getByRole('button', { name: 'Draw' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it('does not resurrect a declined draw from delayed snapshots or events',()=>{
+    setup();
+    const base={id:'draw-match',whiteUserId:'human',blackUserId:'opponent',currentFen:initialFen,status:'active',initialSeconds:180,incrementSeconds:0,whiteTimeMs:180000,blackTimeMs:180000,moves:[],revision:8,drawOfferedBy:'opponent'};
+    emit('match:state',base);
+    expect(screen.getByText('Opponent offered a draw.')).toBeTruthy();
+    emit('match:draw_declined',{matchId:'draw-match',revision:9,drawOfferedBy:null,by:'human'});
+    emit('match:state',base);
+    emit('match:draw_offered',{matchId:'draw-match',revision:8,drawOfferedBy:'opponent',by:'opponent'});
+    expect(screen.queryByText('Opponent offered a draw.')).toBeNull();
+  });
+
   it('offers a rule claim only on our turn and anchors clocks to server time after reconnect', () => {
     vi.useFakeTimers();
     vi.spyOn(performance,'now').mockReturnValue(100);

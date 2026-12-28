@@ -79,6 +79,9 @@ export class StockfishWorkerClient {
   private linesByPv = new Map<number, EngineLine>();
   private exactLinesByDepth = new Map<string, EngineLine>();
   private resetReady: (() => void) | null = null;
+  private resetReject: ((e: Error) => void) | null = null;
+  private searchTimer: ReturnType<typeof setTimeout> | null = null;
+  private initTimer: ReturnType<typeof setTimeout> | null = null;
   private currentTurn: 'w' | 'b' = 'w';
   private searchStart = 0;
   private onLineCallback?: (lines: EngineLine[]) => void;
@@ -123,6 +126,26 @@ export class StockfishWorkerClient {
     if (this.wasmBlobUrl) { URL.revokeObjectURL(this.wasmBlobUrl); this.wasmBlobUrl = null; }
   }
 
+  /** A silent or crashed worker must never be reused: outstanding UCI
+   * messages could otherwise satisfy a new search. */
+  private invalidateWorker(error: Error): void {
+    if (this.initTimer) clearTimeout(this.initTimer);
+    this.initTimer = null;
+    if (this.searchTimer) clearTimeout(this.searchTimer);
+    this.searchTimer = null;
+    this.worker?.terminate();
+    this.worker = null;
+    this.releaseBlobUrls();
+    this.readyPromise = null;
+    this.initReject?.(error);
+    this.initReject = null;
+    this.resetReject?.(error);
+    this.pendingReject?.(error);
+    this.pendingResolve = null;
+    this.pendingReject = null;
+    this.stopped?.();
+  }
+
   async init(): Promise<void> {
     if (this.disposed) throw new Error('CANCELLED');
     if (this.readyPromise) return this.readyPromise;
@@ -143,10 +166,10 @@ export class StockfishWorkerClient {
         if (this.disposed) { w.terminate(); this.releaseBlobUrls(); return reject(new Error('CANCELLED')); }
         this.worker = w;
         let readySeen = false;
-        const timeout = setTimeout(() => {
+        const timeout = this.initTimer = setTimeout(() => {
           if (!readySeen && !this.disposed && this.worker === w) {
-            if (tryFull) { this.worker = null; w.terminate(); this.releaseBlobUrls(); this.onLoadProgress?.('Full NNUE timed out — falling back to Lite.', null); void boot(false); }
-            else reject(new Error('Stockfish WASM initialization timed out.'));
+            if (tryFull) { this.worker = null; w.terminate(); this.releaseBlobUrls(); this.onLoadProgress?.('Full NNUE timed out — falling back to Lite.', null); void boot(false).catch(reject); }
+            else this.invalidateWorker(new Error('Stockfish WASM initialization timed out.'));
           }
         }, tryFull ? 35000 : 18000);
 
@@ -157,12 +180,15 @@ export class StockfishWorkerClient {
             this.version = line.slice(8).trim();
           }
           if (line === 'uciok') {
-            w.postMessage(`setoption name Hash value ${this.hashMb}`);
-            w.postMessage('setoption name UCI_ShowWDL value true');
-            w.postMessage('isready');
+            try {
+              w.postMessage(`setoption name Hash value ${this.hashMb}`);
+              w.postMessage('setoption name UCI_ShowWDL value true');
+              w.postMessage('isready');
+            } catch (err) { this.invalidateWorker(new Error(String(err))); }
           } else if (line === 'readyok' && !readySeen) {
             readySeen = true;
             clearTimeout(timeout);
+            this.initTimer = null;
             this.onLoadProgress?.(`${this.version} ready (${this.activeVariant === 'full' ? 'Full NNUE' : 'Lite'})`, 100);
             this.initReject = null;
             resolve();
@@ -174,6 +200,8 @@ export class StockfishWorkerClient {
             if (this.stopped) { this.stopped(); return; }
             const parts = line.split(/\s+/);
             const bestMove = parts[1] ?? '';
+            if (this.searchTimer) clearTimeout(this.searchTimer);
+            this.searchTimer = null;
             const res = this.pendingResolve;
             this.pendingResolve = null;
             this.pendingReject = null;
@@ -193,18 +221,18 @@ export class StockfishWorkerClient {
         w.onerror = (e) => {
           clearTimeout(timeout);
           if (!readySeen && !this.disposed && this.worker === w) {
-            if (tryFull) { this.worker = null; w.terminate(); this.releaseBlobUrls(); this.onLoadProgress?.('Full NNUE worker error — falling back to Lite.', null); void boot(false); }
-            else reject(new Error(e.message || 'Stockfish worker error'));
+            if (tryFull) { this.worker = null; w.terminate(); this.releaseBlobUrls(); this.onLoadProgress?.('Full NNUE worker error — falling back to Lite.', null); void boot(false).catch(reject); }
+            else this.invalidateWorker(new Error(e.message || 'Stockfish worker error'));
           } else if (!this.disposed && this.worker === w) {
-            this.pendingReject?.(new Error(e.message || 'Stockfish worker error'));
-            this.pendingReject = null;
-            this.pendingResolve = null;
-            this.stopped?.();
+            this.invalidateWorker(new Error(e.message || 'Stockfish worker error'));
           }
         };
         w.postMessage('uci');
       };
-      void boot(this.variant === 'full');
+      void boot(this.variant === 'full').catch(err => reject(err));
+    }).catch(err => {
+      this.invalidateWorker(err instanceof Error ? err : new Error(String(err)));
+      throw err;
     });
     return this.readyPromise;
   }
@@ -278,6 +306,9 @@ export class StockfishWorkerClient {
     if (generation !== this.searchGeneration || this.disposed) throw new Error('CANCELLED');
     await this.cancelSearch();
     if (generation !== this.searchGeneration || this.disposed) throw new Error('CANCELLED');
+    if (this.resetReady) this.invalidateWorker(new Error('CANCELLED'));
+    await this.init();
+    if (generation !== this.searchGeneration || this.disposed) throw new Error('CANCELLED');
     const w = this.worker!;
     this.currentTurn = params.fen.split(' ')[1] === 'b' ? 'b' : 'w';
     this.linesByPv.clear();
@@ -285,22 +316,31 @@ export class StockfishWorkerClient {
     this.onLineCallback = params.onLine;
     this.searchStart = Date.now();
 
-    if (params.resetHash) w.postMessage('ucinewgame');
-    w.postMessage(`setoption name MultiPV value ${params.multipv ?? 1}`);
-    w.postMessage(`setoption name Skill Level value ${Math.max(0, Math.min(20,params.skillLevel ?? 20))}`);
+    try {
+      if (params.resetHash) w.postMessage('ucinewgame');
+      w.postMessage(`setoption name MultiPV value ${params.multipv ?? 1}`);
+      w.postMessage(`setoption name Skill Level value ${Math.max(0, Math.min(20,params.skillLevel ?? 20))}`);
+    } catch (err) { this.invalidateWorker(new Error(String(err))); throw err; }
     if (params.resetHash) {
-      await new Promise<void>(resolve => {
-        this.resetReady = () => { this.resetReady = null; resolve(); };
-        w.postMessage('isready');
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => this.invalidateWorker(new Error('Stockfish readiness timed out.')), 10_000);
+        const clear = () => { clearTimeout(timer); this.resetReady = null; this.resetReject = null; };
+        this.resetReady = () => { clear(); resolve(); };
+        this.resetReject = err => { clear(); reject(err); };
+        try { w.postMessage('isready'); } catch (err) { this.invalidateWorker(new Error(String(err))); }
       });
       if (generation !== this.searchGeneration || this.disposed) throw new Error('CANCELLED');
     }
     return new Promise<SearchResult>((resolve, reject) => {
       this.pendingResolve = resolve;
       this.pendingReject = reject;
+      this.searchTimer = setTimeout(() => this.invalidateWorker(new Error('Stockfish search timed out.')),
+        params.movetimeMs ? Math.max(15_000, params.movetimeMs + 10_000) : 120_000);
+      try {
       w.postMessage(`position fen ${params.initialFen ?? params.fen}${params.history?.length ? ` moves ${params.history.join(' ')}` : ''}`);
       if (params.movetimeMs) w.postMessage(`go movetime ${params.movetimeMs}`);
       else w.postMessage(`go depth ${params.depth ?? 10}${params.nodes ? ` nodes ${Math.floor(params.nodes)}` : ''}${params.searchmoves?.length ? ` searchmoves ${params.searchmoves.join(' ')}` : ''}`);
+      } catch (err) { this.invalidateWorker(new Error(String(err))); }
     });
   }
 
@@ -308,39 +348,35 @@ export class StockfishWorkerClient {
     if (this.stopPromise) return this.stopPromise;
     if (!this.worker || !this.pendingResolve) return Promise.resolve();
     const worker = this.worker;
+    if (this.searchTimer) clearTimeout(this.searchTimer);
+    this.searchTimer = null;
     this.pendingResolve = null;
     this.pendingReject?.(new Error('CANCELLED'));
     this.pendingReject = null;
     // UCI emits bestmove after stop. Wait for that message so an older search
     // cannot satisfy the next promise or put obsolete PVs on the board.
     this.stopPromise = new Promise<void>(resolve => {
+      const timer = setTimeout(() => this.invalidateWorker(new Error('Stockfish stop timed out.')), 5_000);
       this.stopped = () => {
+        clearTimeout(timer);
         this.stopped = null;
         this.stopPromise = null;
         resolve();
       };
-      worker.postMessage('stop');
+      try { worker.postMessage('stop'); } catch (err) { queueMicrotask(() => this.invalidateWorker(new Error(String(err)))); }
     });
     return this.stopPromise;
   }
 
   stop(): void {
     this.searchGeneration++;
+    if (this.resetReady) this.invalidateWorker(new Error('CANCELLED'));
     void this.cancelSearch();
   }
 
   dispose(): void {
     this.disposed = true;
-    this.resetReady?.();
-    this.initReject?.(new Error('CANCELLED'));
-    this.initReject = null;
-    this.pendingReject?.(new Error('CANCELLED'));
-    this.pendingReject = null;
-    this.stop();
-    this.stopped?.();
-    this.worker?.terminate();
-    this.worker = null;
-    this.releaseBlobUrls();
-    this.readyPromise = null;
+    this.searchGeneration++;
+    this.invalidateWorker(new Error('CANCELLED'));
   }
 }

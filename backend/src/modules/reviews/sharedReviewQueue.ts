@@ -1,3 +1,4 @@
+import { trackRequestWork, isRequestDraining } from '../../runtime/shutdownDrain.js';
 import { readFileSync } from 'node:fs';
 import { freemem } from 'node:os';
 import type { AscendraStore } from '../../store/inMemoryStore.js';
@@ -32,7 +33,7 @@ export class SharedReviewQueue {
     private available=(launch:boolean)=>memoryHeadroom()>=(launch?200:48)*1024*1024,
     private botEngineBusy:()=>boolean=()=>false){}
   private canAnalyze(launch:boolean){
-    if(!this.available(launch)||this.botEngineBusy())return false;
+    if(isRequestDraining()||!this.available(launch)||this.botEngineBusy())return false;
     const recent=Date.now()-30000;
     for(const m of this.store.matches.values()){
       if((m.status!=='active'&&m.status!=='waiting_for_players')||m.verificationLevel!=='server_authoritative')continue;
@@ -59,7 +60,7 @@ export class SharedReviewQueue {
     if(!this.canAnalyze(true)||this.jobs.size>=3||[...this.jobs.values()].some(j=>j.owner===viewerId))return {status:'unavailable',reason:'Shared engine busy'};
     const created:Job={match,level,owner:viewerId,status:'queued',done:0};
     this.jobs.set(key,created);
-    void this.drain();
+    void trackRequestWork(this.drain());
     return {status:created.status,done:0,total:match.moves.length};
   }
   private async drain(){
@@ -72,7 +73,7 @@ export class SharedReviewQueue {
         try {
           if(!this.canAnalyze(true))throw new Error('Gameplay priority');
           const record=await this.analyze(job.match,job.level,n=>{job.done=n;},()=>this.canAnalyze(false));
-          if(this.store.matches.get(job.match.id)!==job.match)throw new Error('Match removed during analysis');
+          if(isRequestDraining()||this.store.matches.get(job.match.id)!==job.match)throw new Error('Match removed during analysis');
           const saved=this.store.saveGameReview(job.match.id,null,record);
           try{await this.persist?.();}catch(err){
             if(saved.accepted&&saved.review){

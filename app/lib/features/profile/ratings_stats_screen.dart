@@ -120,7 +120,7 @@ class _RatingsStatsScreenState extends ConsumerState<RatingsStatsScreen> {
                         child: Text(
                           points.isEmpty
                               ? 'Play ranked games to build your rating history.'
-                              : '1 rated game recorded (${points.first.rating.round()}). Play one more for a trend graph.',
+                              : '1 rating point recorded (${points.first.rating.round()}). More history is needed for a trend graph.',
                           textAlign: TextAlign.center,
                           style: TextStyle(fontSize: 12.5, color: scheme.onSurfaceVariant),
                         ),

@@ -461,6 +461,29 @@ export const PlayOnlinePage: React.FC = () => {
     }
   }, [lastAbortedMatchId, lastAbortedMatchReason, match?.id, requestedMatchId, clearLastAbortedMatchId]);
 
+  // Lightweight draw events can arrive before the corresponding REST state.
+  // Advance the same revision fence, not a separate client-side optimistic flag.
+  const applyDrawEvent = (data:any, declined = false) => {
+    const m = data?.match ?? data;
+    const mid = m?.id ?? m?.matchId;
+    const confirmed = confirmedRef.current;
+    if (!mid || confirmed?.id !== mid || !confirmed.active || endedHandledRef.current === mid) return;
+    const rev = Number(m.revision ?? 0);
+    if (!Number.isFinite(rev) || rev < lastRevisionRef.current) return;
+    lastRevisionRef.current = Math.max(lastRevisionRef.current, rev);
+    const offered = Object.prototype.hasOwnProperty.call(m, 'drawOfferedBy') ? m.drawOfferedBy : declined ? null : m.by;
+    setDrawSent(offered === user?.id);
+    setDrawIncoming(Boolean(offered && offered !== user?.id));
+    const ply = Number(m.plyCount ?? confirmed.ply);
+    if (Number.isFinite(ply) && ply > confirmed.ply) socket?.emit('match:join', {matchId: mid});
+  };
+  const sendDrawAction = (action:'offer_draw'|'decline_draw') => {
+    if (!socket || !match?.id) return;
+    socket.emit(`match:${action}`, {matchId:match.id}, (ack:any) => {
+      if (ack?.ok === true) applyDrawEvent(ack.match ?? {...ack,matchId:match.id}, action === 'decline_draw');
+    });
+  };
+
   // Subscribe to Socket.IO events on the shared connection
   useEffect(() => {
     if (!user || !socket) return;
@@ -556,8 +579,8 @@ export const PlayOnlinePage: React.FC = () => {
     const onMoved = (data: any) => applyMatchRef.current(data, false, 'move');
     const onEnded = (data: any) => applyMatchRef.current(data, true);
     const onTerminalPreview = (data: any) => applyMatchRef.current(data, false, 'state');
-    const onDrawOffered = (data: any) => { if (data.by !== user.id) setDrawIncoming(true); };
-    const onDrawDeclined = () => { setDrawIncoming(false); setDrawSent(false); };
+    const onDrawOffered = (data: any) => applyDrawEvent(data, false);
+    const onDrawDeclined = (data: any) => applyDrawEvent(data, true);
     const onOppDisc = (data: any) => {
       if (data?.userId && data.userId !== user.id) {
         resetQueuedMoves();
@@ -1004,7 +1027,7 @@ export const PlayOnlinePage: React.FC = () => {
                 Opponent offered a draw.
                 <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
                   <button className="btn btn-primary btn-sm" onClick={() => socket?.emit('match:accept_draw', { matchId: match.id })}>Accept</button>
-                  <button className="btn btn-sm" onClick={() => { socket?.emit('match:decline_draw', { matchId: match.id }); setDrawIncoming(false); }}>Decline</button>
+                  <button className="btn btn-sm" onClick={() => sendDrawAction('decline_draw')}>Decline</button>
                 </div>
               </div>
             )}
@@ -1020,7 +1043,7 @@ export const PlayOnlinePage: React.FC = () => {
             {(isPlaying || status === 'waiting_opponent') && (
               <div className="online-game-controls" style={{ display: 'grid', gridTemplateColumns: status === 'active' && !isAiMatch ? '1fr 1fr' : '1fr', gap: 8 }}>
                 {status === 'active' && !isAiMatch && (
-                  <button className="btn btn-sm" disabled={drawSent} onClick={() => { socket?.emit('match:offer_draw', { matchId: match.id }); setDrawSent(true); }}>
+                  <button className="btn btn-sm" disabled={drawSent} onClick={() => sendDrawAction('offer_draw')}>
                     <Handshake size={15} /> {drawSent ? 'Draw Sent' : 'Draw'}
                   </button>
                 )}

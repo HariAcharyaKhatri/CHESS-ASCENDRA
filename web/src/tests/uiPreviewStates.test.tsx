@@ -16,7 +16,7 @@ vi.mock('../components/CountryFlag',()=>({CountryFlag:()=>null}));
 vi.mock('../components/ChessBoard',()=>({ChessBoard:()=>null}));
 import {HomePage} from '../pages/HomePage';
 import {FriendsPage} from '../pages/SocialAndRoomsPages';
-import {GameHistoryPage,HumanProfilePage} from '../pages/ProfilesAndHistoryPages';
+import {AiProfilePage,GameHistoryPage,HumanProfilePage} from '../pages/ProfilesAndHistoryPages';
 
 function deferred<T>() { let resolve!:(v:T)=>void; let reject!:(e:unknown)=>void;
   const promise = new Promise<T>((r,j)=>{resolve=r;reject=j;});return {promise,resolve,reject};}
@@ -66,6 +66,25 @@ describe('UI loading and privacy regressions',()=>{
     searchFail=false;
     fireEvent.click(screen.getByRole('button',{name:'Retry search'}));
     await screen.findByText(/No players matched/);
+  });
+  it('Social displays successful friends even if notification request is stalled',async()=>{
+    const pending=deferred<any>();
+    mocks.apiRequest.mockImplementation((url:string)=>url.endsWith('/notifications')?pending.promise:Promise.resolve({friends:[]}));
+    render(<MemoryRouter><FriendsPage/></MemoryRouter>);
+    await screen.findByText('No friends added yet.');
+  });
+  it('AI profiles discard old route data, recover with retry, and show online stats',async()=>{
+    const old=deferred<any>(); let failed=true;
+    mocks.apiRequest.mockImplementation((url:string)=>url.endsWith('/old')?old.promise:failed?Promise.reject(new Error('offline')):Promise.resolve({displayName:'New AI',onlineStats:{games:2,wins:0,losses:2,draws:0},totalGames:1,calibratedStrengthElo:1200}));
+    render(<MemoryRouter initialEntries={['/ai/old']}><Link to="/ai/new">Other AI</Link><Routes><Route path="/ai/:aiId" element={<AiProfilePage/>}/></Routes></MemoryRouter>);
+    fireEvent.click(screen.getByRole('link',{name:'Other AI'}));
+    await screen.findByText('offline');
+    failed=false;
+    fireEvent.click(screen.getByRole('button',{name:'Retry'}));
+    await screen.findByText('New AI');
+    expect(screen.getByText(/Rated Games: 1/)).toBeTruthy();
+    await act(async()=>old.resolve({displayName:'Old AI'}));
+    expect(screen.queryByText('Old AI')).toBeNull();
   });
   it('Profile hides private friend/game counts, including returned stale rows, and rejects older route responses',async()=>{
     const old=deferred<any>();

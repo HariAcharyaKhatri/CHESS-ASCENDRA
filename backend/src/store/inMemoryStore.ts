@@ -17,7 +17,7 @@ import {
 import { calculatePlayerLevel, computeBotReward, computeOnlineReward } from '../modules/economy/economyService.js';
 import { captureOnlineRewardTier, economyWithOnlineRewardTier } from '../modules/economy/onlineRewardPolicy.js';
 import { createInitialRating } from '../modules/ratings/glicko2.js';
-import { CATEGORY_RATING_SYSTEM, RATING_CATEGORIES, categoryRatingAfter, classifyTimeControl, scoreForMatch, type CategoryRatingPoint, type CategoryRatingMigrationBackup } from '../modules/ratings/categoryRatings.js';
+import { CATEGORY_RATING_SYSTEM, RATING_CATEGORIES, categoryRatingAfter, canonicalTimeControlLabel, classifyTimeControl, scoreForMatch, type CategoryRatingPoint, type CategoryRatingMigrationBackup } from '../modules/ratings/categoryRatings.js';
 import { evaluateArmyUnlock, evaluateOnlineGate, resolveAetherionTitles } from '../modules/armies/unlockEvaluator.js';
 import { replayAndValidateMoves, validateAndApplyMove, adjudicateTimeout, validateFenString, isStandardStartFen, STANDARD_START_FEN, countPositionRepetitions, getHalfmoveClock } from '../modules/chess/chessRules.js';
 import { selectBotMove } from '../modules/chess/botEngine.js';
@@ -152,6 +152,7 @@ export class AscendraStore {
   public readonly matches = new Map<string, MatchRecord>();
   // Transient transport fence, never loaded/saved as account or match data.
   public readonly pendingOnlineSettlements = new Set<string>();
+  public readonly pendingOnlineCreations = new Set<string>();
   public readonly onlineSettlementInFlight = new Map<string, Promise<void>>();
   public readonly botMoveIdempotency = new Map<string, BotMoveIdempotencyRecord>();
   public readonly xpTransactions: XpTransactionRecord[] = [];
@@ -186,6 +187,8 @@ export class AscendraStore {
   public readonly accountDeletionRequests: AccountDeletionRequestRecord[] = [];
   public emitToUser?: (userId: string, event: string, payload: unknown) => void;
   public onMatchAborted?: (matchId: string) => void;
+  /** Realtime transports must revoke old sockets synchronously when credentials change. */
+  public onCredentialVersionChanged?: (userId: string) => void;
 
   public logLifecycle(event: string, data: Record<string, unknown> = {}) {
     if (process.env.NODE_ENV === 'test') return;
@@ -253,8 +256,24 @@ export class AscendraStore {
     if (this.areUsersBlocked(a, b)) {
       throw new DomainError(403, 'Cannot play against this player', 'USER_BLOCKED');
     }
+    this.assertNoPendingOnlineSettlement(a);
+    this.assertNoPendingOnlineSettlement(b);
     if (this.getActiveCompetitiveMatchForUser(a) || this.getActiveCompetitiveMatchForUser(b)) {
       throw new DomainError(409, 'One of the players already has an active or waiting match', 'ALREADY_IN_MATCH');
+    }
+  }
+
+  public hasPendingOnlineSettlement(userId: string): boolean {
+    for (const id of this.pendingOnlineSettlements) {
+      const match = this.matches.get(id);
+      if (match && (match.whiteUserId === userId || match.blackUserId === userId)) return true;
+    }
+    return false;
+  }
+
+  public assertNoPendingOnlineSettlement(userId: string): void {
+    if (this.hasPendingOnlineSettlement(userId)) {
+      throw new DomainError(409, 'Your previous match result is still being saved. Please retry shortly.', 'MATCH_SETTLING');
     }
   }
 
@@ -358,6 +377,7 @@ export class AscendraStore {
     user.isGuest = false;
     user.emailVerified = false;
     user.tokenVersion = (user.tokenVersion ?? 1) + 1;
+    this.onCredentialVersionChanged?.(user.id);
     user.passwordChangedAt = new Date().toISOString();
     return user;
   }
@@ -1934,7 +1954,7 @@ export class AscendraStore {
       mode: params.mode,
       origin: params.origin ?? 'matchmaking',
       timeCategory,
-      timeControlLabel: params.timeControlLabel,
+      timeControlLabel: canonicalTimeControlLabel(params.initialSeconds, params.incrementSeconds),
       initialSeconds: params.initialSeconds,
       incrementSeconds: params.incrementSeconds,
       whiteUserId: params.whiteUserId,
@@ -2012,13 +2032,14 @@ export class AscendraStore {
     if (aiOpponentChanging(this,params.aiIdentityId)) throw new DomainError(409,'AI configuration updating','AI_OFFER_EXPIRED');
     if (this.users.get(uid)?.status !== 'active') throw new DomainError(403, 'Account unavailable');
     if (!ai?.active) throw new DomainError(404, 'AI opponent not available');
+    this.assertNoPendingOnlineSettlement(uid);
     if (this.getActiveCompetitiveMatchForUser(uid)) throw new DomainError(409, 'Already in an active match', 'ALREADY_IN_MATCH');
     if (params.initialSeconds <= 0) throw new DomainError(400, 'Timed match required');
     const now = Date.now();
     const waiting = Boolean(params.requireReadiness);
     const match: MatchRecord = {
       id: crypto.randomUUID(), mode: params.mode, origin: 'matchmaking', timeCategory: classifyTimeControl(params.initialSeconds, params.incrementSeconds),
-      timeControlLabel: params.timeControlLabel, initialSeconds: params.initialSeconds,
+      timeControlLabel: canonicalTimeControlLabel(params.initialSeconds, params.incrementSeconds), initialSeconds: params.initialSeconds,
       incrementSeconds: params.incrementSeconds,
       whiteUserId: params.color === 'white' ? uid : null,
       blackUserId: params.color === 'black' ? uid : null,
@@ -2060,6 +2081,7 @@ export class AscendraStore {
     if (match.whiteUserId !== userId && match.blackUserId !== userId) {
       throw new DomainError(403, 'Not a participant in this match');
     }
+    if (this.pendingOnlineCreations.has(matchId)) throw new DomainError(409, 'Match is still being prepared', 'MATCH_PREPARING');
     if (match.status === 'active') {
       return { startedNow: false, alreadyStarted: true, noChange: true, match };
     }
@@ -2135,6 +2157,10 @@ export class AscendraStore {
 
     // Delete match & any linked analysis jobs / pending challenge refs cleanly
     this.matches.delete(matchId);
+    this.pendingOnlineCreations.delete(matchId);
+    for (const [code, room] of this.privateRooms) {
+      if (room.matchId === matchId) this.privateRooms.delete(code);
+    }
     for (const [jobId, job] of this.analysisJobs.entries()) {
       if (job.matchId === matchId) this.analysisJobs.delete(jobId);
     }
@@ -2414,8 +2440,8 @@ export class AscendraStore {
 
     const elapsedList = match.moves.map((m) => m.elapsedMs);
 
-    const wRecentQuick = this.countRecentQuickLosses(wId);
-    const bRecentQuick = this.countRecentQuickLosses(bId);
+    const wRecentQuick = this.countRecentQuickLosses(wId, match.id);
+    const bRecentQuick = this.countRecentQuickLosses(bId, match.id);
     const pairCount = this.countRecentPairGames(wId, bId);
 
     const wScreen = screenMatchForFairPlay(this.config.economy, {
@@ -2609,7 +2635,7 @@ export class AscendraStore {
       plyCount: match.moves.length,
       terminationReason: match.terminationReason ?? 'unknown',
       moveElapsedMs: match.moves.filter(m => (m.ply % 2 === 1) === humanWhite).map(m => m.elapsedMs),
-      recentQuickLossesInWindow: isQuickLoss ? Math.max(0, this.countRecentQuickLosses(uid) - 1) : 0,
+      recentQuickLossesInWindow: isQuickLoss ? this.countRecentQuickLosses(uid, match.id) : 0,
       recentGamesVsSameOpponent: pairCount,
       playerReportCount: this.countReportsAgainst(uid),
     });
@@ -2713,7 +2739,7 @@ export class AscendraStore {
           userId: uid, opponentUserId: ai?.id ?? (white ? b : w),
           mode:match.mode, plyCount:match.moves.length, terminationReason:match.terminationReason ?? 'unknown',
           moveElapsedMs:match.moves.filter(m => (m.ply % 2 === 1) === white).map(m => m.elapsedMs),
-          recentQuickLossesInWindow: quickLoss ? Math.max(0,this.countRecentQuickLosses(uid)-1) : 0,
+          recentQuickLossesInWindow: quickLoss ? this.countRecentQuickLosses(uid, match.id) : 0,
           recentGamesVsSameOpponent:prior, playerReportCount:this.countReportsAgainst(uid),
         });
         return screened.recommendedAction !== 'clear';
@@ -2765,12 +2791,21 @@ export class AscendraStore {
     if (wasPending || (repairLegacyClear && applied)) this.releasePendingCounters(match);
   }
 
-  private countRecentQuickLosses(userId: string): number {
+  private countRecentQuickLosses(userId: string, excludeMatchId: string): number {
     const windowMs = this.config.economy.antiFarming.repeatedQuickLossWindowMinutes * 60 * 1000;
     const cutoff = Date.now() - windowMs;
     let count = 0;
     for (const m of this.matches.values()) {
-      if (m.status !== 'completed' || !m.completedAt) continue;
+      // The screening engine adds the current loss itself. Only count prior
+      // authoritative ranked games, not imported/offline/practice records.
+      if (m.id === excludeMatchId || m.status !== 'completed' || !m.completedAt ||
+          m.mode !== 'ranked_online' || m.fairPlayStatus === 'invalidated' ||
+          m.isCustomPosition || !isStandardStartFen(m.initialFen) ||
+          m.timeCategory === 'untimed' || m.moves.length < 2) continue;
+      const human = m.verificationLevel === 'human_online_authoritative' &&
+        Boolean(m.whiteUserId && m.blackUserId && m.whiteUserId !== m.blackUserId &&
+          !m.aiIdentityId && !m.botId);
+      if (!human && !this.isOnlineAiMatch(m)) continue;
       if (Date.parse(m.completedAt) < cutoff) continue;
       if (m.terminationReason !== 'resignation') continue;
       if (m.moves.length > this.config.economy.antiFarming.suspiciousResignPliesThreshold) continue;
@@ -3285,6 +3320,7 @@ export class AscendraStore {
     mode: 'ranked' | 'casual' = 'ranked',
     rematchOfMatchId?: string,
   ) {
+    timeControlLabel = canonicalTimeControlLabel(initialSeconds, incrementSeconds);
     assertFeature(this,'friend');
     for (const id of [challengerId,opponentId]) {
       assertPlayerAllowed(this,id,'friend');
@@ -3310,7 +3346,7 @@ export class AscendraStore {
       const prior = this.eligibleRematchSource(rematchOfMatchId, challengerId);
       const other = prior.whiteUserId === challengerId ? prior.blackUserId : prior.whiteUserId;
       if (prior.aiIdentityId || prior.botId || other !== opponentId ||
-          prior.initialSeconds !== initialSeconds || prior.incrementSeconds !== incrementSeconds || prior.timeControlLabel !== timeControlLabel) {
+          prior.initialSeconds !== initialSeconds || prior.incrementSeconds !== incrementSeconds) {
         throw new DomainError(403, 'Rematch must use the same prior opponent and time control');
       }
     } else if (!isMutualFriend) {
@@ -3321,6 +3357,8 @@ export class AscendraStore {
       throw new DomainError(403, 'This friend is not accepting challenges right now.', 'CHALLENGES_DISABLED');
     }
     // Prevent starting a challenge while already in an active competitive game
+    this.assertNoPendingOnlineSettlement(challengerId);
+    this.assertNoPendingOnlineSettlement(opponentId);
     if (this.getActiveCompetitiveMatchForUser(challengerId)) {
       throw new DomainError(409, 'Finish your current online match before sending a challenge.', 'ALREADY_IN_MATCH');
     }
@@ -3334,7 +3372,7 @@ export class AscendraStore {
         if (rematchOfMatchId && (existing.rematchOfMatchId !== rematchOfMatchId || existing.mode !== mode)) {
           throw new DomainError(409, 'Another challenge is already pending with this player.', 'CHALLENGE_PENDING');
         }
-        return {...existing, serverTimestampMs: Date.now()};
+        return {...existing, timeControlLabel: canonicalTimeControlLabel(existing.initialSeconds, existing.incrementSeconds), serverTimestampMs: Date.now()};
       }
     }
 
@@ -3440,6 +3478,7 @@ export class AscendraStore {
           const av = sp?.avatarVersion ?? 0;
           incoming.push({
             ...ch,
+            timeControlLabel: canonicalTimeControlLabel(ch.initialSeconds, ch.incrementSeconds),
             serverTimestampMs: Date.now(),
             username: sender.username,
             challengerUsername: sender.username,
@@ -3457,6 +3496,7 @@ export class AscendraStore {
         if (receiver) {
           outgoing.push({
             ...ch,
+            timeControlLabel: canonicalTimeControlLabel(ch.initialSeconds, ch.incrementSeconds),
             serverTimestampMs: Date.now(),
             username: receiver.username,
             playerCode: receiver.playerCode,
@@ -3474,6 +3514,7 @@ export class AscendraStore {
     if (!ch || (ch.opponentId !== userId && ch.challengerId !== userId)) {
       throw new DomainError(404, 'Challenge not found');
     }
+    ch.timeControlLabel = canonicalTimeControlLabel(ch.initialSeconds, ch.incrementSeconds);
     // Idempotent accept: repeated click/retry returns the existing match safely!
     if (accept && ch.status === 'accepted' && ch.opponentId === userId && ch.matchId) {
       const existingMatch = this.matches.get(ch.matchId);
@@ -3520,7 +3561,8 @@ export class AscendraStore {
     if (ch.rematchOfMatchId) {
       prior = this.eligibleRematchSource(ch.rematchOfMatchId, ch.challengerId);
       const other = prior.whiteUserId === ch.challengerId ? prior.blackUserId : prior.whiteUserId;
-      if (prior.aiIdentityId || prior.botId || other !== ch.opponentId) {
+      if (prior.aiIdentityId || prior.botId || other !== ch.opponentId ||
+          prior.initialSeconds !== ch.initialSeconds || prior.incrementSeconds !== ch.incrementSeconds) {
         ch.status = 'cancelled';
         throw new DomainError(403, 'Invalid rematch');
       }
@@ -3534,6 +3576,8 @@ export class AscendraStore {
       ch.status = 'cancelled';
       throw new DomainError(403, 'Friendship is no longer active');
     }
+    this.assertNoPendingOnlineSettlement(ch.challengerId);
+    this.assertNoPendingOnlineSettlement(ch.opponentId);
     if (this.getActiveCompetitiveMatchForUser(ch.challengerId) || this.getActiveCompetitiveMatchForUser(ch.opponentId)) {
       throw new DomainError(409, 'One of the players is already in an active match', 'ALREADY_IN_MATCH');
     }
@@ -3618,6 +3662,7 @@ export class AscendraStore {
     }
     user.passwordHash = opts?.newPasswordHashOverride ?? hashPassword(newPassword);
     user.tokenVersion = (user.tokenVersion ?? 1) + 1;
+    this.onCredentialVersionChanged?.(user.id);
     user.passwordChangedAt = new Date().toISOString();
     for (const tok of this.passwordResetTokens.values()) {
       if (tok.userId === userId && !tok.usedAt) {
@@ -3688,6 +3733,7 @@ export class AscendraStore {
     record.usedAt = nowIso;
     user.passwordHash = newPasswordHashOverride ?? hashPassword(newPassword);
     user.tokenVersion = (user.tokenVersion ?? 1) + 1;
+    this.onCredentialVersionChanged?.(user.id);
     user.passwordChangedAt = nowIso;
     for (const tok of this.passwordResetTokens.values()) {
       if (tok.userId === user.id && !tok.usedAt) {
@@ -3803,6 +3849,10 @@ export class AscendraStore {
       ? recoverMoveHistory(match.initialFen, match.moves, match.currentFen) : null;
     return {
       ...match,
+      ...(Number.isSafeInteger(match.initialSeconds) && match.initialSeconds > 0 &&
+          Number.isSafeInteger(match.incrementSeconds) && match.incrementSeconds >= 0 &&
+          ['ranked_online','casual_online','friend_online'].includes(match.mode)
+        ? { timeControlLabel: canonicalTimeControlLabel(match.initialSeconds, match.incrementSeconds) } : {}),
       ...((match.status === 'active' || match.status === 'waiting_for_players') && ['ranked_online','casual_online','friend_online'].includes(match.mode)
         ? { disconnectGraceSeconds: this.onlineDisconnectGraceSeconds(match) } : {}),
       ...(legacy ?? {}),
@@ -3826,14 +3876,17 @@ export class AscendraStore {
   public getPrivateRoom(roomCode: string): PrivateRoomRecord | undefined {
     const code = roomCode.trim().toUpperCase();
     const room = this.privateRooms.get(code);
-    if (room?.status === 'open' && !room.matchId && Date.now() - Date.parse(room.createdAt) >= 30 * 60_000) {
+    if (room && ((room.status === 'open' && !room.matchId && Date.now() - Date.parse(room.createdAt) >= 30 * 60_000) ||
+        (room.status === 'started' && (!room.matchId || !this.matches.has(room.matchId))))) {
       this.privateRooms.delete(code);
       return undefined;
     }
+    if (room) room.timeControlLabel = canonicalTimeControlLabel(room.initialSeconds, room.incrementSeconds);
     return room;
   }
 
   public createPrivateRoom(hostUserId: string, timeControlLabel: string, initialSeconds: number, incrementSeconds: number, mode: 'ranked' | 'casual' = 'casual') {
+    timeControlLabel = canonicalTimeControlLabel(initialSeconds, incrementSeconds);
     assertFeature(this,'room');
     assertPlayerAllowed(this,hostUserId,'friend');
     if (mode === 'ranked') assertPlayerAllowed(this,hostUserId,'ranked');
@@ -3868,6 +3921,10 @@ export class AscendraStore {
     if (!room) return false;
     if (room.hostUserId !== userId) {
       throw new DomainError(403, 'Only the host can cancel this room');
+    }
+    if (room.status === 'started' && (!room.matchId || !this.matches.has(room.matchId))) {
+      this.privateRooms.delete(code);
+      return true;
     }
     if (room.status !== 'open' || room.matchId) {
       // Never invalidate an active match!
@@ -3975,6 +4032,14 @@ export class AscendraStore {
     const user = this.users.get(userId);
     const profile = this.profiles.get(userId);
     if (!user || !profile) throw new DomainError(404, 'Profile not found');
+    // Validate the entire request before changing any stored fields.
+    if (patch.countryCode !== undefined && !isValidCountryCode(patch.countryCode)) {
+      throw new DomainError(400, 'Unsupported ISO country code');
+    }
+    const cleanDisplay = patch.displayName?.trim();
+    if (cleanDisplay !== undefined && (cleanDisplay.length < 2 || cleanDisplay.length > 32)) {
+      throw new DomainError(400, 'Display name must be 2–32 characters');
+    }
     if (patch.username !== undefined) {
       const check = validateUsername(patch.username);
       if (!check.valid) throw new DomainError(400, check.error ?? 'Invalid username');
@@ -3984,13 +4049,7 @@ export class AscendraStore {
       if (taken) throw new DomainError(409, 'That username is already taken.');
       user.username = check.normalized;
     }
-    if (patch.displayName !== undefined) {
-      const clean = patch.displayName.trim();
-      if (clean.length < 2 || clean.length > 32) {
-        throw new DomainError(400, 'Display name must be 2–32 characters');
-      }
-      profile.displayName = clean;
-    }
+    if (cleanDisplay !== undefined) profile.displayName = cleanDisplay;
     const prevPrefs = (profile.preferences ?? {}) as Record<string, unknown>;
     let prefsDirty = false;
     const nextPrefs: Record<string, unknown> = { ...prevPrefs };
@@ -4010,9 +4069,6 @@ export class AscendraStore {
       profile.preferences = nextPrefs;
     }
     if (patch.countryCode !== undefined) {
-      if (!isValidCountryCode(patch.countryCode)) {
-        throw new DomainError(400, 'Unsupported ISO country code');
-      }
       profile.countryCode = patch.countryCode.trim().toUpperCase();
     }
     if (patch.favoriteOpening !== undefined) {
@@ -4072,10 +4128,11 @@ export class AscendraStore {
     return 'none';
   }
 
-  public getRatingHistoryForUser(userId: string) {
+  public getRatingHistoryForUser(userId: string, viewerId: string | null = userId) {
     const ratings = this.ratings.get(userId);
     if (!ratings) throw new DomainError(404, 'Rating not found');
     type Point = { matchId: string; timestamp: string; rating: number; delta: number; outcome: string; source?: string };
+    type DailyPoint = { timestamp: string; rating: number; source: 'daily_aggregate'; matchId?: never; delta?: never; outcome?: never };
     const series: Record<TimeCategory, Point[]> = { bullet: [], blitz: [], rapid: [], classical: [] };
     for (const m of this.matches.values()) {
       if ((m.whiteUserId !== userId && m.blackUserId !== userId) || m.status !== 'completed' ||
@@ -4096,11 +4153,39 @@ export class AscendraStore {
       series[p.timeCategory].push({matchId:p.matchId,timestamp:p.timestamp,rating:Math.round(p.rating),
         delta:Math.round(p.delta),outcome:p.outcome,source:'phase11_replay'});
     }
-    for (const cat of RATING_CATEGORIES) series[cat].sort((a,b) => a.timestamp.localeCompare(b.timestamp) || a.matchId.localeCompare(b.matchId));
+    const canViewMatch = (matchId: string) => {
+      const m = this.matches.get(matchId);
+      if (!m) return false;
+      if (viewerId && (m.whiteUserId === viewerId || m.blackUserId === viewerId)) return true;
+      return ![m.whiteUserId, m.blackUserId].some(id =>
+        id && this.profiles.get(id)?.privacySettings?.showRecentGames === false);
+    };
+    const projected: Record<TimeCategory, (Point | DailyPoint)[]> = { bullet: [], blitz: [], rapid: [], classical: [] };
+    for (const cat of RATING_CATEGORIES) {
+      const points = series[cat].sort((a,b) => a.timestamp.localeCompare(b.timestamp) || a.matchId.localeCompare(b.matchId));
+      const days = new Map<string, Point[]>();
+      for (const point of points) {
+        const day = point.timestamp.slice(0, 10); // Persisted timestamps are UTC ISO strings.
+        const rows = days.get(day) ?? [];
+        rows.push(point);
+        days.set(day, rows);
+      }
+      for (const [day, rows] of days) {
+        // Retain permitted game points. Hidden matches contribute only a single
+        // end-of-day rating snapshot, and only if the last visible game does not
+        // already give the same end-of-day state. Never expose IDs, exact
+        // timestamps, outcomes, or per-game deltas for private matches.
+        projected[cat].push(...rows.filter(p => canViewMatch(p.matchId)));
+        const last = rows[rows.length - 1];
+        if (!canViewMatch(last.matchId)) {
+          projected[cat].push({ timestamp: day, rating: last.rating, source: 'daily_aggregate' });
+        }
+      }
+    }
     const currentRatings = Object.fromEntries(RATING_CATEGORIES.map(cat => [cat, Math.round(ratings[cat].rating)])) as Record<TimeCategory,number>;
     return { userId, ratingSystem: CATEGORY_RATING_SYSTEM, highestRatings:this.getHighestRatings(userId),
       currentRatings: { ...currentRatings, overall:currentRatings.rapid },
-      series: { ...series, overall:series.rapid } };
+      series: { ...projected, overall:projected.rapid } };
   }
 
   public getPublicHumanProfile(userId: string, viewerId?: string | null) {
@@ -4224,7 +4309,7 @@ export class AscendraStore {
     const safePage = Number.isFinite(page) ? Math.max(1, Math.trunc(page)) : 1;
     const safeLimit = Number.isFinite(limit) ? Math.max(1, Math.min(50, Math.trunc(limit))) : 20;
     const all = [...this.matches.values()]
-      .filter((m) => !this.pendingOnlineSettlements.has(m.id) && (m.whiteUserId === userId || m.blackUserId === userId))
+      .filter((m) => !this.pendingOnlineCreations.has(m.id) && !this.pendingOnlineSettlements.has(m.id) && (m.whiteUserId === userId || m.blackUserId === userId))
       .filter((m) => {
         // Match history must enforce the same participant/private-game rules as
         // GET /matches/:matchId, including when browsing someone else's profile.
@@ -4310,8 +4395,22 @@ export class AscendraStore {
       .filter((h) => h.aiIdentityId === aiId)
       .sort((a, b) => b.recordedAt.localeCompare(a.recordedAt))
       .slice(0, 60);
+    // These totals describe real authoritative online games, including casual
+    // games. Keep the stored rated counters (used for rating/leaderboards) intact.
+    const onlineStats = { games: 0, wins: 0, losses: 0, draws: 0 };
+    for (const m of this.matches.values()) {
+      if (m.aiIdentityId !== aiId || !this.isOnlineAiMatch(m) ||
+          m.status !== 'completed' || m.fairPlayStatus === 'invalidated' ||
+          this.pendingOnlineSettlements.has(m.id) || m.isCustomPosition ||
+          m.timeCategory === 'untimed' || m.moves.length < 2 ||
+          !['white_win', 'black_win', 'draw'].includes(m.outcome ?? '')) continue;
+      onlineStats.games++;
+      if (m.outcome === 'draw') onlineStats.draws++;
+      else if (m.outcome === (m.playerColor === 'white' ? 'black_win' : 'white_win')) onlineStats.wins++;
+      else onlineStats.losses++;
+    }
     const recentMatches = [...this.matches.values()]
-      .filter((m) => m.aiIdentityId === aiId && m.status === 'completed' &&
+      .filter((m) => m.aiIdentityId === aiId && m.status === 'completed' && !this.pendingOnlineSettlements.has(m.id) &&
         [m.whiteUserId, m.blackUserId].every(id => !id ||
           this.profiles.get(id)?.privacySettings?.showRecentGames !== false))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
@@ -4321,6 +4420,7 @@ export class AscendraStore {
       rating: ai.calibratedStrengthElo,
       isAi: true,
       winPercentage: ai.totalGames > 0 ? Math.round((ai.wins / ai.totalGames) * 1000) / 10 : 0,
+      onlineStats,
       ratingHistory: history,
       recentMatches,
     };
@@ -4438,7 +4538,7 @@ export class AscendraStore {
       id: matchId,
       mode: 'bot_practice',
       timeCategory: cat,
-      timeControlLabel: payload.timeControlLabel,
+      timeControlLabel: canonicalTimeControlLabel(payload.initialSeconds, payload.incrementSeconds),
       initialSeconds: payload.initialSeconds,
       incrementSeconds: payload.incrementSeconds,
       whiteUserId: payload.playerColor === 'white' ? userId : null,
@@ -4671,12 +4771,12 @@ export class AscendraStore {
     return { accepted: true, reason: 'Saved permanently to review cache.', review: saved };
   }
 
-  public getPendingAnalysisJobsForUser(userId: string, limit = 10, currentOnly = false): AnalysisJobRecord[] {
+  public getPendingAnalysisJobsForUser(userId: string, limit = 10, currentOnly = false, analysisLevel?: AnalysisLevel): AnalysisJobRecord[] {
     const now = Date.now();
     // Existing saves may predate per-participant jobs. Create an independent
     // baseline job only for eligible completed games lacking a visible review.
     for (const match of this.matches.values()) {
-      if (match.status === 'completed' && match.outcome !== 'aborted' && match.moves.length >= 2 &&
+      if (!this.pendingOnlineSettlements.has(match.id) && match.status === 'completed' && match.outcome !== 'aborted' && match.moves.length >= 2 &&
         (match.whiteUserId === userId || match.blackUserId === userId) &&
         !this.getReviewsForMatch(match.id, userId, currentOnly).preferred) {
         const job = this.ensureAnalysisJob(match, 'normal', 3, userId);
@@ -4696,9 +4796,10 @@ export class AscendraStore {
     }
     return [...this.analysisJobs.values()]
       .filter((j) => j.status === 'PENDING' || j.status === 'PAUSED' || j.status === 'QUEUED')
+      .filter((j) => analysisLevel === undefined || j.analysisLevel === analysisLevel)
       .filter((j) => {
         const m = this.matches.get(j.matchId);
-        return m && j.requestedByUserId === userId && (m.whiteUserId === userId || m.blackUserId === userId) && !this.getReviewsForMatch(m.id, userId, currentOnly)[j.analysisLevel];
+        return m && !this.pendingOnlineSettlements.has(m.id) && j.requestedByUserId === userId && (m.whiteUserId === userId || m.blackUserId === userId) && !this.getReviewsForMatch(m.id, userId, currentOnly)[j.analysisLevel];
       })
       .sort((a, b) => a.priority - b.priority || a.createdAt.localeCompare(b.createdAt))
       .slice(0, limit);
@@ -4871,6 +4972,7 @@ export class AscendraStore {
     user.passwordHash = null;
     user.status = 'deleted';
     user.tokenVersion = (user.tokenVersion ?? 1) + 1;
+    this.onCredentialVersionChanged?.(user.id);
     user.passwordChangedAt = nowIso;
 
     const profile = this.profiles.get(userId);

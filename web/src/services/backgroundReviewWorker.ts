@@ -12,7 +12,7 @@ export async function runSilentBackgroundReviewPass(opts: { isInActiveGame: bool
   const seen = new Set<string>();
   try {
     while (!cancelled()) {
-      const data = await apiRequest<{ jobs?: any[] }>('/api/v1/reviews/jobs/pending?limit=20&formulaVersion=ascendra_accuracy_v4');
+      const data = await apiRequest<{ jobs?: any[] }>('/api/v1/reviews/jobs/pending?analysisLevel=normal&limit=20&formulaVersion=ascendra_accuracy_v4');
       const job = data?.jobs?.find((j) => j.analysisLevel === 'normal'); // Full is explicitly requested from the review screen
       if (!job || cancelled() || seen.has(job.id)) break;
       seen.add(job.id);

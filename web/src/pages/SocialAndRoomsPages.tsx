@@ -44,20 +44,22 @@ export const FriendsPage: React.FC = () => {
   const [incomingStore, setIncoming] = useState<any[]>([]);
   const [outgoingStore, setOutgoing] = useState<any[]>([]);
   const [alertsStore, setAlerts] = useState<any[]>([]);
-  const [pending, setLoading] = useState(true);
+  const [pending, setLoading] = useState({ friends: true, requests: true, alerts: true });
   const [loadOwner, setLoadOwner] = useState('');
   const [loadErrors, setLoadErrors] = useState<Partial<Record<'friends'|'requests'|'alerts',string>>>({});
   const currentOwner = user?.id ?? '';
   const ownerRef = useRef(currentOwner); ownerRef.current = currentOwner;
   const generationRef = useRef(0), blockedGeneration = useRef(0);
   const loaded = Boolean(currentOwner && currentOwner === loadOwner);
-  const loading = !loaded || pending;
+  const friendsLoading = !loaded || pending.friends;
+  const requestsLoading = !loaded || pending.requests;
+  const alertsLoading = !loaded || pending.alerts;
   const errors = loaded ? loadErrors : {};
   const loadError = Object.values(errors).join(' • ');
-  const friends = loaded && !loading && !errors.friends ? friendsStore : [];
-  const incoming = loaded && !loading && !errors.requests ? incomingStore : [];
-  const outgoing = loaded && !loading && !errors.requests ? outgoingStore : [];
-  const alerts = loaded && !loading && !errors.alerts ? alertsStore : [];
+  const friends = loaded && !friendsLoading && !errors.friends ? friendsStore : [];
+  const incoming = loaded && !requestsLoading && !errors.requests ? incomingStore : [];
+  const outgoing = loaded && !requestsLoading && !errors.requests ? outgoingStore : [];
+  const alerts = loaded && !alertsLoading && !errors.alerts ? alertsStore : [];
   const blockedLoading = blockedPending || blockedOwner !== currentOwner;
   const blockedError = blockedOwner === currentOwner ? blockedLoadError : null;
   const blocked = !blockedLoading && !blockedError ? blockedStore : [];
@@ -82,17 +84,18 @@ export const FriendsPage: React.FC = () => {
     if (!currentOwner || ownerRef.current !== currentOwner) return;
     const generation = ++generationRef.current;
     const current = () => ownerRef.current === currentOwner && generationRef.current === generation;
-    setLoadOwner(currentOwner); setLoading(true); setLoadErrors({});
+    setLoadOwner(currentOwner); setLoading({friends:true,requests:true,alerts:true}); setLoadErrors({});
     setFriends([]); setIncoming([]); setOutgoing([]); setAlerts([]);
-    const [f, r, n] = await Promise.allSettled([
-      apiRequest('/api/v1/friends'), apiRequest('/api/v1/friends/requests'), apiRequest('/api/v1/notifications'),
+    const section = async (key: 'friends'|'requests'|'alerts', path: string, apply: (data:any) => void) => {
+      try { const data = await apiRequest(path); if (current()) apply(data); }
+      catch { if (current()) setLoadErrors(prev => ({...prev,[key]: `Could not load ${key}.`})); }
+      finally { if (current()) setLoading(prev => ({...prev,[key]:false})); }
+    };
+    await Promise.all([
+      section('friends','/api/v1/friends',d=>setFriends(d.friends ?? [])),
+      section('requests','/api/v1/friends/requests',d=>{setIncoming(d.incoming ?? []);setOutgoing(d.outgoing ?? []);}),
+      section('alerts','/api/v1/notifications',d=>setAlerts(d.notifications ?? []))
     ]);
-    if (!current()) return;
-    const failed: Partial<Record<'friends'|'requests'|'alerts', string>> = {};
-    if (f.status === 'fulfilled') setFriends(f.value.friends ?? []); else failed.friends = 'Could not load friends.';
-    if (r.status === 'fulfilled') { setIncoming(r.value.incoming ?? []); setOutgoing(r.value.outgoing ?? []); } else failed.requests = 'Could not load friend requests.';
-    if (n.status === 'fulfilled') setAlerts(n.value.notifications ?? []); else failed.alerts = 'Could not load alerts.';
-    setLoadErrors(failed); setLoading(false);
   };
 
   useEffect(() => {
@@ -222,7 +225,7 @@ export const FriendsPage: React.FC = () => {
               </select>
             </div>
             <p className="tiny muted">{challengeMode === 'ranked' ? 'Rated games may change your time-control Elo.' : 'Casual games do not change competitive rating.'}</p>
-            {loading && friends.length === 0 ? (
+            {friendsLoading && friends.length === 0 ? (
               <div role="status" aria-live="polite" style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '8px 0' }}>
                 <div className="skeleton" style={{ width: '80%' }} />
                 <div className="skeleton" style={{ width: '65%' }} />
@@ -319,8 +322,8 @@ export const FriendsPage: React.FC = () => {
 
       {tab === 'requests' && (
         <div className="card">
-          <h3 style={{ marginTop: 0 }}>Incoming{(loading || errors.requests) ? '' : ` (${incoming.length})`}</h3>
-          {loading && incoming.length === 0 ? (
+          <h3 style={{ marginTop: 0 }}>Incoming{(requestsLoading || errors.requests) ? '' : ` (${incoming.length})`}</h3>
+          {requestsLoading && incoming.length === 0 ? (
             <p className="muted small" role="status">Loading friend requests…</p>
           ) : errors.requests ? <p className="small muted">Friend requests unavailable. Use Retry above.</p> : incoming.length === 0 ? (
             <p className="muted small">No pending incoming requests.</p>
@@ -344,8 +347,8 @@ export const FriendsPage: React.FC = () => {
               </div>
             </div>
           ))}
-          <h3 style={{ marginTop: 14 }}>Outgoing{(loading || errors.requests) ? '' : ` (${outgoing.length})`}</h3>
-          {loading && outgoing.length === 0 ? (
+          <h3 style={{ marginTop: 14 }}>Outgoing{(requestsLoading || errors.requests) ? '' : ` (${outgoing.length})`}</h3>
+          {requestsLoading && outgoing.length === 0 ? (
             <p className="muted tiny" role="status">Loading outgoing requests…</p>
           ) : errors.requests ? <p className="small muted">Outgoing requests unavailable.</p> : outgoing.length === 0 ? <p className="muted tiny">None.</p> : outgoing.map((r) => <div key={r.id} className="small muted">{r.username} (pending)</div>)}
         </div>
@@ -425,7 +428,7 @@ export const FriendsPage: React.FC = () => {
       )}
       {tab === 'alerts' && (
         <div className="card">
-          {loading && alerts.length === 0 ? (
+          {alertsLoading && alerts.length === 0 ? (
             <p className="muted small" role="status">Loading alerts…</p>
           ) : errors.alerts ? <p className="small muted">Alerts unavailable. Use Retry above.</p> : alerts.length === 0 ? <p className="muted small">No alerts.</p> : alerts.map((a, i) => (
             <div key={a.id ?? i} style={{ padding: '8px 0', borderBottom: '1px solid var(--border-subtle)' }} className="small">

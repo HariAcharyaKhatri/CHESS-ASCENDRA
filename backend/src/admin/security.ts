@@ -1,3 +1,4 @@
+import { trackRequestWork } from '../runtime/shutdownDrain.js';
 import crypto from 'node:crypto';
 import express, { type Request, type RequestHandler, type Response } from 'express';
 import pg from 'pg';
@@ -306,7 +307,10 @@ export class AdminSecurity {
     const max=Math.max(this.tokenFloors.get(userId)??1,version);
     this.tokenFloors.set(userId,max);
     const u=this.store.users.get(userId);
-    if(u)u.tokenVersion=Math.max(u.tokenVersion??1,max);
+    if(u){
+      u.tokenVersion=Math.max(u.tokenVersion??1,max);
+      this.store.onCredentialVersionChanged?.(userId);
+    }
   }
 
   async revokePlayerSessions(client:Queryable,userId:string):Promise<number> {
@@ -328,10 +332,10 @@ export class AdminSecurity {
   }
 
   readonly requireSession:RequestHandler = (req,_res,next)=>{
-    this.authorize(req,false).then(()=>next(),next);
+    void trackRequestWork(this.authorize(req,false).then(()=>next(),next));
   };
   readonly requireStepUp:RequestHandler = (req,_res,next)=>{
-    this.authorize(req,true).then(()=>next(),next);
+    void trackRequestWork(this.authorize(req,true).then(()=>next(),next));
   };
   private async serializeSessionRefresh<T>(key:string,fn:()=>Promise<T>):Promise<T>{
     const prior=this.sessionRefreshes.get(key)??Promise.resolve();
@@ -447,7 +451,7 @@ export class AdminSecurity {
   }
 
   private registerRoutes() {
-    const route=(fn:(req:Request,res:Response)=>Promise<unknown>):RequestHandler=>(req,res,next)=>{void fn(req,res).catch(next);};
+    const route=(fn:(req:Request,res:Response)=>Promise<unknown>):RequestHandler=>(req,res,next)=>{if(!res.destroyed)void trackRequestWork(fn(req,res)).catch(next);};
     this.router.get('/access',(req,res)=>{
       const eligible=Boolean(this.ownerLogin(req));res.json({eligible,configured:eligible && this.configured});
     });

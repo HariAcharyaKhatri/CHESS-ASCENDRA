@@ -31,14 +31,25 @@ export class ApiError extends Error {
 
 export async function apiRequest<T = any>(
   path: string,
-  options: { method?: string; body?: unknown; auth?: boolean } = {},
+  options: { method?: string; body?: unknown; auth?: boolean; timeoutMs?: number } = {},
 ): Promise<T> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   const token = getStoredToken();
   if (token && options.auth !== false) {
     headers.Authorization = `Bearer ${token}`;
   }
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout>;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new ApiError(408, 'Connection timed out. Retry when available. If this was a change, verify its result before retrying.', 'REQUEST_TIMEOUT'));
+      controller.abort();
+    }, options.timeoutMs ?? 60_000);
+  });
+  try {
+  return await Promise.race([deadline, (async () => {
   const res = await fetch(`${API_BASE_URL}${path}`, {
+    signal: controller.signal,
     method: options.method ?? 'GET',
     headers,
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
@@ -59,4 +70,6 @@ export async function apiRequest<T = any>(
     throw new ApiError(res.status, json?.error ?? `HTTP ${res.status}`, json?.code, restriction);
   }
   return json as T;
+  })()]);
+  } finally { clearTimeout(timer!); }
 }

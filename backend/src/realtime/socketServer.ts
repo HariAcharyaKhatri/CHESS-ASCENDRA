@@ -1,3 +1,4 @@
+import type { ShutdownDrain } from '../runtime/shutdownDrain.js';
 import { adminPairConflict, assertFeature, assertPlayerAllowed, fallbackWaitSeconds, featureEnabled, playerRestricted } from '../admin/playerAccess.js';
 import type { Server as HttpServer } from 'node:http';
 import { Server, type Socket } from 'socket.io';
@@ -11,7 +12,7 @@ import { SocketEventLimiter } from '../security/rateLimiter.js';
 import { DomainError, type AscendraStore } from '../store/inMemoryStore.js';
 import type { MatchRecord } from '../store/types.js';
 import { terminalPreview, persistOnlineSettlement } from '../modules/chess/terminalPreview.js';
-import { legacyTimeCategory } from '../modules/ratings/categoryRatings.js';
+import { canonicalTimeControlLabel, legacyTimeCategory } from '../modules/ratings/categoryRatings.js';
 
 export const AI_FALLBACK_SECONDS: Record<TimeCategory, number> = {
   bullet: 5,
@@ -42,6 +43,7 @@ export interface SocketServerDeps {
   ensurePersisted?: () => Promise<void>;
   botEnginePool?: Pick<BotEnginePool, 'selectMove'>;
   shutdownSignal?: AbortSignal;
+  drain?: ShutdownDrain;
 }
 
 type AckFn = (response: Record<string, unknown>) => void;
@@ -181,11 +183,23 @@ export function attachSocketServer(
   });
 
   store.emitToUser = (targetUserId, event, payload) => {
+    // The user room can contain a transport authenticated before password rotation.
+    revokeInvalidSockets(targetUserId);
     io.to(`user:${targetUserId}`).emit(event, event === 'friend:challenge' && payload && typeof payload === 'object' ? {...payload,serverTimestampMs:Date.now()} : payload);
   };
 
   const queues = new Map<string, QueueTicket[]>();
   const userSockets = new Map<string, Set<string>>();
+  function revokeInvalidSockets(userId?: string): void {
+    const ids = userId ? [...(userSockets.get(userId) ?? [])] : [...io.sockets.sockets.keys()];
+    for (const id of ids) {
+      const socket = io.sockets.sockets.get(id);
+      if (!socket || requireActiveUser(socket)) continue;
+      socket.emit('auth:session_revoked', {reason:'Account security update'});
+      socket.disconnect(true); // existing disconnect listener also removes queue tickets
+    }
+  }
+  store.onCredentialVersionChanged = revokeInvalidSockets;
   const ownBotEngine = deps.botEnginePool ? null : new BotEnginePool({ forceInProcess: config.nodeEnv === 'test' });
   const botEngine = deps.botEnginePool ?? ownBotEngine!;
   const aiTurns = new Map<string, AbortController>();
@@ -248,6 +262,7 @@ export function attachSocketServer(
       }
     })();
     ending.set(m.id, done);
+    deps.drain?.track(done);
     return done;
   };
   const publishEndedEventually = (m: MatchRecord) => {
@@ -290,7 +305,7 @@ export function attachSocketServer(
       return current && aiToMove(current) && current.moves.length === expectedPly &&
         current.currentFen === expectedFen;
     };
-    void (async () => {
+    const aiTask = (async () => {
       try {
         // Keep the same server-authoritative position, strength, and clock.
         // A transient busy worker/timeout is not a reason to discard a game.
@@ -329,6 +344,8 @@ export function attachSocketServer(
         aiTurns.delete(matchId);
       }
     })();
+    deps.drain?.track(aiTask);
+    void aiTask.catch(err => console.error('[AI move] shutdown or processing failed:', err instanceof Error ? err.message : 'unknown'));
   };
 
   const graceSecondsFor = (m: MatchRecord) => store.onlineDisconnectGraceSeconds(m);
@@ -349,6 +366,7 @@ export function attachSocketServer(
   // disconnect grace expiry, and human-first AI fallback strictly in memory (ZERO Redis commands per tick!).
   const timeoutSweep = setInterval(() => {
     const now = Date.now();
+    revokeInvalidSockets();
     store.expirePendingChallenges(now);
 
     for (const id of pendingEnded) {
@@ -364,6 +382,8 @@ export function attachSocketServer(
     for (const m of [...store.matches.values()]) {
       if ((!m.whiteUserId || !m.blackUserId) && !isAuthoritativeAi(m)) continue;
 
+      // Do not start the handshake timeout until a rematch is durably prepared.
+      if (store.pendingOnlineCreations.has(m.id)) continue;
       // 15s readiness handshake timeout
       if (m.status === 'waiting_for_players' && m.readinessDeadlineMs && now >= m.readinessDeadlineMs) {
         const aborted = store.abortOnlineMatch(m.id, 'readiness_timeout', null);
@@ -378,6 +398,12 @@ export function attachSocketServer(
     for (const [key, list] of queues.entries()) {
       for (let i = list.length - 1; i >= 0; i--) {
         const ticket = list[i];
+        const queuedSocket = io.sockets.sockets.get(ticket.socketId);
+        if (!queuedSocket || requireActiveUser(queuedSocket) !== ticket.userId) {
+          list.splice(i,1);
+          if (!list.length) queues.delete(key);
+          continue;
+        }
         if (!featureEnabled(store,'matchmaking') || playerRestricted(store,ticket.userId,'account') ||
             (ticket.mode === 'ranked' && playerRestricted(store,ticket.userId,'ranked'))) {
           io.to(ticket.socketId).emit('error',{code:'FEATURE_UNAVAILABLE',message:'Matchmaking is temporarily unavailable.'});
@@ -391,7 +417,7 @@ export function attachSocketServer(
         if (waitSec >= threshold) {
           // Explicit offer only: keep the human ticket available until a valid acceptance.
           if (!io.sockets.sockets.has(ticket.socketId) || store.users.get(ticket.userId)?.status !== 'active' ||
-              store.getActiveCompetitiveMatchForUser(ticket.userId)) {
+              store.hasPendingOnlineSettlement(ticket.userId) || store.getActiveCompetitiveMatchForUser(ticket.userId)) {
             list.splice(i, 1);
             if (list.length === 0) queues.delete(key);
             continue;
@@ -441,6 +467,7 @@ export function attachSocketServer(
   if (deps.shutdownSignal?.aborted) stopRealtime();
 
   io.use((socket, next) => {
+    if (closed) return next(new Error('Server restarting. Please reconnect.'));
     const raw = socket.handshake.auth?.token;
     if (typeof raw !== 'string' || !raw.trim() || raw.length > 2048) {
       return next(new Error('Authentication token required'));
@@ -463,14 +490,14 @@ export function attachSocketServer(
     }
   });
 
-  const requireActiveUser = (socket: Socket): string | null => {
+  function requireActiveUser(socket: Socket): string | null {
     const userId = socket.data?.userId;
     if (typeof userId !== 'string' || !userId) return null;
     const user = store.users.get(userId);
     if (!user || user.status === 'deleted' || user.status === 'banned' || playerRestricted(store,userId,'account')) return null;
     if ((socket.data.tokenVersion ?? 1) !== (user.tokenVersion ?? 1)) return null;
     return userId;
-  };
+  }
 
   const requireParticipantMatch = (matchId: string, userId: string): MatchRecord => {
     const match = store.matches.get(matchId);
@@ -480,6 +507,7 @@ export function attachSocketServer(
     if (match.whiteUserId !== userId && match.blackUserId !== userId) {
       throw new DomainError(403, 'Not a participant in this match', 'NOT_PARTICIPANT');
     }
+    if (store.pendingOnlineCreations.has(matchId)) throw new DomainError(409, 'Match is still being prepared', 'MATCH_PREPARING');
     return match;
   };
 
@@ -541,6 +569,7 @@ export function attachSocketServer(
       try {
         const result = handler({ userId, payload: parsed.data, ack: maybeAck });
         if (result && typeof (result as Promise<void>).catch === 'function') {
+          deps.drain?.track(result as Promise<void>);
           (result as Promise<void>).catch((err) => {
             if (err instanceof DomainError) {
               emitSocketError(socket, maybeAck, err.code ?? 'REQUEST_REJECTED', err.message);
@@ -562,6 +591,7 @@ export function attachSocketServer(
   };
 
   io.on('connection', (socket) => {
+    if (closed) { socket.disconnect(true); return; }
     const userId: string = socket.data.userId;
     socket.join(`user:${userId}`);
     const existingSet = userSockets.get(userId) ?? new Set<string>();
@@ -643,6 +673,7 @@ export function attachSocketServer(
       if (store.users.get(uid)?.status !== 'active') {
         throw new DomainError(403, 'Account unavailable', 'ACCOUNT_UNAVAILABLE');
       }
+      store.assertNoPendingOnlineSettlement(uid);
       if (store.getActiveCompetitiveMatchForUser(uid)) {
         throw new DomainError(409, 'Finish your active match before joining matchmaking.', 'ALREADY_IN_MATCH');
       }
@@ -659,8 +690,7 @@ export function attachSocketServer(
           'INVALID_TIME_CATEGORY',
         );
       }
-      const label = payload.timeControlLabel?.trim() ||
-        `${payload.initialSeconds / 60}+${payload.incrementSeconds}`;
+      const label = canonicalTimeControlLabel(payload.initialSeconds, payload.incrementSeconds);
 
       // Atomic cleanup prevents duplicate queue entries across tabs/controls!
       removeFromAllQueues(uid);
@@ -668,9 +698,12 @@ export function attachSocketServer(
       const list = queues.get(key) ?? [];
       const rating = store.getCategoryRating(uid, derivedCategory).rating;
 
-      const filtered = list.filter((t) => t.userId !== uid && io.sockets.sockets.has(t.socketId) &&
+      const filtered = list.filter((t) => {
+        const candidateSocket = io.sockets.sockets.get(t.socketId);
+        return t.userId !== uid && candidateSocket && requireActiveUser(candidateSocket) === t.userId &&
         store.users.get(t.userId)?.status === 'active' && !playerRestricted(store,t.userId,'account') &&
-        (t.mode !== 'ranked' || !playerRestricted(store,t.userId,'ranked')) && !store.getActiveCompetitiveMatchForUser(t.userId));
+        (t.mode !== 'ranked' || !playerRestricted(store,t.userId,'ranked')) && !store.hasPendingOnlineSettlement(t.userId) && !store.getActiveCompetitiveMatchForUser(t.userId);
+      });
       let matchIdx = -1;
       let bestDiff = Number.POSITIVE_INFINITY;
       const now = Date.now();
@@ -767,6 +800,7 @@ export function attachSocketServer(
     });
 
     const findOfferedTicket = (uid: string, payload: z.infer<typeof acceptAiSchema>) => {
+      store.assertNoPendingOnlineSettlement(uid);
       if (store.users.get(uid)?.status !== 'active' || store.getActiveCompetitiveMatchForUser(uid)) {
         throw new DomainError(409, 'AI offer no longer available.', 'AI_OFFER_EXPIRED');
       }
@@ -996,17 +1030,20 @@ export function attachSocketServer(
       if (m.status !== 'active') throw new DomainError(409, 'Match is not active');
       if (isAuthoritativeAi(m)) {
         // A client cannot negotiate a pre-arranged draw with a server bot.
-        io.to(`match:${m.id}`).emit('match:draw_declined', { matchId: m.id, by: m.aiIdentityId });
-        ack?.({ ok: true, status: 'draw_declined' });
+        io.to(`match:${m.id}`).emit('match:draw_declined', { matchId: m.id, by: m.aiIdentityId, revision: m.revision ?? 1, plyCount: m.moves.length, drawOfferedBy: null });
+        ack?.({ ok: true, status: 'draw_declined', revision: m.revision ?? 1, plyCount: m.moves.length, drawOfferedBy: null });
         return;
       }
       if (await settleActionDeadline(m, ack)) return;
-      m.drawOfferedBy ??= uid;
+      if (!m.drawOfferedBy) {
+        m.drawOfferedBy = uid;
+        m.revision = (m.revision ?? 1) + 1;
+      }
       const enriched = store.enrichMatchPayload(m);
-      if (m.drawOfferedBy === uid) io.to(`match:${payload.matchId}`).emit('match:draw_offered', { matchId: payload.matchId, by: uid });
+      if (m.drawOfferedBy === uid) io.to(`match:${payload.matchId}`).emit('match:draw_offered', { matchId: payload.matchId, by: uid, revision: m.revision ?? 1, plyCount: m.moves.length, drawOfferedBy: m.drawOfferedBy });
       io.to(`match:${payload.matchId}`).emit('match:state', enriched);
       deps.onPersist?.(false);
-      ack?.({ ok: true, by: m.drawOfferedBy, status: 'draw_offered', match: enriched });
+      ack?.({ ok: true, by: m.drawOfferedBy, status: 'draw_offered', revision: m.revision ?? 1, drawOfferedBy: m.drawOfferedBy, match: enriched });
     });
 
     bindSafe(socket, 'match:accept_draw', matchIdSchema, async ({ userId: uid, payload, ack }) => {
@@ -1034,9 +1071,12 @@ export function attachSocketServer(
         throw new DomainError(400, 'No opponent draw offer to decline');
       }
       m.drawOfferedBy = null;
-      io.to(`match:${payload.matchId}`).emit('match:draw_declined', { matchId: payload.matchId, by: uid });
+      m.revision = (m.revision ?? 1) + 1;
+      const enriched = store.enrichMatchPayload(m);
+      io.to(`match:${payload.matchId}`).emit('match:draw_declined', { matchId: payload.matchId, by: uid, revision: m.revision, plyCount: m.moves.length, drawOfferedBy: null });
+      io.to(`match:${payload.matchId}`).emit('match:state', enriched);
       deps.onPersist?.(false);
-      ack?.({ ok: true });
+      ack?.({ ok: true, revision: m.revision, drawOfferedBy: null, match: enriched });
     });
 
     socket.on('disconnect', () => {
@@ -1054,6 +1094,9 @@ export function attachSocketServer(
       store.presenceHeartbeatMs.delete(userId);
       const discNow = Date.now();
       store.lastSeenAtMs.set(userId, discNow);
+      // Planned transport shutdown is not an opponent abandonment. Preserve
+      // the prior clocks/deadlines for normal recovery after restart.
+      if (closed) return;
       let inActiveOrWaiting = false;
       for (const m of store.matches.values()) {
         if (m.status !== 'active' && m.status !== 'waiting_for_players') continue;

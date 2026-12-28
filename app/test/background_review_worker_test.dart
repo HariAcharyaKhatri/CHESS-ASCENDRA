@@ -78,6 +78,7 @@ void main() {
     expect(api.calls, isEmpty);
     allowed = true;
     expect(await worker.runOnce(), isTrue);
+    expect(Uri.parse(api.calls.first).queryParameters['analysisLevel'], 'normal');
     expect(api.submissions.single['analysisLevel'], 'normal');
     expect((api.submissions.single['positions'] as List).length, 1);
     expect(await worker.runOnce(), isTrue);

@@ -33,51 +33,9 @@ jobs:
           git fetch --depth=2 origin "${{ github.sha }}"
           git checkout FETCH_HEAD
       - id: filter
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "${{ github.event_name }}" = "pull_request" ]; then
-            echo "backend=true" >> "$GITHUB_OUTPUT"
-            echo "android=true" >> "$GITHUB_OUTPUT"
-            echo "site=true" >> "$GITHUB_OUTPUT"
-            echo "web=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          # Compare HEAD with HEAD^1 (works reliably on SHA-256 repos without extra actions).
-          if git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
-            CHANGED=$(git diff --name-only HEAD^1 HEAD)
-          else
-            echo "backend=true" >> "$GITHUB_OUTPUT"
-            echo "android=true" >> "$GITHUB_OUTPUT"
-            echo "site=true" >> "$GITHUB_OUTPUT"
-            echo "web=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          echo "Changed files:"
-          echo "$CHANGED"
-
-          BACKEND=false
-          ANDROID=false
-          SITE=false
-          WEB=false
-
-          if echo "$CHANGED" | grep -qE '^(backend/|config/|\.github/workflows/ci-android\.yml$)'; then
-            BACKEND=true
-          fi
-          if echo "$CHANGED" | grep -qE '^(app/|config/|tools/verify_kingdoms\.py$|\.github/workflows/ci-android\.yml$)'; then
-            ANDROID=true
-          fi
-          if echo "$CHANGED" | grep -qE '^(site/|\.github/workflows/ci-android\.yml$)'; then
-            SITE=true
-          fi
-          if echo "$CHANGED" | grep -qE '^(web/|config/|\.github/workflows/ci-android\.yml$)'; then
-            WEB=true
-          fi
-
-          echo "backend=$BACKEND" >> "$GITHUB_OUTPUT"
-          echo "android=$ANDROID" >> "$GITHUB_OUTPUT"
-          echo "site=$SITE" >> "$GITHUB_OUTPUT"
-          echo "web=$WEB" >> "$GITHUB_OUTPUT"
-          echo "Flags => backend=$BACKEND android=$ANDROID site=$SITE web=$WEB"
+        env:
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: bash tools/detect_changed_areas.sh
 
   backend-tests:
     name: Backend Lint, Build & Tests (incl. Socket.IO E2E)

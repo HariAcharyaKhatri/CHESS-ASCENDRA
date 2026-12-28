@@ -1,3 +1,4 @@
+import { trackRequestWork } from './runtime/shutdownDrain.js';
 import { terminalPreview, persistOnlineSettlement } from './modules/chess/terminalPreview.js';
 import { ACCURACY_V4 } from './modules/reviews/accuracyV4.js';
 import { SharedReviewQueue } from './modules/reviews/sharedReviewQueue.js';
@@ -238,7 +239,8 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     (fn: (req: AuthedRequest, res: Response) => unknown | Promise<unknown>) =>
     async (req: AuthedRequest, res: Response, next: NextFunction) => {
       try {
-        await fn(req, res);
+        if (res.destroyed) return;
+        await trackRequestWork(Promise.resolve(fn(req, res)));
       } catch (err) {
         next(err);
       }
@@ -349,6 +351,19 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     password: z.string().min(1).max(MAX_PASSWORD_LENGTH),
   });
 
+  // A failed or delayed credential write must not result in a new JWT that
+  // becomes invalid on restart. Keep the changed version fenced until a
+  // durable flush succeeds; a subsequent login with the new password can retry.
+  const pendingCredentialVersions = new Map<string, number>();
+  const persistCredentialVersion = async (userId: string, version: number) => {
+    try {
+      await deps.ensurePersisted?.();
+    } catch {
+      throw new DomainError(503, 'Password update is awaiting storage. Try signing in with the new password again shortly.', 'CREDENTIAL_SAVE_PENDING');
+    }
+    if (pendingCredentialVersions.get(userId) === version) pendingCredentialVersions.delete(userId);
+  };
+
   app.post(
     '/api/v1/auth/login',
     loginIpLimiter,
@@ -365,6 +380,13 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
           user.passwordHash !== credentialHash || (user.tokenVersion ?? 1) !== credentialVersion ||
           user.email?.toLowerCase() !== body.email.toLowerCase()) {
         throw new DomainError(401, 'Invalid email or password', 'INVALID_CREDENTIALS');
+      }
+      const pendingVersion = pendingCredentialVersions.get(user.id);
+      if (pendingVersion !== undefined) {
+        await persistCredentialVersion(user.id, pendingVersion);
+        if (store.users.get(user.id) !== user || user.passwordHash !== credentialHash ||
+            (user.tokenVersion ?? 1) !== credentialVersion || user.email?.toLowerCase() !== body.email.toLowerCase() ||
+            store.users.get(user.id)?.status === 'deleted') throw new DomainError(401, 'Session changed. Sign in again.', 'INVALID_CREDENTIALS');
       }
       if (deps.admin && playerRestricted(store,user.id,'account')) return restrictionResponse(deps.admin,user.id,res);
       if (user.status === 'banned') throw new DomainError(403,'Account access is restricted. Contact Help & Support to appeal.','ACCOUNT_RESTRICTION');
@@ -412,6 +434,14 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         skipSyncVerify: true,
         newPasswordHashOverride: newHash,
       });
+      const committedVersion = user.tokenVersion ?? 1;
+      pendingCredentialVersions.set(user.id, committedVersion);
+      await persistCredentialVersion(user.id, committedVersion);
+      if (store.users.get(user.id) !== user || user.passwordHash !== newHash ||
+          (user.tokenVersion ?? 1) !== committedVersion || user.status !== 'active' ||
+          (deps.admin && playerRestricted(store,user.id,'account'))) {
+        throw new DomainError(401, 'Session changed. Sign in again.', 'INVALID_CREDENTIALS');
+      }
       const token = signAccessToken(
         { sub: user.id, username: user.username, role: user.role, isGuest: user.isGuest, tv: user.tokenVersion ?? 1 },
         config.jwtSecret,
@@ -447,14 +477,14 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         if (issued.rawToken) {
           // Persist before delivering the one-time secret. Never log or return it.
           // Keep the outward response independent of account existence or delivery failure.
-          void (async () => {
+          void trackRequestWork((async () => {
             try {
               await deps.ensurePersisted?.();
               await deps.sendPasswordReset!(body.email.trim().toLowerCase(), issued.rawToken!);
             } catch {
               console.warn('[PasswordRecovery] delivery or persistence failed');
             }
-          })();
+          })());
         }
       }
       res.json({
@@ -477,8 +507,14 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       });
       const body = schema.parse(req.body);
       const newHash = await hashPasswordAsync(body.newPassword);
-      store.resetPasswordWithToken(body.token, body.newPassword, newHash);
-      await deps.ensurePersisted?.();
+      const user = store.resetPasswordWithToken(body.token, body.newPassword, newHash);
+      const committedVersion = user.tokenVersion ?? 1;
+      pendingCredentialVersions.set(user.id, committedVersion);
+      await persistCredentialVersion(user.id, committedVersion);
+      if (store.users.get(user.id) !== user || user.passwordHash !== newHash ||
+          (user.tokenVersion ?? 1) !== committedVersion || user.status === 'deleted') {
+        throw new DomainError(409, 'Credentials changed again. Sign in with your current password.', 'CREDENTIAL_CHANGED');
+      }
       res.json({
         reset: true,
         message: 'Password updated and previous sessions invalidated. Please sign in with your new password.',
@@ -506,6 +542,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     '/api/v1/auth/me',
     requireAuth,
     asyncWrap((req, res) => {
+      store.assertNoPendingOnlineSettlement(req.auth!.sub);
       res.json(store.getUserSummary(req.auth!.sub));
     }),
   );
@@ -554,6 +591,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     requireAuth,
     asyncWrap((req, res) => {
       const targetId = String(req.params.id);
+      store.assertNoPendingOnlineSettlement(targetId);
       if (targetId === req.auth!.sub) {
         return res.json(store.getUserSummary(targetId));
       }
@@ -837,7 +875,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         status: z.enum(['completed', 'active', 'waiting_for_players', 'aborted', 'invalidated']).optional(),
       }).parse(req.query);
       const matches = [...store.matches.values()]
-        .filter((m) => !store.pendingOnlineSettlements.has(m.id) && (m.whiteUserId === userId || m.blackUserId === userId) && (!status || m.status === status))
+        .filter((m) => !store.pendingOnlineCreations.has(m.id) && !store.pendingOnlineSettlements.has(m.id) && (m.whiteUserId === userId || m.blackUserId === userId) && (!status || m.status === status))
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
       const list = matches.slice((page-1)*limit, page*limit)
         .map((m) => ({
@@ -857,6 +895,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       if (!m) throw new DomainError(404, 'Match not found');
       const isParticipant = m.whiteUserId === req.auth!.sub || m.blackUserId === req.auth!.sub;
       const isStaff = !deps.admin && (req.auth!.role === 'moderator' || req.auth!.role === 'admin');
+      if (store.pendingOnlineCreations.has(m.id)) throw new DomainError(409, 'Match is still being prepared', 'MATCH_PREPARING');
       if (store.pendingOnlineSettlements.has(m.id)) {
         const preview = terminalPreview(m);
         if (isParticipant && preview) return res.json(preview);
@@ -908,6 +947,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     const match = store.matches.get(matchId);
     if (!match) throw new DomainError(404, 'Match not found');
     if (match.whiteUserId !== userId && match.blackUserId !== userId) throw new DomainError(403, 'Not a participant');
+    if (store.pendingOnlineCreations.has(matchId)) throw new DomainError(409, 'Match is still being prepared', 'MATCH_PREPARING');
     const result = store.settleOnlineDeadline(match);
     if (!result) return null;
     deps.onMutate?.(true);
@@ -967,7 +1007,30 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     asyncWrap(async (req, res) => {
       const {mode} = z.object({mode:z.enum(['ranked','casual'])}).strict().parse(req.body);
       const result = store.requestOnlineRematch(String(req.params.matchId), req.auth!.sub, mode);
-      if (result.kind === 'matched') await deps.ensurePersisted?.();
+      if (result.kind === 'matched') {
+        const created = store.matches.get(result.matchId)!;
+        store.pendingOnlineCreations.add(created.id);
+        try {
+          await deps.ensurePersisted?.();
+          if (store.matches.get(created.id) !== created || created.status !== 'waiting_for_players') {
+            throw new DomainError(409, 'Rematch expired while preparing. Please retry.', 'REMATCH_UNAVAILABLE');
+          }
+          // Start the readiness window when the durable creation is available.
+          created.readinessDeadlineMs = Date.now() + 15_000;
+          deps.onMutate?.(false);
+          const match = store.enrichMatchPayload(created);
+          return res.status(201).json({...result, match, participants: match.participants});
+        } catch (error) {
+          // No gameplay began: remove the failed creation so retry is possible.
+          if (store.matches.get(created.id) === created && created.status === 'waiting_for_players') {
+            store.abortOnlineMatch(created.id, 'rematch_creation_failed', null);
+            deps.onMutate?.(true);
+          }
+          throw error;
+        } finally {
+          store.pendingOnlineCreations.delete(created.id);
+        }
+      }
       res.status(201).json(result);
     }),
   );
@@ -1005,18 +1068,21 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       if (expired) return res.json({status: expired.status, match: expired});
       if (body.action === 'offer') {
         if (isAuthoritativeAi(match)) {
-          store.emitToUser?.(userId, 'match:draw_declined', { matchId: match.id, by: match.aiIdentityId });
-          return res.json({ status: 'draw_declined' });
+          store.emitToUser?.(userId, 'match:draw_declined', { matchId: match.id, by: match.aiIdentityId, revision: match.revision ?? 1, plyCount: match.moves.length, drawOfferedBy: null });
+          return res.json({ status: 'draw_declined', revision: match.revision ?? 1, plyCount: match.moves.length, drawOfferedBy: null });
         }
         // Preserve an outstanding offer until a move, acceptance or decline.
-        match.drawOfferedBy ??= userId;
+        if (!match.drawOfferedBy) {
+          match.drawOfferedBy = userId;
+          match.revision = (match.revision ?? 1) + 1;
+        }
         const otherId = match.whiteUserId === userId ? match.blackUserId : match.whiteUserId;
-        if (otherId && match.drawOfferedBy === userId) store.emitToUser?.(otherId, 'match:draw_offered', { matchId: match.id, by: userId });
+        if (otherId && match.drawOfferedBy === userId) store.emitToUser?.(otherId, 'match:draw_offered', { matchId: match.id, by: userId, revision: match.revision ?? 1, plyCount: match.moves.length, drawOfferedBy: match.drawOfferedBy });
         const enriched = store.enrichMatchPayload(match);
         for (const uid of [match.whiteUserId, match.blackUserId]) {
           if (uid) store.emitToUser?.(uid, 'match:state', enriched);
         }
-        return res.json({ status: 'draw_offered', by: match.drawOfferedBy, match: enriched });
+        return res.json({ status: 'draw_offered', by: match.drawOfferedBy, revision: match.revision ?? 1, drawOfferedBy: match.drawOfferedBy, match: enriched });
       }
       if (body.action === 'accept' && !isAuthoritativeAi(match) && match.drawOfferedBy && match.drawOfferedBy !== userId) {
         if (match.moves.length < 2) {
@@ -1049,9 +1115,14 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
           throw new DomainError(400, 'No opponent draw offer to decline');
         }
         match.drawOfferedBy = null;
+        match.revision = (match.revision ?? 1) + 1;
         const otherId = match.whiteUserId === userId ? match.blackUserId : match.whiteUserId;
-        if (otherId) store.emitToUser?.(otherId, 'match:draw_declined', { matchId: match.id, by: userId });
-        return res.json({ status: 'draw_declined' });
+        if (otherId) store.emitToUser?.(otherId, 'match:draw_declined', { matchId: match.id, by: userId, revision: match.revision, plyCount: match.moves.length, drawOfferedBy: null });
+        const enriched = store.enrichMatchPayload(match);
+        for (const uid of [match.whiteUserId, match.blackUserId]) {
+          if (uid) store.emitToUser?.(uid, 'match:state', enriched);
+        }
+        return res.json({ status: 'draw_declined', revision: match.revision, plyCount: match.moves.length, drawOfferedBy: null, match: enriched });
       }
       if (body.action === 'claim_timeout' || body.action === 'claim_draw') {
         const check = body.action === 'claim_draw' ? store.claimOnlineDraw(match.id, userId) : store.claimOnlineTimeout(match.id);
@@ -1547,7 +1618,10 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         const result=store.resolveInvestigation(req.auth!.sub, String(req.params.id), body.decision, body.notes);
         const sanctioned=body.decision==='sanctioned'&&investigation&&before?.status!=='sanctioned'
           ?store.users.get(investigation.userId):undefined;
-        if(sanctioned)sanctioned.tokenVersion=(sanctioned.tokenVersion??1)+1;
+        if(sanctioned){
+          sanctioned.tokenVersion=(sanctioned.tokenVersion??1)+1;
+          store.onCredentialVersionChanged?.(sanctioned.id);
+        }
         await deps.ensurePersisted?.();
         if(sanctioned)deps.admin?.notifySessionRevocation(sanctioned.id,sanctioned.tokenVersion??1);
         if(deps.admin)await deps.admin.audit(req,{action:'investigation_resolved',targetUserId:investigation?.userId,reason:body.notes,before,after:result,reference:String(req.params.id)});
@@ -1611,7 +1685,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         firstName: z.string().max(40).optional(),
         lastName: z.string().max(40).optional(),
         location: z.string().max(80).optional(),
-        countryCode: z.string().length(2).optional(),
+        countryCode: z.string().length(2).refine(isValidCountryCode, 'Unsupported country code').optional(),
         favoriteOpening: z.string().max(80).optional(),
         preferredTheme: z.string().max(48).optional(),
         bio: z.string().max(240).optional(),
@@ -1638,6 +1712,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     '/api/v1/profiles/:userId',
     asyncWrap((req, res) => {
       const viewerId = optionalViewerId(req);
+      store.assertNoPendingOnlineSettlement(String(req.params.userId));
       res.json(store.getPublicHumanProfile(String(req.params.userId), viewerId));
     }),
   );
@@ -1700,7 +1775,9 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
   app.get(
     '/api/v1/profiles/:userId/rating-history',
     asyncWrap((req, res) => {
-      res.json(store.getRatingHistoryForUser(String(req.params.userId)));
+      store.assertNoPendingOnlineSettlement(String(req.params.userId));
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.json(store.getRatingHistoryForUser(String(req.params.userId), optionalViewerId(req)));
     }),
   );
 
@@ -1842,7 +1919,8 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     requireAuth,
     asyncWrap((req, res) => {
       const limit = Number(req.query.limit ?? 10) || 10;
-      const jobs = store.getPendingAnalysisJobsForUser(req.auth!.sub, Math.max(1,Math.min(100,Math.trunc(limit))), req.query.formulaVersion===ACCURACY_V4).map((job) => {
+      const analysisLevel = z.enum(['normal', 'full']).optional().parse(req.query.analysisLevel);
+      const jobs = store.getPendingAnalysisJobsForUser(req.auth!.sub, Math.max(1,Math.min(100,Math.trunc(limit))), req.query.formulaVersion===ACCURACY_V4, analysisLevel).map((job) => {
         const m = store.matches.get(job.matchId);
         return {
           ...job,
@@ -1899,6 +1977,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       const matchId = String(req.params.matchId);
       const match = store.matches.get(matchId);
       if (!match) throw new DomainError(404, 'Match not found');
+      if (store.pendingOnlineSettlements.has(match.id)) throw new DomainError(409, 'Match result is still being saved', 'MATCH_SETTLING');
       if (match.status !== 'completed' || store.getActiveCompetitiveMatchForUser(req.auth!.sub)) {
         throw new DomainError(409, 'Game Review is strictly unavailable while a match is active.', 'MATCH_ACTIVE');
       }
@@ -1926,6 +2005,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       if(!match)throw new DomainError(404,'Match not found');
       const userId=req.auth!.sub;
       if(match.whiteUserId!==userId&&match.blackUserId!==userId)throw new DomainError(403,'Not a match participant');
+      if(store.pendingOnlineSettlements.has(match.id))throw new DomainError(409,'Match result is still being saved','MATCH_SETTLING');
       if(match.status!=='completed')throw new DomainError(409,'Review unavailable during active game','MATCH_ACTIVE');
       if(store.getActiveCompetitiveMatchForUser(userId))throw new DomainError(409,'Review unavailable while playing','MATCH_ACTIVE');
       const {analysisLevel}=z.object({analysisLevel:z.enum(['normal','full']).default('normal')}).strict().parse(req.body??{});

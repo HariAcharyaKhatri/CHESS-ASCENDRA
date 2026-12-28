@@ -1,3 +1,4 @@
+import { trackRequestWork } from '../runtime/shutdownDrain.js';
 import crypto from 'node:crypto';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import type { PoolClient, Pool } from 'pg';
@@ -41,7 +42,7 @@ const paging = z.object({
   search:z.string().trim().max(100).optional(),
 });
 const wrap = (f:(req:Request,res:Response)=>Promise<unknown>|unknown) =>
-  (req:Request,res:Response,next:NextFunction) => { Promise.resolve().then(()=>f(req,res)).catch(next); };
+  (req:Request,res:Response,next:NextFunction) => { trackRequestWork(Promise.resolve().then(()=>{if(!res.destroyed)return f(req,res);})).catch(next); };
 function pageList<T>(req:Request,items:T[]) {
   const p=paging.parse(req.query);
   const search=p.search?.toLocaleLowerCase();
@@ -698,7 +699,10 @@ export function registerAdminOperations(admin:AdminSecurity,store:AscendraStore,
       await admin.audit(req,{action:'investigation_resolution_requested',targetUserId:investigation.userId,reason:notes,before,reference:id});
       const outcome=store.resolveInvestigation(actor,id,decision,notes);
       const user=store.users.get(investigation.userId);
-      if(user&&decision==='sanctioned'&&before.status!=='sanctioned')user.tokenVersion=(user.tokenVersion??1)+1;
+      if(user&&decision==='sanctioned'&&before.status!=='sanctioned'){
+        user.tokenVersion=(user.tokenVersion??1)+1;
+        store.onCredentialVersionChanged?.(user.id);
+      }
       await persist();
       if(user&&decision==='sanctioned')admin.notifySessionRevocation(user.id,user.tokenVersion??1);
       await admin.audit(req,{action:'investigation_resolved',targetUserId:investigation.userId,reason:notes,before,after:outcome,reference:id});
