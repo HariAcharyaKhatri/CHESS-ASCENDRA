@@ -163,6 +163,7 @@ Future<void> showPostGameResultModal(
   required VoidCallback onNewGame,
   required VoidCallback onReturnHome,
   VoidCallback? onViewOpponentProfile,
+  bool opponentIsWhite = false,
   VoidCallback? onContinue,
   String continueLabel = 'Continue',
   bool skipAnimation = false,
@@ -255,6 +256,7 @@ Future<void> showPostGameResultModal(
                   onReturnHome: () => run(onReturnHome),
                   onContinue: onContinue == null ? null : () => run(onContinue),
                   continueLabel: continueLabel,
+                  opponentIsWhite: opponentIsWhite,
                   onViewOpponentProfile: onViewOpponentProfile == null
                       ? null
                       : () => run(onViewOpponentProfile),
@@ -317,6 +319,7 @@ Future<void> showPostGameResultModal(
               Expanded(
                 child: _ResultPlayerCell(
                   name: data.whiteName,
+                  onTap: opponentIsWhite && onViewOpponentProfile != null ? () => run(onViewOpponentProfile) : null,
                   countryCode: data.whiteCountryCode,
                   avatar: data.whiteAvatar,
                   avatarUrl: data.whiteAvatarUrl,
@@ -339,6 +342,7 @@ Future<void> showPostGameResultModal(
               Expanded(
                 child: _ResultPlayerCell(
                   name: data.blackName,
+                  onTap: !opponentIsWhite && onViewOpponentProfile != null ? () => run(onViewOpponentProfile) : null,
                   countryCode: data.blackCountryCode,
                   avatar: data.blackAvatar,
                   avatarUrl: data.blackAvatarUrl,
@@ -543,11 +547,7 @@ Future<void> showPostGameResultModal(
                   label: const Text('Copy PGN'),
                   onPressed: copyPgn,
                 ),
-                if (onViewOpponentProfile != null)
-                  TextButton(
-                    onPressed: () => run(onViewOpponentProfile),
-                    child: const Text('Opponent'),
-                  ),
+
               ],
             ),
         ],
@@ -596,6 +596,7 @@ class _VictoryResultBody extends StatelessWidget {
   final String score, rematchLabel, continueLabel;
   final VoidCallback onClose, onGameReview, onNewGame, onReturnHome, onCopyPgn;
   final VoidCallback? onContinue, onRematch, onViewOpponentProfile;
+  final bool opponentIsWhite;
 
   const _VictoryResultBody({
     required this.data,
@@ -611,6 +612,7 @@ class _VictoryResultBody extends StatelessWidget {
     this.onContinue,
     this.onRematch,
     this.onViewOpponentProfile,
+    required this.opponentIsWhite,
   });
 
   @override
@@ -642,6 +644,7 @@ class _VictoryResultBody extends StatelessWidget {
                   Expanded(
                     child: _VictoryPlayer(
                       name: data.whiteName,
+                      onTap: opponentIsWhite ? onViewOpponentProfile : null,
                       countryCode: data.whiteCountryCode,
                       avatar: data.whiteAvatar,
                       avatarUrl: data.whiteAvatarUrl,
@@ -689,6 +692,7 @@ class _VictoryResultBody extends StatelessWidget {
                   Expanded(
                     child: _VictoryPlayer(
                       name: data.blackName,
+                      onTap: !opponentIsWhite ? onViewOpponentProfile : null,
                       countryCode: data.blackCountryCode,
                       avatar: data.blackAvatar,
                       avatarUrl: data.blackAvatarUrl,
@@ -914,12 +918,7 @@ class _VictoryResultBody extends StatelessWidget {
                     ),
                 ],
               ),
-              if (onViewOpponentProfile != null)
-                TextButton(
-                  onPressed: onViewOpponentProfile,
-                  style: TextButton.styleFrom(foregroundColor: _victoryMint),
-                  child: const Text('Opponent profile'),
-                ),
+
             ],
           ),
         ),
@@ -1100,11 +1099,13 @@ class _VictoryEmblemPainter extends CustomPainter {
 
 class _VictoryPlayer extends StatelessWidget {
   final String name, countryCode;
+  final VoidCallback? onTap;
   final String? avatarUrl, ratingText;
   final Widget? avatar;
   final bool isAi, won;
   const _VictoryPlayer({
     required this.name,
+    this.onTap,
     required this.countryCode,
     this.avatarUrl,
     this.avatar,
@@ -1121,7 +1122,7 @@ class _VictoryPlayer extends StatelessWidget {
       size: 30,
       color: _victoryCream,
     );
-    return Column(
+    final content = Column(
       children: [
         Stack(
           alignment: Alignment.bottomCenter,
@@ -1211,6 +1212,16 @@ class _VictoryPlayer extends StatelessWidget {
             ],
           ),
       ],
+    );
+    if (onTap == null) return content;
+    return Semantics(
+      button: true,
+      label: 'Open $name profile',
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(10),
+        child: content,
+      ),
     );
   }
 }
@@ -1533,11 +1544,13 @@ class _RewardNumber extends StatelessWidget {
 
 class _ResultPlayerCell extends StatelessWidget {
   final String name, countryCode;
+  final VoidCallback? onTap;
   final Widget? avatar;
   final String? avatarUrl, ratingText;
   final bool isAi;
   const _ResultPlayerCell({
     required this.name,
+    this.onTap,
     required this.countryCode,
     this.avatar,
     this.avatarUrl,
@@ -1547,7 +1560,7 @@ class _ResultPlayerCell extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = Theme.of(context).colorScheme;
-    return Column(
+    final content = Column(
       children: [
         avatar ??
             CircleAvatar(
@@ -1604,6 +1617,16 @@ class _ResultPlayerCell extends StatelessWidget {
           ],
         ),
       ],
+    );
+    if (onTap == null) return content;
+    return Semantics(
+      button: true,
+      label: 'Open $name profile',
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(10),
+        child: content,
+      ),
     );
   }
 }

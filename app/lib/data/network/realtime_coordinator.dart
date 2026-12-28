@@ -24,6 +24,7 @@ class IncomingChallenge {
   final int incrementSeconds;
   final DateTime expiresAt;
   final bool ranked;
+  final String? rematchOfMatchId;
 
   const IncomingChallenge({
     required this.id,
@@ -39,6 +40,7 @@ class IncomingChallenge {
     required this.incrementSeconds,
     required this.expiresAt,
     this.ranked = false,
+    this.rematchOfMatchId,
   });
 
   static IncomingChallenge? tryParse(dynamic raw) {
@@ -69,6 +71,7 @@ class IncomingChallenge {
       incrementSeconds: (raw['incrementSeconds'] as num?)?.toInt() ?? 0,
       expiresAt: exp,
       ranked: raw['mode'] == 'ranked',
+      rematchOfMatchId: raw['rematchOfMatchId']?.toString(),
     );
   }
 }
@@ -963,7 +966,7 @@ class ChallengePopupOverlay extends StatelessWidget {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                '${ch.challengerDisplayName} challenged you',
+                                ch.rematchOfMatchId != null ? '${ch.challengerDisplayName} requested a rematch' : '${ch.challengerDisplayName} challenged you',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5),

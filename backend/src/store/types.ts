@@ -243,6 +243,8 @@ export interface FriendChallengeRecord {
   initialSeconds: number;
   incrementSeconds: number;
   mode?: 'ranked' | 'casual';
+  /** Present only for a recent completed match with the same two participants. */
+  rematchOfMatchId?: string;
   status: 'pending' | 'accepted' | 'declined' | 'cancelled' | 'expired';
   matchId: string | null;
   createdAt: string;

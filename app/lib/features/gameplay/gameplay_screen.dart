@@ -325,7 +325,12 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     if (widget.config.timeControl.initialSeconds <= 0) return;
     _clockTimer = Timer.periodic(const Duration(milliseconds: 200), (_) {
       if (!mounted || _game.isGameOver || _serverStarting) return;
-      setState(_settleClock);
+      final previous = _game.turn == Side.white ? _whiteMs : _blackMs;
+      _settleClock();
+      final remaining = _game.turn == Side.white ? _whiteMs : _blackMs;
+      if (_game.isGameOver || (previous / 1000).ceil() != (remaining / 1000).ceil()) {
+        setState(() {});
+      }
       if (_game.isGameOver) _handleGameFinished();
     });
   }
@@ -588,7 +593,8 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     setState(() {
       _aiThinking = true;
       _pendingRetryMove = (uci: uci, expectedPly: expectedPly, idempotencyKey: idempotencyKey);
-      _serverStatusNote = null;
+      _serverStatusNote = _game.isGameOver
+          ? '${_game.terminationLabel()} — saving result…' : null;
     });
     try {
       final res = await _campaignClient.submitMove(
@@ -904,6 +910,11 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     _resultShown = true;
     _clockTimer?.cancel();
     _clockElapsed.stop();
+    final finishingMatchId = _matchId;
+    if (mounted) setState(() => _serverStatusNote = '${_game.terminationLabel()} — preparing result…');
+    // Paint the terminal board and status before history/progression work.
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted || _matchId != finishingMatchId) return;
     _voice?.announceGameOutcome(
       _game.terminationLabel(),
       winnerName: _game.winner == null
@@ -1183,6 +1194,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
 
     AppUpdateService.setActiveGame(false);
     setState(() {
+      _serverStatusNote = null;
       _lastResultData = resultData;
       _lastCompletedSummary = matchForReview;
       _lastHasNewJump = hasNewJump;

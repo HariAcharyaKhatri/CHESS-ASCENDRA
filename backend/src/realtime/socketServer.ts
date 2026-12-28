@@ -10,6 +10,7 @@ import { BotEnginePool } from '../modules/chess/botEnginePool.js';
 import { SocketEventLimiter } from '../security/rateLimiter.js';
 import { DomainError, type AscendraStore } from '../store/inMemoryStore.js';
 import type { MatchRecord } from '../store/types.js';
+import { terminalPreview, persistOnlineSettlement } from '../modules/chess/terminalPreview.js';
 import { legacyTimeCategory } from '../modules/ratings/categoryRatings.js';
 
 export const AI_FALLBACK_SECONDS: Record<TimeCategory, number> = {
@@ -188,7 +189,7 @@ export function attachSocketServer(
   const ownBotEngine = deps.botEnginePool ? null : new BotEnginePool({ forceInProcess: config.nodeEnv === 'test' });
   const botEngine = deps.botEnginePool ?? ownBotEngine!;
   const aiTurns = new Map<string, AbortController>();
-  const pendingEnded = new Set<string>();
+  const pendingEnded = store.pendingOnlineSettlements;
   const ending = new Map<string, Promise<void>>();
   let closed = false;
 
@@ -214,15 +215,26 @@ export function attachSocketServer(
   // acknowledged to a client. A failed flush is retried in the sweep without
   // applying the rating again or publishing a false successful result.
   const persistTerminal = async (m: MatchRecord) => {
-    pendingEnded.add(m.id);
     deps.onPersist?.(true);
-    await deps.ensurePersisted?.();
+    await persistOnlineSettlement(store,m,deps.ensurePersisted);
   };
   const publishEnded = (m: MatchRecord, move?: ReturnType<AscendraStore['applyOnlineMove']>): Promise<void> => {
     const pending = ending.get(m.id);
     if (pending) return pending;
     const done = (async () => {
       try {
+        // Render the terminal position immediately; final rewards remain fenced
+        // behind the existing durable settlement. A union of rooms avoids
+        // duplicate events for clients already joined to the match.
+        if (!pendingEnded.has(m.id) && !closed) {
+          const preview = terminalPreview(m);
+          if (preview) {
+            let recipients = io.to(`match:${m.id}`);
+            if (m.whiteUserId) recipients = recipients.to(`user:${m.whiteUserId}`);
+            if (m.blackUserId) recipients = recipients.to(`user:${m.blackUserId}`);
+            recipients.emit('match:terminal_preview', preview);
+          }
+        }
         await persistTerminal(m);
         if (closed) return;
         const enriched = store.enrichMatchPayload(m);
@@ -856,7 +868,15 @@ export function attachSocketServer(
         socket.emit('match:state', enriched);
         ack?.({ ok: true, status: enriched.status });
       } else {
-        if (pendingEnded.has(m.id)) await publishEnded(m);
+        if (pendingEnded.has(m.id)) {
+          const preview = terminalPreview(m);
+          if (preview) {
+            socket.emit('match:terminal_preview',preview);
+            ack?.({ok:true,status:'settling'});
+            publishEndedEventually(m);
+            return;
+          }
+        }
         const enriched = store.enrichMatchPayload(m);
         socket.emit('match:state', enriched);
         ack?.({ ok: true, status: enriched.status });

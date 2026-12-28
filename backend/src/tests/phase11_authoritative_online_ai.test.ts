@@ -167,10 +167,25 @@ describe('Phase 11 server-authoritative online AI transport', () => {
     await play('d1h5', 6);
     expect(calls.map(c => c.elo)).toEqual([fixed, fixed, fixed]);
     const endPromise = waitFor(socket, 'match:ended');
+    const previewPromise = waitFor<any>(socket, 'match:terminal_preview');
     let ended = false;
     void endPromise.then(() => { ended = true; });
     const finishing = ack(socket, 'match:move', { matchId: id, uci: 'h5f7' });
     await vi.waitFor(() => expect(settlementObserved).toBe(true));
+    const preview = await previewPromise;
+    expect(preview.status).toBe('settling');
+    expect(preview.outcome).toBe('white_win');
+    expect(preview.terminationReason).toBe('checkmate');
+    expect(preview.moves.at(-1).uci).toBe('h5f7');
+    expect(preview.currentFen).toBe(store.matches.get(id)?.currentFen);
+    expect(preview.ratingDeltaWhite).toBeUndefined();
+    expect(preview.xpAwardedWhite).toBeUndefined();
+    const during = (await request(app).get('/api/v1/matches/' + id)
+      .set('Authorization','Bearer '+token).expect(200)).body;
+    expect(during.status).toBe('settling');
+    expect(during.ratingDeltaWhite).toBeUndefined();
+    await request(app).post('/api/v1/matches/'+id+'/rematch')
+      .set('Authorization','Bearer '+token).send({mode:'ranked'}).expect(409);
     expect(ended).toBe(false);
     expect(terminalFlushDone).toBe(false);
     releaseSettlement();

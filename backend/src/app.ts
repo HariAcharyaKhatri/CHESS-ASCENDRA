@@ -1,3 +1,4 @@
+import { terminalPreview, persistOnlineSettlement } from './modules/chess/terminalPreview.js';
 import { ACCURACY_V4 } from './modules/reviews/accuracyV4.js';
 import { SharedReviewQueue } from './modules/reviews/sharedReviewQueue.js';
 import { effectiveArmyOwned, kingdomEnabled, kingdomArmyAvailable } from './admin/adminOpsState.js';
@@ -836,7 +837,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         status: z.enum(['completed', 'active', 'waiting_for_players', 'aborted', 'invalidated']).optional(),
       }).parse(req.query);
       const matches = [...store.matches.values()]
-        .filter((m) => (m.whiteUserId === userId || m.blackUserId === userId) && (!status || m.status === status))
+        .filter((m) => !store.pendingOnlineSettlements.has(m.id) && (m.whiteUserId === userId || m.blackUserId === userId) && (!status || m.status === status))
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
       const list = matches.slice((page-1)*limit, page*limit)
         .map((m) => ({
@@ -856,6 +857,11 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       if (!m) throw new DomainError(404, 'Match not found');
       const isParticipant = m.whiteUserId === req.auth!.sub || m.blackUserId === req.auth!.sub;
       const isStaff = !deps.admin && (req.auth!.role === 'moderator' || req.auth!.role === 'admin');
+      if (store.pendingOnlineSettlements.has(m.id)) {
+        const preview = terminalPreview(m);
+        if (isParticipant && preview) return res.json(preview);
+        throw new DomainError(409, 'Match result is still being saved', 'MATCH_SETTLING');
+      }
       if (!isParticipant && !isStaff) {
         if (m.status !== 'completed') {
           throw new DomainError(403, 'Not authorized to view this private match');
@@ -885,6 +891,19 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     }),
   );
 
+  const persistRestTerminal = async (match: MatchRecord) => {
+    if (match.status === 'completed') {
+      if (!store.pendingOnlineSettlements.has(match.id)) {
+        const preview = terminalPreview(match);
+        if (preview) {
+          if (match.whiteUserId) store.emitToUser?.(match.whiteUserId,'match:terminal_preview',preview);
+          if (match.blackUserId) store.emitToUser?.(match.blackUserId,'match:terminal_preview',preview);
+        }
+      }
+      deps.onMutate?.(true);
+      await persistOnlineSettlement(store,match,deps.ensurePersisted);
+    } else await deps.ensurePersisted?.();
+  };
   const settleRestDeadline = async (matchId: string, userId: string) => {
     const match = store.matches.get(matchId);
     if (!match) throw new DomainError(404, 'Match not found');
@@ -892,7 +911,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     const result = store.settleOnlineDeadline(match);
     if (!result) return null;
     deps.onMutate?.(true);
-    await deps.ensurePersisted?.();
+    await persistRestTerminal(result.match);
     const a = result.abortInfo;
     const payload = a ? {
       matchId: a.matchId, status: 'aborted', outcome: 'aborted', terminationReason: a.reason,
@@ -929,7 +948,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         if (result.abortInfo.blackUserId) store.emitToUser?.(result.abortInfo.blackUserId, 'match:aborted', payload);
         return res.json(payload);
       }
-      if (result.match.status !== 'active') await deps.ensurePersisted?.();
+      if (result.match.status !== 'active') await persistRestTerminal(result.match);
       const enriched = store.enrichMatchPayload(result.match);
       const movePayload = { ...result, match: enriched, participants: enriched.participants };
       if (result.match.whiteUserId) store.emitToUser?.(result.match.whiteUserId, 'match:moved', movePayload);
@@ -943,13 +962,24 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
   );
 
   app.post(
+    '/api/v1/matches/:matchId/rematch',
+    requireAuth,
+    asyncWrap(async (req, res) => {
+      const {mode} = z.object({mode:z.enum(['ranked','casual'])}).strict().parse(req.body);
+      const result = store.requestOnlineRematch(String(req.params.matchId), req.auth!.sub, mode);
+      if (result.kind === 'matched') await deps.ensurePersisted?.();
+      res.status(201).json(result);
+    }),
+  );
+
+  app.post(
     '/api/v1/matches/:matchId/resign',
     requireAuth,
     asyncWrap(async (req, res) => {
       const expired = await settleRestDeadline(String(req.params.matchId), req.auth!.sub);
       if (expired) return res.json(expired);
       const match = store.resignOnlineMatch(String(req.params.matchId), req.auth!.sub);
-      await deps.ensurePersisted?.();
+      await persistRestTerminal(match);
       const enriched = store.enrichMatchPayload(match);
       const ev = match.status === 'aborted' ? 'match:aborted' : 'match:ended';
       if (match.whiteUserId) store.emitToUser?.(match.whiteUserId, ev, enriched);
@@ -1008,7 +1038,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
           }
         }
         store.finalizeOnlineMatch(match, 'draw', 'agreement');
-        await deps.ensurePersisted?.();
+        await persistRestTerminal(match);
         const enriched = store.enrichMatchPayload(match);
         if (match.whiteUserId) store.emitToUser?.(match.whiteUserId, 'match:ended', enriched);
         if (match.blackUserId) store.emitToUser?.(match.blackUserId, 'match:ended', enriched);
@@ -1043,7 +1073,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
           if (check.abortInfo.blackUserId) store.emitToUser?.(check.abortInfo.blackUserId, 'match:aborted', payload);
           return res.json({ status: 'aborted', match: payload });
         }
-        await deps.ensurePersisted?.();
+        await persistRestTerminal(check.match);
         const enriched = store.enrichMatchPayload(check.match);
         if (check.match.whiteUserId) store.emitToUser?.(check.match.whiteUserId, 'match:ended', enriched);
         if (check.match.blackUserId) store.emitToUser?.(check.match.blackUserId, 'match:ended', enriched);

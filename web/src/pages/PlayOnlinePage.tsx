@@ -26,6 +26,7 @@ type PageState =
   | 'fetching_match'
   | 'waiting_opponent'
   | 'active'
+  | 'settling'
   | 'ended'
   | 'error';
 
@@ -239,7 +240,8 @@ export const PlayOnlinePage: React.FC = () => {
     }
     if (incomingRev > lastRevisionRef.current) lastRevisionRef.current = incomingRev;
 
-    if (endedHandledRef.current === mid && ['active', 'waiting_for_players'].includes(m.status)) return;
+    if (endedHandledRef.current === mid && ['active', 'waiting_for_players', 'settling'].includes(m.status)) return;
+    if (status === 'settling' && currentMatchIdRef.current === mid && ['active','waiting_for_players'].includes(m.status)) return;
     const assigned = deriveColor(m, user.id);
     if (!assigned) {
       setErrorMsg('You are not a verified participant in this match.');
@@ -292,7 +294,7 @@ export const PlayOnlinePage: React.FC = () => {
     setSelectedPreset(serverPreset);
     currentMatchIdRef.current = mid;
     clearQueue();
-    setMatch(merged);
+    setMatch(merged.status === 'settling' ? (previous: any) => ({...previous, ...merged, participants: merged.participants ?? previous?.participants}) : merged);
     setErrorMsg(null);
     const rawClock = {
       white: Number(merged.whiteTimeMs ?? serverPreset.initialSeconds * 1000),
@@ -321,9 +323,17 @@ export const PlayOnlinePage: React.FC = () => {
       return;
     }
 
+    if (merged.status === 'settling') {
+      setStatus('settling');
+      setResignPrompt(false);
+      setOpponentDiscSeconds(null);
+      setInfoMsg(merged.terminationReason === 'checkmate' ? 'Checkmate — saving result…' : 'Game over — saving result…');
+      return;
+    }
     if (endedFlag || merged.status === 'completed' || merged.status === 'invalidated') {
       const alreadyHandled = endedHandledRef.current === mid;
       setStatus('ended');
+      setInfoMsg(null);
       setOpponentDiscSeconds(null);
       setDrawIncoming(false);
       setDrawSent(false);
@@ -361,13 +371,19 @@ export const PlayOnlinePage: React.FC = () => {
     }
   }, [user?.id, requestedMatchId, status, socket, resetQueuedMoves, clearPending, gPrefs.vibration]);
 
+  useEffect(() => {
+    if (status !== 'settling' || !socket?.connected || !match?.id) return;
+    const timer = window.setInterval(() => socket.emit('match:join', {matchId:match.id}), 4000);
+    return () => window.clearInterval(timer);
+  }, [status,socket,match?.id,connected]);
+
   const showClocks = (clock: { white: number; black: number }) => {
     setWhiteMs(clock.white);
     setBlackMs(clock.black);
   };
 
   useEffect(() => {
-    setIsInActiveGame(status === 'active' || status === 'waiting_opponent');
+    setIsInActiveGame(status === 'active' || status === 'waiting_opponent' || status === 'settling');
     return () => setIsInActiveGame(false);
   }, [status, setIsInActiveGame]);
 
@@ -539,6 +555,7 @@ export const PlayOnlinePage: React.FC = () => {
     const onState = (data: any) => applyMatchRef.current(data, false, 'state');
     const onMoved = (data: any) => applyMatchRef.current(data, false, 'move');
     const onEnded = (data: any) => applyMatchRef.current(data, true);
+    const onTerminalPreview = (data: any) => applyMatchRef.current(data, false, 'state');
     const onDrawOffered = (data: any) => { if (data.by !== user.id) setDrawIncoming(true); };
     const onDrawDeclined = () => { setDrawIncoming(false); setDrawSent(false); };
     const onOppDisc = (data: any) => {
@@ -564,6 +581,7 @@ export const PlayOnlinePage: React.FC = () => {
     s.on('match:state', onState);
     s.on('match:moved', onMoved);
     s.on('match:ended', onEnded);
+    s.on('match:terminal_preview', onTerminalPreview);
     s.on('match:draw_offered', onDrawOffered);
     s.on('match:draw_declined', onDrawDeclined);
     s.on('match:opponent_disconnected', onOppDisc);
@@ -582,6 +600,7 @@ export const PlayOnlinePage: React.FC = () => {
       s.off('match:state', onState);
       s.off('match:moved', onMoved);
       s.off('match:ended', onEnded);
+      s.off('match:terminal_preview', onTerminalPreview);
       s.off('match:draw_offered', onDrawOffered);
       s.off('match:draw_declined', onDrawDeclined);
       s.off('match:opponent_disconnected', onOppDisc);

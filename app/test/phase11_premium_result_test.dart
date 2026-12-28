@@ -4,7 +4,11 @@ import 'package:chess_ascendra/shared/widgets/post_game_result_modal.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-Future<void> openResult(WidgetTester tester, PostGameResultData data) async {
+Future<void> openResult(WidgetTester tester, PostGameResultData data, {
+  VoidCallback? onRematch,
+  VoidCallback? onViewOpponentProfile,
+  bool opponentIsWhite = false,
+}) async {
   tester.view.physicalSize = const Size(360, 640);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.resetPhysicalSize);
@@ -14,7 +18,10 @@ Future<void> openResult(WidgetTester tester, PostGameResultData data) async {
     home: Scaffold(body: Builder(builder: (context) => TextButton(
       onPressed: () => showPostGameResultModal(context,
         data: data, onGameReview: () {}, onNewGame: () {}, onReturnHome: () {},
-        onContinue: data.isCampaign ? () {} : null),
+        onContinue: data.isCampaign ? () {} : null,
+        onRematch: onRematch,
+        onViewOpponentProfile: onViewOpponentProfile,
+        opponentIsWhite: opponentIsWhite),
       child: const Text('Result'),
     ))),
   ));
@@ -86,6 +93,40 @@ void main() {
     expect(find.text('+20 XP'), findsNothing);
     expect(find.text('Game Review'), findsNothing);
   });
+
+  for (final isWhite in [true, false]) {
+    testWidgets('Only opponent identity opens profile and rematch remains available (white: $isWhite)', (tester) async {
+      var opened = 0;
+      var rematched = 0;
+      final data = PostGameResultData(
+        title: isWhite ? 'Victory' : 'Defeat', score: '0-1',
+        terminationReason: 'Checkmate', matchClassification: 'Ranked',
+        whiteName: 'White Player', blackName: 'Black Player',
+        isVictory: isWhite, totalMoves: 10, pgn: '1. e4 e5', reducedMotion: true,
+      );
+      await openResult(tester, data, opponentIsWhite: isWhite,
+        onViewOpponentProfile: () => opened++,
+        onRematch: () => rematched++);
+      expect(find.text('Opponent profile'), findsNothing);
+      expect(find.text('Opponent'), findsNothing);
+      expect(find.text('Rematch'), findsOneWidget);
+      final own = find.text(isWhite ? 'Black Player' : 'White Player');
+      await tester.tap(own);
+      await tester.pumpAndSettle();
+      expect(opened, 0);
+      final opponent = find.text(isWhite ? 'White Player' : 'Black Player');
+      await tester.tap(opponent);
+      await tester.pumpAndSettle();
+      expect(opened, 1);
+      expect(rematched, 0);
+      await tester.tap(find.text('Result'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Rematch'));
+      await tester.tap(find.text('Rematch'));
+      await tester.pumpAndSettle();
+      expect(rematched, 1);
+    });
+  }
 
   testWidgets('Overall profile card never invents an unknown rating', (tester) async {
     await tester.pumpWidget(const MaterialApp(home: Scaffold(body: OverallRatingCard(rating: null))));

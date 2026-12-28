@@ -236,7 +236,7 @@ class EquippedCosmetics {
 
   Duration moveAnimationDuration({required bool reducedMotion, required double speedMultiplier}) {
     if (reducedMotion || moveAnimationId == 'anim_move_instant') return Duration.zero;
-    final baseMs = moveAnimationId == 'anim_move_fast' ? 120 : 240;
+    final baseMs = moveAnimationId == 'anim_move_fast' ? 90 : 150;
     return Duration(milliseconds: (baseMs / speedMultiplier).round().clamp(60, 480));
   }
 

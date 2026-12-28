@@ -35,7 +35,7 @@ class FriendChallengeModeSelector extends StatelessWidget {
       ),
       Text(
         mode == 'ranked'
-            ? 'Elo may change. Your friend must accept the rated challenge.'
+            ? 'Elo may change. Your opponent must accept a human rated challenge.'
             : 'No rating change or ranked rewards.',
       ),
     ],
@@ -46,8 +46,9 @@ class FriendChallengeModeSelector extends StatelessWidget {
 Future<String?> chooseFriendChallengeMode(
   BuildContext context, {
   String title = 'Send challenge',
+  String initialMode = defaultFriendChallengeMode,
 }) {
-  var mode = defaultFriendChallengeMode;
+  var mode = initialMode == 'casual' ? 'casual' : 'ranked';
   return showDialog<String>(
     context: context,
     builder: (context) => StatefulBuilder(

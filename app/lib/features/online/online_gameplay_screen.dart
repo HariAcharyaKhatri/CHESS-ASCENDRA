@@ -84,6 +84,14 @@ class MatchParticipant {
   }
 }
 
+/// A harmless board-only prediction for immediate visual feedback. The
+/// authoritative controller, clock, history, and rewards are never mutated
+/// until the server acknowledges the exact position.
+ChessGameController? onlineMovePreview(ChessGameController authoritative, String uci) {
+  final preview = ChessGameController(initialFen: authoritative.fen, allowUndo: false, allowHints: false);
+  return preview.playUci(uci) ? preview : null;
+}
+
 /// Real-time server-authoritative Online Chessboard powered by Socket.IO.
 /// STRICT FAIR PLAY: Zero hints, zero undo, zero evaluation, zero coaching during active games.
 ///
@@ -153,6 +161,9 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
   int? _opponentDiscSeconds;
   Timer? _discTimer;
   String? _endedBanner;
+  bool _settlingResult = false;
+  bool _processingFinalResult = false;
+  Timer? _resultRecoveryTimer;
   PostGameResultData? _lastResultData;
   StoredMatchSummary? _lastCompletedSummary;
   MatchParticipant? _whiteParticipant;
@@ -161,17 +172,19 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
   double? _ratingDeltaBlack;
   final _premoves = PremoveQueue();
   int? _pendingMovePly;
+  ChessGameController? _pendingVisualGame;
   Timer? _moveConfirmTimer;
   bool _boardSyncing = true;
 
   bool get _canInteract => _connected && _socket?.connected == true &&
-      !_boardSyncing && !_resignInFlight && _endedBanner == null &&
+      !_boardSyncing && !_resignInFlight && !_settlingResult && _endedBanner == null &&
       _identityConfirmed && !_waitingForPlayers && _matchId != null &&
       !_game.isGameOver && _pendingMovePly == null;
 
   void _clearMovePlan() {
     _premoves.clear();
     _pendingMovePly = null;
+    _pendingVisualGame = null;
     _moveConfirmTimer?.cancel();
   }
 
@@ -429,6 +442,11 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     try {
       final res = await ref.read(appStateProvider.notifier).apiClient.getJson('/matches/$matchId');
       if (!mounted || _matchId != matchId) return;
+      if (res['status'] == 'settling') {
+        _handleTerminalPreview(res);
+        return;
+      }
+      if (_settlingResult && res['status'] == 'active') return;
       final revision=(res['revision'] as num?)?.toInt() ?? 0;
       if (revision > 0 && revision < _lastRevision) return;
       setState(() {
@@ -779,6 +797,11 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
 
     _bind(sock, 'match:state', (data) {
       if (!mounted || data is! Map) return;
+      if (data['status'] == 'settling') {
+        _handleTerminalPreview(data);
+        return;
+      }
+      if (_settlingResult && data['status'] == 'active') return;
       try {
         final stateMatchId = data['id']?.toString();
         if (_matchId != null && stateMatchId != null && stateMatchId != _matchId) return;
@@ -880,8 +903,19 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
           } catch (_) {}
         }
 
-        // Build next game state immutably so a rejected/desynced event never corrupts `_game`.
-        final candidate = _rebuildGameFromPayload(
+        // Verify the authoritative position before making any local history change.
+        // The common case is one authoritative contiguous ply. Verify its FEN
+        // on a tiny probe first, then append it to the real history. Replay the
+        // entire game only on reconnect, a gap, or a mismatch.
+        ChessGameController? nextGame;
+        if (serverPly == previousPly + 1 && _game.moves.length == previousPly &&
+            uciStr != null && !_boardSyncing) {
+          final probe = ChessGameController(initialFen: _game.fen, allowUndo: false, allowHints: false);
+          if (probe.playUci(uciStr) && probe.fen == fen && _game.playUci(uciStr)) {
+            nextGame = _game;
+          }
+        }
+        final candidate = nextGame ?? _rebuildGameFromPayload(
           initialFen: match['initialFen']?.toString() ?? _game.initialFen,
           currentFen: fen,
           rawMoves: serverMoves,
@@ -893,6 +927,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
           _boardSyncing = false;
           if (_pendingMovePly != null && serverPly > _pendingMovePly!) {
             _pendingMovePly = null;
+            _pendingVisualGame = null;
             _moveConfirmTimer?.cancel();
           }
           _lastProcessedPly = serverPly > 0 ? serverPly : candidate.moves.length;
@@ -978,6 +1013,10 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       }
     });
 
+    _bind(sock, 'match:terminal_preview', (data) {
+      if (data is Map) _handleTerminalPreview(data);
+    });
+
     _bind(sock, 'match:ended', (data) {
       if (!mounted || data is! Map) return;
       _handleMatchEnded(data);
@@ -1019,6 +1058,63 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     }
   }
 
+  void _handleTerminalPreview(Map data) {
+    if (!mounted || _matchId == null ||
+        (data['matchId'] ?? data['id'])?.toString() != _matchId || _endedBanner != null ||
+        _settlingResult) {
+      return;
+    }
+    final revision = (data['revision'] as num?)?.toInt() ?? 0;
+    if (revision > 0 && revision < _lastRevision) return;
+    final fen = data['currentFen']?.toString();
+    if (fen == null || fen.isEmpty) return;
+    final rawMoves = data['moves'];
+    ChessGameController? confirmed;
+    if (rawMoves is List && rawMoves.length == _game.moves.length + 1 && rawMoves.last is Map) {
+      final uci = (rawMoves.last as Map)['uci']?.toString();
+      if (uci != null) {
+        final probe = onlineMovePreview(_game, uci);
+        if (probe?.fen == fen && _game.playUci(uci)) confirmed = _game;
+      }
+    }
+    final next = confirmed ?? _rebuildGameFromPayload(initialFen: data['initialFen']?.toString() ?? _game.initialFen,
+      currentFen: fen, rawMoves: rawMoves);
+    _clockTimer?.cancel();
+    _clockElapsed.stop();
+    _discTimer?.cancel();
+    _drawRequestTimer?.cancel();
+    setState(() {
+      _settlingResult = true;
+      _drawRequestPending = false;
+      _drawOfferedByMe = false;
+      _drawOfferedByOpponent = false;
+      _opponentDiscSeconds = null;
+      _lastRevision = revision > _lastRevision ? revision : _lastRevision;
+      _game = next;
+      _lastProcessedPly = (data['plyCount'] as num?)?.toInt() ?? next.moves.length;
+      _clearMovePlan();
+      _applyServerClocks(data);
+      final reason = data['terminationReason']?.toString();
+      final outcome = data['outcome']?.toString();
+      final won = (outcome == 'white_win' && _mySide == Side.white) || (outcome == 'black_win' && _mySide == Side.black);
+      final label = outcome == 'draw' ? 'Draw' : outcome == 'white_win' || outcome == 'black_win' ? (won ? 'Victory' : 'Defeat') : 'Game over';
+      _status = reason == 'checkmate' ? '$label by checkmate — saving result…' : '$label — saving result…';
+    });
+    _voice?.deactivateSession();
+    // If the durable result event is missed, reconnect to the authoritative
+    // match state. Never infer rating or rewards from the preview.
+    _resultRecoveryTimer?.cancel();
+    _resultRecoveryTimer = Timer.periodic(const Duration(seconds: 4), (_) {
+      if (!mounted || !_settlingResult || _processingFinalResult || _endedBanner != null) {
+        _resultRecoveryTimer?.cancel();
+        return;
+      }
+      if (_socket?.connected == true) {
+        _socket?.emit('match:join', {'matchId': _matchId});
+      }
+    });
+  }
+
   ChessGameController _rebuildGameFromPayload({
     String? initialFen,
     required String currentFen,
@@ -1048,10 +1144,12 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     }
   }
 
-  void _handleMatchEnded(Map data) {
+  Future<void> _handleMatchEnded(Map data) async {
     final endedMatchId = data['id']?.toString();
     if (_matchId != null && endedMatchId != null && endedMatchId != _matchId) return;
-    if (_endedBanner != null) return; // Idempotent: prevent double modal / double sounds.
+    if (_endedBanner != null || _processingFinalResult) return; // Idempotent.
+    _processingFinalResult = true;
+    _resultRecoveryTimer?.cancel();
 
     _resignFallbackTimer?.cancel();
     _drawRequestTimer?.cancel();
@@ -1067,7 +1165,8 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
 
     final fen = data['currentFen']?.toString();
     final serverMoves = data['moves'];
-    if (fen != null && fen.isNotEmpty) {
+    if (fen != null && fen.isNotEmpty &&
+        (_game.fen != fen || (serverMoves is List && serverMoves.length != _game.moves.length))) {
       _game = _rebuildGameFromPayload(
         initialFen: data['initialFen']?.toString() ?? _game.initialFen,
         currentFen: fen,
@@ -1077,6 +1176,16 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
 
     final outcome = data['outcome']?.toString() ?? '';
     final reason = data['terminationReason']?.toString() ?? 'completed';
+    if (mounted) {
+      setState(() {
+        _settlingResult = true;
+        _clearMovePlan();
+        _status = reason == 'checkmate' ? 'Checkmate — preparing result…' : 'Game over — preparing result…';
+      });
+    }
+    // Let the last position paint before export/opening/summary calculation.
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted) return;
     final isAbort = data['status'] == 'aborted' || outcome == 'aborted';
     final isDraw = !isAbort && (outcome.contains('draw') || outcome == '1/2-1/2');
     final whiteWon = outcome == 'white_win' || outcome == '1-0';
@@ -1257,6 +1366,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       _drawOfferedByMe = false;
       _drawOfferedByOpponent = false;
       _clearMovePlan();
+      _settlingResult = false;
       _endedBanner = isAbort ? friendlyReason : '$friendlyReason ($score)';
       _status = _endedBanner!;
       _lastResultData = resultData;
@@ -1279,21 +1389,32 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
 
   Future<void> _requestRematch(MatchParticipant opponent) async {
     final opponentId = opponent.id;
-    if (_requestingRematch || opponentId == null || opponent.isAi || _endedBanner == null) return;
+    if (_requestingRematch || opponentId == null || _endedBanner == null || _matchId == null) return;
     _requestingRematch = true;
     try {
-      final challengeMode = await chooseFriendChallengeMode(context, title: 'Request rematch');
+      final challengeMode = await chooseFriendChallengeMode(context, title: 'Rematch', initialMode: _serverMatchMode == 'ranked_online' ? 'ranked' : 'casual');
       if (challengeMode == null || !mounted) return;
       final api = ref.read(appStateProvider.notifier).apiClient;
-      final pending = await api.postJson('/friends/$opponentId/challenge', {
-        'timeControlLabel': _activeTc.label,
-        'initialSeconds': _activeTc.initialSeconds,
-        'incrementSeconds': _activeTc.incrementSeconds,
-        'mode': challengeMode,
-      });
+      final pending = await api.postJson('/matches/$_matchId/rematch', {'mode': challengeMode});
       if (!mounted) return;
-      setState(() => _status = '${pending['mode'] == 'ranked' ? 'Rated' : 'Casual'} rematch requested. Waiting for ${opponent.displayName}.');
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Rematch request pending for 30 seconds.')));
+      if (pending['kind'] == 'matched') {
+        final match = pending['match'];
+        final matchId = pending['matchId']?.toString();
+        if (matchId == null || match is! Map) throw StateError('Incomplete rematch response');
+        final rawParticipants = pending['participants'] ?? match['participants'];
+        Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => OnlineGameplayScreen(
+          mode: challengeMode,
+          timeControl: _activeTc,
+          existingMatchId: matchId,
+          assignedColor: pending['color']?.toString(),
+          initialFen: match['initialFen']?.toString(),
+          initialParticipants: rawParticipants is Map ? Map<String,dynamic>.from(rawParticipants) : null,
+        )));
+        return;
+      }
+      if (pending['kind'] != 'requested') throw StateError('Invalid rematch response');
+      setState(() => _status = '${challengeMode == 'ranked' ? 'Rated' : 'Casual'} rematch requested. Waiting for ${opponent.displayName}.');
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Rematch request pending. Waiting for opponent consent.')));
     } on ApiException catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message)));
@@ -1316,9 +1437,9 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       onGameReview: () {
         Navigator.push(context, MaterialPageRoute(builder: (_) => GameReviewScreen(match: summary)));
       },
-      // Existing authenticated challenge policy permits mutual friends; no forced rematch.
-      rematchLabel: 'Casual Rematch',
-      onRematch: opponent != null && opponent.id != null && !opponent.isAi
+      // The server derives the previous opponent and requires human consent.
+      rematchLabel: 'Rematch',
+      onRematch: opponent != null && opponent.id != null && !resData.isAbort
           ? () => unawaited(_requestRematch(opponent))
           : null,
       onNewGame: () {
@@ -1330,6 +1451,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
         );
       },
       onReturnHome: () => Navigator.of(context).popUntil((r) => r.isFirst),
+      opponentIsWhite: _mySide == Side.black,
       onViewOpponentProfile: opponent?.id == null
           ? null
           : () {
@@ -1349,22 +1471,25 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
 
   void _startClock() {
     _clockTimer?.cancel();
-    if (_waitingForPlayers || !_identityConfirmed || _activeTc.initialSeconds <= 0 || _endedBanner != null) return;
+    if (_waitingForPlayers || !_identityConfirmed || _activeTc.initialSeconds <= 0 || _endedBanner != null || _settlingResult) return;
     _clockElapsed..reset()..start();
     _clockTimer = Timer.periodic(const Duration(milliseconds: 200), (_) {
-      if (!mounted || _waitingForPlayers || !_identityConfirmed || _endedBanner != null || _matchId == null) return;
+      if (!mounted || _waitingForPlayers || !_identityConfirmed || _endedBanner != null || _settlingResult || _matchId == null) return;
       final elapsed = _clockElapsed.elapsedMilliseconds;
       _clockElapsed.reset();
       bool expired = false;
-      setState(() {
-        if (_game.turn == Side.white) {
-          _whiteMs = consumeClockMs(_whiteMs, elapsed);
-          expired = _whiteMs == 0;
-        } else {
-          _blackMs = consumeClockMs(_blackMs, elapsed);
-          expired = _blackMs == 0;
-        }
-      });
+      final previous = _game.turn == Side.white ? _whiteMs : _blackMs;
+      final remaining = consumeClockMs(previous, elapsed);
+      if (_game.turn == Side.white) {
+        _whiteMs = remaining;
+      } else {
+        _blackMs = remaining;
+      }
+      expired = remaining == 0;
+      // Keep millisecond accounting but only repaint on visible clock changes.
+      if ((previous / 1000).ceil() != (remaining / 1000).ceil()) {
+        setState(() {});
+      }
       if (expired && !_timeoutClaimSent) {
         _timeoutClaimSent = true;
         _claimTimeout();
@@ -1394,7 +1519,12 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     final id = _matchId!;
     final expectedPly = _lastProcessedPly;
     final uci = '${from.name}${to.name}${promo?.letter ?? ''}';
-    setState(() => _pendingMovePly = expectedPly);
+    final preview = onlineMovePreview(_game, uci);
+    if (preview == null) return;
+    setState(() {
+      _pendingMovePly = expectedPly;
+      _pendingVisualGame = preview;
+    });
     _socket!.emitWithAck('match:move', {'matchId': id, 'uci': uci, 'expectedPly': expectedPly},
       ack: (response) {
         if (!mounted || _matchId != id || _pendingMovePly != expectedPly) return;
@@ -1492,7 +1622,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
   }
 
   void _claimRuleDraw() {
-    if (_matchId == null || _endedBanner != null || !_identityConfirmed ||
+    if (_matchId == null || _endedBanner != null || _settlingResult || !_identityConfirmed ||
         _waitingForPlayers || _game.turn != _mySide || _drawClaimReason == null ||
         _socket?.connected != true) {
       return;
@@ -1530,7 +1660,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
   }
 
   bool _declineDraw() {
-    if (_matchId == null || _endedBanner != null || !_identityConfirmed ||
+    if (_matchId == null || _endedBanner != null || _settlingResult || !_identityConfirmed ||
         _waitingForPlayers || !_drawOfferedByOpponent || _socket?.connected != true) {
       return false;
     }
@@ -1539,7 +1669,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
   }
 
   Future<void> _confirmResign() async {
-    if (_matchId == null || _endedBanner != null || _resignInFlight) return;
+    if (_matchId == null || _endedBanner != null || _resignInFlight || _settlingResult) return;
     final isAbort = _game.moves.length < 2;
     final confirmed = await showDialog<bool>(
       context: context,
@@ -1605,6 +1735,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
 
   @override
   void dispose() {
+    _resultRecoveryTimer?.cancel();
     _drawRequestTimer?.cancel();
     AppUpdateService.setActiveGame(false);
     WidgetsBinding.instance.removeObserver(this);
@@ -1638,7 +1769,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     final currentRating = app.ratingForTimeCategory(_activeTc.category)?.round();
     final rating = (_endedBanner != null && isCurrentPlayer ? currentRating : null) ?? participant?.rating ??
         (isCurrentPlayer ? currentRating : null);
-    final isTurn = _game.turn == side && _endedBanner == null;
+    final isTurn = _game.turn == side && _endedBanner == null && !_settlingResult;
     final matDiff = _materialScore(side) - _materialScore(side.opposite);
     final captured = _game.capturedPiecesBy(side);
     final capturedArmyId = side == _mySide ? oppArmy : myArmy;
@@ -1859,7 +1990,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                   style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
                 ),
               ),
-              if ((_matchId != null && (!_connected || _waitingForPlayers)) || _endedBanner != null)
+              if ((_matchId != null && (!_connected || _waitingForPlayers)) || _endedBanner != null || _settlingResult)
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
                 child: Row(
@@ -1878,6 +2009,10 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                         ),
                       ),
                     ),
+                    if (_settlingResult) ...[
+                      const SizedBox(width: 8),
+                      const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
+                    ],
                     if (_endedBanner != null && _lastResultData != null) ...[
                       const SizedBox(width: 8),
                       TextButton(
@@ -2020,9 +2155,10 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                         final arrows = confirmMove != null
                             ? [BoardArrow(from: confirmMove.from, to: confirmMove.to, color: const Color(0xCC1ECAD3))]
                             : const <BoardArrow>[];
+                        final visualGame = _pendingVisualGame ?? _game;
                         return ChessBoardWidget(
-                          board: _game.board,
-                          sideToMove: _game.turn,
+                          board: visualGame.board,
+                          sideToMove: visualGame.turn,
                           resolver: boot.resolver,
                           whiteArmyId: _mySide == Side.white ? myArmy : oppArmy,
                           blackArmyId: _mySide == Side.black ? myArmy : oppArmy,
@@ -2047,9 +2183,9 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                           premoveOrder: {for (var i=0;i<_premoves.moves.length;i++) _premoves.moves[i].to:i+1},
                           onPremove: _queuePremove,
                           onCancelPremove: () => setState(_premoves.clear),
-                          lastFrom: _game.lastMove?.from,
-                          lastTo: _game.lastMove?.to,
-                          checkedKingSquare: _game.checkedKingSquare,
+                          lastFrom: visualGame.lastMove?.from,
+                          lastTo: visualGame.lastMove?.to,
+                          checkedKingSquare: visualGame.checkedKingSquare,
                           confirmFrom: confirmMove?.from,
                           confirmTo: confirmMove?.to,
                           numberedSquares: numbered,
@@ -2099,7 +2235,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                         ),
                       ),
                 ),
-              if (_drawClaimReason != null && _endedBanner == null &&
+              if (_drawClaimReason != null && _endedBanner == null && !_settlingResult &&
                   _identityConfirmed && !_waitingForPlayers && _game.turn == _mySide)
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
@@ -2110,7 +2246,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                         ? 'Claim draw · repetition' : 'Claim draw · 50 moves'),
                   ),
                 ),
-              if (_drawOfferedByOpponent && _endedBanner == null)
+              if (_drawOfferedByOpponent && _endedBanner == null && !_settlingResult)
                 Container(
                   margin: const EdgeInsets.fromLTRB(14, 2, 14, 4),
                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -2182,7 +2318,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                                 : (_game.moves.length < 2 ? 'Abort' : 'Resign'),
                             style: const TextStyle(color: AscendraColors.danger),
                           ),
-                          onPressed: _endedBanner == null && !_resignInFlight ? _confirmResign : null,
+                          onPressed: _endedBanner == null && !_resignInFlight && !_settlingResult ? _confirmResign : null,
                         ),
                       ],
                     ),

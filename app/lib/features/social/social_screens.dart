@@ -1003,7 +1003,7 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Text(
-                                    '${ch['displayName'] ?? ch['username']} · ${ch['timeControlLabel']}',
+                                    '${ch['displayName'] ?? ch['username']} · ${ch['timeControlLabel']}${ch['rematchOfMatchId'] != null ? ' · Rematch' : ''}',
                                     softWrap: true,
                                     style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 13),
                                   ),
@@ -1052,7 +1052,7 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Text(
-                                    'Sent to ${ch['username']} · ${ch['timeControlLabel']}',
+                                    '${ch['rematchOfMatchId'] != null ? 'Rematch' : 'Sent'} to ${ch['username']} · ${ch['timeControlLabel']}',
                                     softWrap: true,
                                     style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
                                   ),

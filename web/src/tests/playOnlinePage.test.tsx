@@ -329,6 +329,34 @@ describe('PlayOnlinePage regressions', () => {
     expect(screen.getByText('Opponent found')).toBeTruthy();
     expect(mocks.emitter).toHaveBeenCalledWith('matchmaking:join', expect.objectContaining({ humanOnly: false }));
   });
+  it('paints a server terminal preview without enabling moves or opening uncommitted rewards', () => {
+    setup();
+    const game = new Chess();
+    const uciMoves = ['f2f3','e7e5','g2g4','d8h4'];
+    const moves: any[] = [];
+    for (const uci of uciMoves.slice(0,3)) {
+      const move = game.move({from:uci.slice(0,2),to:uci.slice(2,4)});
+      moves.push({uci,san:move.san});
+    }
+    const base = {id:'settling-match',whiteUserId:'human',blackUserId:'other',status:'active',
+      initialSeconds:300,incrementSeconds:0,whiteTimeMs:290000,blackTimeMs:290000,
+      currentFen:game.fen(),moves:[...moves],revision:4};
+    emit('match:state',base);
+    const final = game.move({from:'d8',to:'h4'});
+    moves.push({uci:'d8h4',san:final.san});
+    const preview = {...base,status:'settling',currentFen:game.fen(),moves,revision:5,outcome:'black_win',terminationReason:'checkmate'};
+    emit('match:terminal_preview',preview);
+    expect(screen.getByTestId('fen').textContent).toBe(game.fen());
+    expect(screen.getByText('Checkmate — saving result…')).toBeTruthy();
+    expect((screen.getByRole('button',{name:'e2e4'}) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByTestId('result')).toBeNull();
+    expect(mocks.refreshUser).not.toHaveBeenCalled();
+    emit('match:state',base);
+    expect(screen.getByTestId('fen').textContent).toBe(game.fen());
+    emit('match:ended',{...preview,status:'completed',ratingScope:'human_competitive',ratingSystem:'category_v2',ratingDeltaWhite:-8});
+    expect(screen.getByTestId('result')).toBeTruthy();
+    expect(mocks.refreshUser).toHaveBeenCalledTimes(1);
+  });
   it('shows only authoritative own-side rewards and suppresses held awards', () => {
     setup();
     const base={id:'reward-match',whiteUserId:'other',blackUserId:'human',status:'completed',

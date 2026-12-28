@@ -77,7 +77,7 @@ class ChessBoardWidget extends StatefulWidget {
     this.showCoordinates = true,
     this.externalCoordinates = false,
     this.showLegalHighlights = true,
-    this.moveAnimationDuration = const Duration(milliseconds: 220),
+    this.moveAnimationDuration = const Duration(milliseconds: 150),
     this.reducedMotion = false,
     this.squareBadgeBuilder,
     this.blindfoldHidePieces = false,
@@ -106,6 +106,17 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> with TickerProvider
 
   Square? _selectedSquare;
   Set<Square> _legalTargets = const {};
+  // A drag can cross many DragTargets. Compute legal moves once, not on
+  // every target hover. The identity is invalidated when the board changes.
+  Square? _dragSource;
+  Set<Square> _dragTargets = const {};
+  Square? _droppedFrom;
+  Square? _droppedTo;
+  // Immutable widgets may be reused across multiple elements (no GlobalKey).
+  // Keep each small piece subtree identical between unrelated clock rebuilds.
+  final _pieceWidgets = <(String, Side, Role, double), PieceAssetWidget>{};
+  double? _cachedSquareSize;
+
 
   late final AnimationController _moveAnimCtrl;
   late final AnimationController _checkPulseCtrl;
@@ -154,9 +165,16 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> with TickerProvider
   @override
   void didUpdateWidget(covariant ChessBoardWidget oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.resolver != widget.resolver ||
+        oldWidget.whiteArmyId != widget.whiteArmyId ||
+        oldWidget.blackArmyId != widget.blackArmyId) {
+      _pieceWidgets.clear();
+    }
     if (oldWidget.board != widget.board || oldWidget.sideToMove != widget.sideToMove || oldWidget.premoveBoard != widget.premoveBoard || oldWidget.flipped != widget.flipped || (!widget.interactive && !widget.allowPremove)) {
       _selectedSquare = null;
       _legalTargets = const {};
+      _dragSource = null;
+      _dragTargets = const {};
     }
 
     if (oldWidget.checkedKingSquare != widget.checkedKingSquare ||
@@ -167,7 +185,16 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> with TickerProvider
     final moveChanged = widget.lastFrom != null &&
         widget.lastTo != null &&
         (widget.lastFrom != oldWidget.lastFrom || widget.lastTo != oldWidget.lastTo);
-    if (moveChanged && !widget.reducedMotion && widget.moveAnimationDuration > Duration.zero) {
+    // Drag feedback already travelled to the destination with the finger.
+    // Replaying that move from its old square makes the piece jump backward
+    // and unnecessarily delays the perceived completion of the move.
+    final wasDirectDrop = moveChanged &&
+        widget.lastFrom == _droppedFrom && widget.lastTo == _droppedTo;
+    if (moveChanged || oldWidget.board != widget.board) {
+      _droppedFrom = null;
+      _droppedTo = null;
+    }
+    if (moveChanged && !wasDirectDrop && !widget.reducedMotion && widget.moveAnimationDuration > Duration.zero) {
       final movedPiece = widget.board.pieceAt(widget.lastTo!);
       if (movedPiece != null) {
         _animFrom = widget.lastFrom;
@@ -194,7 +221,7 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> with TickerProvider
         _moveAnimCtrl.duration = widget.moveAnimationDuration;
         _moveAnimCtrl.forward(from: 0.0);
       }
-    } else if (widget.lastFrom == null || widget.lastTo == null) {
+    } else if (moveChanged || widget.reducedMotion || widget.lastFrom == null || widget.lastTo == null) {
       _moveAnimCtrl.stop();
       _animFrom = null;
       _animTo = null;
@@ -283,6 +310,8 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> with TickerProvider
       promo = await _showPromotionPicker(widget.sideToMove);
       if (!mounted) return;
       if (promo == null) {
+        _droppedFrom = null;
+        _droppedTo = null;
         setState(() {
           _selectedSquare = null;
           _legalTargets = const {};
@@ -380,6 +409,10 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> with TickerProvider
       );
     }
     final sqSize = boardSide / 8.0;
+    if (_cachedSquareSize != sqSize) {
+      _cachedSquareSize = sqSize;
+      _pieceWidgets.clear();
+    }
     final animActive = !widget.blindfoldHidePieces && !(widget.allowPremove && widget.premoveSquares.isNotEmpty) &&
         _moveAnimCtrl.isAnimating &&
         _animPiece != null &&
@@ -397,7 +430,8 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> with TickerProvider
         borderRadius: BorderRadius.circular(4.0),
         child: Stack(
           children: [
-            Column(
+            RepaintBoundary(
+              child: Column(
               children: List.generate(8, (row) {
                 return Expanded(
                   child: Row(
@@ -435,12 +469,18 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> with TickerProvider
                         child: DragTarget<Square>(
                           onWillAcceptWithDetails: (details) {
                             if (widget.interactive) {
-                              return widget.legalDestinationsFor(details.data).contains(sq);
+                              if (_dragSource != details.data) {
+                                _dragSource = details.data;
+                                _dragTargets = widget.legalDestinationsFor(details.data);
+                              }
+                              return _dragTargets.contains(sq);
                             }
                             return widget.allowPremove && details.data != sq;
                           },
                           onAcceptWithDetails: (details) {
                             if (widget.interactive) {
+                              _droppedFrom = details.data;
+                              _droppedTo = sq;
                               _executeMove(details.data, sq);
                             } else if (widget.allowPremove && widget.onPremove != null) {
                               _executePremove(details.data, sq);
@@ -520,60 +560,33 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> with TickerProvider
                                 // Piece widget (bigger 96% fill inside box, hidden during slide animation or blindfold)
                                 if (piece != null && !hideForAnim && !widget.blindfoldHidePieces)
                                   Center(
-                                    child: ((widget.interactive && piece.color == widget.sideToMove) ||
-                                            (!widget.interactive && widget.allowPremove && piece.color == widget.sideToMove.opposite))
-                                        ? Draggable<Square>(
+                                    child: Draggable<Square>(
                                             data: sq,
+                                            maxSimultaneousDrags: ((widget.interactive && piece.color == widget.sideToMove) ||
+                                                (!widget.interactive && widget.allowPremove && piece.color == widget.sideToMove.opposite)) ? 1 : 0,
                                             onDragStarted: () {
+                                              _dragSource = sq;
+                                              _dragTargets = widget.interactive
+                                                  ? widget.legalDestinationsFor(sq)
+                                                  : const {};
                                               setState(() {
                                                 _selectedSquare = sq;
-                                                _legalTargets = widget.interactive
-                                                    ? widget.legalDestinationsFor(sq)
-                                                    : const {};
+                                                _legalTargets = _dragTargets;
                                               });
+                                            },
+                                            onDragEnd: (_) {
+                                              _dragSource = null;
+                                              _dragTargets = const {};
                                             },
                                             feedback: Material(
                                               color: Colors.transparent,
-                                              child: PieceAssetWidget(
-                                                resolver: widget.resolver,
-                                                armyId: piece.color == Side.white
-                                                    ? widget.whiteArmyId
-                                                    : widget.blackArmyId,
-                                                color: piece.color,
-                                                role: piece.role,
-                                                size: sqSize * 1.15,
-                                              ),
+                                              child: _pieceWidget(piece, sqSize * 1.15),
                                             ),
                                             childWhenDragging: Opacity(
                                               opacity: 0.25,
-                                              child: PieceAssetWidget(
-                                                resolver: widget.resolver,
-                                                armyId: piece.color == Side.white
-                                                    ? widget.whiteArmyId
-                                                    : widget.blackArmyId,
-                                                color: piece.color,
-                                                role: piece.role,
-                                                size: sqSize * _pieceScale,
-                                              ),
+                                              child: _pieceWidget(piece, sqSize * _pieceScale),
                                             ),
-                                            child: PieceAssetWidget(
-                                              resolver: widget.resolver,
-                                              armyId: piece.color == Side.white
-                                                  ? widget.whiteArmyId
-                                                  : widget.blackArmyId,
-                                              color: piece.color,
-                                              role: piece.role,
-                                              size: sqSize * _pieceScale,
-                                            ),
-                                          )
-                                        : PieceAssetWidget(
-                                            resolver: widget.resolver,
-                                            armyId: piece.color == Side.white
-                                                ? widget.whiteArmyId
-                                                : widget.blackArmyId,
-                                            color: piece.color,
-                                            role: piece.role,
-                                            size: sqSize * _pieceScale,
+                                            child: _pieceWidget(piece, sqSize * _pieceScale),
                                           ),
                                   ),
                                 if (premoveNumber != null)
@@ -677,62 +690,21 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> with TickerProvider
                 );
               }),
             ),
-            // Smooth gliding overlay for the most recently moved piece (+ rook on castle)
+            ),
+            // Move only the cached piece subtree using a paint transform.
+            // The board grid is on its own repaint layer so animation frames
+            // don't redraw every piece, coordinate and square.
             if (animActive)
-              AnimatedBuilder(
-                animation: _moveAnimCtrl,
-                builder: (_, _) {
-                  final p = Curves.easeOutCubic.transform(_moveAnimCtrl.value);
-                  final fromCenter = _squareCenter(_animFrom!, sqSize);
-                  final toCenter = _squareCenter(_animTo!, sqSize);
-                  final cur = Offset.lerp(fromCenter, toCenter, p)!;
-                  final pieceSize = sqSize * _pieceScale;
-
-                  return IgnorePointer(
-                    child: Stack(
-                      children: [
-                        if (_animRookPiece != null && _animRookFrom != null && _animRookTo != null)
-                          () {
-                            final rCur = Offset.lerp(
-                              _squareCenter(_animRookFrom!, sqSize),
-                              _squareCenter(_animRookTo!, sqSize),
-                              p,
-                            )!;
-                            return Positioned(
-                              left: rCur.dx - pieceSize / 2,
-                              top: rCur.dy - pieceSize / 2,
-                              width: pieceSize,
-                              height: pieceSize,
-                              child: PieceAssetWidget(
-                                resolver: widget.resolver,
-                                armyId: _animRookPiece!.color == Side.white
-                                    ? widget.whiteArmyId
-                                    : widget.blackArmyId,
-                                color: _animRookPiece!.color,
-                                role: _animRookPiece!.role,
-                                size: pieceSize,
-                              ),
-                            );
-                          }(),
-                        Positioned(
-                          left: cur.dx - pieceSize / 2,
-                          top: cur.dy - pieceSize / 2,
-                          width: pieceSize,
-                          height: pieceSize,
-                          child: PieceAssetWidget(
-                            resolver: widget.resolver,
-                            armyId: _animPiece!.color == Side.white
-                                ? widget.whiteArmyId
-                                : widget.blackArmyId,
-                            color: _animPiece!.color,
-                            role: _animPiece!.role,
-                            size: pieceSize,
-                          ),
-                        ),
-                      ],
-                    ),
-                  );
-                },
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: Stack(
+                    children: [
+                      if (_animRookPiece != null && _animRookFrom != null && _animRookTo != null)
+                        _animatedPiece(_animRookPiece!, _animRookFrom!, _animRookTo!, sqSize),
+                      _animatedPiece(_animPiece!, _animFrom!, _animTo!, sqSize),
+                    ],
+                  ),
+                ),
               ),
             if (widget.arrows.isNotEmpty)
               IgnorePointer(
@@ -746,6 +718,39 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> with TickerProvider
                 ),
               ),
           ],
+        ),
+      ),
+    );
+  }
+
+  Widget _pieceWidget(Piece piece, double size) {
+    final army = piece.color == Side.white ? widget.whiteArmyId : widget.blackArmyId;
+    return _pieceWidgets.putIfAbsent((army, piece.color, piece.role, size), () =>
+      PieceAssetWidget(
+        resolver: widget.resolver, armyId: army,
+        color: piece.color, role: piece.role, size: size,
+      ),
+    );
+  }
+
+  Widget _animatedPiece(Piece piece, Square from, Square to, double sqSize) {
+    final fromCenter = _squareCenter(from, sqSize);
+    final displacement = _squareCenter(to, sqSize) - fromCenter;
+    final size = sqSize * _pieceScale;
+    return Positioned(
+      key: ValueKey('move-animation-${to.name}'),
+      left: fromCenter.dx - size / 2,
+      top: fromCenter.dy - size / 2,
+      width: size,
+      height: size,
+      child: AnimatedBuilder(
+        animation: _moveAnimCtrl,
+        child: RepaintBoundary(
+          child: _pieceWidget(piece, size),
+        ),
+        builder: (_, child) => Transform.translate(
+          offset: displacement * Curves.easeOutCubic.transform(_moveAnimCtrl.value),
+          child: child,
         ),
       ),
     );

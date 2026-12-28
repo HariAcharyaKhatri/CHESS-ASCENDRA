@@ -150,6 +150,9 @@ export class AscendraStore {
   public readonly aetherionCompletedPaths = new Map<string, Set<'conquest' | 'currency' | 'veteran'>>();
   public readonly userTitles = new Map<string, Array<{ code: string; label: string; revoked: boolean }>>();
   public readonly matches = new Map<string, MatchRecord>();
+  // Transient transport fence, never loaded/saved as account or match data.
+  public readonly pendingOnlineSettlements = new Set<string>();
+  public readonly onlineSettlementInFlight = new Map<string, Promise<void>>();
   public readonly botMoveIdempotency = new Map<string, BotMoveIdempotencyRecord>();
   public readonly xpTransactions: XpTransactionRecord[] = [];
   public readonly apTransactions: ApTransactionRecord[] = [];
@@ -3229,6 +3232,50 @@ export class AscendraStore {
     }
   }
 
+  private eligibleRematchSource(matchId: string, userId: string): MatchRecord {
+    const m = this.matches.get(matchId);
+    if (!m || (m.whiteUserId !== userId && m.blackUserId !== userId)) {
+      throw new DomainError(404, 'Match not found');
+    }
+    const completedAt = Date.parse(m.completedAt ?? '');
+    if (this.pendingOnlineSettlements.has(m.id) || m.status !== 'completed' || m.outcome === 'aborted' || m.moves.length < 2 ||
+        !['ranked_online','casual_online','friend_online'].includes(m.mode) ||
+        m.initialSeconds <= 0 || !Number.isFinite(completedAt) ||
+        completedAt > Date.now() || Date.now() - completedAt > 10 * 60_000) {
+      throw new DomainError(409, 'Rematch is available only after a recent completed online game.', 'REMATCH_UNAVAILABLE');
+    }
+    return m;
+  }
+
+  /** Derive opponent/settings from the completed match; human rematches always require consent. */
+  public requestOnlineRematch(matchId: string, userId: string, mode: 'ranked' | 'casual') {
+    const m = this.eligibleRematchSource(matchId, userId);
+    if (m.aiIdentityId) {
+      if (!this.isOnlineAiMatch(m)) throw new DomainError(409, 'This game cannot be rematched online.', 'REMATCH_UNAVAILABLE');
+      assertFeature(this, 'matchmaking');
+      const ai = this.aiIdentities.get(m.aiIdentityId);
+      if (!ai?.active) throw new DomainError(404, 'Opponent is unavailable');
+      const category = classifyTimeControl(m.initialSeconds, m.incrementSeconds);
+      // Match the same ranked-AI range enforced when accepting an initial offer.
+      if (mode === 'ranked' && Math.abs(ai.calibratedStrengthElo - this.getCategoryRating(userId, category).rating) > 350) {
+        throw new DomainError(409, 'Opponent is outside your current rated range. Choose casual rematch.', 'AI_OFFER_EXPIRED');
+      }
+      const color = m.whiteUserId === userId ? 'black' : 'white';
+      const match = this.createOnlineAiMatch({
+        mode: mode === 'ranked' ? 'ranked_online' : 'casual_online',
+        timeCategory: category, timeControlLabel: m.timeControlLabel, initialSeconds: m.initialSeconds,
+        incrementSeconds: m.incrementSeconds, humanUserId: userId, aiIdentityId: ai.id,
+        color, requireReadiness: true,
+      });
+      const enriched = this.enrichMatchPayload(match);
+      return {kind: 'matched' as const, matchId: match.id, color, match: enriched, participants: enriched.participants};
+    }
+    const opponent = m.whiteUserId === userId ? m.blackUserId : m.whiteUserId;
+    if (!opponent || opponent === userId || m.botId) throw new DomainError(409, 'This game cannot be rematched online.', 'REMATCH_UNAVAILABLE');
+    const challenge = this.createFriendChallenge(userId, opponent, m.timeControlLabel, m.initialSeconds, m.incrementSeconds, mode, m.id);
+    return {kind: 'requested' as const, challenge};
+  }
+
   public createFriendChallenge(
     challengerId: string,
     opponentId: string,
@@ -3236,6 +3283,7 @@ export class AscendraStore {
     initialSeconds: number,
     incrementSeconds: number,
     mode: 'ranked' | 'casual' = 'ranked',
+    rematchOfMatchId?: string,
   ) {
     assertFeature(this,'friend');
     for (const id of [challengerId,opponentId]) {
@@ -3258,7 +3306,14 @@ export class AscendraStore {
     const isMutualFriend =
       Boolean(this.friendships.get(challengerId)?.has(opponentId)) &&
       Boolean(this.friendships.get(opponentId)?.has(challengerId));
-    if (!isMutualFriend) {
+    if (rematchOfMatchId) {
+      const prior = this.eligibleRematchSource(rematchOfMatchId, challengerId);
+      const other = prior.whiteUserId === challengerId ? prior.blackUserId : prior.whiteUserId;
+      if (prior.aiIdentityId || prior.botId || other !== opponentId ||
+          prior.initialSeconds !== initialSeconds || prior.incrementSeconds !== incrementSeconds || prior.timeControlLabel !== timeControlLabel) {
+        throw new DomainError(403, 'Rematch must use the same prior opponent and time control');
+      }
+    } else if (!isMutualFriend) {
       throw new DomainError(403, 'Direct challenges are only available between accepted friends.', 'NOT_FRIENDS');
     }
     const opponentProfile = this.profiles.get(opponentId);
@@ -3276,6 +3331,9 @@ export class AscendraStore {
     // Deduplicate: at most 1 pending outgoing challenge per sender–recipient pair
     for (const existing of this.friendChallenges.values()) {
       if (existing.status === 'pending' && existing.challengerId === challengerId && existing.opponentId === opponentId) {
+        if (rematchOfMatchId && (existing.rematchOfMatchId !== rematchOfMatchId || existing.mode !== mode)) {
+          throw new DomainError(409, 'Another challenge is already pending with this player.', 'CHALLENGE_PENDING');
+        }
         return {...existing, serverTimestampMs: Date.now()};
       }
     }
@@ -3298,6 +3356,7 @@ export class AscendraStore {
       initialSeconds,
       incrementSeconds,
       mode,
+      ...(rematchOfMatchId ? {rematchOfMatchId} : {}),
       status: 'pending',
       matchId: null,
       createdAt: new Date(now).toISOString(),
@@ -3313,8 +3372,8 @@ export class AscendraStore {
     this.pushNotification(
       opponentId,
       'friend_challenge',
-      'Friend Challenge',
-      `${challenger.username} challenged you to a ${mode} ${timeControlLabel} match.`,
+      rematchOfMatchId ? 'Rematch request' : 'Friend Challenge',
+      `${challenger.username} challenged you to a ${mode} ${timeControlLabel} ${rematchOfMatchId ? 'rematch' : 'match'}.`,
     );
     this.logLifecycle('challenge:created', {
       challengeId: challenge.id,
@@ -3424,7 +3483,7 @@ export class AscendraStore {
           challenge: ch,
           match: enriched,
           participants: enriched.participants,
-          color: 'black' as const,
+          color: existingMatch.whiteUserId === userId ? 'white' as const : 'black' as const,
           idempotent: true,
         };
       }
@@ -3457,11 +3516,19 @@ export class AscendraStore {
       ch.status = 'cancelled';
       throw new DomainError(403, 'Player is no longer available');
     }
+    let prior: MatchRecord | undefined;
+    if (ch.rematchOfMatchId) {
+      prior = this.eligibleRematchSource(ch.rematchOfMatchId, ch.challengerId);
+      const other = prior.whiteUserId === ch.challengerId ? prior.blackUserId : prior.whiteUserId;
+      if (prior.aiIdentityId || prior.botId || other !== ch.opponentId) {
+        ch.status = 'cancelled';
+        throw new DomainError(403, 'Invalid rematch');
+      }
+    }
     if (
-      this.blocks.get(ch.opponentId)?.has(ch.challengerId) ||
-      this.blocks.get(ch.challengerId)?.has(ch.opponentId) ||
-      !this.friendships.get(ch.challengerId)?.has(ch.opponentId) ||
-      !this.friendships.get(ch.opponentId)?.has(ch.challengerId) ||
+      this.areUsersBlocked(ch.opponentId,ch.challengerId) ||
+      (!prior && (!this.friendships.get(ch.challengerId)?.has(ch.opponentId) ||
+        !this.friendships.get(ch.opponentId)?.has(ch.challengerId))) ||
       this.profiles.get(ch.opponentId)?.privacySettings?.allowChallenges === false
     ) {
       ch.status = 'cancelled';
@@ -3478,8 +3545,8 @@ export class AscendraStore {
       timeControlLabel: ch.timeControlLabel,
       initialSeconds: ch.initialSeconds,
       incrementSeconds: ch.incrementSeconds,
-      whiteUserId: ch.challengerId,
-      blackUserId: ch.opponentId,
+      whiteUserId: prior?.whiteUserId === ch.challengerId ? ch.opponentId : ch.challengerId,
+      blackUserId: prior?.whiteUserId === ch.challengerId ? ch.challengerId : ch.opponentId,
       requireReadiness: true,
     });
     ch.status = 'accepted';
@@ -3506,9 +3573,11 @@ export class AscendraStore {
       revision: match.revision,
     });
     // Emit to BOTH participants so multi-device/multi-tab sessions sync reliably!
-    this.emitToUser?.(ch.challengerId, 'friend:challenge_accepted', { ...sharedPayload, color: 'white' });
-    this.emitToUser?.(ch.opponentId, 'friend:challenge_accepted', { ...sharedPayload, color: 'black' });
-    return { challenge: ch, match: enriched, participants: enriched.participants, color: 'black' as const };
+    const challengerColor = match.whiteUserId === ch.challengerId ? 'white' as const : 'black' as const;
+    const opponentColor = challengerColor === 'white' ? 'black' as const : 'white' as const;
+    this.emitToUser?.(ch.challengerId, 'friend:challenge_accepted', { ...sharedPayload, color: challengerColor });
+    this.emitToUser?.(ch.opponentId, 'friend:challenge_accepted', { ...sharedPayload, color: opponentColor });
+    return { challenge: ch, match: enriched, participants: enriched.participants, color: opponentColor };
   }
 
   public checkUsernameAvailability(rawUsername: string) {
@@ -4155,7 +4224,7 @@ export class AscendraStore {
     const safePage = Number.isFinite(page) ? Math.max(1, Math.trunc(page)) : 1;
     const safeLimit = Number.isFinite(limit) ? Math.max(1, Math.min(50, Math.trunc(limit))) : 20;
     const all = [...this.matches.values()]
-      .filter((m) => m.whiteUserId === userId || m.blackUserId === userId)
+      .filter((m) => !this.pendingOnlineSettlements.has(m.id) && (m.whiteUserId === userId || m.blackUserId === userId))
       .filter((m) => {
         // Match history must enforce the same participant/private-game rules as
         // GET /matches/:matchId, including when browsing someone else's profile.
