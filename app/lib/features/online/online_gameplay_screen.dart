@@ -144,6 +144,8 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
   bool _timeoutClaimSent = false;
   String? _drawClaimReason;
   bool _drawOfferedByMe = false;
+  bool _drawRequestPending = false;
+  Timer? _drawRequestTimer;
   bool _drawOfferedByOpponent = false;
   bool _resignInFlight = false;
   bool _waitingForPlayers = false;
@@ -276,11 +278,44 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     _blackMs = clocks.black;
   }
 
+  void _startOpponentDisconnectCountdown(int? seconds) {
+    _discTimer?.cancel();
+    _opponentDiscSeconds = seconds;
+    if (seconds == null || seconds <= 0) return;
+    final elapsed = Stopwatch()..start();
+    _discTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted || _opponentDiscSeconds == null) {
+        timer.cancel();
+        return;
+      }
+      final remaining = (seconds - elapsed.elapsed.inSeconds).clamp(0, 120);
+      setState(() => _opponentDiscSeconds = remaining);
+      if (remaining == 0) timer.cancel();
+    });
+  }
+
+  void _applyDisconnectSnapshot(Map data) {
+    if (!_identityConfirmed) return;
+    final key = _mySide == Side.white ? 'disconnectedBlackAtMs' : 'disconnectedWhiteAtMs';
+    if (!data.containsKey(key)) return;
+    final disconnectedAt = data[key] as num?;
+    if (disconnectedAt == null || data['status'] != 'active') {
+      _startOpponentDisconnectCountdown(null);
+      return;
+    }
+    final grace = (data['disconnectGraceSeconds'] as num?)?.toInt() ?? 120;
+    final serverNow = (data['serverTimestampMs'] as num?)?.toInt();
+    final seconds = serverNow == null ? grace : ((disconnectedAt + grace * 1000 - serverNow) / 1000).ceil();
+    _startOpponentDisconnectCountdown(seconds.clamp(0, grace));
+  }
+
   void _applyDrawOfferSnapshot(Map data) {
     if (data.containsKey('drawClaimReason')) {
       _drawClaimReason = data['drawClaimReason']?.toString();
     }
     if (!data.containsKey('drawOfferedBy')) return;
+    _drawRequestPending = false;
+    _drawRequestTimer?.cancel();
     final offeredBy = data['drawOfferedBy']?.toString();
     final me = ref.read(appStateProvider.notifier).apiClient.authenticatedUserId;
     _drawOfferedByMe = offeredBy != null && me != null && offeredBy == me;
@@ -402,6 +437,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
         _applyParticipantsMap(res['participants']);
         _syncIdentityAndTimeControl(res);
         _applyDrawOfferSnapshot(res);
+        _applyDisconnectSnapshot(res);
         _clockElapsed..reset()..start();
         _applyServerClocks(res);
       });
@@ -433,7 +469,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
           ),
           currentGame: () => _game,
           playerSide: () => _mySide,
-          isMyTurn: () => _connected && _matchId != null && _endedBanner == null && _game.turn == _mySide,
+          isMyTurn: () => _canInteract && _game.turn == _mySide,
           myTimeMs: () => _mySide == Side.white ? _whiteMs : _blackMs,
           opponentTimeMs: () => _mySide == Side.white ? _blackMs : _whiteMs,
           canUndo: () => false,
@@ -724,31 +760,21 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     _bind(sock, 'match:opponent_disconnected', (data) {
       if (!mounted || data is! Map) return;
       if (_matchId != null && data['matchId']?.toString() != _matchId) return;
-      final deadlineMs = (data['deadlineMs'] as num?)?.toInt();
-      final secs = deadlineMs != null
-          ? ((deadlineMs - DateTime.now().millisecondsSinceEpoch) / 1000).ceil().clamp(0, 120)
-          : ((data['graceSeconds'] as num?)?.toInt() ?? 120).clamp(0,120);
       final discUser = data['userId']?.toString();
       final opp = _mySide == Side.white ? _blackParticipant : _whiteParticipant;
       if (discUser != null && opp?.id != null && discUser != opp!.id) return;
-      final deadline = deadlineMs ?? DateTime.now().millisecondsSinceEpoch + secs * 1000;
-      _discTimer?.cancel();
-      setState(() => _opponentDiscSeconds = secs);
-      _discTimer = Timer.periodic(const Duration(seconds: 1), (t) {
-        if (!mounted || _opponentDiscSeconds == null || _opponentDiscSeconds! <= 0) {
-          t.cancel();
-          return;
-        }
-        setState(() => _opponentDiscSeconds =
-          ((deadline - DateTime.now().millisecondsSinceEpoch) / 1000).ceil().clamp(0,120));
-      });
+      setState(() => _startOpponentDisconnectCountdown(
+        ((data['graceSeconds'] as num?)?.toInt() ?? 120).clamp(0, 120),
+      ));
     });
 
     _bind(sock, 'match:opponent_reconnected', (data) {
       if (!mounted || data is! Map) return;
       if (_matchId != null && data['matchId']?.toString() != _matchId) return;
-      _discTimer?.cancel();
-      setState(() => _opponentDiscSeconds = null);
+      final reconnectedUser = data['userId']?.toString();
+      final opponent = _mySide == Side.white ? _blackParticipant : _whiteParticipant;
+      if (reconnectedUser != null && opponent?.id != null && reconnectedUser != opponent!.id) return;
+      setState(() => _startOpponentDisconnectCountdown(null));
     });
 
     _bind(sock, 'match:state', (data) {
@@ -782,6 +808,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
             _timeoutClaimSent = false;
             _waitingForPlayers = waiting;
             _applyDrawOfferSnapshot(data);
+            _applyDisconnectSnapshot(data);
             if (!waiting) {
               _clockElapsed..reset()..start();
               _matchStartedAt ??= DateTime.now();
@@ -872,6 +899,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
           _applyServerClocks(match);
           _timeoutClaimSent = false;
           _applyDrawOfferSnapshot(match);
+          _applyDisconnectSnapshot(match);
           _clockElapsed..reset()..start();
           _matchStartedAt ??= DateTime.now();
           if (match['openingName'] != null) {
@@ -933,18 +961,15 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     _bind(sock, 'match:draw_offered', (data) {
       if (!mounted || data is! Map) return;
       if (_matchId != null && data['matchId']?.toString() != _matchId) return;
-      if (!_drawOfferedByMe) {
-        setState(() => _drawOfferedByOpponent = true);
-      }
+      setState(() => _applyDrawOfferSnapshot({'drawOfferedBy': data['by']}));
     });
 
     _bind(sock, 'match:draw_declined', (data) {
       if (!mounted || data is! Map) return;
       if (_matchId != null && data['matchId']?.toString() != _matchId) return;
-      final wasMine = _drawOfferedByMe;
+      final wasMine = _drawOfferedByMe || _drawRequestPending;
       setState(() {
-        _drawOfferedByMe = false;
-        _drawOfferedByOpponent = false;
+        _applyDrawOfferSnapshot({'drawOfferedBy': null});
       });
       if (wasMine) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1029,6 +1054,8 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     if (_endedBanner != null) return; // Idempotent: prevent double modal / double sounds.
 
     _resignFallbackTimer?.cancel();
+    _drawRequestTimer?.cancel();
+    _drawRequestPending = false;
     _clockTimer?.cancel();
     _clockElapsed.stop();
     _applyServerClocks(data);
@@ -1197,6 +1224,8 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
           'blackAiIdentityId': _blackParticipant?.id
         else
           'blackUserId': _blackUserId ?? _blackParticipant?.id,
+        if (_whiteParticipant != null) 'whiteCountryCode': _whiteParticipant?.countryCode,
+        if (_blackParticipant != null) 'blackCountryCode': _blackParticipant?.countryCode,
         if (_whiteParticipant?.isAi != true) 'whiteAvatarVersion': _whiteParticipant?.avatarVersion,
         if (_blackParticipant?.isAi != true) 'blackAvatarVersion': _blackParticipant?.avatarVersion,
         if (_whiteParticipant?.isAi != true) 'whiteAvatarUrl': whiteAvUrl,
@@ -1416,7 +1445,10 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       _drawClaimReason = null;
       _drawOfferedByMe = false;
       _drawOfferedByOpponent = false;
-      if (match != null) _applyDrawOfferSnapshot(match);
+      if (match != null) {
+        _applyDrawOfferSnapshot(match);
+        _applyDisconnectSnapshot(match);
+      }
       _waitingForPlayers = match?['status'] == 'waiting_for_players';
       if (!_waitingForPlayers) {
         _matchStartedAt = DateTime.now();
@@ -1469,13 +1501,31 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
   }
 
   void _offerDraw() {
-    if (_matchId == null || _endedBanner != null || _drawOfferedByMe || _drawOfferedByOpponent) return;
-    setState(() => _drawOfferedByMe = true);
-    _socket?.emit('match:offer_draw', {'matchId': _matchId});
+    if (!_canInteract || _drawRequestPending || _drawOfferedByMe || _drawOfferedByOpponent) return;
+    final id = _matchId!;
+    setState(() => _drawRequestPending = true);
+    _drawRequestTimer?.cancel();
+    _drawRequestTimer = Timer(const Duration(seconds: 5), () {
+      if (!mounted || _matchId != id || !_drawRequestPending) return;
+      setState(() => _drawRequestPending = false);
+      _socket?.emit('match:join', {'matchId': id});
+    });
+    _socket!.emitWithAck('match:offer_draw', {'matchId': id}, ack: (response) {
+      if (!mounted || _matchId != id || !_drawRequestPending) return;
+      // Draw state comes from the server event/snapshot, not optimistic UI.
+      if (response is Map && (response['ok'] == false || response['status'] == 'draw_declined')) {
+        setState(() => _drawRequestPending = false);
+        _drawRequestTimer?.cancel();
+      }
+      if (response is Map && response['ok'] == true && response['status'] == 'draw_offered') {
+        setState(() => _applyDrawOfferSnapshot({'drawOfferedBy': response['by']}));
+      }
+      _socket?.emit('match:join', {'matchId': id});
+    });
   }
 
   void _acceptDraw() {
-    if (_matchId == null || _endedBanner != null || !_identityConfirmed || _waitingForPlayers) return;
+    if (!_canInteract || !_drawOfferedByOpponent) return;
     _socket?.emit('match:accept_draw', {'matchId': _matchId});
   }
 
@@ -1484,7 +1534,6 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
         _waitingForPlayers || !_drawOfferedByOpponent || _socket?.connected != true) {
       return false;
     }
-    setState(() => _drawOfferedByOpponent = false);
     _socket?.emit('match:decline_draw', {'matchId': _matchId});
     return true;
   }
@@ -1556,6 +1605,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
 
   @override
   void dispose() {
+    _drawRequestTimer?.cancel();
     AppUpdateService.setActiveGame(false);
     WidgetsBinding.instance.removeObserver(this);
     _clockTimer?.cancel();
@@ -2118,8 +2168,8 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                       children: [
                         OutlinedButton.icon(
                           icon: const Icon(Icons.handshake_outlined, size: 17),
-                          label: Text(_drawOfferedByMe ? 'Sent' : 'Draw'),
-                          onPressed: _endedBanner == null && !_drawOfferedByMe && !_drawOfferedByOpponent
+                          label: Text(_drawRequestPending ? 'Sending…' : _drawOfferedByMe ? 'Sent' : 'Draw'),
+                          onPressed: _canInteract && !_drawRequestPending && !_drawOfferedByMe && !_drawOfferedByOpponent
                               ? _offerDraw
                               : null,
                         ),

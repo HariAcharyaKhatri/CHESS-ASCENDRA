@@ -1,4 +1,6 @@
 import React from 'react';
+import { MemoryRouter } from 'react-router-dom';
+vi.mock('../services/themeContext',()=>({useThemePrefs:()=>({prefs:{reviewShowEvalBar:true,reviewShowBestArrow:true}})}));
 import { act,cleanup,fireEvent,render,screen,waitFor,within } from '@testing-library/react';
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 const mock=vi.hoisted(()=>({analyze:vi.fn(),dispose:vi.fn()}));
@@ -17,8 +19,20 @@ const load=async(input:string)=>{
 beforeEach(()=>{vi.clearAllMocks();mock.analyze.mockImplementation(async(p:any)=>result(p));});
 afterEach(cleanup);
 describe('Analysis board PGN collection',()=>{
+  it('preserves analyzed games on invalid import and allows rerun',async()=>{
+    render(<MemoryRouter><AnalysisPage/></MemoryRouter>);
+    await load(game(1));
+    fireEvent.click(screen.getByRole('button',{name:'Analyze selected (1)'}));
+    await screen.findByText('Analyzed',{exact:true});
+    await load('invalid');
+    await screen.findByRole('alert');
+    expect(within(row(1)).getByText('Analyzed')).toBeTruthy();
+    fireEvent.click(screen.getByRole('checkbox',{name:'Select all games / reanalyze'}));
+    fireEvent.click(screen.getByRole('button',{name:'Analyze selected (1)'}));
+    await waitFor(()=>expect(mock.analyze).toHaveBeenCalledTimes(2));
+  });
   it('queues 13 games serially and renders independent completed results',async()=>{
-    render(<AnalysisPage/>);
+    render(<MemoryRouter><AnalysisPage/></MemoryRouter>);
     await load(Array.from({length:13},(_,i)=>game(i+1)).join('\n\n'));
     expect(screen.getAllByRole('listitem')).toHaveLength(13);
     fireEvent.click(screen.getByRole('button',{name:'Analyze selected (13)'}));
@@ -31,7 +45,7 @@ describe('Analysis board PGN collection',()=>{
     expect(mock.dispose.mock.calls.length).toBe(13);
   });
   it('does not enqueue empty/invalid/duplicate; can deselect, cancel and resume uncompleted entries',async()=>{
-    render(<AnalysisPage/>);
+    render(<MemoryRouter><AnalysisPage/></MemoryRouter>);
     await load([game(1),game(2,''),game(1),game(3),game(4,'1.e4 Kf2 *')].join('\n\n'));
     expect(screen.getByRole('button',{name:'Analyze selected (2)'})).toBeTruthy();
     expect((within(row(2)).getByRole('checkbox') as HTMLInputElement).disabled).toBe(true);
@@ -52,7 +66,7 @@ describe('Analysis board PGN collection',()=>{
     expect(within(row(1)).getByText('Analyzed')).toBeTruthy();
   });
   it('keeps FEN and single-PGN flow; custom Black-to-move displays real move number',async()=>{
-    render(<AnalysisPage/>);
+    render(<MemoryRouter><AnalysisPage/></MemoryRouter>);
     await load('[SetUp "1"]\n[FEN "4k3/8/8/8/8/8/4P3/4K3 b - - 0 42"]\n\n42... Kf7 43.Kf2 *');
     const moves=screen.getByTestId('move-list');
     expect(within(moves).getByText('42.')).toBeTruthy();

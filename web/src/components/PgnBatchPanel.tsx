@@ -14,7 +14,7 @@ export interface BatchGame extends ImportedPgnGame {
   failure?:string;
 }
 const STATUS:Record<BatchStatus,string>={ready:'Ready',invalid:'Needs correction',duplicate:'Duplicate',queued:'Queued',analyzing:'Analyzing',complete:'Analyzed',failed:'Failed',cancelled:'Cancelled'};
-const eligible=(g:BatchGame)=>!g.error && g.status!=='complete';
+const eligible=(g:BatchGame)=>!g.error;
 export const PgnBatchPanel:React.FC<{
   games:BatchGame[];activeId:string|null;running:boolean;onOpen:(id:string)=>void;
   onChecked:(id:string,checked:boolean)=>void;onSelectAll:(checked:boolean)=>void;
@@ -27,7 +27,7 @@ export const PgnBatchPanel:React.FC<{
   return <section className="card card-tight pgn-batch" aria-label="Imported games">
     <div className="pgn-batch-header">
       <div><h3>Imported games</h3><p className="tiny muted">{games.length} found · {valid.length} analyzable · {games.length-valid.length} need attention · {done} analyzed</p></div>
-      <label className="tiny"><input type="checkbox" checked={valid.filter(eligible).length>0&&valid.filter(eligible).every(g=>g.checked)} disabled={running||!valid.some(eligible)} onChange={e=>onSelectAll(e.target.checked)}/> Select all ready</label>
+      <label className="tiny"><input type="checkbox" checked={valid.filter(eligible).length>0&&valid.filter(eligible).every(g=>g.checked)} disabled={running||!valid.some(eligible)} onChange={e=>onSelectAll(e.target.checked)}/> Select all games / reanalyze</label>
     </div>
     <div className="pgn-batch-actions">
       <button className="btn btn-primary btn-sm" disabled={running||selected.length===0} onClick={onAnalyze}>Analyze selected ({selected.length})</button>

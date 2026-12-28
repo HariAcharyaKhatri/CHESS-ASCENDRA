@@ -63,9 +63,14 @@ const RealtimeContext = createContext<RealtimeContextValue>({
   clearLastAbortedMatchId: () => {},
 });
 
-function normalizeChallenge(raw: any): IncomingChallengeItem | null {
+export function localExpiry(raw: any, serverNow?: number): string {
+  serverNow = serverNow ?? (typeof raw?.serverTimestampMs === 'number' ? raw.serverTimestampMs : undefined);
+  const serverExpiry = Date.parse(raw.expiresAt ?? '') || (Date.parse(raw.createdAt ?? '') || Date.now()) + 30_000;
+  return new Date(serverExpiry + (Number.isFinite(serverNow) ? Date.now() - serverNow! : 0)).toISOString();
+}
+function normalizeChallenge(raw: any, serverNow?: number): IncomingChallengeItem | null {
   if (!raw?.id) return null;
-  const expiresAt = raw.expiresAt ?? new Date(Date.parse(raw.createdAt ?? new Date().toISOString()) + 30_000).toISOString();
+  const expiresAt = localExpiry(raw, serverNow);
   if (Date.parse(expiresAt) <= Date.now()) return null;
   const username = raw.challengerUsername ?? raw.username ?? 'Friend';
   return {
@@ -86,7 +91,7 @@ function normalizeChallenge(raw: any): IncomingChallengeItem | null {
 }
 
 export const RealtimeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { user } = useAuth();
+  const { user, token: authToken } = useAuth();
   const { prefs } = useThemePrefs();
   const navigate = useNavigate();
   const [socket, setSocket] = useState<Socket | null>(null);
@@ -129,11 +134,13 @@ export const RealtimeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, [navigate]);
 
   const enqueueChallenge = useCallback((raw: any) => {
-    const norm = normalizeChallenge(raw);
+    const norm = normalizeChallenge(raw, typeof raw?.serverTimestampMs === 'number' ? raw.serverTimestampMs : undefined);
     if (!norm) return;
     const senderKey = norm.challengerId || norm.id;
     const pending = pendingBySenderRef.current.get(senderKey);
     if (pending && Date.parse(pending.expiresAt) > Date.now()) return;
+    challengeGeneration.current++;
+    setChallengeStatus('ready');
     pendingBySenderRef.current.set(senderKey, norm);
     setIncomingChallenges((prev) => {
       if (prev.some((c) => c.id === norm.id)) return prev;
@@ -150,6 +157,8 @@ export const RealtimeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, []);
 
   const removeChallenge = useCallback((challengeId: string) => {
+    challengeGeneration.current++;
+    setChallengeStatus('ready');
     for (const [key, item] of pendingBySenderRef.current) {
       if (item.id === challengeId) pendingBySenderRef.current.delete(key);
     }
@@ -164,17 +173,17 @@ export const RealtimeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const current = () => viewerRef.current === viewer && challengeGeneration.current === generation;
     setChallengeStatus('loading');
     try {
-      const data = await apiRequest<{ incoming?: any[]; outgoing?: any[]; recentlyAccepted?: any[] }>('/api/v1/friends/challenges');
+      const data = await apiRequest<{ incoming?: any[]; outgoing?: any[]; recentlyAccepted?: any[]; serverTimestampMs?: number }>('/api/v1/friends/challenges');
       if (!current()) return;
       const now = Date.now();
       const senderKeys = new Set<string>();
       const validIncoming = (data.incoming ?? [])
-        .map(normalizeChallenge)
+        .map(raw => normalizeChallenge(raw, data.serverTimestampMs))
         .filter((x): x is IncomingChallengeItem => x !== null && Date.parse(x.expiresAt) > now)
         .filter(x => { const key = x.challengerId || x.id; if (senderKeys.has(key)) return false; senderKeys.add(key); return true; });
       pendingBySenderRef.current = new Map(validIncoming.map(item => [item.challengerId || item.id, item]));
       setIncomingChallenges(validIncoming);
-      setOutgoingChallenges(data.outgoing ?? []);
+      setOutgoingChallenges((data.outgoing ?? []).map(raw => ({ ...raw, expiresAt: localExpiry(raw, data.serverTimestampMs) })));
       setChallengeStatus('ready');
       for (const item of validIncoming) {
         if (!seenChallengeIdsRef.current.has(item.id)) {
@@ -237,8 +246,9 @@ export const RealtimeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       void refreshChallenges();
     };
     const onDisconnect = () => setConnected(false);
-    const onChallenge = (payload: any) => enqueueChallenge(payload);
+    const onChallenge = (payload: any) => { if (viewerRef.current === viewer) enqueueChallenge(payload); };
     const onAccepted = (payload: any) => {
+      if(viewerRef.current !== viewer) return;
       if (payload?.challengeId) removeChallenge(String(payload.challengeId));
       const matchId = payload?.matchId ?? payload?.match?.id;
       if (matchId) {
@@ -249,13 +259,16 @@ export const RealtimeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       }
     };
     const onDeclined = (payload: any) => {
+      if(viewerRef.current !== viewer) return;
       if (payload?.challengeId) removeChallenge(String(payload.challengeId));
       setLastNotice(payload?.status === 'cancelled' ? 'Challenge cancelled.' : 'Challenge declined.');
     };
     const onExpired = (payload: any) => {
+      if(viewerRef.current !== viewer) return;
       if (payload?.challengeId) removeChallenge(String(payload.challengeId));
     };
     const onAborted = (payload: any) => {
+      if(viewerRef.current !== viewer) return;
       const mid = payload?.matchId ?? payload?.id;
       if (mid) {
         setLastAbortedMatchId(String(mid));
@@ -289,7 +302,7 @@ export const RealtimeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       setSocket(null);
       setConnected(false);
     };
-  }, [user, enqueueChallenge, removeChallenge, refreshChallenges, navigateToMatchOnce]);
+  }, [viewer, authToken, enqueueChallenge, removeChallenge, refreshChallenges, navigateToMatchOnce]);
 
   // Opportunistic silent background review pass when signed in & idle (zero "Process Now" needed!)
   useEffect(() => {
@@ -309,11 +322,13 @@ export const RealtimeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, []);
 
   const respondChallenge = useCallback(async (challengeId: string, accept: boolean, mode: 'ranked' | 'casual' = 'casual') => {
+    const owner = viewerRef.current;
     try {
       const res = await apiRequest<{ match?: { id?: string } }>(`/api/v1/friends/challenges/${challengeId}/respond`, {
         method: 'POST',
         body: accept ? { accept, mode } : { accept },
       });
+      if (viewerRef.current !== owner) return;
       removeChallenge(challengeId);
       if (accept && res?.match?.id) {
         if (Number((res.match as any).initialSeconds ?? 0) >= 600) {
@@ -322,10 +337,11 @@ export const RealtimeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         navigateToMatchOnce(String(res.match.id), res.match);
       }
     } catch (err: any) {
-      removeChallenge(challengeId);
-      setLastNotice(err?.message ?? 'Challenge is no longer available.');
+      if (viewerRef.current !== owner) return;
+      setLastNotice(err?.message ?? 'Could not respond. Please retry.');
+      void refreshChallenges();
     }
-  }, [removeChallenge, navigateToMatchOnce]);
+  }, [removeChallenge, navigateToMatchOnce, refreshChallenges]);
 
   const activePopup = useMemo(() => {
     if (isInActiveGame || !viewerCurrent) return null;

@@ -50,6 +50,15 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
   String? _owner;
   bool _pollingChallenges = false;
   List<Map<String, dynamic>> _friends = [];
+  List<Map<String,dynamic>> _serverNotifications = [];
+  int _socialRevision = 0;
+  void _realtimeChanged() {
+    final revision = widget.realtime?.socialRevision ?? 0;
+    if (revision != _socialRevision) {
+      _socialRevision = revision;
+      if (mounted) unawaited(_loadSocialData(silent: true));
+    }
+  }
   List<Map<String, dynamic>> _blocked = [];
   bool _loadingBlocked = false;
   String? _blockedError;
@@ -67,6 +76,7 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
   @override
   void initState() {
     super.initState();
+    widget.realtime?.addListener(_realtimeChanged);
     Future.microtask(() {
       widget.realtime?.start();
       _loadSocialData();
@@ -77,6 +87,7 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
   void dispose() {
     _challengePollTimer?.cancel();
     _challengeTickTimer?.cancel();
+    widget.realtime?.removeListener(_realtimeChanged);
     _searchCtrl.dispose();
     super.dispose();
   }
@@ -89,13 +100,18 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
     final seenIds = <String>{};
     final seenPairs = <String>{};
     final out = <Map<String, dynamic>>[];
-    for (final ch in raw) {
+    for (var ch in raw) {
       if (ch['status']?.toString() != null && ch['status'].toString() != 'pending') continue;
       final id = ch['id']?.toString() ?? '';
       if (id.isEmpty || seenIds.contains(id)) continue;
+      final rawExpiry = DateTime.tryParse(ch['expiresAt']?.toString() ?? '');
+      final serverNow = (ch['serverTimestampMs'] as num?)?.toInt();
+      if (rawExpiry != null && serverNow != null && !ch.containsKey('localExpiryMs')) {
+        ch = {...ch, 'localExpiryMs': nowMs + rawExpiry.millisecondsSinceEpoch - serverNow};
+      }
       final expRaw = ch['expiresAt']?.toString();
       if (expRaw != null && expRaw.isNotEmpty) {
-        final exp = DateTime.tryParse(expRaw)?.millisecondsSinceEpoch;
+        final exp = (ch['localExpiryMs'] as num?)?.toInt() ?? DateTime.tryParse(expRaw)?.millisecondsSinceEpoch;
         if (exp != null && nowMs >= exp) continue;
       }
       final pairKey = incoming
@@ -112,7 +128,7 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
   int _remainingSeconds(Map<String, dynamic> ch) {
     final exp = DateTime.tryParse(ch['expiresAt']?.toString() ?? '');
     if (exp == null) return 0;
-    return ((exp.millisecondsSinceEpoch - DateTime.now().millisecondsSinceEpoch) / 1000).ceil().clamp(0, 999);
+    return ((((ch['localExpiryMs'] as num?)?.toInt() ?? exp.millisecondsSinceEpoch) - DateTime.now().millisecondsSinceEpoch) / 1000).ceil().clamp(0, 999);
   }
 
   void _syncChallengeTicker() {
@@ -209,6 +225,7 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
     _challengeTickTimer = null;
     _openedChallengeMatchIds.clear();
     _friends = [];
+    _serverNotifications = [];
     _blocked = [];
     _incomingRequests = [];
     _incomingChallenges = [];
@@ -285,12 +302,14 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
         api.getJson('/friends'),
         api.getJson('/friends/requests'),
         api.getJson('/friends/challenges'),
+        api.getJson('/notifications').catchError((_) => <String,dynamic>{}),
       ]);
       if (!current()) return;
       final friendsList = (results[0]['friends'] as List<dynamic>? ?? const []).cast<Map<String, dynamic>>();
       widget.realtime?.seedPresenceFromList(friendsList);
       setState(() {
         _friends = friendsList;
+        if (results[3]['notifications'] is List) _serverNotifications = (results[3]['notifications'] as List).whereType<Map>().map((v) => Map<String,dynamic>.from(v)).toList();
         _incomingRequests = (results[1]['incoming'] as List<dynamic>? ?? const []).cast<Map<String, dynamic>>();
         _incomingChallenges = _dedupeAndPruneChallenges(
           (results[2]['incoming'] as List<dynamic>? ?? const []).cast<Map<String, dynamic>>(),
@@ -1076,12 +1095,12 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
             // Notifications
             ListView.separated(
               padding: const EdgeInsets.all(14),
-              itemCount: app.notifications.length,
+              itemCount: _serverNotifications.length + app.notifications.length,
               separatorBuilder: (_, _) => const SizedBox(height: 8),
               itemBuilder: (ctx, i) => Card(
                 child: ListTile(
                   leading: const Icon(Icons.notifications_outlined, color: AscendraColors.gold),
-                  title: Text(app.notifications[i], style: const TextStyle(fontSize: 13)),
+                  title: Text(i < _serverNotifications.length ? '${_serverNotifications[i]['title'] ?? ''}: ${_serverNotifications[i]['body'] ?? ''}' : app.notifications[i - _serverNotifications.length], style: const TextStyle(fontSize: 13)),
                 ),
               ),
             ),

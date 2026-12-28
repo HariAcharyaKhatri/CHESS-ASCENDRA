@@ -295,6 +295,13 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     email: z.string().email().max(254),
     password: z.string().min(8).max(MAX_PASSWORD_LENGTH),
     countryCode: z.string().trim().toUpperCase().length(2).refine(isValidCountryCode, 'Unsupported country code').optional(),
+    // New clients submit the two explicitly accepted versions with registration.
+    // Keep this optional for older installed APKs during the rolling upgrade.
+    legalAcceptances: z.array(z.object({
+      docType: z.enum(['terms_of_service', 'privacy_policy']),
+      version: z.string().min(1).max(32), contentHash: z.string().length(64),
+      clientPlatform: z.enum(['android', 'web', 'api']), appVersion: z.string().max(32).optional(),
+    })).length(2).optional(),
   });
 
   app.post(
@@ -308,6 +315,14 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         throw new DomainError(400, check.error ?? 'Invalid username', 'INVALID_USERNAME');
       }
       const passwordHash = await hashPasswordAsync(body.password);
+      if (body.legalAcceptances) {
+        const choices = new Set(body.legalAcceptances.map(a => a.docType));
+        const catalog = loadLegalCatalog();
+        if (choices.size !== 2 || body.legalAcceptances.some(a => !catalog.documents.some(d =>
+          d.docType === a.docType && d.version === a.version && d.contentHash === a.contentHash))) {
+          throw new DomainError(409, 'Legal documents changed. Reload the current terms and privacy policy.', 'LEGAL_HASH_MISMATCH');
+        }
+      }
       // Revalidate after asynchronous hashing: another request may have upgraded
       // or revoked the same guest token while hashing was in progress.
       const authorization = req.headers.authorization;
@@ -316,6 +331,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       const user = guestAuth?.payload
         ? store.upgradeGuest(guestAuth.payload.sub, { username: check.normalized, email: body.email, passwordHash, countryCode: body.countryCode })
         : store.createUser({ username: check.normalized, email: body.email, passwordHashOverride: passwordHash, countryCode: body.countryCode });
+      for (const acceptance of body.legalAcceptances ?? []) store.recordLegalAcceptance(user.id, acceptance);
       // Phase 10: guarantee account rows exist durably in PostgreSQL before returning 201
       // so immediate post-registration avatar uploads never hit FK 500 errors.
       await deps.ensurePersisted?.();
@@ -341,8 +357,12 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       const user = [...store.users.values()].find(
         (u) => u.status !== 'deleted' && u.email?.toLowerCase() === body.email.toLowerCase(),
       );
-      const valid = user?.passwordHash ? await verifyPasswordAsync(body.password, user.passwordHash) : false;
-      if (!user || !valid) {
+      const credentialHash = user?.passwordHash;
+      const credentialVersion = user?.tokenVersion ?? 1;
+      const valid = credentialHash ? await verifyPasswordAsync(body.password, credentialHash) : false;
+      if (!user || !valid || store.users.get(user.id) !== user || user.status === 'deleted' ||
+          user.passwordHash !== credentialHash || (user.tokenVersion ?? 1) !== credentialVersion ||
+          user.email?.toLowerCase() !== body.email.toLowerCase()) {
         throw new DomainError(401, 'Invalid email or password', 'INVALID_CREDENTIALS');
       }
       if (deps.admin && playerRestricted(store,user.id,'account')) return restrictionResponse(deps.admin,user.id,res);
@@ -376,11 +396,17 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       if (!existing || !existing.passwordHash) {
         throw new DomainError(400, 'Password change is only available for email/password accounts.');
       }
-      const ok = await verifyPasswordAsync(body.currentPassword, existing.passwordHash);
+      const credentialHash = existing.passwordHash;
+      const credentialVersion = existing.tokenVersion ?? 1;
+      const ok = await verifyPasswordAsync(body.currentPassword, credentialHash);
       if (!ok) {
         throw new DomainError(401, 'Current password is incorrect.', 'INVALID_CREDENTIALS');
       }
       const newHash = await hashPasswordAsync(body.newPassword);
+      if (store.users.get(existing.id) !== existing || existing.passwordHash !== credentialHash ||
+          (existing.tokenVersion ?? 1) !== credentialVersion || !authenticateHeader(req.headers.authorization).payload) {
+        throw new DomainError(401, 'Session or password changed. Sign in again.', 'INVALID_CREDENTIALS');
+      }
       const user = store.changePassword(req.auth!.sub, body.currentPassword, body.newPassword, {
         skipSyncVerify: true,
         newPasswordHashOverride: newHash,
@@ -804,16 +830,21 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     requireAuth,
     asyncWrap((req, res) => {
       const userId = req.auth!.sub;
-      const list = [...store.matches.values()]
-        .filter((m) => m.whiteUserId === userId || m.blackUserId === userId)
-        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-        .slice(0, 50)
+      const {page, limit, status} = z.object({
+        page: z.coerce.number().int().min(1).default(1),
+        limit: z.coerce.number().int().min(1).max(100).default(50),
+        status: z.enum(['completed', 'active', 'waiting_for_players', 'aborted', 'invalidated']).optional(),
+      }).parse(req.query);
+      const matches = [...store.matches.values()]
+        .filter((m) => (m.whiteUserId === userId || m.blackUserId === userId) && (!status || m.status === status))
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      const list = matches.slice((page-1)*limit, page*limit)
         .map((m) => ({
           ...store.enrichMatchPayload(m),
           totalPlies: m.moves.length,
           reviewStatus: store.getReviewStatusForMatch(m.id, userId),
         }));
-      res.json({ matches: list });
+      res.json({ matches: list, total: matches.length, page, limit });
     }),
   );
 
@@ -947,10 +978,15 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
           store.emitToUser?.(userId, 'match:draw_declined', { matchId: match.id, by: match.aiIdentityId });
           return res.json({ status: 'draw_declined' });
         }
-        match.drawOfferedBy = userId;
+        // Preserve an outstanding offer until a move, acceptance or decline.
+        match.drawOfferedBy ??= userId;
         const otherId = match.whiteUserId === userId ? match.blackUserId : match.whiteUserId;
-        if (otherId) store.emitToUser?.(otherId, 'match:draw_offered', { matchId: match.id, by: userId });
-        return res.json({ status: 'draw_offered', by: userId });
+        if (otherId && match.drawOfferedBy === userId) store.emitToUser?.(otherId, 'match:draw_offered', { matchId: match.id, by: userId });
+        const enriched = store.enrichMatchPayload(match);
+        for (const uid of [match.whiteUserId, match.blackUserId]) {
+          if (uid) store.emitToUser?.(uid, 'match:state', enriched);
+        }
+        return res.json({ status: 'draw_offered', by: match.drawOfferedBy, match: enriched });
       }
       if (body.action === 'accept' && !isAuthoritativeAi(match) && match.drawOfferedBy && match.drawOfferedBy !== userId) {
         if (match.moves.length < 2) {
@@ -1160,6 +1196,13 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         store.friendships.get(fr.senderId)!.add(fr.receiverId);
         store.friendships.get(fr.receiverId)!.add(fr.senderId);
       }
+      if (accept) {
+        for (const uid of [fr.senderId, fr.receiverId]) {
+          store.emitToUser?.(uid, 'friend:accepted', {requestId: fr.id, status: fr.status});
+        }
+      } else {
+        store.emitToUser?.(fr.senderId, 'friend:request', {requestId:fr.id,status:fr.status});
+      }
       res.json(fr);
     }),
   );
@@ -1247,7 +1290,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     '/api/v1/friends/challenges',
     requireAuth,
     asyncWrap((req, res) => {
-      res.json(store.listFriendChallenges(req.auth!.sub));
+      res.json({...store.listFriendChallenges(req.auth!.sub),serverTimestampMs:Date.now()});
     }),
   );
 
@@ -1390,6 +1433,9 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       if (!t) throw new DomainError(404, 'Tournament not found');
       if (t.participants.some((p) => p.userId === req.auth!.sub)) {
         return res.json({ joined: true, tournament: t });
+      }
+      if (t.status !== 'upcoming' && t.status !== 'active') {
+        throw new DomainError(409, 'Tournament is no longer accepting players');
       }
       if (t.participants.length >= t.maxPlayers) {
         throw new DomainError(409, 'Tournament is full');
@@ -1823,7 +1869,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       const matchId = String(req.params.matchId);
       const match = store.matches.get(matchId);
       if (!match) throw new DomainError(404, 'Match not found');
-      if (match.status === 'active') {
+      if (match.status !== 'completed' || store.getActiveCompetitiveMatchForUser(req.auth!.sub)) {
         throw new DomainError(409, 'Game Review is strictly unavailable while a match is active.', 'MATCH_ACTIVE');
       }
       const isParticipant = match.whiteUserId === req.auth!.sub || match.blackUserId === req.auth!.sub;
@@ -2004,7 +2050,9 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         let nextVersion: number;
         do { nextVersion = crypto.randomInt(1_000_000, 2_147_483_647); } while (nextVersion === profile.avatarVersion);
         const processed = await processAvatarUpload(rawBuf, userId, nextVersion);
+        if (!authenticateHeader(req.headers.authorization).payload) throw new DomainError(401, 'Session changed');
         await deps.ensurePersisted?.(); // guarantee the user/profile FK exists
+        if (!authenticateHeader(req.headers.authorization).payload) throw new DomainError(401, 'Session changed');
         await avatarStore.put(processed);
         profile.avatarVersion = nextVersion;
         await deps.ensurePersisted?.(); // acknowledge only after durable snapshot reflects the photo
@@ -2068,14 +2116,27 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     if (body.confirmText !== 'DELETE') {
       throw new DomainError(400, 'Please type DELETE to confirm account deletion', 'CONFIRM_REQUIRED');
     }
-    if (!user.isGuest && user.passwordHash) {
-      const ok = body.password ? await verifyPasswordAsync(body.password, user.passwordHash) : false;
+    const credentialHash = user.passwordHash;
+    const credentialVersion = user.tokenVersion ?? 1;
+    if (!user.isGuest && credentialHash) {
+      const ok = body.password ? await verifyPasswordAsync(body.password, credentialHash) : false;
       if (!ok) {
         throw new DomainError(401, 'Current password is required to delete this account', 'INVALID_PASSWORD');
       }
     }
-    const receipt = store.deleteAndAnonymizeAccount(req.auth!.sub, body, { skipSyncPasswordVerify: true });
-    await avatarStore.delete(req.auth!.sub).catch(() => {});
+    const receipt = await withAvatarLock(user.id, async () => {
+      if (store.users.get(user.id) !== user || user.passwordHash !== credentialHash ||
+          (user.tokenVersion ?? 1) !== credentialVersion || !authenticateHeader(req.headers.authorization).payload) {
+        throw new DomainError(401, 'Session or password changed. Sign in again.', 'INVALID_CREDENTIALS');
+      }
+      // Commit the credential-checked account transition synchronously before
+      // awaiting storage. Upload and deletion share this lock, so no later upload
+      // can resurrect an avatar; passwords cannot rotate between authorization and mutation.
+      const receipt = store.deleteAndAnonymizeAccount(user.id, body, { skipSyncPasswordVerify: true });
+      try { await avatarStore.delete(user.id); }
+      finally { await deps.ensurePersisted?.(); }
+      return receipt;
+    });
     res.json({ deleted: true, receipt });
   });
   app.delete('/api/v1/account', requireAuth, handleAccountDelete);

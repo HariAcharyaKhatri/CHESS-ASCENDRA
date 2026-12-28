@@ -223,13 +223,16 @@ export class AscendraStore {
       const abortInfo = this.abortOnlineMatch(match.id, 'disconnect_abort', by);
       return abortInfo ? {match, abortInfo} : null;
     };
-    if (match.disconnectedWhiteAtMs != null && match.disconnectedBlackAtMs != null) return abort(null);
+    // Honor the earliest decisive deadline. If both disconnected before the
+    // first deadline, the outcome is a mutual abort (not a flag win).
+    const bothOfflineAt = Math.max(match.disconnectedWhiteAtMs ?? Infinity, match.disconnectedBlackAtMs ?? Infinity);
+    if (bothOfflineAt <= Math.min(clockDeadline, disconnectDeadline)) return abort(null);
     if (clockDeadline <= disconnectDeadline) {
-      const check = this.claimOnlineTimeout(match.id);
+      const check = this.claimOnlineTimeout(match.id, now);
       if (!check.timedOut) return null;
       return {match: check.match, ...(check.abortInfo ? {abortInfo:check.abortInfo} : {})};
     }
-    const whiteExpired = whiteDeadline <= now;
+    const whiteExpired = whiteDeadline <= blackDeadline;
     const by = whiteExpired ? match.whiteUserId : match.blackUserId;
     if (match.moves.length < 2 || !by) return abort(by);
     this.finalizeOnlineMatch(match, whiteExpired ? 'black_win' : 'white_win', 'disconnect_timeout');
@@ -807,6 +810,13 @@ export class AscendraStore {
       const evalResult = evaluateArmyUnlock(bot, this.config.gates, snapshot);
       const armyAvailable=kingdomArmyAvailable(this,bot.id);
       if(!armyAvailable){evalResult.conquest.eligible=false;evalResult.currency.eligible=false;evalResult.veteran.eligible=false;evalResult.canUnlockAnyPath=false;}
+      const completedPaths = bot.isFinalBoss ? [...(this.aetherionCompletedPaths.get(userId) ?? [])] : [];
+      if (bot.isFinalBoss) {
+        if (completedPaths.includes('conquest')) evalResult.conquest.eligible = false;
+        if (completedPaths.includes('currency')) evalResult.currency.eligible = false;
+        if (completedPaths.includes('veteran')) evalResult.veteran.eligible = false;
+        evalResult.canUnlockAnyPath = evalResult.conquest.eligible || evalResult.currency.eligible || evalResult.veteran.eligible;
+      }
       const ownedRecord = ownership.get(bot.armyId);
       const manuallyOwned = manualArmyOwned(this, userId, bot.armyId);
       return {
@@ -824,6 +834,7 @@ export class AscendraStore {
         ownershipDetails: ownedRecord && !ownedRecord.revoked ? ownedRecord : null,
         equipped: profile.equippedArmyId === bot.armyId,
         favorite: profile.favoriteArmyIds.has(bot.armyId),
+        completedPaths,
         unlockEvaluation: evalResult,
       };
     });
@@ -881,13 +892,16 @@ export class AscendraStore {
       if (existing.userId !== userId || (existing.requestFingerprint && existing.requestFingerprint !== fingerprint)) {
         throw new DomainError(409, 'Idempotency key already used for a different request', 'IDEMPOTENCY_KEY_REUSE');
       }
-      return { duplicate: true, claim: existing };
+      return { duplicate: true, balanceAfter: this.profiles.get(userId)!.apBalance, claim: existing };
     }
     const bot = this.getBotByArmyId(armyId);
     if (!bot) throw new DomainError(404, 'Army not found');
     if (!kingdomArmyAvailable(this,bot.id) || kingdomChanging(this,bot.id)) throw new DomainError(409,'Army is temporarily unavailable for new unlocks','ARMY_UNAVAILABLE');
     const snapshot = this.getSnapshot(userId);
-    if (snapshot.ownedArmyIds.has(armyId)) {
+    // Aetherion's independent paths award distinct titles even when the
+    // army was earned by another path. Each path can be claimed only once.
+    if (snapshot.ownedArmyIds.has(armyId) &&
+        (!bot.isFinalBoss || this.aetherionCompletedPaths.get(userId)?.has('currency'))) {
       throw new DomainError(409, 'Army already owned', 'ALREADY_OWNED');
     }
     const evaluation = evaluateArmyUnlock(bot, this.config.gates, snapshot);
@@ -935,7 +949,8 @@ export class AscendraStore {
     if (!bot) throw new DomainError(404, 'Army not found');
     if (!kingdomArmyAvailable(this,bot.id) || kingdomChanging(this,bot.id)) throw new DomainError(409,'Army is temporarily unavailable for new unlocks','ARMY_UNAVAILABLE');
     const snapshot = this.getSnapshot(userId);
-    if (snapshot.ownedArmyIds.has(armyId)) {
+    if (snapshot.ownedArmyIds.has(armyId) &&
+        (!bot.isFinalBoss || this.aetherionCompletedPaths.get(userId)?.has('veteran'))) {
       throw new DomainError(409, 'Army already owned', 'ALREADY_OWNED');
     }
     const evaluation = evaluateArmyUnlock(bot, this.config.gates, snapshot);
@@ -1059,6 +1074,11 @@ export class AscendraStore {
     if (!fenCheck.valid) {
       throw new DomainError(400, `Invalid starting FEN: ${fenCheck.error ?? 'malformed'}`, 'INVALID_FEN');
     }
+    const startBoard = replayAndValidateMoves(fenCheck.normalized, []);
+    if (startBoard.isCheckmate || startBoard.isStalemate ||
+        startBoard.isInsufficientMaterial || startBoard.isSeventyFiveMoveRule) {
+      throw new DomainError(400, 'Starting position is already terminal', 'TERMINAL_FEN');
+    }
     const isCustomPosition = !isStandardStartFen(fenCheck.normalized);
 
     const gate = evaluateOnlineGate(bot, this.config.gates, online.verifiedRankedGames);
@@ -1149,6 +1169,11 @@ export class AscendraStore {
       elapsedMs: 0,
       serverTimestamp: new Date().toISOString(),
     });
+    if (applied.isGameOver && applied.outcome && applied.terminationReason) {
+      const uid = match.whiteUserId ?? match.blackUserId;
+      const bot = match.botId && this.getBotById(match.botId);
+      if (uid && bot) this.finalizeServerBotOutcome(uid, match, bot, applied.outcome, applied.terminationReason);
+    }
     return { uci: applied.uci, san: applied.san };
   }
 
@@ -2038,6 +2063,9 @@ export class AscendraStore {
     if (match.status !== 'waiting_for_players') {
       throw new DomainError(409, 'Match is not waiting for players');
     }
+    if (match.readinessDeadlineMs != null && Date.now() >= match.readinessDeadlineMs) {
+      throw new DomainError(409, 'Readiness deadline has expired', 'READINESS_EXPIRED');
+    }
     const alreadyReady =
       (match.whiteUserId === userId && Boolean(match.readyWhite)) ||
       (match.blackUserId === userId && Boolean(match.readyBlack));
@@ -2160,7 +2188,7 @@ export class AscendraStore {
     }
 
     const now = Date.now();
-    const elapsedMs = match.lastMoveAtMs ? Math.max(0, now - match.lastMoveAtMs) : 0;
+    const elapsedMs = match.lastMoveAtMs != null ? Math.max(0, now - match.lastMoveAtMs) : 0;
 
     // Invalid moves must not deduct the elapsed interval multiple times.
     const result = validateAndApplyMove(match.currentFen, uci, match.fenHistory, match.pgn);
@@ -2234,7 +2262,7 @@ export class AscendraStore {
    * Computes live elapsed time for the active side without requiring a legal move
    * and immediately adjudicates timeout (or aborts if < 2 plies!).
    */
-  public claimOnlineTimeout(matchId: string): { timedOut: boolean; aborted?: boolean; abortInfo?: ReturnType<AscendraStore['abortOnlineMatch']>; remainingMs: number; match: MatchRecord } {
+  public claimOnlineTimeout(matchId: string, now = Date.now()): { timedOut: boolean; aborted?: boolean; abortInfo?: ReturnType<AscendraStore['abortOnlineMatch']>; remainingMs: number; match: MatchRecord } {
     const match = this.matches.get(matchId);
     if (!match) throw new DomainError(404, 'Match not found');
     if (match.status !== 'active') {
@@ -2244,8 +2272,7 @@ export class AscendraStore {
       return { timedOut: false, remainingMs: Number.MAX_SAFE_INTEGER, match };
     }
     const activeColor = match.currentFen.split(' ')[1] as 'w' | 'b';
-    const now = Date.now();
-    const elapsedMs = match.lastMoveAtMs ? Math.max(0, now - match.lastMoveAtMs) : 0;
+    const elapsedMs = match.lastMoveAtMs != null ? Math.max(0, now - match.lastMoveAtMs) : 0;
     const baseRemaining = activeColor === 'w' ? match.whiteTimeMs : match.blackTimeMs;
     const remaining = baseRemaining - elapsedMs;
     if (remaining <= 0) {
@@ -2983,6 +3010,29 @@ export class AscendraStore {
     const raw: Array<Omit<Row, 'rank'>> = [];
 
     if (category === 'humans' || category === 'all') {
+      const replayed = new Map<string, Set<string>>();
+      for (const point of this.migratedCategoryRatingPoints) {
+        let users = replayed.get(point.matchId);
+        if (!users) replayed.set(point.matchId, users = new Set());
+        users.add(point.userId);
+      }
+      const stats = new Map<string, {wins: number; losses: number; draws: number}>();
+      for (const m of this.matches.values()) {
+        if (m.status !== 'completed' || this.matchRatingCategory(m) !== cat) continue;
+        for (const id of new Set([m.whiteUserId, m.blackUserId])) {
+          if (!id) continue;
+          const delta = m.whiteUserId === id ? m.ratingDeltaWhite : m.ratingDeltaBlack;
+          const legacy = !m.ratingSystem && m.mode === 'ranked_online' &&
+            m.whiteUserId && m.blackUserId && m.fairPlayStatus === 'clear' && delta != null;
+          if (m.ratingScope !== 'human_competitive' && !legacy) continue;
+          if (m.ratingSystem === 'overall_v1' && !replayed.get(m.id)?.has(id)) continue;
+          let row = stats.get(id);
+          if (!row) stats.set(id, row = {wins: 0, losses: 0, draws: 0});
+          if (m.outcome === 'draw') row.draws++;
+          else if (m.outcome === (m.whiteUserId === id ? 'white_win' : 'black_win')) row.wins++;
+          else if (m.outcome === 'white_win' || m.outcome === 'black_win') row.losses++;
+        }
+      }
       for (const user of this.users.values()) {
         if (user.status === 'banned' || user.status === 'deleted' || playerRestricted(this,user.id,'leaderboard')) continue;
         const r = this.ratings.has(user.id) ? this.getCategoryRating(user.id, cat) : undefined;
@@ -2991,7 +3041,7 @@ export class AscendraStore {
         const showCountry = prof?.privacySettings?.showCountry ?? true;
         const cc = showCountry ? (prof?.countryCode ?? 'UN') : 'UN';
         const cInfo = getCountryByCode(cc);
-        const {wins, losses, draws} = this.getCompetitiveStats(user.id, cat);
+        const {wins, losses, draws} = stats.get(user.id) ?? {wins: 0, losses: 0, draws: 0};
         raw.push({
           id: user.id,
           userId: user.id,
@@ -3115,7 +3165,7 @@ export class AscendraStore {
             ...fr,
             username: sender.username,
             playerCode: sender.playerCode,
-            online: this.onlinePresence.has(sender.id),
+            online: this.getPresence(sender.id, userId).online,
           });
         }
       } else if (fr.senderId === userId) {
@@ -3125,7 +3175,7 @@ export class AscendraStore {
             ...fr,
             username: receiver.username,
             playerCode: receiver.playerCode,
-            online: this.onlinePresence.has(receiver.id),
+            online: this.getPresence(receiver.id, userId).online,
           });
         }
       }
@@ -3226,7 +3276,7 @@ export class AscendraStore {
     // Deduplicate: at most 1 pending outgoing challenge per sender–recipient pair
     for (const existing of this.friendChallenges.values()) {
       if (existing.status === 'pending' && existing.challengerId === challengerId && existing.opponentId === opponentId) {
-        return existing;
+        return {...existing, serverTimestampMs: Date.now()};
       }
     }
 
@@ -3279,6 +3329,7 @@ export class AscendraStore {
       : null;
     this.emitToUser?.(opponentId, 'friend:challenge', {
       ...challenge,
+      serverTimestampMs: Date.now(),
       username: challenger.username,
       challengerUsername: challenger.username,
       challengerDisplayName: cProfile?.displayName ?? challenger.username,
@@ -3289,12 +3340,13 @@ export class AscendraStore {
       challengerAvatarUrl,
       mode,
     });
-    return challenge;
+    return {...challenge, serverTimestampMs: Date.now()};
   }
 
   public listFriendChallenges(userId: string) {
     this.expirePendingChallenges();
     const incoming: Array<FriendChallengeRecord & {
+      serverTimestampMs: number;
       username: string;
       challengerUsername: string;
       displayName: string;
@@ -3305,7 +3357,7 @@ export class AscendraStore {
       rating: number;
       online: boolean;
     }> = [];
-    const outgoing: Array<FriendChallengeRecord & { username: string; playerCode: string; online: boolean }> = [];
+    const outgoing: Array<FriendChallengeRecord & { serverTimestampMs: number; username: string; playerCode: string; online: boolean }> = [];
     const recentlyAccepted: Array<{ challengeId: string; match: ReturnType<AscendraStore['enrichMatchPayload']>; participants: ReturnType<AscendraStore['getMatchParticipantsMeta']> }> = [];
     for (const ch of this.friendChallenges.values()) {
       if (ch.status === 'accepted' && (ch.challengerId === userId || ch.opponentId === userId) && ch.matchId) {
@@ -3329,6 +3381,7 @@ export class AscendraStore {
           const av = sp?.avatarVersion ?? 0;
           incoming.push({
             ...ch,
+            serverTimestampMs: Date.now(),
             username: sender.username,
             challengerUsername: sender.username,
             displayName: sp?.displayName ?? sender.username,
@@ -3337,7 +3390,7 @@ export class AscendraStore {
             avatarVersion: av,
             avatarUrl: av > 0 ? `/api/v1/profiles/${sender.id}/avatar?size=thumb&v=${av}` : null,
             rating: Math.round(this.getCategoryRating(sender.id, cat).rating ?? 1200),
-            online: this.onlinePresence.has(sender.id),
+            online: this.getPresence(sender.id, userId).online,
           });
         }
       } else if (ch.challengerId === userId) {
@@ -3345,9 +3398,10 @@ export class AscendraStore {
         if (receiver) {
           outgoing.push({
             ...ch,
+            serverTimestampMs: Date.now(),
             username: receiver.username,
             playerCode: receiver.playerCode,
-            online: this.onlinePresence.has(receiver.id),
+            online: this.getPresence(receiver.id, userId).online,
           });
         }
       }
@@ -3632,7 +3686,7 @@ export class AscendraStore {
           countryFlag: getCountryByCode('UN').flag,
           rating: 1200,
           isAi: false,
-          online: this.onlinePresence.has(uid),
+          online: this.getPresence(uid).online,
         };
       }
       const showCountry = p.privacySettings?.showCountry !== false;
@@ -3650,7 +3704,7 @@ export class AscendraStore {
         avatarVersion,
         avatarUrl,
         isAi: false,
-        online: this.onlinePresence.has(uid),
+        online: this.getPresence(uid).online,
       };
     };
 
@@ -4188,7 +4242,9 @@ export class AscendraStore {
       .sort((a, b) => b.recordedAt.localeCompare(a.recordedAt))
       .slice(0, 60);
     const recentMatches = [...this.matches.values()]
-      .filter((m) => m.aiIdentityId === aiId && m.status === 'completed')
+      .filter((m) => m.aiIdentityId === aiId && m.status === 'completed' &&
+        [m.whiteUserId, m.blackUserId].every(id => !id ||
+          this.profiles.get(id)?.privacySettings?.showRecentGames !== false))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
       .slice(0, 20);
     return {

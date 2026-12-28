@@ -522,7 +522,8 @@ class VoiceSessionController extends ChangeNotifier {
       _onDeviceAvailable = status.onDeviceAvailable;
       _headsetConnected = status.headsetConnected;
       _systemAvailable = status.speechServiceAvailable;
-      if (!_systemAvailable && !_onDeviceAvailable) {
+      if (!_systemAvailable && !_onDeviceAvailable &&
+          !(_prefs.usesVosk && !_voskUnavailableForGame && !_preferSystem)) {
         _listenFailed('speech_unavailable');
         return;
       }
@@ -532,7 +533,7 @@ class VoiceSessionController extends ChangeNotifier {
         return;
       }
 
-      _usingVosk = _prefs.usesVosk && !_voskUnavailableForGame;
+      _usingVosk = _prefs.usesVosk && !_voskUnavailableForGame && !_preferSystem;
       _usingOffline = _usingVosk ||
           (_onDeviceAvailable &&
               (!_systemAvailable || (_prefs.preferOnDeviceRecognition && !_preferSystem)));
@@ -680,7 +681,7 @@ class VoiceSessionController extends ChangeNotifier {
     // Allow re-speaking a move cleanly on every turn change, Undo, or Restart.
     // In-flight duplicates before `onTurnChanged()` remain blocked by `_lastSubmittedMoveKey`.
     _lastSubmittedMoveKey = null;
-    if (_prefs.usesVosk && !_voskUnavailableForGame) {
+    if (_prefs.usesVosk && !_voskUnavailableForGame && !_preferSystem) {
       unawaited(
         speech.updateGrammar(VoiceMoveResolver.buildVoskGrammar(callbacks.currentGame().position)),
       );

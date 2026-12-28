@@ -1,5 +1,7 @@
 import '../styles/pgn-batch.css';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation } from 'react-router-dom';
+import { useThemePrefs } from '../services/themeContext';
 import { Chess } from 'chess.js';
 import { Copy, Cpu, Download, RotateCw, Upload } from 'lucide-react';
 import { ChessBoard } from '../components/ChessBoard';
@@ -21,6 +23,8 @@ const ENGINE_CFG: Record<AnalysisMode, { label: string; variant: 'lite' | 'full'
 };
 
 export const AnalysisPage: React.FC = () => {
+  const { prefs }=useThemePrefs();
+  const location=useLocation();
   const [fenInput, setFenInput] = useState(new Chess().fen());
   const [pgnInput, setPgnInput] = useState('');
   const [historyFens, setHistoryFens] = useState<string[]>([new Chess().fen()]);
@@ -95,17 +99,17 @@ export const AnalysisPage: React.FC = () => {
   const activeGame=batchGames.find(g=>g.id===activeGameId);
   const reviewedRow=activeGame?.analysis?.rows[Math.max(0,plyIdx-1)];
   const topLine = lines.find(l=>l.multipv===1&&!l.bound);
-  const position = useMemo(()=>new Chess(curFen),[curFen]);
+  const position = useMemo(()=>new Chess(displayedFen),[displayedFen]);
   const fenKey=curFen.split(' ').slice(0,4).join(' ');
-  const fivefold=historyFens.slice(0,plyIdx+1).filter(f=>f.split(' ').slice(0,4).join(' ')===fenKey).length>=5;
+  const fivefold=!variation && historyFens.slice(0,plyIdx+1).filter(f=>f.split(' ').slice(0,4).join(' ')===fenKey).length>=5;
   const terminal=position.isCheckmate()?(position.turn()==='b'?'1-0':'0-1'):
-    position.isStalemate()||position.isInsufficientMaterial()||fivefold||Number(curFen.split(' ')[4])>=150?'½-½':null;
+    position.isStalemate()||position.isInsufficientMaterial()||fivefold||Number(displayedFen.split(' ')[4])>=150?'½-½':null;
   const savedScore=reviewedRow?(plyIdx===0?reviewedRow.evalBefore:reviewedRow.evalAfter):null;
-  const displayScore=topLine?.score??(!engineOn?savedScore:null);
+  const displayScore=variation?null:topLine?.score??(!engineOn?savedScore:null);
   const whiteCp=displayScore?scoreToCentipawns(displayScore):null;
   const evalPct=terminal==='1-0'?100:terminal==='0-1'?0:terminal==='½-½'||whiteCp===null?50:Math.max(4,Math.min(96,50+(whiteCp/1000)*45));
   const wdl=terminal?(terminal==='1-0'?{white:100,draw:0,black:0,source:'terminal'}:terminal==='0-1'?{white:0,draw:0,black:100,source:'terminal'}:{white:0,draw:100,black:0,source:'terminal'}):
-    topLine?.wdl??(whiteCp===null?null:estimateWdlFromCp(whiteCp));
+    (variation?null:topLine?.wdl)??(whiteCp===null?null:estimateWdlFromCp(whiteCp));
   const evaluationText=terminal??formatWhiteScore(displayScore);
   const bestArrow = topLine && (topLine.pv?.[0]?.length??0)>=4 ? { from: topLine.pv[0].slice(0, 2), to: topLine.pv[0].slice(2, 4) } : null;
 
@@ -140,20 +144,22 @@ export const AnalysisPage: React.FC = () => {
     if(batchRunning)return;
     const generation=++importGeneration.current;
     setImporting(true);setImportError(null);setBatchProgress('');
-    setBatchGames([]);setActiveGameId(null);
+
     try{
       const parsed=await parsePgnBatch(text,{isCancelled:()=>generation!==importGeneration.current,
         onProgress:(done,total)=>{if(generation===importGeneration.current)setBatchProgress(`Reading games ${done}/${total}…`);}});
       if(generation!==importGeneration.current)return;
       const games:BatchGame[]=parsed.map(g=>({...g,status:g.duplicateOf?'duplicate':g.error?'invalid':'ready',checked:!g.error,progress:0}));
-      setBatchGames(games);setBatchProgress('');
-      const first=games.find(g=>!g.error);if(first)openImportedGame(first);
+      setBatchProgress('');
+      const first=games.find(g=>!g.error);if(first){setBatchGames(games);openImportedGame(first);}else if(!batchGames.length)setBatchGames(games);
       if(!games.length)setImportError('Paste or upload a PGN containing recorded moves.');
       else if(!first)setImportError('No analyzable games. Check each import message below.');
     }catch(e:any){
       if(generation===importGeneration.current)setImportError(e?.message??'Could not read PGN.');
     }finally{if(generation===importGeneration.current)setImporting(false);}
   };
+
+  useEffect(()=>{const pgn=location.state?.pgn;if(typeof pgn==='string'&&pgn.trim()){setPgnInput(pgn);void loadPgn(pgn);}},[location.key]);
 
   const handleFile=async(e:React.ChangeEvent<HTMLInputElement>)=>{
     const files=Array.from(e.target.files??[]);e.target.value='';
@@ -176,7 +182,7 @@ export const AnalysisPage: React.FC = () => {
   };
 
   const runBatch=async()=>{
-    const selected=batchGames.filter(g=>g.checked&&!g.error&&g.status!=='complete');
+    const selected=batchGames.filter(g=>g.checked&&!g.error);
     if(batchRunning||batchRelease.current||!selected.length)return;
     const generation=++batchGeneration.current;
     const current=()=>generation===batchGeneration.current;
@@ -245,13 +251,13 @@ export const AnalysisPage: React.FC = () => {
       <div className="play-layout play-layout-wide pgn-analysis-layout">
         <div className="board-col">
           <div className="board-shell">
-            <div className="eval-bar" title={`Eval: ${evaluationText}`}>
+            {prefs.reviewShowEvalBar && <div className="eval-bar" title={`Eval: ${evaluationText}`}>
               <div style={{ height: `${100 - evalPct}%`, background: '#151A20', transition: 'height 200ms' }} />
               <div style={{ height: `${evalPct}%`, background: '#E2E8F0', transition: 'height 200ms' }} />
               <div className="eval-bar-label" style={{ bottom: 4, color: '#13171D' }}>{evaluationText}</div>
-            </div>
+            </div>}
             <div style={{ flex: 1 }}>
-              <ChessBoard fen={displayedFen} flipped={flipped} interactive={!variation&&!batchRunning} onMove={onMove} bestMoveArrow={engineOn && !variation && !terminal ? bestArrow : null} />
+              <ChessBoard fen={displayedFen} flipped={flipped} interactive={!variation&&!batchRunning} onMove={onMove} bestMoveArrow={prefs.reviewShowBestArrow && engineOn && !variation && !terminal ? bestArrow : null} />
             </div>
           </div>
 
@@ -337,7 +343,7 @@ export const AnalysisPage: React.FC = () => {
           <PgnBatchPanel games={batchGames} activeId={activeGameId} running={batchRunning} batchProgress={batchProgress}
             onOpen={id=>{const game=batchGames.find(g=>g.id===id);if(game)openImportedGame(game);}}
             onChecked={(id,checked)=>setBatchGames(prev=>prev.map(g=>g.id===id?{...g,checked}:g))}
-            onSelectAll={checked=>setBatchGames(prev=>prev.map(g=>!g.error&&g.status!=='complete'?{...g,checked}:g))}
+            onSelectAll={checked=>setBatchGames(prev=>prev.map(g=>!g.error?{...g,checked}:g))}
             onAnalyze={()=>void runBatch()} onCancel={cancelBatch}/>
         </div>
       </div>

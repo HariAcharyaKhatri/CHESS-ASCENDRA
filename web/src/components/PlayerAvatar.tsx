@@ -23,7 +23,14 @@ export const PlayerAvatar: React.FC<Props> = ({
   isAi = false,
 }) => {
   const [failed, setFailed] = useState(false);
-  useEffect(() => { setFailed(false); }, [userId, avatarVersion]);
+  const [retry,setRetry]=useState(0);
+  useEffect(() => { setFailed(false);setRetry(0); }, [userId, avatarVersion]);
+  useEffect(() => {
+    if (!failed || retry >= 3) return;
+    const t=setTimeout(()=>{setRetry(n=>n+1);setFailed(false);}, 2000 * (retry+1));
+    return ()=>clearTimeout(t);
+  }, [failed,retry,userId,avatarVersion]);
+  useEffect(()=>{const refresh=()=>{setRetry(0);setFailed(false);};window.addEventListener('online',refresh);return ()=>window.removeEventListener('online',refresh);},[]);
 
   const showImg = Boolean(userId && !isAi && (avatarVersion ?? 0) > 0 && !failed);
   const thumbUrl = showImg

@@ -20,9 +20,16 @@ export const AvatarUploadModal: React.FC<Props> = ({ open, hasCustomAvatar, onCl
   const [err, setErr] = useState<string | null>(null);
   const dragRef = useRef<{ x: number; y: number; ox: number; oy: number } | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const imageGeneration = useRef(0);
+  const boundedOffset = (x:number,y:number,z=zoom) => {
+    if(!imgObj)return {x:0,y:0};
+    const scale=Math.max(CROP_SIZE/imgObj.naturalWidth,CROP_SIZE/imgObj.naturalHeight)*z;
+    const maxX=Math.max(0,(imgObj.naturalWidth*scale-CROP_SIZE)/2),maxY=Math.max(0,(imgObj.naturalHeight*scale-CROP_SIZE)/2);
+    return {x:Math.max(-maxX,Math.min(maxX,x)),y:Math.max(-maxY,Math.min(maxY,y))};
+  };
 
   useEffect(() => {
-    if (!open) { setImgObj(null); setErr(null); setZoom(1); setOffset({ x: 0, y: 0 }); }
+    if (!open) { imageGeneration.current++; setImgObj(null); setErr(null); setZoom(1); setOffset({ x: 0, y: 0 }); }
   }, [open]);
 
   useEffect(() => {
@@ -55,9 +62,11 @@ export const AvatarUploadModal: React.FC<Props> = ({ open, hasCustomAvatar, onCl
       setErr('Please choose an image smaller than 4 MB.');
       return;
     }
+    const generation=++imageGeneration.current;
     const url = URL.createObjectURL(file);
     const img = new Image();
     img.onload = () => {
+      if(generation!==imageGeneration.current){URL.revokeObjectURL(url);return;}
       setImgObj(img);
       setZoom(1);
       setOffset({ x: 0, y: 0 });
@@ -65,7 +74,7 @@ export const AvatarUploadModal: React.FC<Props> = ({ open, hasCustomAvatar, onCl
     };
     img.onerror = () => {
       URL.revokeObjectURL(url);
-      setErr('Could not decode selected image.');
+      if(generation===imageGeneration.current)setErr('Could not decode selected image.');
     };
     img.src = url;
   };
@@ -167,12 +176,9 @@ export const AvatarUploadModal: React.FC<Props> = ({ open, hasCustomAvatar, onCl
                 }}
                 onPointerMove={(e) => {
                   if (!dragRef.current) return;
-                  setOffset({
-                    x: Math.max(-140, Math.min(140, dragRef.current.ox + (e.clientX - dragRef.current.x))),
-                    y: Math.max(-140, Math.min(140, dragRef.current.oy + (e.clientY - dragRef.current.y))),
-                  });
+                  setOffset(boundedOffset(dragRef.current.ox + (e.clientX - dragRef.current.x), dragRef.current.oy + (e.clientY - dragRef.current.y)));
                 }}
-                onPointerUp={() => { dragRef.current = null; }}
+                onPointerUp={() => { dragRef.current = null; }} onPointerCancel={() => { dragRef.current = null; }}
               >
                 <canvas ref={canvasRef} width={CROP_SIZE} height={CROP_SIZE} style={{ display: 'block' }} />
               </div>
@@ -184,7 +190,7 @@ export const AvatarUploadModal: React.FC<Props> = ({ open, hasCustomAvatar, onCl
                   max={3}
                   step={0.05}
                   value={zoom}
-                  onChange={(e) => setZoom(Number(e.target.value))}
+                  onChange={(e) => { const z=Number(e.target.value);setZoom(z);setOffset(boundedOffset(offset.x,offset.y,z)); }}
                   style={{ width: '100%', accentColor: 'var(--accent)' }}
                 />
               </label>

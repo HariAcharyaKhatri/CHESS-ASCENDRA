@@ -19,7 +19,7 @@ import {
   Users,
   Volume2,
 } from 'lucide-react';
-import { apiRequest } from '../services/api';
+import { apiRequest, getStoredToken } from '../services/api';
 import { useAuth } from '../services/authContext';
 import { useThemePrefs } from '../services/themeContext';
 import { vibrationSupported } from '../utils/useGameControls';
@@ -63,7 +63,7 @@ const SECTIONS: Array<{ id: SectionId; label: string; keywords: string; icon: Re
 const PREVIEW_FEN = new Chess().fen();
 
 export const SettingsPage: React.FC = () => {
-  const { user, token, refreshUser, confirmAvatarVersion, logout } = useAuth();
+  const { user, token, refreshUser, confirmAvatarVersion, logout, setSession } = useAuth();
   const { prefs, draftPrefs, activePrefs, setDraftPatch, applyDraft, cancelDraft, updateImmediate, resetToDefault } = useThemePrefs();
   const nav = useNavigate();
 
@@ -150,7 +150,9 @@ export const SettingsPage: React.FC = () => {
   const handleChangePassword = async () => {
     setErr(null); setMsg(null);
     try {
-      await apiRequest('/api/v1/auth/change-password', { method: 'POST', body: { currentPassword: curPw, newPassword: newPw } });
+      const result = await apiRequest('/api/v1/auth/change-password', { method: 'POST', body: { currentPassword: curPw, newPassword: newPw } });
+      if (getStoredToken() !== token || result.user?.id !== user?.id) return;
+      setSession(result.token, result.user);
       setCurPw(''); setNewPw('');
       setMsg('Password updated. Other sessions invalidated.');
     } catch (e: any) { setErr(e.message); }

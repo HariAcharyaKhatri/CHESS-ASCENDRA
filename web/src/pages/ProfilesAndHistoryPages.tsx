@@ -50,6 +50,9 @@ export const HumanProfilePage: React.FC = () => {
   const { user, token, refreshUser, confirmAvatarVersion } = useAuth();
   const [data, setData] = useState<any | null>(null);
   const [matches, setMatches] = useState<HistoryMatchRow[]>([]);
+  const [matchPage,setMatchPage]=useState(1);
+  const [matchTotal,setMatchTotal]=useState(0);
+  const [moreBusy,setMoreBusy]=useState(false);
   const [matchesLoading, setMatchesLoading] = useState(false);
   const [matchesError, setMatchesError] = useState<string | null>(null);
   const [friends, setFriends] = useState<Array<{ id: string; username: string; displayName: string; countryCode: string; avatarVersion: number; online: boolean }>>([]);
@@ -86,7 +89,7 @@ export const HumanProfilePage: React.FC = () => {
     const current = () => profileGeneration.current === generation && currentScope.current === scopeKey;
     setLoadedScope(scopeKey);
     setErr(null);
-    setMatchesLoading(true); setMatchesError(null); setMatches([]);
+    setMatchesLoading(true); setMatchesError(null); setMatches([]); setMatchPage(1); setMatchTotal(0); setMoreBusy(false);
     setFriendsLoading(true); setFriendsError(null); setFriends([]); setFriendsPrivate(false);
     setRatingHistoryLoading(true); setRatingHistoryError(null); setRatingSeries({});
     try {
@@ -105,8 +108,8 @@ export const HumanProfilePage: React.FC = () => {
         .catch((e: any) => { if (current()) setFriendsError(e?.message || 'Could not load friends list.'); })
         .finally(() => { if (current()) setFriendsLoading(false); });
       if (p.canViewRecentGames) {
-        apiRequest<{ matches?: HistoryMatchRow[] }>(`/api/v1/profiles/${userId}/matches?page=1&limit=25`)
-          .then(mh => { if (current()) setMatches(mh.matches ?? []); })
+        apiRequest<{ matches?: HistoryMatchRow[]; total?: number }>(`/api/v1/profiles/${userId}/matches?page=1&limit=25`)
+          .then(mh => { if (current()) { setMatches(mh.matches ?? []); setMatchTotal(mh.total ?? mh.matches?.length ?? 0); } })
           .catch((e: any) => { if (current()) setMatchesError(e?.message || 'Could not load recent games.'); })
           .finally(() => { if (current()) setMatchesLoading(false); });
       } else { setMatches([]); setMatchesLoading(false); }
@@ -115,6 +118,20 @@ export const HumanProfilePage: React.FC = () => {
     }
   };
 
+  const loadMoreMatches = async () => {
+    if (moreBusy || matches.length >= matchTotal || currentScope.current !== scopeKey) return;
+    const generation = profileGeneration.current;
+    const current = () => currentScope.current === scopeKey && generation === profileGeneration.current;
+    setMoreBusy(true); setMatchesError(null);
+    try {
+      const next = matchPage + 1;
+      const res = await apiRequest<{matches?: HistoryMatchRow[]; total?: number}>(`/api/v1/profiles/${userId}/matches?page=${next}&limit=25`);
+      if (!current()) return;
+      setMatches(prev => [...prev,...(res.matches ?? []).filter(m=>!prev.some(p=>p.id===m.id))]);
+      setMatchPage(next); setMatchTotal(res.total ?? matchTotal);
+    } catch(e) { if(current()) setMatchesError(e instanceof Error ? e.message : 'Could not load more games.'); }
+    finally { if(current())setMoreBusy(false); }
+  };
   useEffect(() => {
     setErr(null); setNotice(null); setTab('overview'); setChallengeMode('ranked');
     setData(null); setRatingSeries({}); setMatches([]); setFriends([]); setFriendsPrivate(false);
@@ -285,7 +302,7 @@ export const HumanProfilePage: React.FC = () => {
       {/* Exact 6 Profile Tabs — NO Posts, NO Clubs */}
       <div className="tabs profile-tabs-row">
         <button className={`tab ${tab === 'overview' ? 'active' : ''}`} onClick={() => setTab('overview')}>Overview</button>
-        <button className={`tab ${tab === 'games' ? 'active' : ''}`} onClick={() => setTab('games')}>Games{!data.canViewRecentGames || matchesLoading || matchesError ? '' : ` (${matches.length})`}</button>
+        <button className={`tab ${tab === 'games' ? 'active' : ''}`} onClick={() => setTab('games')}>Games{!data.canViewRecentGames || matchesLoading || matchesError ? '' : ` (${matchTotal})`}</button>
         <button className={`tab ${tab === 'stats' ? 'active' : ''}`} onClick={() => setTab('stats')}>Statistics</button>
         <button className={`tab ${tab === 'friends' ? 'active' : ''}`} onClick={() => setTab('friends')}>Friends{friendsPrivate || friendsLoading || friendsError ? '' : ` (${friends.length})`}</button>
         <button className={`tab ${tab === 'awards' ? 'active' : ''}`} onClick={() => setTab('awards')}>Awards</button>
@@ -353,7 +370,7 @@ export const HumanProfilePage: React.FC = () => {
               <button type="button" className="btn btn-sm" onClick={() => void load()}>Retry</button>
             </div>
           ) : (
-            <GameHistoryTable matches={matches} viewerUserId={userId} />
+            <><GameHistoryTable matches={matches} viewerUserId={userId} />{matches.length < matchTotal && <button className="btn btn-sm" disabled={moreBusy} onClick={()=>void loadMoreMatches()}>{moreBusy ? 'Loading…' : 'Load more games'}</button>}</>
           )}
         </div>
       )}
@@ -701,7 +718,7 @@ export const CampaignPage: React.FC = () => {
     setStartingBotId(botId);
     try {
       const existing = !initialFen?.trim()
-        ? activeMatches.find((m) => m.botId === botId && m.status === 'active' && !m.isCustomPosition)
+        ? activeMatches.find((m) => m.botId === botId && m.status === 'active' && m.mode === `bot_${mode}` && !m.isCustomPosition)
         : undefined;
       if (existing) {
         setOpenMatch(existing);

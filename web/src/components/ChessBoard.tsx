@@ -277,11 +277,11 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     setSelected(null);
   };
 
-  const handleTap = (sq: Square, coarse: boolean) => {
-    if (interactionMode === 'drag' || pendingPromo) return;
+  const handleTap = (sq: Square, coarse: boolean, keyboard = false) => {
+    if ((!keyboard && interactionMode === 'drag') || pendingPromo) return;
     if (!interactive) {
       if (!allowPremove) return;
-      if (queuePresent && queued.some(m => sq === m.from || sq === m.to) && !selected && (coarse || !projectQueuedMoves)) {
+      if (queuePresent && queued.some(m => sq === m.from || sq === m.to) && !selected && (!projectQueuedMoves || !canPickForPremove(sq))) {
         onCancelPremove?.();
         return;
       }
@@ -426,6 +426,18 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
               <div
                 key={sq}
                 data-square={sq}
+                role="gridcell"
+                aria-label={`${sq}${piece ? ' ' + (piece.color==='w'?'White':'Black')+' '+piece.type : ' empty'}`}
+                aria-selected={isSel}
+                tabIndex={interactive || allowPremove ? ((rIdx===0&&fIdx===0)?0:-1) : -1}
+                onKeyDown={e=>{
+                  if(e.key==='Enter'||e.key===' '){e.preventDefault();handleTap(sq,false,true);return;}
+                  const step:Record<string,[number,number]>={ArrowUp:[-1,0],ArrowDown:[1,0],ArrowLeft:[0,-1],ArrowRight:[0,1]};
+                  const d=step[e.key];if(!d)return;
+                  e.preventDefault();
+                  const nextRank=displayRanks[rIdx+d[0]],nextFile=displayFiles[fIdx+d[1]];
+                  if(nextRank&&nextFile)wrapRef.current?.querySelector<HTMLElement>(`[data-square="${nextFile}${nextRank}"]`)?.focus();
+                }}
                 className={`sq ${isLight ? 'light' : 'dark'} ${isLast ? 'last' : ''} ${isPre ? 'premove' : ''} ${isPreDest ? 'premove-destination' : ''} ${isSel ? 'selected' : ''} ${isChk ? 'check' : ''} ${isHover ? 'hover-target' : ''}`}
                 onClick={(e) => {
                   if (suppressClickRef.current) { suppressClickRef.current = false; return; }

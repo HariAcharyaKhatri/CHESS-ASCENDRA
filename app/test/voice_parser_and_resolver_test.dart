@@ -74,7 +74,7 @@ class _FakeVoiceBridge implements VoicePlatformBridge {
     lastGrammar = grammar;
     lastBiasingStrings = biasingStrings;
     startListenCalls++;
-    return permGranted && speechAvail;
+    return permGranted && (engine == 'vosk' || speechAvail || onDeviceAvail);
   }
 
   @override
@@ -1317,6 +1317,28 @@ void main() {
     expect(bridge.lastEngine, 'vosk');
     bridge.emit(const VoicePlatformEvent(type: 'error', errorMessage: 'vosk_unavailable'));
     await tester.pump(const Duration(milliseconds: 350));
+    expect(bridge.lastEngine, 'android');
+    ctrl.dispose();
+  });
+
+  testWidgets('Vosk can start without Android speech services', (tester) async {
+    final bridge = _FakeVoiceBridge()
+      ..speechAvail = false
+      ..onDeviceAvail = false;
+    final ctrl = session(bridge, ChessGameController(), mode: VoiceMode.tapToSpeak);
+    await ctrl.startListeningTurn(userInitiated: true);
+    expect(bridge.startListenCalls, 1);
+    expect(bridge.lastEngine, 'vosk');
+    ctrl.dispose();
+  });
+
+  testWidgets('Vosk service failure falls back to Android once', (tester) async {
+    final bridge = _FakeVoiceBridge();
+    final ctrl = session(bridge, ChessGameController(), mode: VoiceMode.tapToSpeak);
+    await ctrl.startListeningTurn(userInitiated: true);
+    expect(bridge.lastEngine, 'vosk');
+    bridge.emit(const VoicePlatformEvent(type: 'error', errorMessage: 'service_error'));
+    await tester.pump(const Duration(milliseconds: 450));
     expect(bridge.lastEngine, 'android');
     ctrl.dispose();
   });

@@ -129,13 +129,15 @@ export const RegisterPage: React.FC = () => {
   useEffect(() => {
     const trimmed = username.trim();
     if (!trimmed) { setAvailMsg(null); return; }
+    let cancelled = false;
+    setAvailMsg(null);
     const t = setTimeout(async () => {
       try {
         const r = await apiRequest(`/api/v1/auth/username-availability?username=${encodeURIComponent(trimmed)}`, { auth: false });
-        setAvailMsg({ ok: Boolean(r.available), text: r.available ? 'Username available.' : (r.error || 'Unavailable.') });
-      } catch { setAvailMsg(null); }
+        if (!cancelled) setAvailMsg({ ok: Boolean(r.available), text: r.available ? 'Username available.' : (r.error || 'Unavailable.') });
+      } catch { if (!cancelled) setAvailMsg(null); }
     }, 300);
-    return () => clearTimeout(t);
+    return () => { cancelled = true; clearTimeout(t); };
   }, [username]);
 
   const hasDraft = legalDocs.some((d) => d.docType === 'terms_of_service' && d.publicationStatus === 'draft');

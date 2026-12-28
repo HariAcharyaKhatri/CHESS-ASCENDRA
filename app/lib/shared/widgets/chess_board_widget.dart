@@ -224,19 +224,7 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> with TickerProvider
     if (!widget.interactive) {
       if (!widget.allowPremove || widget.onPremove == null) return;
       if (_selectedSquare != null && _selectedSquare != sq) {
-        final moving = _displayBoard.pieceAt(_selectedSquare!);
-        final isPawnPromo = moving?.role == Role.pawn &&
-            ((moving?.color == Side.white && sq.rank == Rank.eighth) ||
-                (moving?.color == Side.black && sq.rank == Rank.first));
-        Role? promo;
-        if (isPawnPromo && moving != null) {
-          promo = Role.queen;
-        }
-        widget.onPremove!.call(_selectedSquare!, sq, promo);
-        setState(() {
-          _selectedSquare = null;
-          _legalTargets = const {};
-        });
+        _executePremove(_selectedSquare!, sq);
         return;
       }
       if (piece != null && piece.color == widget.sideToMove.opposite) {
@@ -271,10 +259,29 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> with TickerProvider
     }
   }
 
+  Future<void> _executePremove(Square from, Square to) async {
+    final moving = _displayBoard.pieceAt(from);
+    if (moving == null) return;
+    final isPawnPromo = moving.role == Role.pawn &&
+        ((moving.color == Side.white && to.rank == Rank.eighth) ||
+            (moving.color == Side.black && to.rank == Rank.first));
+    final board = _displayBoard;
+    setState(() {
+      _selectedSquare = null;
+      _legalTargets = const {};
+    });
+    final promo = isPawnPromo ? await _showPromotionPicker(moving.color) : null;
+    if (!mounted || (isPawnPromo && promo == null)) return;
+    // A turn or queue change during the picker invalidates this intent.
+    if (widget.interactive || !widget.allowPremove || _displayBoard != board) return;
+    widget.onPremove?.call(from, to, promo);
+  }
+
   Future<void> _executeMove(Square from, Square to) async {
     Role? promo;
     if (widget.isPromotionMove(from, to)) {
       promo = await _showPromotionPicker(widget.sideToMove);
+      if (!mounted) return;
       if (promo == null) {
         setState(() {
           _selectedSquare = null;
@@ -436,15 +443,7 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> with TickerProvider
                             if (widget.interactive) {
                               _executeMove(details.data, sq);
                             } else if (widget.allowPremove && widget.onPremove != null) {
-                              final moving = _displayBoard.pieceAt(details.data);
-                              final isPawnPromo = moving?.role == Role.pawn &&
-                                  ((moving?.color == Side.white && sq.rank == Rank.eighth) ||
-                                      (moving?.color == Side.black && sq.rank == Rank.first));
-                              widget.onPremove!.call(details.data, sq, isPawnPromo ? Role.queen : null);
-                              setState(() {
-                                _selectedSquare = null;
-                                _legalTargets = const {};
-                              });
+                              _executePremove(details.data, sq);
                             }
                           },
                           builder: (context, candidateData, _) {

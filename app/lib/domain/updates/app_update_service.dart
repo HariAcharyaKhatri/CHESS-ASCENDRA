@@ -367,7 +367,7 @@ class AppUpdateService {
       final total = streamed.contentLength ?? asset.sizeBytes;
       int received = 0;
       sink = dest.openWrite();
-      await for (final chunk in streamed.stream) {
+      await for (final chunk in streamed.stream.timeout(const Duration(seconds: 30))) {
         sink.add(chunk);
         received += chunk.length;
         onProgress(total > 0 ? (received / total).clamp(0.0, 1.0) : 0.0, received, total);

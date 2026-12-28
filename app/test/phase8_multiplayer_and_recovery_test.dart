@@ -33,6 +33,18 @@ void main() {
     expect(valid.initialSeconds, 600);
   });
 
+  test('Server challenge timestamp avoids rejecting valid challenge on skewed device', () {
+    final serverNow = DateTime.now().subtract(const Duration(minutes: 1));
+    final challenge = IncomingChallenge.tryParse({
+      'id': 'skewed',
+      'challengerId': 'u1',
+      'serverTimestampMs': serverNow.millisecondsSinceEpoch,
+      'expiresAt': serverNow.add(const Duration(seconds: 30)).toIso8601String(),
+    });
+    expect(challenge, isNotNull);
+    expect(challenge!.expiresAt.difference(DateTime.now()).inSeconds, greaterThanOrEqualTo(28));
+  });
+
   test('RealtimeCoordinator initializes cleanly with empty queue and no recoverable match', () {
     final rt = RealtimeCoordinator(
       apiClient: AscendraApiClient(),

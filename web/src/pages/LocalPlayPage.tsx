@@ -45,6 +45,8 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
   const isBotMode = initialMode === 'bots' || modeParam === 'bots';
   const { user } = useAuth();
 
+  const [botLoadError,setBotLoadError]=useState<string|null>(null);
+  const [botRetry,setBotRetry]=useState(0);
   const [bots, setBots] = useState<BotEntry[]>([]);
   const [selectedBotId, setSelectedBotId] = useState<string>('');
   const [tcIdx, setTcIdx] = useState(0);
@@ -67,6 +69,8 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
   const clockRef = useRef<RunningClock | null>(null);
   const clockHistoryRef = useRef<Array<RunningClock | null>>([]);
   const gameTimeControlRef = useRef(0);
+  const gameBotRef=useRef<string>('');
+  const gameColorRef=useRef<'w'|'b'>('w');
   const gameStartedAtRef = useRef(new Date().toISOString());
   const [gameSerial,setGameSerial]=useState(0);
   const [resignPrompt,setResignPrompt]=useState(false);
@@ -76,16 +80,18 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
 
   useEffect(() => {
     if (!isBotMode) return;
+    let cancelled=false;setBotLoadError(null);
     apiRequest<{ bots?: BotEntry[] }>('/api/v1/config/registry', { auth: false })
       .then((d) => {
+        if(cancelled)return;
         const list = d.bots ?? [];
+        if(!list.length)setBotLoadError("No bots available");
         setBots(list);
-        if (list.length > 0 && !selectedBotId) {
-          setSelectedBotId(list[0].id);
-        }
+        if(list.length)setSelectedBotId(id=>list.some(b=>b.id===id)?id:list[0].id);
       })
-      .catch(() => {});
-  }, [isBotMode, selectedBotId]);
+      .catch(e=>{if(!cancelled)setBotLoadError(e?.message||"Could not load bots");});
+    return()=>{cancelled=true};
+  }, [isBotMode, botRetry]);
 
   useEffect(() => {
     return () => {
@@ -173,6 +179,7 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
   };
 
   const startFreshGame = () => {
+    if(isBotMode&&!selectedBot)return;
     setGameSerial(s=>s+1);botReplyRef.current=null;premoves.clear();lowTimeWarningRef.current.clear();
     const next = new Chess();
     gameRef.current = next;
@@ -180,6 +187,7 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
     clockRef.current = null;
     clockHistoryRef.current = [];
     gameTimeControlRef.current = tcIdx;
+    gameBotRef.current=selectedBot?.id??'';gameColorRef.current=playerColor;
     gameStartedAtRef.current = new Date().toISOString();
     setGame(next);
     setFen(next.fen());
@@ -267,10 +275,11 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
 
   const handleUndo = () => {
     if (thinking || game.history().length === 0) return;
+    if(isBotMode){setSelectedBotId(gameBotRef.current);setPlayerColor(gameColorRef.current);setFlipped(gameColorRef.current==='b');}
     premoves.clear();botReplyRef.current=null;
     game.undo();
     let previousClock = clockHistoryRef.current.pop() ?? null;
-    if (isBotMode && game.turn() !== playerColor && game.history().length > 0) {
+    if (isBotMode && game.turn() !== gameColorRef.current && game.history().length > 0) {
       game.undo();
       previousClock = clockHistoryRef.current.pop() ?? null;
     }
@@ -404,7 +413,8 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
           <>
             <div>
               <label className="label">Opponent King</label>
-              <select className="select" value={selectedBotId} onChange={(e) => setSelectedBotId(e.target.value)} disabled={started && !isGameOver && game.history().length > 0}>
+              {botLoadError&&<div role="alert">{botLoadError} <button className="btn btn-sm" onClick={()=>setBotRetry(n=>n+1)}>Retry</button></div>}
+              <select className="select" value={selectedBotId} onChange={(e) => setSelectedBotId(e.target.value)} disabled={started && !isGameOver}>
                 {bots.map((b) => (
                   <option key={b.id} value={b.id}>{b.kingName} ({b.targetElo} Elo) — {b.armyName}</option>
                 ))}
@@ -412,7 +422,7 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
             </div>
             <div className="chip-row">
               {(['w', 'b'] as const).map((c) => (
-                <button key={c} type="button" className={`chip ${playerColor === c ? 'active' : ''}`} onClick={() => setPlayerColor(c)} disabled={thinking || (started && !isGameOver && game.history().length > 0)}>
+                <button key={c} type="button" className={`chip ${playerColor === c ? 'active' : ''}`} onClick={() => setPlayerColor(c)} disabled={thinking || (started && !isGameOver)}>
                   {c === 'w' ? 'Play White' : 'Play Black'}
                 </button>
               ))}
@@ -424,15 +434,15 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
           <label className="label">Time Control</label>
           <div className="chip-row">
             {TIME_OPTIONS.map((opt, idx) => (
-              <button key={opt.label} type="button" className={`chip ${tcIdx === idx ? 'active' : ''}`} onClick={() => { setTcIdx(idx); if (!game.history().length) { setWhiteMs(opt.seconds * 1000); setBlackMs(opt.seconds * 1000); } }} disabled={thinking || (started && !isGameOver && game.history().length > 0)}>
+              <button key={opt.label} type="button" className={`chip ${tcIdx === idx ? 'active' : ''}`} onClick={() => { setTcIdx(idx); if (!game.history().length) { setWhiteMs(opt.seconds * 1000); setBlackMs(opt.seconds * 1000); } }} disabled={thinking || (started && !isGameOver && (isBotMode || game.history().length > 0))}>
                 {opt.label}
               </button>
             ))}
           </div>
         </div>
 
-        <button className="btn btn-primary btn-block" onClick={startFreshGame}>
-          {started && !isGameOver && game.history().length > 0 ? 'Restart Game' : 'Start Game'}
+        <button className="btn btn-primary btn-block" onClick={startFreshGame} disabled={isBotMode&&!selectedBot}>
+          {started && game.history().length > 0 ? 'Restart Game' : 'Start Game'}
         </button>
 
         <VoiceChessStatus controls={controls}/>

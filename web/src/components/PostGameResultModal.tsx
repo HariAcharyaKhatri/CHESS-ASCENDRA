@@ -335,7 +335,7 @@ export const PostGameResultModal: React.FC<PostGameResultProps> = ({
               <details className="phase11-result-details">
                 <summary>More options</summary>
                 <div className="result-secondary-actions">
-                  {analysisHref && <Link to={analysisHref} className="btn" onClick={onClose}>Analysis Board</Link>}
+                  {analysisHref && <Link to={analysisHref} state={{pgn:exportPgn}} className="btn" onClick={onClose}>Analysis Board</Link>}
                   {opponentProfileHref && <Link to={opponentProfileHref} className="btn" onClick={onClose}>View Opponent</Link>}
                   {pgn && <>
                     <button type="button" className="btn btn-sm" onClick={copyPgn}>{copied ? <Check size={13} /> : <Copy size={13} />} {copied ? 'Copied' : 'Copy'}</button>

@@ -189,6 +189,9 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
           isMyTurn: () =>
               !_game.isGameOver &&
               !_aiThinking &&
+              !_serverStarting &&
+              !_checkingDrawOffer &&
+              _pendingRetryMove == null &&
               (widget.config.bot == null || _game.turn == _playerSide),
           myTimeMs: () => (widget.config.isPassAndPlay ? _game.turn : _playerSide) == Side.white
               ? _whiteMs
@@ -504,7 +507,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
   }
 
   void _onPlayerMove(Square from, Square to, Role? promotion) {
-    if (_aiThinking || _serverStarting || _pendingRetryMove != null || _game.isGameOver) return;
+    if (_aiThinking || _serverStarting || _checkingDrawOffer || _pendingRetryMove != null || _game.isGameOver) return;
     if (widget.config.bot != null && _game.turn != _playerSide) return;
 
     _settleClock();
@@ -774,12 +777,17 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     final bot = widget.config.bot;
     if (bot == null) return;
     if (_serverAuthoritativeActive && _serverMatchId != null) {
+      if (_aiThinking || _serverStarting || _pendingRetryMove != null) return;
+      final matchId = _serverMatchId!;
       setState(() => _checkingDrawOffer = true);
       try {
-        final res = await _campaignClient.offerDraw(botId: bot.id, matchId: _serverMatchId!);
-        if (!mounted) return;
+        final res = await _campaignClient.offerDraw(botId: bot.id, matchId: matchId);
+        if (!mounted || _serverMatchId != matchId) return;
         setState(() => _checkingDrawOffer = false);
         if (res['accepted'] == true) {
+          setState(() {
+            _game.applyServerDraw((res['match'] as Map?)?['terminationReason']?.toString());
+          });
           _handleGameFinished(
             serverCompletion: res['completion'] is Map
                 ? Map<String, dynamic>.from(res['completion'] as Map)
@@ -791,7 +799,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
           );
         }
       } catch (_) {
-        if (!mounted) return;
+        if (!mounted || _serverMatchId != matchId) return;
         setState(() => _checkingDrawOffer = false);
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Could not send draw offer. Try again.')),
@@ -1425,6 +1433,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
                         blindfoldHideBoard: app.voicePreferences.isBlindfold &&
                             app.voicePreferences.blindfoldHideMode == BlindfoldHideMode.hideBoard,
                         interactive: !_game.isGameOver &&
+                            !_checkingDrawOffer &&
                             !_aiThinking &&
                             !_serverStarting &&
                             _pendingRetryMove == null &&
@@ -1555,21 +1564,29 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
                       onTap: () {
                         final claimant = widget.config.bot != null ? _playerSide : _game.turn;
                         if (_serverAuthoritativeActive && _serverMatchId != null && widget.config.bot != null) {
+                          if (_checkingDrawOffer || _aiThinking || _serverStarting || _pendingRetryMove != null) return;
                           final messenger = ScaffoldMessenger.of(context);
+                          final matchId = _serverMatchId!;
+                          setState(() => _checkingDrawOffer = true);
                           unawaited(() async {
                             try {
                               final res = await _campaignClient.claimDraw(
                                 botId: widget.config.bot!.id,
-                                matchId: _serverMatchId!,
+                                matchId: matchId,
                               );
-                              if (!mounted) return;
+                              if (!mounted || _serverMatchId != matchId) return;
+                              setState(() {
+                                _checkingDrawOffer = false;
+                                _game.applyServerDraw((res['match'] as Map?)?['terminationReason']?.toString());
+                              });
                               _handleGameFinished(
                                 serverCompletion: res['completion'] is Map
                                     ? Map<String, dynamic>.from(res['completion'] as Map)
                                     : null,
                               );
                             } catch (_) {
-                              if (!mounted) return;
+                              if (!mounted || _serverMatchId != matchId) return;
+                              setState(() => _checkingDrawOffer = false);
                               messenger.showSnackBar(
                                 const SnackBar(content: Text('Could not claim draw on server.')),
                               );

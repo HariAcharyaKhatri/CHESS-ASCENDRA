@@ -16,6 +16,7 @@ import {
   buildCampaignMoveKey,
   getCampaignMatchSnapshot,
   offerCampaignDraw,
+  claimCampaignDraw,
   resignCampaignMatch,
   submitCampaignMove,
   type CampaignMoveResponse,
@@ -77,6 +78,10 @@ export const CampaignPlayPanel: React.FC<Props> = ({
     }
   }, [match.currentFen]);
 
+  const canClaim=useMemo(()=>{
+    if(match.status!=='active'||game.turn()!==playerColor)return false;
+    try{const replay=new Chess(match.initialFen);for(const m of match.moves)replay.move({from:m.uci.slice(0,2),to:m.uci.slice(2,4),promotion:m.uci[4]});return replay.isThreefoldRepetition()||replay.isDrawByFiftyMoves();}catch{return false;}
+  },[match,game,playerColor]);
   const finished = match.status !== 'active';
   const shownMove = finished && reviewPly !== null ? match.moves.find(m => m.ply === reviewPly) : match.moves[match.moves.length - 1];
   const shownFen = finished && reviewPly !== null ? shownMove?.fenAfter ?? match.initialFen : match.currentFen;
@@ -191,6 +196,13 @@ export const CampaignPlayPanel: React.FC<Props> = ({
     }
   };
 
+  const handleClaimDraw=async()=>{
+    if(busy||match.status!=='active')return;
+    setBusy(true);
+    try{const res=await claimCampaignDraw(match.botId,match.id);setMatch(res.match);onMatchUpdated(res.match);setCompletion(res.completion??null);setResultOpen(true);onFinalized();}
+    catch(e:any){setStatusNote(e?.message||'Could not claim draw.');}
+    finally{setBusy(false);}
+  };
   const scoreLabel =
     match.outcome === 'white_win' ? '1 – 0' : match.outcome === 'black_win' ? '0 – 1' : '½ – ½';
   const playerWon =
@@ -293,6 +305,7 @@ export const CampaignPlayPanel: React.FC<Props> = ({
             <button className="btn btn-sm" disabled={busy || Boolean(pendingRetry)} onClick={() => void handleOfferDraw()}>
               <Handshake size={14} /> Offer Draw
             </button>
+            {canClaim&&<button className="btn btn-sm" disabled={busy||Boolean(pendingRetry)} onClick={()=>void handleClaimDraw()}>Claim Draw</button>}
             <button className="btn btn-danger btn-sm" disabled={busy || Boolean(pendingRetry)} onClick={()=>setResignPrompt(true)}>
               <Flag size={14} /> Resign
             </button>
@@ -339,7 +352,7 @@ export const CampaignPlayPanel: React.FC<Props> = ({
         blackName={match.playerColor === 'black' ? playerName : botName}
         moveCount={match.moves.length}
         pgn={match.pgn}
-        pgnEvent={match.mode === 'campaign' ? 'Kingdom Campaign' : 'Kingdom Practice'}
+        pgnEvent={match.mode === 'bot_campaign' ? 'Kingdom Campaign' : 'Kingdom Practice'}
         pgnStartedAt={match.createdAt}
         pgnTimeControl="-"
         reviewHref={match.id ? `/review?matchId=${encodeURIComponent(match.id)}` : '/review'}

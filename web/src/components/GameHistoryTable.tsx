@@ -102,9 +102,9 @@ export const GameHistoryTable: React.FC<GameHistoryTableProps> = ({
           (viewerIsWhite && m.outcome === 'black_win') || (viewerIsBlack && m.outcome === 'white_win');
         const myDelta = viewerIsWhite ? m.ratingDeltaWhite : viewerIsBlack ? m.ratingDeltaBlack : null;
         const fullMoves = Math.ceil((m.totalPlies ?? m.moves?.length ?? 0) / 2);
-        const dateStr = (m.completedAt ?? m.createdAt ?? '').slice(0, 10);
-        const formattedDate = dateStr
-          ? new Date(`${dateStr}T00:00:00Z`).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: compact ? undefined : 'numeric' })
+        const dateStr = (m.completedAt ?? m.createdAt ?? '');
+        const formattedDate = dateStr && Number.isFinite(Date.parse(dateStr))
+          ? new Date(dateStr).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: compact ? undefined : 'numeric' })
           : '';
         const badgeCls = isDraw ? 'draw' : viewerWon ? 'win' : viewerLost ? 'loss' : 'neutral';
         const badgeSym = isDraw ? '=' : viewerWon ? '+' : viewerLost ? '−' : '·';
@@ -159,7 +159,7 @@ export const GameHistoryTable: React.FC<GameHistoryTableProps> = ({
                   <span>{m.reviewStatus === 'completed' ? 'Reviewed' : m.reviewStatus === 'pending' ? 'Queued' : 'Review'}</span>
                 </Link>
               ) : (
-                <span className="tiny muted">Live</span>
+                <span className="tiny muted">{m.status === 'aborted' ? 'Aborted' : m.status === 'invalidated' ? 'Invalidated' : m.status === 'waiting_for_players' ? 'Waiting' : m.status === 'active' ? 'Live' : 'Unavailable'}</span>
               )}
             </div>
 

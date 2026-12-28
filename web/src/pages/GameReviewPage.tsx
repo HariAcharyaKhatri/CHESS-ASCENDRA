@@ -25,6 +25,7 @@ import { replayVariation, type VariationPly } from '../chess/variation';
 import { formatWhiteScore, LABEL_META, type EngineScore, type MoveLabel } from '../chess/classifier';
 import { ASCENDRA_ACCURACY_VERSION } from '../chess/ascendraAccuracy';
 import { estimatePerformanceRatingDetails, scoreToCentipawns, formatAccuracy } from '../chess/accuracyCore.mjs';
+import { useThemePrefs } from '../services/themeContext';
 import { apiRequest } from '../services/api';
 import { useAuth } from '../services/authContext';
 import {
@@ -146,14 +147,18 @@ export function savedReviewLines(row: FullReviewedPly | null): {rank:number; pli
  */
 export const GameReviewPage: React.FC = () => {
   const { user } = useAuth();
+  const { prefs } = useThemePrefs();
   const [params] = useSearchParams();
   const matchId = params.get('matchId');
 
   const [completedMatches, setCompletedMatches] = useState<any[]>([]);
-  const [loadingList, setLoadingList] = useState(false);
+  const [loadingList, setLoadingList] = useState(true);
+  const [listOwner,setListOwner]=useState<string|null>(null);
+  const [listError,setListError]=useState<string|null>(null);
+  const [listRetry,setListRetry]=useState(0);
 
   const [match, setMatch] = useState<any | null>(null);
-  const [stage, setStage] = useState<'loading' | 'preparing' | 'ready' | 'error'>('loading');
+  const [stage, setStage] = useState<'loading' | 'preparing' | 'ready' | 'error' | 'idle'>('loading');
   const [stageMsg, setStageMsg] = useState('Loading game…');
   const [doneCount, setDoneCount] = useState(0);
   const [totalCount, setTotalCount] = useState(0);
@@ -162,6 +167,7 @@ export const GameReviewPage: React.FC = () => {
   const [fullMatchId, setFullMatchId] = useState<string | null>(null);
   const requestedReview = matchId && fullMatchId === matchId ? 'full' : 'normal';
   const [reviewAttempt, retryReview] = useState(0);
+  const manualReviewId = useRef<string|null>(null);
   const [completedLevel, setCompletedLevel] = useState<'normal' | 'full'>('normal');
   const [err, setErr] = useState<string | null>(null);
 
@@ -196,16 +202,25 @@ export const GameReviewPage: React.FC = () => {
   const sfRef = useRef<StockfishWorkerClient | null>(null);
 
   useEffect(() => {
+    setCompletedMatches([]);setListError(null);setListOwner(user?.id??null);
     if (matchId || !user) return;
+    let cancelled=false;
     setLoadingList(true);
-    apiRequest<{ matches?: any[] }>('/api/v1/matches')
-      .then((d) => {
-        const eligible = (d.matches ?? []).filter((m) => m.status === 'completed' && (m.moves?.length ?? 0) >= 2);
-        setCompletedMatches(eligible);
-      })
-      .catch(() => {})
-      .finally(() => setLoadingList(false));
-  }, [matchId, user]);
+    void (async()=>{
+      try {
+        const all:any[]=[];
+        for(let page=1;!cancelled;page++){
+          const d=await apiRequest<{matches?:any[];total?:number}>(`/api/v1/matches?status=completed&page=${page}&limit=50`);
+          const items=d.matches??[];
+          all.push(...items);
+          if(items.length<50 || d.total==null || all.length>=d.total)break;
+        }
+        if(!cancelled)setCompletedMatches(all.filter(m=>m.status==='completed' && (m.moves?.length??0)>=2));
+      } catch(e:any){if(!cancelled)setListError(e?.message||'Unable to load games.');}
+      finally{if(!cancelled)setLoadingList(false);}
+    })();
+    return()=>{cancelled=true;};
+  },[matchId,user?.id,listRetry]);
 
   useEffect(() => {
     if (!matchId) return;
@@ -238,11 +253,13 @@ export const GameReviewPage: React.FC = () => {
       try {
         const m = await apiRequest<any>(`/api/v1/matches/${encodeURIComponent(matchId)}`);
         if (cancelled) return;
+        if(m.status!=='completed')throw new Error('Game Review is unavailable until the match is complete.');
         setMatch(m);
         setFlipped((m.blackUserId ?? m.participants?.black?.id) === user.id);
 
-        const revData = await apiRequest<any>(`/api/v1/matches/${encodeURIComponent(matchId)}/review`).catch(() => null);
+        const revData = await apiRequest<any>(`/api/v1/matches/${encodeURIComponent(matchId)}/review`).catch((e:any) => {if(e?.code==='MATCH_ACTIVE'||e?.status===409)throw e;return null;});
         if (cancelled) return;
+        if(!prefs.reviewAutoStart && manualReviewId.current!==matchId){setStage('idle');return;}
         const profile = REVIEW_PROFILES[requestedReview];
         let pref = requestedReview === 'full' ? revData?.full : (revData?.preferred ?? revData?.normal);
         // Real shared normal analysis avoids downloading/starting a second engine.
@@ -403,7 +420,7 @@ export const GameReviewPage: React.FC = () => {
       cancelled = true;
       sfRef.current?.dispose();
     };
-  }, [matchId, user?.id, requestedReview, reviewAttempt]);
+  }, [matchId, user?.id, requestedReview, reviewAttempt, prefs.reviewAutoStart]);
 
   useEffect(() => {
     if (stage !== 'ready' || !rows.length) return;
@@ -571,12 +588,12 @@ export const GameReviewPage: React.FC = () => {
           <Link to="/analysis" className="btn btn-sm">Analysis Board</Link>
         </div>
         <div className="card" style={{ padding: 0 }}>
-          {loadingList ? (
+          {loadingList || listOwner!==user.id ? (
             <div style={{ padding: 20 }}>
               <div className="skeleton" style={{ width: '60%', marginBottom: 8 }} />
               <div className="skeleton" style={{ width: '40%' }} />
             </div>
-          ) : completedMatches.length === 0 ? (
+          ) : listError ? (<div role="alert" style={{padding:20}}>{listError} <button className="btn btn-sm" onClick={()=>setListRetry(n=>n+1)}>Retry</button></div>) : completedMatches.length === 0 ? (
             <div style={{ padding: 24, textAlign: 'center' }}>
               <p className="secondary small" style={{ marginTop: 0 }}>
                 No completed games yet. Finish a game to unlock automatic Game Review.
@@ -656,6 +673,8 @@ export const GameReviewPage: React.FC = () => {
       </div>
     );
   }
+
+  if(stage==='idle')return <div className="card"><h2>Game Review</h2><p>Automatic review is disabled.</p><button className="btn btn-primary" onClick={()=>{manualReviewId.current=matchId;retryReview(n=>n+1);}}>Start analysis</button> <Link to="/review">Back to games</Link></div>;
 
   if (stage === 'error') {
     return (
@@ -986,7 +1005,7 @@ export const GameReviewPage: React.FC = () => {
         <div className="gr-board-col" ref={boardRef}>
           {viewMode === 'summary' && <div className="gr-final-caption"><span>Final position</span><span>{terminal ? `${terminal.result} · ${terminal.reason}` : resultLabel}</span></div>}
 
-          {(viewMode === 'review' || viewMode === 'summary') && (
+          {prefs.reviewShowEvalBar && (viewMode === 'review' || viewMode === 'summary') && (
             <div className={`gr-eval-horiz ${terminal ? 'gr-eval-terminal' : displayedEval ? '' : 'gr-eval-unknown'}`} aria-hidden="true">
               <div className="gr-eval-horiz-fill" style={{ width: `${whiteBarPct.toFixed(1)}%` }} />
               <span className={`gr-eval-horiz-label ${terminal?.whitePercent === 100 ? 'gr-terminal-white' : ''}`}>{evalLabel}</span>
@@ -1008,8 +1027,8 @@ export const GameReviewPage: React.FC = () => {
             </span>
           </div>
 
-          <div className="gr-board-with-eval">
-            <div className="gr-eval-wrap" aria-label={`Evaluation ${evalLabel}`}>
+          <div className="gr-board-with-eval" style={!prefs.reviewShowEvalBar?{gridTemplateColumns:"minmax(0,1fr)"}:undefined}>
+            {prefs.reviewShowEvalBar && <div className="gr-eval-wrap" aria-label={`Evaluation ${evalLabel}`}>
               <div className={`gr-eval-bar ${terminal ? 'gr-eval-terminal' : displayedEval ? '' : 'gr-eval-unknown'}`}>
                 <div
                   className={`gr-eval-fill ${flipped ? 'top' : 'bottom'}`}
@@ -1025,7 +1044,7 @@ export const GameReviewPage: React.FC = () => {
                   {evalShortText}
                 </span>
               </div>
-            </div>
+            </div>}
 
             <div className="gr-board-square">
               <ChessBoard
@@ -1037,7 +1056,7 @@ export const GameReviewPage: React.FC = () => {
                     ? { from: activeRow.uci.slice(0, 2), to: activeRow.uci.slice(2, 4) }
                     : null
                 }
-                bestMoveArrow={variation ? null : activeArrow}
+                bestMoveArrow={!prefs.reviewShowBestArrow || variation ? null : activeArrow}
                 squareBadge={squareBadge}
               />
             </div>

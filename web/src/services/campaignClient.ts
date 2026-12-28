@@ -28,6 +28,7 @@ export interface CampaignMoveResponse {
     status: string;
     outcome: string | null;
     terminationReason: string | null;
+    drawClaimReason?: string | null;
     isCustomPosition?: boolean;
     isRewardEligible: boolean;
     verificationLevel?: string;
@@ -129,4 +130,8 @@ export function formatCampaignRewardLabel(params: {
     return `+${params.xp ?? 0} XP · +${params.ap ?? 0} AP (server-verified)`;
   }
   return 'Unverified replay — No trusted server rewards';
+}
+
+export async function claimCampaignDraw(botId:string,matchId:string) {
+ return apiRequest<CampaignMoveResponse>(`/api/v1/bots/${encodeURIComponent(botId)}/matches/${encodeURIComponent(matchId)}/claim-draw`,{method:'POST',body:{}});
 }

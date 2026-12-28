@@ -51,6 +51,9 @@ export class PostgresPersistence implements AvatarStorageProvider {
   private lastFlushError: string | null = null;
   private flushDebounceMs = 2000;
   private needsFullSnapshot = true;
+  private flushRetryMs = 1000;
+  private closing = false;
+  private readonly persistedReviewIds = new Set<string>();
   private readonly persistedCategorySettlementIds = new Set<string>();
   private migrationPointsFlushed = false;
   private readonly persistedCompletedMatchIds = new Set<string>();
@@ -300,11 +303,21 @@ export class PostgresPersistence implements AvatarStorageProvider {
       for (const tx of store.apTransactions) this.persistedApTxIds.add(tx.id);
     }
 
+    // Reviews are immutable; seed deduplication from the actual normalized table
+    // rather than trusting that every historic runtime snapshot row was mirrored.
+    const persistedReviews = await this.pool.query<{id: string}>('SELECT id FROM game_reviews');
+    for (const row of persistedReviews.rows) this.persistedReviewIds.add(row.id);
+
     // The independently committed avatar blob is authoritative if a crash occurred
     // between its write/delete and the next runtime-state snapshot.
     const avatars = await this.pool.query<{ user_id: string; version: number }>(
       'SELECT user_id, version FROM user_avatars',
     );
+    // Finish cleanup of any account that was durably deleted but whose avatar
+    // deletion was interrupted by a DB outage. Never rehydrate its photo version.
+    for (const avatar of avatars.rows) {
+      if (store.users.get(avatar.user_id)?.status === 'deleted') await this.delete(avatar.user_id);
+    }
     reconcileStoredAvatarVersions(store, avatars.rows);
 
     // Overlay newer normalized active-match moves before restarting clocks.
@@ -529,6 +542,7 @@ export class PostgresPersistence implements AvatarStorageProvider {
    */
   public markDirty(store: AscendraStore, immediate = false, moveOnly = false): void {
     this.dirty = true;
+    if (this.closing) return;
     if (!moveOnly) this.needsFullSnapshot = true;
     const delay = immediate ? 150 : this.flushDebounceMs;
     if (this.flushTimer && !immediate) return;
@@ -571,12 +585,23 @@ export class PostgresPersistence implements AvatarStorageProvider {
       }
       this.connected = true;
       this.lastFlushError = null;
+      this.flushRetryMs = 1000;
     } catch (err) {
+      this.connected = false;
       this.dirty = true;
       this.lastFlushError = err instanceof Error ? err.message : String(err);
       console.error('[PostgresPersistence] flush error:', this.lastFlushError);
     } finally {
       this.isFlushing = false;
+      if (this.dirty && !this.closing && !this.flushTimer) {
+        const delay = this.flushRetryMs;
+        this.flushRetryMs = Math.min(60_000, delay * 2);
+        this.flushTimer = setTimeout(() => {
+          this.flushTimer = null;
+          void this.drainDirty(store);
+        }, delay);
+        this.flushTimer.unref?.();
+      }
     }
   }
 
@@ -670,6 +695,22 @@ export class PostgresPersistence implements AvatarStorageProvider {
     const frozenMatchRows = frozen ? frozen.matches.map(([,m]) => m as MatchRecord) : null;
     const frozenUserIds = frozen ? new Set(frozen.users.map(([id]) => id)) : null;
     const frozenMatchIds = frozen ? new Set(frozen.matches.map(([id]) => id)) : null;
+    // Capture every normalized record that will be mirrored before first await.
+    // JSON snapshot and normalized ledgers must describe the same logical instant.
+    const view = writeFullSnapshot ? structuredClone({
+      users:store.users, profiles:store.profiles, onlineProgression:store.onlineProgression,
+      botProgress:store.botProgress, armyOwnership:store.armyOwnership, userTitles:store.userTitles,
+      passwordResetTokens:store.passwordResetTokens, analysisJobs:store.analysisJobs,
+      gameReviews:store.gameReviews, aiIdentities:store.aiIdentities, aiRatingHistory:store.aiRatingHistory,
+      legalAcceptances:store.legalAcceptances, accountDeletionRequests:store.accountDeletionRequests,
+      rewardClaims:store.rewardClaims, xpTransactions:store.xpTransactions, apTransactions:store.apTransactions,
+    }) : null;
+    const moveMatches = frozenMatchRows ?? structuredClone([...store.matches.values()].filter(m =>
+      m.status === 'active' && m.moves.length !== (this.persistedMatchMoveCounts.get(m.id) ?? 0)));
+    const matchIds = frozenMatchIds ?? new Set(store.matches.keys());
+    const userIds = frozenUserIds ?? new Set(store.users.keys());
+    const botIdempotency = structuredClone([...store.botMoveIdempotency.entries()].filter(([k])=>!this.persistedBotMoveIdempKeys.has(k)));
+    const abortedIds = [...store.abortedMatchIdsToDelete];
     let client: pg.PoolClient;
     try {
       client = await this.pool.connect();
@@ -690,15 +731,15 @@ export class PostgresPersistence implements AvatarStorageProvider {
       }
 
       const updatedUserHashes = new Map<string, string>();
-      for (const user of store.users.values()) {
+      for (const user of view?.users.values() ?? []) {
         if (!writeFullSnapshot) break;
         if (!frozenUserIds?.has(user.id)) continue;
-        const profile = store.profiles.get(user.id);
-        const prog = store.onlineProgression.get(user.id);
+        const profile = view?.profiles.get(user.id);
+        const prog = view?.onlineProgression.get(user.id);
         const userRatings = frozenRatings?.get(user.id);
-        const bpMap = store.botProgress.get(user.id);
-        const owned = store.armyOwnership.get(user.id);
-        const titles = store.userTitles.get(user.id);
+        const bpMap = view?.botProgress.get(user.id);
+        const owned = view?.armyOwnership.get(user.id);
+        const titles = view?.userTitles.get(user.id);
         const userHash = crypto
           .createHash('sha1')
           .update(
@@ -912,7 +953,7 @@ export class PostgresPersistence implements AvatarStorageProvider {
       }
 
       // Clean up any match row that was previously persisted while active and later aborted
-      const idsToDelete = [...store.abortedMatchIdsToDelete].filter(id => !frozenMatchIds?.has(id));
+      const idsToDelete = abortedIds.filter(id => !frozenMatchIds?.has(id));
       if (idsToDelete.length > 0) {
         await client.query(`DELETE FROM analysis_jobs WHERE match_id = ANY($1::uuid[])`, [idsToDelete]);
         await client.query(`DELETE FROM matches WHERE id = ANY($1::uuid[])`, [idsToDelete]);
@@ -926,7 +967,7 @@ export class PostgresPersistence implements AvatarStorageProvider {
       const newlyCompletedIds: string[] = [];
       const newCategorySettlementIds: string[] = [];
       const updatedMoveCounts = new Map<string, number>();
-      for (const source of frozenMatchRows ?? store.matches.values()) {
+      for (const source of moveMatches) {
         if (source.status === 'aborted' || source.status === 'waiting_for_players') continue;
         if (source.status === 'completed' && this.persistedCompletedMatchIds.has(source.id) &&
             !(source.ratingSystem === CATEGORY_RATING_SYSTEM && !this.persistedCategorySettlementIds.has(source.id))) continue;
@@ -1063,9 +1104,9 @@ export class PostgresPersistence implements AvatarStorageProvider {
 
       // Mirror bot_move_idempotency rows (small delta, guarantees restart-safe idempotent replay!)
       const newIdempKeys: string[] = [];
-      for (const [k, rec] of store.botMoveIdempotency.entries()) {
+      for (const [k, rec] of botIdempotency) {
         if (this.persistedBotMoveIdempKeys.has(k)) continue;
-        if (!store.users.has(rec.userId) || !store.matches.has(rec.matchId)) continue;
+        if (!userIds.has(rec.userId) || !matchIds.has(rec.matchId)) continue;
         await client.query(
           `INSERT INTO bot_move_idempotency (
             user_id, match_id, idempotency_key, request_fingerprint, expected_ply, player_uci, response_json, created_at
@@ -1076,9 +1117,10 @@ export class PostgresPersistence implements AvatarStorageProvider {
         newIdempKeys.push(k);
       }
 
+      const newReviewIds: string[] = [];
       if (writeFullSnapshot) {
-        for (const tok of store.passwordResetTokens.values()) {
-        if (!store.users.has(tok.userId)) continue;
+        for (const tok of view?.passwordResetTokens.values() ?? []) {
+        if (!userIds.has(tok.userId)) continue;
         await client.query(
           `INSERT INTO password_reset_tokens (id, user_id, token_hash, expires_at, used_at, created_at)
            VALUES ($1,$2,$3,$4,$5,$6)
@@ -1087,8 +1129,8 @@ export class PostgresPersistence implements AvatarStorageProvider {
         );
       }
 
-      for (const j of store.analysisJobs.values()) {
-        if (!store.matches.has(j.matchId)) continue;
+      for (const j of view?.analysisJobs.values() ?? []) {
+        if (!matchIds.has(j.matchId)) continue;
         await client.query(
           `INSERT INTO analysis_jobs (
             id, match_id, pgn_hash, analysis_level, priority, status, worker_identity,
@@ -1114,8 +1156,8 @@ export class PostgresPersistence implements AvatarStorageProvider {
         );
       }
 
-      for (const r of store.gameReviews.values()) {
-        if (!store.matches.has(r.matchId)) continue;
+      for (const r of view?.gameReviews.values() ?? []) {
+        if (this.persistedReviewIds.has(r.id) || !matchIds.has(r.matchId)) continue;
         await client.query(
           `INSERT INTO game_reviews (
             id, match_id, pgn_hash, analysis_level, engine_name, engine_version, nnue_network_id,
@@ -1137,10 +1179,11 @@ export class PostgresPersistence implements AvatarStorageProvider {
             r.openingName, r.ecoCode, JSON.stringify(r.summaryCounts), JSON.stringify(r.positions), r.submittedByUserId, r.createdAt, r.completedAt,
           ],
         );
+        newReviewIds.push(r.id);
       }
 
       // Mirror updated AI identities (ONLY those with recorded games!) & immutable rating history
-      for (const ai of store.aiIdentities.values()) {
+      for (const ai of view?.aiIdentities.values() ?? []) {
         if (ai.totalGames <= 0) continue;
         await client.query(
           `UPDATE ai_identities SET
@@ -1166,7 +1209,7 @@ export class PostgresPersistence implements AvatarStorageProvider {
           ],
         );
       }
-      for (const h of store.aiRatingHistory) {
+      for (const h of view?.aiRatingHistory ?? []) {
         await client.query(
           `INSERT INTO ai_rating_history (
             id, ai_identity_id, match_id, time_category, previous_rating, new_rating,
@@ -1182,8 +1225,8 @@ export class PostgresPersistence implements AvatarStorageProvider {
       }
 
       // Mirror versioned legal acceptances & deletion receipts idempotently
-      for (const acc of store.legalAcceptances) {
-        if (!store.users.has(acc.userId)) continue;
+      for (const acc of view?.legalAcceptances ?? []) {
+        if (!userIds.has(acc.userId)) continue;
         await client.query(
           `INSERT INTO user_legal_acceptances (
             id, user_id, document_id, doc_type, version, content_hash, accepted_at, client_platform, app_version
@@ -1195,7 +1238,7 @@ export class PostgresPersistence implements AvatarStorageProvider {
           ],
         );
       }
-      for (const del of store.accountDeletionRequests) {
+      for (const del of view?.accountDeletionRequests ?? []) {
         await client.query(
           `INSERT INTO account_deletion_requests (
             id, user_id, status, reason, anonymized_label, requested_at, completed_at
@@ -1208,10 +1251,10 @@ export class PostgresPersistence implements AvatarStorageProvider {
 
       // Mirror reward_claims, xp_transactions, and ap_transactions idempotently (append-only!)
       const newClaimIds: string[] = [];
-      for (const cl of store.rewardClaims.values()) {
+      for (const cl of view?.rewardClaims.values() ?? []) {
         if (!writeFullSnapshot) break;
-        if (this.persistedRewardClaimIds.has(cl.id) || !store.users.has(cl.userId)) continue;
-        const linkedMatchId = cl.matchId && store.matches.has(cl.matchId) ? cl.matchId : null;
+        if (this.persistedRewardClaimIds.has(cl.id) || !userIds.has(cl.userId)) continue;
+        const linkedMatchId = cl.matchId && matchIds.has(cl.matchId) ? cl.matchId : null;
         await client.query(
           `INSERT INTO reward_claims (
             id, idempotency_key, user_id, match_id, claim_type, xp_amount, ap_amount, army_id, status, created_at
@@ -1223,10 +1266,10 @@ export class PostgresPersistence implements AvatarStorageProvider {
       }
 
       const newXpIds: string[] = [];
-      for (const tx of store.xpTransactions) {
+      for (const tx of view?.xpTransactions ?? []) {
         if (!writeFullSnapshot) break;
-        if (this.persistedXpTxIds.has(tx.id) || !store.users.has(tx.userId)) continue;
-        const linkedMatchId = tx.matchId && store.matches.has(tx.matchId) ? tx.matchId : null;
+        if (this.persistedXpTxIds.has(tx.id) || !userIds.has(tx.userId)) continue;
+        const linkedMatchId = tx.matchId && matchIds.has(tx.matchId) ? tx.matchId : null;
         await client.query(
           `INSERT INTO xp_transactions (id, user_id, amount, reason, match_id, created_at)
            VALUES ($1,$2,$3,$4,$5,$6)
@@ -1237,10 +1280,10 @@ export class PostgresPersistence implements AvatarStorageProvider {
       }
 
       const newApIds: string[] = [];
-      for (const tx of store.apTransactions) {
+      for (const tx of view?.apTransactions ?? []) {
         if (!writeFullSnapshot) break;
-        if (this.persistedApTxIds.has(tx.id) || !store.users.has(tx.userId)) continue;
-        const linkedMatchId = tx.matchId && store.matches.has(tx.matchId) ? tx.matchId : null;
+        if (this.persistedApTxIds.has(tx.id) || !userIds.has(tx.userId)) continue;
+        const linkedMatchId = tx.matchId && matchIds.has(tx.matchId) ? tx.matchId : null;
         await client.query(
           `INSERT INTO ap_transactions (id, user_id, amount, balance_after, reason, match_id, created_at)
            VALUES ($1,$2,$3,$4,$5,$6,$7)
@@ -1265,6 +1308,7 @@ export class PostgresPersistence implements AvatarStorageProvider {
       for (const id of newlyCompletedIds) this.persistedCompletedMatchIds.add(id);
       for (const id of newCategorySettlementIds) this.persistedCategorySettlementIds.add(id);
       for (const id of idsToDelete) store.abortedMatchIdsToDelete.delete(id);
+      for (const id of newReviewIds) this.persistedReviewIds.add(id);
       for (const id of newClaimIds) this.persistedRewardClaimIds.add(id);
       for (const id of newXpIds) this.persistedXpTxIds.add(id);
       for (const id of newApIds) this.persistedApTxIds.add(id);
@@ -1279,6 +1323,7 @@ export class PostgresPersistence implements AvatarStorageProvider {
   }
 
   public async close(store: AscendraStore): Promise<void> {
+    this.closing = true;
     if (this.flushTimer) {
       clearTimeout(this.flushTimer);
       this.flushTimer = null;
@@ -1373,7 +1418,7 @@ export interface PersistedStorePayload {
 export function reconcileStoredAvatarVersions(store: AscendraStore, rows: ReadonlyArray<{ user_id: string; version: number }>): void {
   const versions = new Map(rows.map(row => [row.user_id, row.version]));
   for (const [userId, profile] of store.profiles) {
-    profile.avatarVersion = versions.get(userId) ?? 0;
+    profile.avatarVersion = store.users.get(userId)?.status === 'deleted' ? 0 : versions.get(userId) ?? 0;
   }
 }
 

@@ -89,6 +89,7 @@ function sanitizeMessage(raw:string):string {
 }
 function gameItem(store:AscendraStore,m:MatchRecord,ownerId?:string) {
   const ai=m.aiIdentityId?store.aiIdentities.get(m.aiIdentityId):null;
+  const bot=m.botId?store.getBotById(m.botId):null;
   const whiteHuman = m.whiteUserId?store.users.get(m.whiteUserId):null;
   const blackHuman = m.blackUserId?store.users.get(m.blackUserId):null;
   const active=['active','waiting','waiting_for_players'].includes(m.status);
@@ -102,15 +103,15 @@ function gameItem(store:AscendraStore,m:MatchRecord,ownerId?:string) {
   return {
     id:m.id,mode:m.mode,timeCategory:m.timeCategory,timeControlLabel:m.timeControlLabel,status:m.status,
     whiteUserId:m.whiteUserId,blackUserId:m.blackUserId,
-    whiteName:whiteHuman?.username??(m.playerColor==='black'?(ai?.displayName??'Bot'):'—'),
-    blackName:blackHuman?.username??(m.playerColor==='white'?(ai?.displayName??'Bot'):'—'),
+    whiteName:whiteHuman?.username??(m.playerColor==='black'?(ai?.displayName??bot?.kingName??'Bot'):'—'),
+    blackName:blackHuman?.username??(m.playerColor==='white'?(ai?.displayName??bot?.kingName??'Bot'):'—'),
     whiteRating:m.whiteRatingBefore??(m.whiteUserId && m.timeCategory!=='untimed'?store.ratings.get(m.whiteUserId)?.[m.timeCategory]?.rating:null),
     blackRating:m.blackRatingBefore??(m.blackUserId && m.timeCategory!=='untimed'?store.ratings.get(m.blackUserId)?.[m.timeCategory]?.rating:null),
-    aiIdentityId:m.aiIdentityId??null,createdAt:m.createdAt,completedAt:m.completedAt,
+    aiIdentityId:m.aiIdentityId??null,botId:m.botId??null,isAi:Boolean(m.aiIdentityId||m.botId),createdAt:m.createdAt,completedAt:m.completedAt,
     currentFen:blocked?null:m.currentFen,whiteTimeMs,blackTimeMs,moveCount:m.moves.length,
     terminationReason:m.terminationReason, outcome:m.outcome, durationSeconds:m.durationSeconds??null,
     disconnectedWhite:Boolean(m.disconnectedWhiteAtMs),disconnectedBlack:Boolean(m.disconnectedBlackAtMs),
-    ownActiveMatch:blocked,canAbort:active&&!blocked && Boolean(m.whiteUserId||m.blackUserId),
+    ownActiveMatch:blocked,canAbort:active&&!blocked && ['ranked_online','casual_online','friend_online'].includes(m.mode) && Boolean(m.whiteUserId||m.blackUserId),
   };
 }
 function player(store:AscendraStore, id:string) {
@@ -214,7 +215,7 @@ export function registerAdminOperations(admin:AdminSecurity,store:AscendraStore,
     const games=[...store.matches.values()];
     const filter=z.object({days:z.coerce.number().int().min(1).max(90).default(7),from:z.string().datetime().optional(),to:z.string().datetime().optional()}).parse(req.query);
     const end=filter.to?Date.parse(filter.to):now;
-    const start=filter.from?Date.parse(filter.from):end-(filter.days-1)*86_400_000;
+    const start=filter.from?Date.parse(filter.from):Date.parse(new Date(end).toISOString().slice(0,10))-(filter.days-1)*86_400_000;
     if(start>end || end-start>90*86_400_000)throw new DomainError(400,'Invalid date range (maximum 90 days)');
     const buckets=new Map<string,{date:string;registrations:number;matches:number;completed:number;human:number;ai:number}>();
     for(let day=Date.parse(new Date(start).toISOString().slice(0,10));day<=end;day+=86_400_000) {
@@ -222,7 +223,7 @@ export function registerAdminOperations(admin:AdminSecurity,store:AscendraStore,
       buckets.set(date,{date,registrations:0,matches:0,completed:0,human:0,ai:0});
     }
     for(const u of users){if(Date.parse(u.createdAt)>=start&&Date.parse(u.createdAt)<=end){const b=buckets.get(u.createdAt.slice(0,10));if(b)b.registrations++;}}
-    for(const m of games){if(Date.parse(m.createdAt)>=start&&Date.parse(m.createdAt)<=end){const b=buckets.get(m.createdAt.slice(0,10));if(b){b.matches++;if(m.status==='completed')b.completed++;if(m.aiIdentityId)b.ai++;else if(m.whiteUserId&&m.blackUserId)b.human++;}}}
+    for(const m of games){if(Date.parse(m.createdAt)>=start&&Date.parse(m.createdAt)<=end){const b=buckets.get(m.createdAt.slice(0,10));if(b){b.matches++;if(m.status==='completed')b.completed++;if(m.aiIdentityId||m.botId)b.ai++;else if(m.whiteUserId&&m.blackUserId)b.human++;}}}
     // Last active heartbeat does not constitute a durable historical DAU/MAU.
     const support=await requireDb(admin).query("SELECT count(*)::int count FROM admin_support_tickets WHERE status NOT IN ('resolved','closed')");
     const storage=deps.getStorageStats?await deps.getStorageStats().catch(()=>null):null;
@@ -231,7 +232,7 @@ export function registerAdminOperations(admin:AdminSecurity,store:AscendraStore,
       registeredPlayers:users.length,onlinePlayers:store.onlinePresence.size,
       activeMatches:games.filter(m=>m.status==='active').length,
       humanMatches:games.filter(m=>m.whiteUserId&&m.blackUserId).length,
-      aiMatches:games.filter(m=>m.aiIdentityId).length,
+      aiMatches:games.filter(m=>m.aiIdentityId||m.botId).length,
       dailyRegistrations:users.filter(u=>Date.parse(u.createdAt)>=midnight).length,
       dailyActiveUsers:null, monthlyActiveUsers:null,
       gamesToday:games.filter(m=>Date.parse(m.createdAt)>=midnight).length,
@@ -679,7 +680,31 @@ export function registerAdminOperations(admin:AdminSecurity,store:AscendraStore,
   read('/reports',(req,res)=>{
     const q=z.object({status:z.enum(['open','reviewed','dismissed','escalated','under_review','action_required','resolved','rejected','appealed']).optional()}).parse(req.query);
     const items=[...store.reports.values()].filter(r=>!q.status||r.status===q.status).sort((a,b)=>b.createdAt.localeCompare(a.createdAt));
-    res.json({...pageList(req,items),investigations:[...store.investigations.values()].slice(0,100),appeals:[...store.appeals.values()].slice(0,100)});
+    res.json({...pageList(req,items),investigations:[...store.investigations.values()].sort((a,b)=>Number(['cleared','sanctioned'].includes(a.status))-Number(['cleared','sanctioned'].includes(b.status))||b.createdAt.localeCompare(a.createdAt)).slice(0,100),appeals:[...store.appeals.values()].slice(0,100)});
+  });
+  read('/investigations',(req,res)=>{
+    const {status}=z.object({status:z.enum(['open','screening','deep_review','cleared','sanctioned']).optional()}).parse(req.query);
+    const items=[...store.investigations.values()].filter(i=>!status||i.status===status).sort((a,b)=>b.createdAt.localeCompare(a.createdAt));
+    res.json(pageList(req,items));
+  });
+  mutate('/investigations/:id/resolve',async(req,res)=>{
+    const {decision,notes}=z.object({decision:z.enum(['cleared','sanctioned']),notes:z.string().trim().min(3).max(1000)}).parse(req.body);
+    const id=uuid.parse(req.params.id), investigation=store.investigations.get(id);
+    if(!investigation)throw new DomainError(404,'Investigation not found');
+    const m=investigation.matchId?store.matches.get(investigation.matchId):undefined;
+    if(investigation.userId===admin.ownerId||admin.isOwner(m?.whiteUserId)||admin.isOwner(m?.blackUserId))throw new DomainError(403,'Cannot resolve an investigation involving the owner');
+    const before={...investigation}, actor=admin.actor(req).userId, persist=mustPersist();
+    const result=await admin.withTargetMutation(investigation.userId,async()=>{
+      await admin.audit(req,{action:'investigation_resolution_requested',targetUserId:investigation.userId,reason:notes,before,reference:id});
+      const outcome=store.resolveInvestigation(actor,id,decision,notes);
+      const user=store.users.get(investigation.userId);
+      if(user&&decision==='sanctioned'&&before.status!=='sanctioned')user.tokenVersion=(user.tokenVersion??1)+1;
+      await persist();
+      if(user&&decision==='sanctioned')admin.notifySessionRevocation(user.id,user.tokenVersion??1);
+      await admin.audit(req,{action:'investigation_resolved',targetUserId:investigation.userId,reason:notes,before,after:outcome,reference:id});
+      return outcome;
+    });
+    res.json(result);
   });
   mutate('/reports/:id',async(req,res)=>{
     const b=z.object({status:z.enum(['open','reviewed','dismissed','escalated','under_review','action_required','resolved','rejected','appealed']),reason}).parse(req.body);

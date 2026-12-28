@@ -124,9 +124,9 @@ class _SplashIntroScreenState extends ConsumerState<SplashIntroScreen> {
                   SizedBox(
                     width: double.infinity,
                     child: ElevatedButton(
-                      onPressed: () {
-                        ref.read(appStateProvider.notifier).continueAsLocalGuest();
-                        widget.onContinue();
+                      onPressed: () async {
+                        await ref.read(appStateProvider.notifier).continueAsLocalGuest();
+                        if (context.mounted) widget.onContinue();
                       },
                       child: const Text('Start as Guest (Offline Ready)'),
                     ),

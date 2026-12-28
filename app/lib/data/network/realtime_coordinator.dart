@@ -47,10 +47,13 @@ class IncomingChallenge {
     if (id == null || id.isEmpty) return null;
     final expStr = raw['expiresAt']?.toString();
     final createdStr = raw['createdAt']?.toString();
-    final exp = (expStr != null ? DateTime.tryParse(expStr) : null) ??
+    final serverNow = (raw['serverTimestampMs'] as num?)?.toInt();
+    final serverExpiry = (expStr != null ? DateTime.tryParse(expStr) : null) ??
         (createdStr != null ? DateTime.tryParse(createdStr)?.add(const Duration(seconds: 30)) : null) ??
         DateTime.now().add(const Duration(seconds: 30));
-    if (!exp.isAfter(DateTime.now())) return null;
+    final now = DateTime.now();
+    final exp = serverNow == null ? serverExpiry : now.add(Duration(milliseconds: serverExpiry.millisecondsSinceEpoch - serverNow));
+    if (!exp.isAfter(now)) return null;
     final uname = raw['challengerUsername']?.toString() ?? raw['username']?.toString() ?? 'Friend';
     return IncomingChallenge(
       id: id,
@@ -115,6 +118,7 @@ class RealtimeCoordinator extends ChangeNotifier {
   bool _disposed = false;
   String? _lastError;
   final Map<String, PresenceInfo> _presence = {};
+  int socialRevision = 0;
   final List<IncomingChallenge> _incoming = [];
   final List<String> _popupQueue = [];
   final Set<String> _seenChallengeIds = {};
@@ -456,6 +460,7 @@ class RealtimeCoordinator extends ChangeNotifier {
           notifyListeners();
         }
       });
+      _bind(sock, 'friend:request', (_) { socialRevision++; notifyListeners(); });
       _bind(sock, 'friend:challenge', (data) {
         if (_disposed) return;
         _enqueueChallenge(data);

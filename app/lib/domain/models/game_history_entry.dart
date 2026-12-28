@@ -203,6 +203,7 @@ class GameHistoryEntry {
       return {
         '${color}UserId': ai ? null : identity(row['${color}UserId']) ?? participantId,
         '${color}AiIdentityId': ai ? participantId : null,
+        '${color}CountryCode': p is Map ? p['countryCode'] : null,
         '${color}AvatarVersion': ai || p is! Map ? null : p['avatarVersion'],
         '${color}AvatarUrl': ai || p is! Map ? null : p['avatarUrl'],
       };

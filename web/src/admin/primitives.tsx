@@ -54,8 +54,8 @@ export function Table({ items, columns, empty = 'No records found', onSelect }: 
   </tbody></table></div>;
 }
 export function Pagination({ total, page, limit, onPage }: { total: number; page: number; limit: number; onPage: (v: number) => void }) {
-  if (total <= limit) return null;
-  return <nav className="ac-pagination" aria-label="Pagination"><span>{(page-1)*limit+1}–{Math.min(page*limit,total)} of {total}</span><button className="ac-icon-button" aria-label="Previous page" disabled={page<=1} onClick={() => onPage(page-1)}><ArrowLeft size={17}/></button><button className="ac-icon-button" aria-label="Next page" disabled={page*limit>=total} onClick={() => onPage(page+1)}><ArrowRight size={17}/></button></nav>;
+  if (total <= limit && page <= 1) return null;
+  return <nav className="ac-pagination" aria-label="Pagination"><span>{Math.min((page-1)*limit+1,total)}–{Math.min(page*limit,total)} of {total}</span><button className="ac-icon-button" aria-label="Previous page" disabled={page<=1} onClick={() => onPage(page-1)}><ArrowLeft size={17}/></button><button className="ac-icon-button" aria-label="Next page" disabled={page*limit>=total} onClick={() => onPage(page+1)}><ArrowRight size={17}/></button></nav>;
 }
 export function KeyValues({ fields }: { fields: { label: string; value: ReactNode }[] }) {
   return <dl className="ac-key-values">{fields.map(f => <div key={f.label}><dt>{f.label}</dt><dd>{f.value ?? '—'}</dd></div>)}</dl>;

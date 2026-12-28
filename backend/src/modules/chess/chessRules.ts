@@ -276,7 +276,22 @@ export function replayAndValidateMoves(
   }
 
   const fens = [chess.fen()];
+  const repetitions = new Map<string, number>();
   for (let i = 0; i < uciMoves.length; i++) {
+    const fen = chess.fen();
+    const key = fen.split(/\s+/).slice(0, 4).join(' ');
+    const count = (repetitions.get(key) ?? 0) + 1;
+    repetitions.set(key, count);
+    if (chess.isCheckmate() || chess.isStalemate() || chess.isInsufficientMaterial() ||
+        count >= 5 || getHalfmoveClock(fen) >= 150) {
+      return {valid: false, finalFen: fen, pgn: chess.pgn(),
+        error: `Moves continue after terminal position at ply ${i + 1}`,
+        isCheckmate: chess.isCheckmate(), isStalemate: chess.isStalemate(),
+        isInsufficientMaterial: chess.isInsufficientMaterial(),
+        isThreefoldRepetition: count >= 3, isFivefoldRepetition: count >= 5,
+        isFiftyMoveRule: getHalfmoveClock(fen) >= 100,
+        isSeventyFiveMoveRule: getHalfmoveClock(fen) >= 150};
+    }
     const parsed = parseUci(uciMoves[i]);
     if (!parsed) {
       return {

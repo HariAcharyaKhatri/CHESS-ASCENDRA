@@ -431,6 +431,21 @@ class ChessGameController {
     return true;
   }
 
+  /// Apply only the authoritative completed draw response from the server.
+  void applyServerDraw(String? reason) {
+    termination = switch (reason) {
+      'threefold_repetition' => GameTermination.threefoldRepetitionClaim,
+      'fifty_move_rule' => GameTermination.fiftyMoveRuleClaim,
+      'fivefold_repetition' => GameTermination.fivefoldRepetition,
+      'seventy_five_move_rule' => GameTermination.seventyFiveMoveRule,
+      'stalemate' => GameTermination.stalemate,
+      'insufficient_material' => GameTermination.insufficientMaterial,
+      _ => GameTermination.drawAgreement,
+    };
+    winner = null;
+    pendingDrawOfferBy = null;
+  }
+
   bool claimDraw({Side? bySide}) {
     if (isGameOver) return false;
     if (bySide != null && bySide != _position.turn) return false;

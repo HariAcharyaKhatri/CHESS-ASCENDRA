@@ -443,7 +443,7 @@ export async function requestSharedReview(matchId:string, level:'normal'|'full',
       if(Number.isInteger(reply.done)&&Number.isInteger(reply.total)&&reply.done>=0&&reply.done<=reply.total)progress?.(reply.done,reply.total);
       await new Promise(resolve=>setTimeout(resolve,1200));
     }
-  }catch{/* local fallback */}
+  }catch(e:any){if(e?.code==='MATCH_ACTIVE'||e?.status===409)throw e;/* local fallback */}
   return null;
 }
 

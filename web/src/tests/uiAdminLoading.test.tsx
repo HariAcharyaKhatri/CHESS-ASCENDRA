@@ -14,7 +14,7 @@ const begin = (request: ReturnType<typeof vi.fn>) => render(
 describe('Admin page loading and responsive notice', () => {
   it('does not show empty records while reports load; real empty states after success', async () => {
     let resolve!: (value: unknown) => void;
-    begin(vi.fn(() => new Promise(r => { resolve = r; })));
+    begin(vi.fn((path:string) => path.startsWith('/investigations?') ? Promise.resolve(fixture) : new Promise(r => { resolve = r; })));
     expect(screen.getByText('Loading records...')).toBeTruthy();
     expect(screen.queryByText('0 records')).toBeNull();
     expect(screen.queryByText('No records found')).toBeNull();
@@ -28,7 +28,8 @@ describe('Admin page loading and responsive notice', () => {
   });
   it('shows error rather than empty results, retries and suppresses stale counts immediately on filter changes', async () => {
     let resolve!: (value: unknown) => void;
-    const request = vi.fn().mockRejectedValueOnce(new Error('Fixture offline')).mockResolvedValueOnce(fixture).mockImplementation(() => new Promise(r => { resolve = r; }));
+    let calls=0;
+    const request = vi.fn((path:string)=>path.startsWith('/investigations?') ? Promise.resolve(fixture) : ++calls===1 ? Promise.reject(new Error('Fixture offline')) : calls===2 ? Promise.resolve(fixture) : new Promise(r=>{resolve=r;}));
     begin(request);
     await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Fixture offline'));
     expect(screen.queryByText('No records found')).toBeNull();

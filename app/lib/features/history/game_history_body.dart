@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../domain/models/game_history_entry.dart';
+import '../../shared/widgets/country_flag_widget.dart';
 import '../../data/network/api_client.dart';
 import '../../domain/analysis/game_review_service.dart';
 import '../../state/app_state.dart';
@@ -407,10 +408,18 @@ class _HistoryPlayerLabel extends StatelessWidget {
     final url = api?.participantAvatarUrl(userId: avatar.id, avatarUrl: avatar.url,
       avatarVersion: avatar.version, isAi: avatar.isAi,
       isCurrentPlayer: isOwn && entry.playerSide == side);
-    final text = url == null ? labelWidget : Row(children: [
-      ClipOval(child: Image.network(url, width: 22, height: 22, fit: BoxFit.cover,
-        errorBuilder: (_, _, _) => const Icon(Icons.person, size: 22))),
-      const SizedBox(width: 6), Expanded(child: labelWidget)
+    final country = entry.value('${white ? "white" : "black"}CountryCode');
+    final text = Row(children: [
+      if (url != null) ...[
+        ClipOval(child: Image.network(url, width: 22, height: 22, fit: BoxFit.cover,
+          errorBuilder: (_, _, _) => const Icon(Icons.person, size: 22))),
+        const SizedBox(width: 6),
+      ],
+      if (country != null) ...[
+        CountryFlagWidget(countryCode: country, width: 18, height: 13),
+        const SizedBox(width: 6),
+      ],
+      Expanded(child: labelWidget),
     ]);
     if (target == null) return text;
     return Semantics(

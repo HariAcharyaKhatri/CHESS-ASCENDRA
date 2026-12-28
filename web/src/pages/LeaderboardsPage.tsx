@@ -39,7 +39,8 @@ export const LeaderboardsPage: React.FC = () => {
     currentUserRank: LeaderboardRow | null;
     entries: LeaderboardRow[];
   } | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [retry,setRetry]=useState(0);
   const [err, setErr] = useState<string | null>(null);
 
   useEffect(() => {
@@ -56,12 +57,12 @@ export const LeaderboardsPage: React.FC = () => {
 
     let cancelled = false;
     setData(null);
-    apiRequest(`/api/v1/leaderboards/${category}?${qs.toString()}`)
-      .then((d) => { if (!cancelled) setData(d); })
+    const timer = setTimeout(() => { apiRequest(`/api/v1/leaderboards/${category}?${qs.toString()}`)
+      .then((d) => { if (!cancelled) { const max = Math.max(1, Math.ceil((d.total ?? 0)/50)); if (page > max) setPage(max); else setData(d); } })
       .catch((e: any) => { if (!cancelled) { setData(null); setErr(e?.message || 'Failed to load leaderboard.'); } })
-      .finally(() => { if (!cancelled) setLoading(false); });
-    return () => { cancelled = true; };
-  }, [category, search, country, page]);
+      .finally(() => { if (!cancelled) setLoading(false); }); }, 250);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [category, search, country, page, retry, user?.id]);
 
   return (
     <div>
@@ -93,7 +94,7 @@ export const LeaderboardsPage: React.FC = () => {
         </div>
       </div>
 
-      {err && <div className="notice notice-error" style={{ marginBottom: 12 }}>{err}</div>}
+      {err && <div className="notice notice-error" style={{ marginBottom: 12 }}>{err} <button className="btn btn-sm" onClick={()=>setRetry(n=>n+1)}>Retry</button></div>}
       {data?.disclaimer && <div className="notice" style={{ marginBottom: 12 }}>{data.disclaimer}</div>}
 
       <div className="card table-wrap overall-leaderboard" style={{ padding: 0 }}>
@@ -110,7 +111,7 @@ export const LeaderboardsPage: React.FC = () => {
           </thead>
           <tbody>
             {loading && <tr><td colSpan={6}><div className="skeleton" style={{ width: '75%' }} /></td></tr>}
-            {!loading && (!data || data.entries.length === 0) && (
+            {!loading && !err && data && data.entries.length === 0 && (
               <tr><td colSpan={6} className="muted" style={{ textAlign: 'center', padding: 24 }}>No ranked entries match this filter yet.</td></tr>
             )}
             {!loading && data?.entries.map((r) => (
@@ -140,7 +141,7 @@ export const LeaderboardsPage: React.FC = () => {
         </table>
       </div>
 
-      {data && data.total > 50 && (
+      {data && (data.total > 50 || page > 1) && (
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 12 }}>
           <button className="btn btn-sm" disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</button>
           <span className="tiny muted">Page {page} of {Math.ceil(data.total / 50)}</span>

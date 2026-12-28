@@ -390,6 +390,7 @@ class ArmyDetailScreen extends ConsumerWidget {
 
     final ownership = app.ownedArmies[bot.armyId];
     final owned = ownership != null;
+    final completedPaths = (app.appPreferences['aetherionCompletedPaths'] is List ? app.appPreferences['aetherionCompletedPaths'] as List : const []).toSet();
     final fav = app.favoriteArmyIds.contains(bot.armyId);
     final theme = boot.config.themeFor(bot.armyId, highContrast: app.highContrast);
     final packEntry = boot.config.kingdomsPack?.entryForArmy(bot.armyId);
@@ -751,7 +752,7 @@ class ArmyDetailScreen extends ConsumerWidget {
             ListView(
               padding: const EdgeInsets.all(16),
               children: [
-                if (owned)
+                if (owned && !bot.isFinalBoss)
                   Container(
                     padding: const EdgeInsets.all(14),
                     decoration: BoxDecoration(
@@ -778,9 +779,10 @@ class ArmyDetailScreen extends ConsumerWidget {
                     progress: (app.apBalance / bot.pointsPrice).clamp(0, 1),
                     note: 'Never skips campaign opponents.',
                     actionLabel: 'Unlock with AP',
-                    onAction: eval.currencyEligible
-                        ? () {
-                            final err = notifier.unlockArmyWithAp(bot);
+                    onAction: eval.currencyEligible && !(bot.isFinalBoss && completedPaths.contains('currency'))
+                        ? () async {
+                            final err = await notifier.unlockArmyAuthoritative(bot, veteran: false);
+                            if (!context.mounted) return;
                             ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(err ?? 'Unlocked ${bot.armyName}!')));
                           }
                         : null,
@@ -794,9 +796,10 @@ class ArmyDetailScreen extends ConsumerWidget {
                         2,
                     note: 'Cumulative counts only. ZERO win-rate percentage rule.',
                     actionLabel: 'Claim Veteran Unlock',
-                    onAction: eval.veteranEligible
-                        ? () {
-                            final err = notifier.unlockArmyWithVeteran(bot);
+                    onAction: eval.veteranEligible && !(bot.isFinalBoss && completedPaths.contains('veteran'))
+                        ? () async {
+                            final err = await notifier.unlockArmyAuthoritative(bot, veteran: true);
+                            if (!context.mounted) return;
                             ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(err ?? 'Unlocked ${bot.armyName}!')));
                           }
                         : null,

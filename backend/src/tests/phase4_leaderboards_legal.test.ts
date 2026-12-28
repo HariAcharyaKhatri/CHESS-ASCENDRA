@@ -129,6 +129,21 @@ describe('Phase 4 — Shared Leaderboards, 5-Bot Pilot, Legal Versioning & Accou
     expect(ok2.body.acceptance.id).toBe(ok1.body.acceptance.id);
   });
 
+  it('records both accepted policy versions with registration and rejects outdated versions before creating an account', async () => {
+    const { app, store } = makeServer();
+    const docs = (await request(app).get('/api/v1/legal/documents')).body.documents;
+    const acceptances = docs.filter((d: any) => ['terms_of_service','privacy_policy'].includes(d.docType))
+      .map((d: any) => ({docType:d.docType,version:d.version,contentHash:d.contentHash,clientPlatform:'android'}));
+    const body = {username:'ConsentFixture',email:'consentfixture@example.invalid',password:'FixturePassword123!',legalAcceptances:acceptances};
+    const count = store.users.size;
+    const invalid = await request(app).post('/api/v1/auth/register').send({...body, legalAcceptances:acceptances.map((a: any,i: number) => i===0 ? {...a,contentHash:'0'.repeat(64)} : a)});
+    expect(invalid.status).toBe(409);
+    expect(store.users.size).toBe(count);
+    const registered = await request(app).post('/api/v1/auth/register').send(body);
+    expect(registered.status).toBe(201);
+    expect(store.legalAcceptances.filter(a=>a.userId===registered.body.user.id).map(a=>a.docType).sort()).toEqual(['privacy_policy','terms_of_service']);
+  });
+
   it('performs real account deletion/anonymization and invalidates all active tokens', async () => {
     const { app, store } = makeServer();
     const reg = await request(app).post('/api/v1/auth/register').send({

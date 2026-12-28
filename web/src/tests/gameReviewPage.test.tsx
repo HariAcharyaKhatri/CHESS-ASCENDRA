@@ -11,6 +11,7 @@ const mockUser = {
   profile: { displayName: 'WhiteUser', countryCode: 'IN', avatarVersion: 0 },
 };
 
+vi.mock('../services/themeContext',()=>({useThemePrefs:()=>({prefs:{reviewAutoStart:true,reviewShowEvalBar:true,reviewShowBestArrow:true}})}));
 vi.mock('../services/authContext', () => ({
   useAuth: () => ({ user: mockUser }),
 }));
@@ -79,6 +80,22 @@ describe('GameReviewPage Summary + Move-by-Move Chess.com flow', () => {
     cleanup();
   });
 
+  it('does not run a local review when active or server denies with MATCH_ACTIVE',async()=>{
+    apiRequestMock.mockResolvedValueOnce({id:'live',status:'active',moves:[]});
+    const {unmount}=render(<MemoryRouter initialEntries={['/review?matchId=live']}><GameReviewPage/></MemoryRouter>);
+    await screen.findByText('Game Review is unavailable until the match is complete.');
+    expect(runReviewMock).not.toHaveBeenCalled();unmount();
+    apiRequestMock.mockResolvedValueOnce({id:'done',status:'completed',moves:[]}).mockRejectedValueOnce(Object.assign(new Error('Review unavailable while playing'),{code:'MATCH_ACTIVE',status:409}));
+    render(<MemoryRouter initialEntries={['/review?matchId=done']}><GameReviewPage/></MemoryRouter>);
+    await screen.findByRole('button',{name:'Retry Review'});
+    expect(runReviewMock).not.toHaveBeenCalled();
+  });
+  it('distinguishes a failed game list from an empty list',async()=>{
+    apiRequestMock.mockRejectedValueOnce(new Error('Offline'));
+    render(<MemoryRouter><GameReviewPage/></MemoryRouter>);
+    await screen.findByRole('alert');
+    expect(screen.queryByText(/No completed games yet/)).toBeNull();
+  });
   it('shows empty state cleanly when no completed games exist', async () => {
     apiRequestMock.mockResolvedValueOnce({ matches: [] });
     render(
@@ -95,7 +112,7 @@ describe('GameReviewPage Summary + Move-by-Move Chess.com flow', () => {
 
   it('opens in Summary mode (board, eval graph, accuracy boxes, symmetric classifications, Start Review), then transitions cleanly into Coach move-by-move Review', async () => {
     const match = {
-      id: 'm-cached',
+      id: 'm-cached',status:'completed',
       whiteUserId: 'u-white',
       blackUserId: 'u-black',
       timeControlLabel: '5+0',
@@ -243,7 +260,7 @@ describe('GameReviewPage Summary + Move-by-Move Chess.com flow', () => {
   });
 
   it('filters matching moves by side and steps through every occurrence without touching other plies', async () => {
-    const match={id:'m-filter',whiteUserId:'u-white',blackUserId:'u-black',initialFen:'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',moves:['e2e4','e7e5','g1f3','b8c6'].map(uci=>({uci}))};
+    const match={id:'m-filter',status:'completed',whiteUserId:'u-white',blackUserId:'u-black',initialFen:'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',moves:['e2e4','e7e5','g1f3','b8c6'].map(uci=>({uci}))};
     const cached={analysisLevel:'normal',actualAvgDepth:10,positions:match.moves.map((m,i)=>({ply:i+1,playedUci:m.uci,bestUci:m.uci,classification:'best',evalBeforeCp:20,evalAfterCp:20,depth:10}))};
     apiRequestMock.mockImplementation(async (path:string)=>path.endsWith('/review')?{preferred:v4Cache(cached)}:match);
     render(<MemoryRouter initialEntries={['/review?matchId=m-filter']}><Routes><Route path="/review" element={<GameReviewPage/>}/></Routes></MemoryRouter>);
@@ -264,7 +281,7 @@ describe('GameReviewPage Summary + Move-by-Move Chess.com flow', () => {
 
   it('focuses the signed-in Black player and displays a real checkmate outcome instead of a clipped score, including variation replay', async () => {
     const moves=['f2f3','e7e5','g2g4','d8h4'];
-    const match={id:'m-mate',whiteUserId:'u-black',blackUserId:'u-white',outcome:'black_win',terminationReason:'checkmate',
+    const match={id:'m-mate',status:'completed',whiteUserId:'u-black',blackUserId:'u-white',outcome:'black_win',terminationReason:'checkmate',
       initialFen:'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',moves:moves.map(uci=>({uci}))};
     const cached={analysisLevel:'normal',actualAvgDepth:8,positions:moves.map((uci,i)=>({ply:i+1,playedUci:uci,bestUci:uci,classification:'best',evalBeforeCp:10,evalAfterCp:i===3?-2500:20,depth:8,...(i===3?{accuracyInput:{best:{type:'mate',value:1},played:{type:'mate',value:1},depth:8}}:{}),wdl:{white:20,draw:30,black:50},...(i===1?{alternatives:[{uci:'e7e5',san:'e5',evalWhiteCp:10,pvUci:['e7e5','g2g4','d8h4'],depth:8}]}:{})}))};
     apiRequestMock.mockImplementation(async (path:string)=>path.endsWith('/review')?{preferred:v4Cache(cached)}:match);
@@ -307,7 +324,7 @@ describe('GameReviewPage Summary + Move-by-Move Chess.com flow', () => {
   });
 
   it('does not claim 100% completion while final position is still being analyzed', async () => {
-    const match = {id:'m-wait',whiteUserId:'u-white',blackUserId:'u-black',moves:[{uci:'e2e4'},{uci:'e7e5'}],
+    const match = {id:'m-wait',status:'completed',whiteUserId:'u-white',blackUserId:'u-black',moves:[{uci:'e2e4'},{uci:'e7e5'}],
       initialFen:'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1'};
     apiRequestMock.mockImplementation(async (path:string) => path.endsWith('/review') ? {} : match);
     runReviewMock.mockImplementation(async ({onProgress}:any) => {

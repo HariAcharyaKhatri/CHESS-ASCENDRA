@@ -46,11 +46,12 @@ export function formatMatchPgn(match: MatchRecord, players: { white: Participant
     tags.FEN = match.initialFen;
   }
   if (match.status === 'completed' && match.terminationReason) tags.Termination = match.terminationReason;
-  // Prefer the stored SAN movetext. Older empty PGNs can be recovered from legal UCI history.
+  // Completed games may contain header-only or truncated historical PGNs.
+  // Prefer authoritative legal UCI replay when it matches the recorded final board.
   let source = match.pgn;
-  if (!source.trim() && match.moves.length) {
+  if ((match.status === 'completed' || !source.trim()) && match.moves.length) {
     const replay = replayAndValidateMoves(match.initialFen, match.moves.map(m => m.uci));
-    if (replay.valid) source = replay.pgn;
+    if (replay.valid && replay.finalFen === match.currentFen) source = replay.pgn;
   }
   const body = source.replace(/^\s*(?:\[[^\r\n]*\]\s*)+/, '').trim()
     .replace(/(?:^|\s)(?:1-0|0-1|1\/2-1\/2|\*)\s*$/, '').trim();

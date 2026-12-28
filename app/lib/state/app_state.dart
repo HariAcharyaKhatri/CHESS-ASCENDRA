@@ -477,6 +477,10 @@ class AppStateNotifier extends Notifier<AppState> {
   late final AscendraApiClient apiClient;
   late final AppState _initialState;
   String _ownerKey = 'guest';
+  int _profileRequest = 0;
+  int _botRequest = 0;
+  final Map<String, Map<String,dynamic>> _pendingPreferences = {};
+  Future<void> _preferenceTail = Future.value();
   String get localOwnerKey => _ownerKey;
   // Photo version is an API cache token rather than a persisted preference.
   // Rebuild subscribers after a confirmed upload/removal even if profile sync
@@ -578,6 +582,7 @@ class AppStateNotifier extends Notifier<AppState> {
       final saved = await _boot.database.getJson('player_state_v2:$owner');
       if (!ref.mounted || _ownerKey != owner) return;
       if (saved != null) {
+        if (saved['pendingPreferences'] is Map) _pendingPreferences[owner] = Map<String,dynamic>.from(saved['pendingPreferences'] as Map);
         _reviewCounts.clear();
         final reviewRaw = saved['reviewCounts'];
         if (reviewRaw is Map) {
@@ -735,6 +740,7 @@ class AppStateNotifier extends Notifier<AppState> {
         'countryCode': state.countryCode,
         'privacySettings': state.privacySettings,
         'appPreferences': state.appPreferences,
+        'pendingPreferences': _pendingPreferences[_ownerKey] ?? {},
         'overallRating': state.overallRating,
         'categoryRatings': {
           for (final category in _competitiveRatingCategories)
@@ -1006,23 +1012,30 @@ class AppStateNotifier extends Notifier<AppState> {
     return ok;
   }
 
-  void continueAsLocalGuest({String name = 'Challenger'}) {
+  Future<void> continueAsLocalGuest({String name = 'Challenger'}) async {
+    if (_ownerKey != 'guest' || await apiClient.loadToken() != null) await logout();
+    if (!ref.mounted || _ownerKey != 'guest' || await apiClient.loadToken() != null) return;
     state = state.copyWith(
       onboarded: true,
       sessionActive: true,
       isGuest: true,
       username: name.trim().isEmpty ? 'Challenger' : name.trim(),
+      displayName: '', email: '', firstName: '', lastName: '', bio: '', location: '',
     );
     _persistState();
   }
 
   Future<String?> registerWithBackend(String username, String email, String password, {String? countryCode}) async {
     try {
+      final legal = await apiClient.getJson('/legal/documents');
+      final docs = (legal['documents'] as List? ?? []).whereType<Map>().where((d) => ['terms_of_service','privacy_policy'].contains(d['docType'])).toList();
+      if (docs.length != 2 || docs.any((d) => d['contentHash']?.toString().length != 64)) return 'Could not verify current terms. Please retry.';
       final res = await apiClient.register(
         username: username.trim(),
         email: email.trim(),
         password: password,
         countryCode: countryCode,
+        legalAcceptances: [for (final doc in docs) {'docType': doc['docType'], 'version': doc['version'], 'contentHash': doc['contentHash'], 'clientPlatform': 'android'}],
       );
       await _applyServerUser(res['user'] as Map<String, dynamic>);
       unawaited(flushPendingAiResults());
@@ -1071,6 +1084,7 @@ class AppStateNotifier extends Notifier<AppState> {
   }
 
   Future<bool> refreshServerProfile({bool syncAiOutbox = true}) async {
+    final generation = ++_profileRequest;
     String? requestToken;
     int? requestRevision;
     try {
@@ -1078,14 +1092,15 @@ class AppStateNotifier extends Notifier<AppState> {
       if (!ref.mounted || requestToken == null || requestToken.isEmpty) return false;
       requestRevision = apiClient.authRevision;
       final summary = await apiClient.getJson('/auth/me');
-      if (!ref.mounted || !apiClient.isCurrentAuth(requestToken, requestRevision)) return false;
-      await _applyServerUser(summary);
-      if (!ref.mounted || !apiClient.isCurrentAuth(requestToken, requestRevision)) return false;
+      if (!ref.mounted || generation != _profileRequest || !apiClient.isCurrentAuth(requestToken, requestRevision)) return false;
+      await _applyServerUser(summary, profileGeneration: generation);
+      if (!ref.mounted || generation != _profileRequest || !apiClient.isCurrentAuth(requestToken, requestRevision)) return false;
+      unawaited(_flushPreferences(_ownerKey, requestRevision));
       unawaited(refreshServerBotProgress());
       if (syncAiOutbox) unawaited(flushPendingAiResults());
       return true;
     } on ApiException catch (e) {
-      if ((e.statusCode == 401 || e.statusCode == 403) &&
+      if (generation == _profileRequest && (e.statusCode == 401 || e.statusCode == 403) &&
           requestToken != null && requestRevision != null &&
           ref.mounted && await apiClient.clearTokenIfCurrent(requestToken, requestRevision)) {
         final invalidatedRevision = requestRevision + 1;
@@ -1119,11 +1134,14 @@ class AppStateNotifier extends Notifier<AppState> {
   /// without ever discarding higher legitimate unlocked history.
   Future<bool> refreshServerBotProgress() async {
     if (state.isGuest) return false;
+    final generation = ++_botRequest;
+    final owner = _ownerKey;
+    final revision = apiClient.authRevision;
     try {
       final token = await apiClient.loadToken();
       if (token == null || token.isEmpty) return false;
       final res = await apiClient.getJson('/bots');
-      if (token != await apiClient.loadToken()) return false;
+      if (!ref.mounted || owner != _ownerKey || generation != _botRequest || !apiClient.isCurrentAuth(token, revision)) return false;
       final rawBots = res['bots'];
       if (rawBots is! List) return false;
       final bpMap = Map<String, BotProgressState>.from(state.botProgress);
@@ -1162,12 +1180,25 @@ class AppStateNotifier extends Notifier<AppState> {
                       ? 'manual_grant' : 'server_owned',
               acquiredAt: DateTime.now(),
             );
-          } else if (progRaw['armyOwned'] != true && current?.unlockPath == 'owner_entitlement') {
+          } else if (progRaw['armyOwned'] == false && current != null) {
             ownedMap.remove(armyId);
           }
         }
       }
-      state = state.copyWith(botProgress: bpMap, ownedArmies: ownedMap);
+      final removed = state.ownedArmies.keys.toSet().difference(ownedMap.keys.toSet());
+      String valid(String id) => removed.contains(id) ? 'standard' : id;
+      final cosmetics = state.cosmetics.copyWith(
+        equippedPieceSetId: valid(state.cosmetics.equippedPieceSetId),
+        equippedBoardThemeId: valid(state.cosmetics.equippedBoardThemeId),
+        avatarArmyId: valid(state.cosmetics.avatarArmyId),
+        profileBackgroundId: valid(state.cosmetics.profileBackgroundId),
+        avatarFrameId: removed.any((id) => state.cosmetics.avatarFrameId == 'frame_$id') ? 'frame_standard' : state.cosmetics.avatarFrameId,
+        soundPackId: valid(state.cosmetics.soundPackId),
+        opponentPieceSetId: valid(state.cosmetics.opponentPieceSetId),
+      );
+      state = state.copyWith(botProgress: bpMap, ownedArmies: ownedMap,
+        equippedArmyId: valid(state.equippedArmyId), cosmetics: cosmetics,
+        audioSettings: state.audioSettings.copyWith(activeSoundPackId: cosmetics.soundPackId));
       await _persistState();
       return true;
     } catch (_) {
@@ -1366,7 +1397,6 @@ class AppStateNotifier extends Notifier<AppState> {
     final revision = apiClient.authRevision;
     final next = {...state.appPreferences, ...patch};
     state = state.copyWith(appPreferences: next);
-    await _persistState();
     if (_ownerKey == owner && apiClient.authRevision == revision && !state.isGuest && state.sessionActive) {
       final serverAllowed = <String, dynamic>{};
       for (final key in const [
@@ -1393,24 +1423,49 @@ class AppStateNotifier extends Notifier<AppState> {
         if (patch.containsKey(key)) serverAllowed[key] = patch[key];
       }
       if (serverAllowed.isNotEmpty) {
-        unawaited(
-          apiClient.putJson('/profiles/me/preferences', serverAllowed).then((_) {}, onError: (_) {}),
-        );
+        (_pendingPreferences[owner] ??= {}).addAll(serverAllowed);
+        await _persistState();
+        await _flushPreferences(owner, revision);
+        return;
       }
     }
+    await _persistState();
   }
 
-  Future<void> _applyServerUser(Map<String, dynamic> user) async {
+  Future<void> _flushPreferences(String owner, int revision) {
+    final operation = _preferenceTail.then((_) async {
+      if (!ref.mounted || owner != _ownerKey || revision != apiClient.authRevision) return;
+      final pending = _pendingPreferences[owner];
+      if (pending == null || pending.isEmpty) return;
+      final sent = Map<String,dynamic>.from(pending);
+      try {
+        await apiClient.putJson('/profiles/me/preferences', sent);
+        if (!ref.mounted || owner != _ownerKey || revision != apiClient.authRevision) return;
+        ++_profileRequest;
+        for (final entry in sent.entries) {
+          if (pending[entry.key] == entry.value) pending.remove(entry.key);
+        }
+        await _persistState();
+      } catch (_) {
+        // Retain pending settings for next successful profile refresh.
+      }
+    });
+    _preferenceTail = operation;
+    return operation;
+  }
+
+  Future<void> _applyServerUser(Map<String, dynamic> user, {int? profileGeneration}) async {
+    bool fresh() => profileGeneration == null || profileGeneration == _profileRequest;
     final revision = apiClient.authRevision;
     final token = await apiClient.loadToken();
     final id = user['id']?.toString() ?? apiClient.authenticatedUserId;
     if (id == null) throw StateError('Missing authenticated user ID');
-    if (!ref.mounted || token == null || apiClient.authenticatedUserId != id ||
+    if (!ref.mounted || !fresh() || token == null || apiClient.authenticatedUserId != id ||
         !apiClient.isCurrentAuth(token, revision)) {
       return;
     }
     await _switchOwner('user:$id', expectedAuthRevision: revision);
-    if (!ref.mounted || _ownerKey != 'user:$id' ||
+    if (!ref.mounted || !fresh() || _ownerKey != 'user:$id' ||
         !apiClient.isCurrentAuth(token, revision)) {
       return;
     }
@@ -1419,7 +1474,7 @@ class AppStateNotifier extends Notifier<AppState> {
     final ratingsRaw = user['ratings'] as Map<String, dynamic>;
     final categoryRatings = user['ratingSystem'] == 'category_v2';
     final onlineRaw = user['onlineProgression'] as Map<String, dynamic>;
-    final serverPrefs = profile['preferences'] is Map ? Map<String, dynamic>.from(profile['preferences'] as Map) : const <String, dynamic>{};
+    final serverPrefs = <String,dynamic>{if (profile['preferences'] is Map) ...Map<String,dynamic>.from(profile['preferences'] as Map), ...?_pendingPreferences[_ownerKey]};
     apiClient.cachedAvatarVersion = (profile['avatarVersion'] as num?)?.toInt() ?? 0;
     final syncedThemeKey = serverPrefs['appTheme'];
     final syncedTheme = syncedThemeKey is String && AscendraThemeId.values.any((t) => t.key == syncedThemeKey)
@@ -1503,10 +1558,13 @@ class AppStateNotifier extends Notifier<AppState> {
       privacySettings: profile['privacySettings'] is Map
           ? {...state.privacySettings, ...Map<String, dynamic>.from(profile['privacySettings'] as Map)}
           : state.privacySettings,
-      appPreferences: {...state.appPreferences, ...serverPrefs},
+      appPreferences: {...state.appPreferences, ...serverPrefs,
+        'aetherionCompletedPaths': (user['titles'] is List ? (user['titles'] as List).whereType<Map>().map((t) => t['code']?.toString() ?? '').where((c) => ['aetherion_conquest','aetherion_currency','aetherion_veteran'].contains(c)).map((c) => c.replaceFirst('aetherion_', '')).toList() : <String>[])},
+      titles: user['titles'] is List ? (user['titles'] as List).whereType<Map>().map((t) => t['label']?.toString() ?? '').where((t) => t.isNotEmpty).toList() : state.titles,
       totalXp: (profile['totalXp'] as num).toInt(),
       apBalance: (profile['apBalance'] as num).toInt(),
-      puzzleRating: (profile['puzzleRating'] as num).toInt(),
+      // Puzzle practice is device-local; the server currently has no verified puzzle result API.
+      puzzleRating: state.puzzleRating,
       equippedArmyId: profile['equippedArmyId'] as String? ?? state.equippedArmyId,
       onlineVisualMode: profile['onlineVisualMode'] as String? ?? 'classic',
       ratings: {
@@ -1536,6 +1594,7 @@ class AppStateNotifier extends Notifier<AppState> {
   /// category-v2 result never overwrites an unrelated time category.
   void applyConfirmedOverallRating(String owner, int rating, {String? category}) {
     if (_ownerKey != owner || !owner.startsWith('user:')) return;
+    ++_profileRequest;
     if (category == null) {
       if (state.hasCategoryRatings) return;
       state = state.copyWith(ratings: {'overall': rating.toDouble()});
@@ -1645,6 +1704,8 @@ class AppStateNotifier extends Notifier<AppState> {
     final titles = List<String>.from(state.titles);
 
     if (!state.claimedMatchIds.contains(matchId)) {
+      ++_profileRequest;
+      ++_botRequest;
       if (nextBotId != null) {
         final nextBot = _boot.config.bots.where((b) => b.id == nextBotId).firstOrNull;
         if (nextBot != null && bpMap[nextBot.id]?.unlocked != true) {
@@ -1921,6 +1982,25 @@ class AppStateNotifier extends Notifier<AppState> {
     state = state.copyWith(matchHistory: [summary, ...state.matchHistory]);
     _boot.database.saveMatch(summary, ownerKey: _ownerKey).catchError((_) {});
     _persistState();
+  }
+
+  Future<String?> unlockArmyAuthoritative(BotEntry bot, {required bool veteran}) async {
+    if (state.isGuest || !state.sessionActive) {
+      return veteran ? unlockArmyWithVeteran(bot) : unlockArmyWithAp(bot);
+    }
+    final owner = _ownerKey;
+    final token = await apiClient.loadToken();
+    final revision = apiClient.authRevision;
+    if (token == null || owner != 'user:${apiClient.authenticatedUserId}') return 'Please sign in again.';
+    try {
+      await apiClient.postJson('/armies/${bot.armyId}/unlock/${veteran ? 'veteran' : 'currency'}',
+        veteran ? {} : {'idempotencyKey': _uuid.v4()});
+      if (!ref.mounted || owner != _ownerKey || !apiClient.isCurrentAuth(token, revision)) return 'Account changed.';
+      final profileOk = await refreshServerProfile();
+      final botsOk = await refreshServerBotProgress();
+      return profileOk && botsOk ? null : 'Unlock accepted; reconnect to refresh your army and points.';
+    } on ApiException catch (e) { return e.message; }
+    catch (_) { return 'Could not confirm unlock. Reconnect and check ownership before retrying.'; }
   }
 
   /// Unlock Army via AP. NEVER skips campaign opponents!

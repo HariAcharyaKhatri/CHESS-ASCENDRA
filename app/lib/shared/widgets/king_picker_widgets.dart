@@ -747,15 +747,17 @@ class _KingDetailSheetBodyState extends ConsumerState<_KingDetailSheetBody> {
           width: double.infinity,
           child: ElevatedButton(
             onPressed: eval.currencyEligible
-                ? () {
-                    final err = notifier.unlockArmyWithAp(bot);
+                ? () async {
+                    final err = await notifier.unlockArmyAuthoritative(bot, veteran: false);
+                    if (!context.mounted) return;
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(content: Text(err ?? 'Unlocked ${bot.armyName}')),
                     );
                   }
                 : eval.veteranEligible
-                    ? () {
-                        final err = notifier.unlockArmyWithVeteran(bot);
+                    ? () async {
+                        final err = await notifier.unlockArmyAuthoritative(bot, veteran: true);
+                        if (!context.mounted) return;
                         ScaffoldMessenger.of(context).showSnackBar(
                           SnackBar(content: Text(err ?? 'Claimed ${bot.armyName}')),
                         );

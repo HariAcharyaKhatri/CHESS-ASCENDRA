@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { AlertCircle, CheckCircle2, ChevronRight, LifeBuoy, MessageSquare, Plus, RefreshCw, Send } from 'lucide-react';
 import { useAuth } from '../services/authContext';
@@ -21,6 +21,10 @@ const date=(v:string)=>new Date(v).toLocaleString(undefined,{dateStyle:'medium',
 const errorText=(e:unknown)=>e instanceof Error?e.message:'Unable to complete the request. Please retry.';
 
 export function HelpSupportPage() {
+  const {user}=useAuth();
+  return <HelpSupportContent key={user?.id ?? 'guest'}/>;
+}
+function HelpSupportContent() {
   const {user,loading}=useAuth();
   const [items,setItems]=useState<Ticket[]>([]);
   const [total,setTotal]=useState(0);
@@ -59,11 +63,13 @@ export function HelpSupportPage() {
     }).catch(e=>{if(!cancelled){setError(errorText(e));setLoaded(true);}});
     return()=>{cancelled=true;};
   },[user?.id,page,reload]);
+  const ticketGeneration=useRef(0);
   async function openTicket(id:string) {
+    const generation=++ticketGeneration.current;
     setCreating(false);setBusy(true);setError(null);
-    try{setDetail(await apiRequest<TicketDetail>(`/api/v1/support/tickets/${encodeURIComponent(id)}`));}
-    catch(e){setError(errorText(e));}
-    finally{setBusy(false);}
+    try{const ticket=await apiRequest<TicketDetail>(`/api/v1/support/tickets/${encodeURIComponent(id)}`);if(generation===ticketGeneration.current)setDetail(ticket);}
+    catch(e){if(generation===ticketGeneration.current)setError(errorText(e));}
+    finally{if(generation===ticketGeneration.current)setBusy(false);}
   }
   async function createTicket(e:React.FormEvent) {
     e.preventDefault();setBusy(true);setError(null);
@@ -119,6 +125,6 @@ export function HelpSupportPage() {
         </main>
       </div>}
     <EmailChangePanel />
-    <p className="support-muted"><Link to="/help">General help</Link> · <Link to="/legal/privacy">Privacy policy</Link></p>
+    <p className="support-muted"><Link to="/help">General help</Link> · <Link to="/legal/privacy_policy">Privacy policy</Link></p>
   </section>;
 }

@@ -54,7 +54,7 @@ describe('UI loading and privacy regressions',()=>{
     await screen.findByText('No friends added yet.');
     fireEvent.click(screen.getByRole('button',{name:'Requests'}));
     expect(screen.queryByText('No pending incoming requests.')).toBeNull();
-    expect(screen.getByText(/Friend requests unavailable/)).toBeTruthy();
+    expect(await screen.findByText(/Friend requests unavailable/)).toBeTruthy();
     requestsFail=false;
     fireEvent.click(screen.getByRole('button',{name:'Retry social data'}));
     await screen.findByText('No pending incoming requests.');

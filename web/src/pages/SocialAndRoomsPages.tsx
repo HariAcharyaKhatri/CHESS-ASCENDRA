@@ -25,7 +25,7 @@ export const FriendsPage: React.FC = () => {
     outgoingChallenges,
     respondChallenge,
     refreshChallenges,
-    challengeStatus,
+    challengeStatus, socket, connected,
   } = useRealtime();
   const [tab, setTab] = useState<'friends' | 'requests' | 'challenges' | 'alerts' | 'blocked'>('friends');
   const [challengeNow, setChallengeNow] = useState(Date.now());
@@ -103,6 +103,22 @@ export const FriendsPage: React.FC = () => {
     return () => { generationRef.current++; searchGeneration.current++; };
   }, [currentOwner]);
 
+  useEffect(() => {
+    if (!currentOwner) return;
+    const refresh = () => void loadAll();
+    socket?.on('friend:request', refresh);
+    socket?.on('friend:accepted', refresh);
+    window.addEventListener('focus', refresh);
+    return () => { socket?.off('friend:request', refresh); socket?.off('friend:accepted', refresh); window.removeEventListener('focus', refresh); };
+  }, [currentOwner, socket]);
+  const previousSocialTab = useRef(tab);
+  const previousConnected = useRef(connected);
+  useEffect(() => {
+    const changed = previousSocialTab.current !== tab;
+    const reconnected = connected && !previousConnected.current;
+    previousSocialTab.current = tab; previousConnected.current = connected;
+    if (currentOwner && (reconnected || (changed && ['friends','requests','alerts'].includes(tab)))) void loadAll();
+  }, [tab, connected]);
   const loadBlocked = async () => {
     if (!currentOwner || ownerRef.current !== currentOwner) return;
     const generation = ++blockedGeneration.current;

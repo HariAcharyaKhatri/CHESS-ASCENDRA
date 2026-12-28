@@ -1343,7 +1343,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                   OutlinedButton(
                     onPressed: () async {
                       final msg = await ref.read(appStateProvider.notifier).requestPasswordReset(emailCtrl.text);
-                      setSheetState(() => info = msg);
+                      if (ctx.mounted) setSheetState(() => info = msg);
                     },
                     child: const Text('Request Recovery Token'),
                   ),
@@ -1355,7 +1355,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                   ElevatedButton(
                     onPressed: () async {
                       final err = await ref.read(appStateProvider.notifier).resetPasswordWithToken(tokenCtrl.text, newPassCtrl.text);
-                      setSheetState(() => info = err ?? 'Password updated! Previous sessions invalidated.');
+                      if (ctx.mounted) setSheetState(() => info = err ?? 'Password updated! Previous sessions invalidated.');
                     },
                     child: const Text('Reset Password'),
                   ),
@@ -1413,7 +1413,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                     );
                   }
                 } else {
-                  setDlgState(() => msg = err);
+                  if (ctx.mounted) setDlgState(() => msg = err);
                 }
               },
               child: const Text('Update'),
@@ -1610,9 +1610,9 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
           ),
           const Divider(height: 28),
           OutlinedButton(
-            onPressed: () {
-              notifier.continueAsLocalGuest();
-              Navigator.pop(context);
+            onPressed: _loading ? null : () async {
+              await notifier.continueAsLocalGuest();
+              if (context.mounted) Navigator.pop(context);
             },
             child: const Text('Continue Offline as Guest'),
           ),

@@ -180,7 +180,7 @@ export function attachSocketServer(
   });
 
   store.emitToUser = (targetUserId, event, payload) => {
-    io.to(`user:${targetUserId}`).emit(event, payload);
+    io.to(`user:${targetUserId}`).emit(event, event === 'friend:challenge' && payload && typeof payload === 'object' ? {...payload,serverTimestampMs:Date.now()} : payload);
   };
 
   const queues = new Map<string, QueueTicket[]>();
@@ -971,7 +971,7 @@ export function attachSocketServer(
       ack?.({ ok: true, status: 'completed' });
     });
 
-    bindSafe(socket, 'match:offer_draw', matchIdSchema, ({ userId: uid, payload, ack }) => {
+    bindSafe(socket, 'match:offer_draw', matchIdSchema, async ({ userId: uid, payload, ack }) => {
       const m = requireParticipantMatch(payload.matchId, uid);
       if (m.status !== 'active') throw new DomainError(409, 'Match is not active');
       if (isAuthoritativeAi(m)) {
@@ -980,10 +980,13 @@ export function attachSocketServer(
         ack?.({ ok: true, status: 'draw_declined' });
         return;
       }
-      m.drawOfferedBy = uid;
-      io.to(`match:${payload.matchId}`).emit('match:draw_offered', { matchId: payload.matchId, by: uid });
+      if (await settleActionDeadline(m, ack)) return;
+      m.drawOfferedBy ??= uid;
+      const enriched = store.enrichMatchPayload(m);
+      if (m.drawOfferedBy === uid) io.to(`match:${payload.matchId}`).emit('match:draw_offered', { matchId: payload.matchId, by: uid });
+      io.to(`match:${payload.matchId}`).emit('match:state', enriched);
       deps.onPersist?.(false);
-      ack?.({ ok: true });
+      ack?.({ ok: true, by: m.drawOfferedBy, status: 'draw_offered', match: enriched });
     });
 
     bindSafe(socket, 'match:accept_draw', matchIdSchema, async ({ userId: uid, payload, ack }) => {
@@ -1063,7 +1066,7 @@ export function attachSocketServer(
         console.error('[Redis] setOffline error:', err instanceof Error ? err.message : err);
       });
       const p = store.getPresence(userId, null);
-      io.emit('presence:update', { userId, online: false, status: p.status, lastSeenAt: p.lastSeenAt });
+      io.emit('presence:update', { userId, online: p.online, status: p.status, lastSeenAt: p.lastSeenAt });
     });
   });
 
