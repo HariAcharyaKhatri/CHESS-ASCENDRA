@@ -127,7 +127,9 @@ class _UpdateAvailableDialogState extends State<UpdateAvailableDialog> {
 
   Future<void> _proceedAfterPermission() async {
     if (_phase == _UpdatePhase.checkingPermission ||
-        _phase == _UpdatePhase.installing) return;
+        _phase == _UpdatePhase.installing) {
+      return;
+    }
     final path = _downloadedPath;
     if (path == null || !_canInstallHere) return;
     final alreadyRequested = _phase == _UpdatePhase.needsPermission;
