@@ -667,7 +667,7 @@ export function attachSocketServer(
       socket.disconnect(true);
     });
 
-    bindSafe(socket, 'matchmaking:join', matchmakingJoinSchema, ({ userId: uid, payload, ack }) => {
+    bindSafe(socket, 'matchmaking:join', matchmakingJoinSchema, async ({ userId: uid, payload, ack }) => {
       assertFeature(store,'matchmaking');
       assertPlayerAllowed(store,uid,'account');
       if (payload.mode === 'ranked') assertPlayerAllowed(store,uid,'ranked');
@@ -740,6 +740,24 @@ export function attachSocketServer(
           requireReadiness: true,
         });
 
+        store.pendingOnlineCreations.add(match.id);
+        try {
+          await deps.ensurePersisted?.();
+          if (store.matches.get(match.id) !== match || match.status !== 'waiting_for_players') {
+            throw new DomainError(409, 'Match expired while preparing. Please retry.', 'MATCH_PREPARING');
+          }
+          match.readinessDeadlineMs = Date.now() + 15_000;
+        } catch (err) {
+          if (store.matches.get(match.id) === match && match.status === 'waiting_for_players') {
+            store.abortOnlineMatch(match.id, 'match_creation_failed', null);
+            deps.onPersist?.(true);
+          }
+          const opponentSocket = io.sockets.sockets.get(opponent.socketId);
+          if (opponentSocket) emitSocketError(opponentSocket, undefined, 'MATCH_PREPARING', 'Could not save match. Please search again.');
+          throw err;
+        } finally {
+          store.pendingOnlineCreations.delete(match.id);
+        }
         const roomName = `match:${match.id}`;
         socket.join(roomName);
         io.sockets.sockets.get(opponent.socketId)?.join(roomName);

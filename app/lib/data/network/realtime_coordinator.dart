@@ -763,8 +763,10 @@ class RealtimeCoordinator extends ChangeNotifier {
         ? Map<String, dynamic>.from(payload['participants'] as Map)
         : (match['participants'] is Map ? Map<String, dynamic>.from(match['participants'] as Map) : null);
 
+    final finishTransition = AppUpdateService.beginMatchTransition();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_disposed || !_inForeground || authRevision != apiClient.authRevision || !nav.mounted || AppUpdateService.isInActiveGame) {
+        finishTransition();
         _navigatedMatchIds.remove(matchId);
         return;
       }
@@ -783,12 +785,16 @@ class RealtimeCoordinator extends ChangeNotifier {
         );
       } catch (_) {
         _navigatedMatchIds.remove(matchId);
+      } finally {
+        finishTransition();
       }
     });
     WidgetsBinding.instance.ensureVisualUpdate();
   }
   Future<void> respondChallenge(String challengeId, bool accept, {bool ranked = false}) async {
-    if (_disposed || !_responding.add(challengeId)) return;
+    if (_disposed || (accept && AppUpdateService.isInstallerLaunching) ||
+        !_responding.add(challengeId)) return;
+    final finishTransition = accept ? AppUpdateService.beginMatchTransition() : null;
     final revision = apiClient.authRevision;
     notifyListeners();
     try {
@@ -810,6 +816,7 @@ class RealtimeCoordinator extends ChangeNotifier {
       _lastNotice = 'Challenge unavailable: $e';
       unawaited(_pollChallenges());
     } finally {
+      finishTransition?.call();
       _responding.remove(challengeId);
       if (!_disposed) notifyListeners();
     }

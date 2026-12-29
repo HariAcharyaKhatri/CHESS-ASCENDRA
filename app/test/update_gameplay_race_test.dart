@@ -1,0 +1,124 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:chess_ascendra/domain/updates/app_update_service.dart';
+import 'package:chess_ascendra/features/updates/update_dialog.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+class _DeferredUpdater extends AppUpdateService {
+  final download = Completer<File>();
+  final permission = Completer<bool>();
+  int installs = 0;
+
+  @override
+  Future<File> downloadAndVerifyApk({
+    required InstalledAppVersion installed,
+    required ReleaseAssetInfo asset,
+    required void Function(double, int, int) onProgress,
+  }) => download.future;
+
+  @override
+  Future<bool> canRequestPackageInstalls() => permission.future;
+
+  @override
+  Future<void> installApk(String filePath) async {
+    expect(filePath, '/tmp/verified.apk');
+    installs++;
+  }
+}
+
+const _asset = ReleaseAssetInfo(
+  filename: 'CHESS-ASCENDRA.apk',
+  url: 'https://github.com/HariAcharyaKhatri/CHESS-ASCENDRA/releases/latest/download/CHESS-ASCENDRA.apk',
+  sizeBytes: 200,
+  sha256: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+);
+const _result = UpdateCheckResult(
+  installed: InstalledAppVersion(
+    versionName: '1.0.1', versionCode: 2001,
+    updatesDir: '/tmp', supportedAbis: ['arm64-v8a'],
+  ),
+  latest: ReleaseManifest(
+    versionName: '1.0.2', universalVersionCode: 2002,
+    arm64VersionCode: 4002, tag: 'v1.0.2',
+    releaseDate: '2026-12-29', productionSigned: true,
+    changelog: [], universal: _asset,
+  ),
+  recommendedAsset: _asset,
+  hasUpdate: true,
+);
+
+void main() {
+  tearDown(() => AppUpdateService.setActiveGame(false));
+
+  test('installer rejects active games and reserved challenge transitions', () async {
+    AppUpdateService.setActiveGame(true);
+    await expectLater(AppUpdateService().installApk('/tmp/a.apk'), throwsStateError);
+    AppUpdateService.setActiveGame(false);
+    final finish = AppUpdateService.beginMatchTransition();
+    try {
+      await expectLater(AppUpdateService().installApk('/tmp/a.apk'), throwsStateError);
+    } finally {
+      finish();
+    }
+    expect(AppUpdateService.canLaunchInstaller, isTrue);
+  });
+
+  testWidgets('download completing under a newly pushed match does not install',
+      (tester) async {
+    final updater = _DeferredUpdater();
+    final navigator = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(MaterialApp(
+      navigatorKey: navigator,
+      home: Builder(
+        builder: (context) => Scaffold(body: TextButton(
+          onPressed: () => showUpdateDialog(context, update: _result, service: updater),
+          child: const Text('Check'),
+        )),
+      ),
+    ));
+    await tester.tap(find.text('Check'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Update Now'));
+    await tester.pump();
+    AppUpdateService.setActiveGame(true);
+    navigator.currentState!.push(MaterialPageRoute<void>(
+      builder: (_) => const Scaffold(body: Text('New match')),
+    ));
+    await tester.pump();
+    updater.download.complete(File('/tmp/verified.apk'));
+    await tester.pumpAndSettle();
+    expect(updater.installs, 0);
+    expect(find.text('New match'), findsOneWidget);
+    AppUpdateService.setActiveGame(false);
+    navigator.currentState!.pop();
+    await tester.pumpAndSettle();
+    expect(find.text('Install APK'), findsOneWidget);
+    updater.permission.complete(true);
+    await tester.tap(find.text('Install APK'));
+    await tester.pumpAndSettle();
+    expect(updater.installs, 1);
+  });
+
+  testWidgets('pending permission check rechecks game before install', (tester) async {
+    final updater = _DeferredUpdater();
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body:
+      UpdateAvailableDialog(update: _result, service: updater),
+    )));
+    await tester.tap(find.text('Update Now'));
+    await tester.pump();
+    updater.download.complete(File('/tmp/verified.apk'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Install APK'));
+    await tester.pump();
+    AppUpdateService.setActiveGame(true);
+    updater.permission.complete(true);
+    await tester.pumpAndSettle();
+    expect(updater.installs, 0);
+    AppUpdateService.setActiveGame(false);
+    await tester.tap(find.text('Install APK'));
+    await tester.pumpAndSettle();
+    expect(updater.installs, 1);
+  });
+}

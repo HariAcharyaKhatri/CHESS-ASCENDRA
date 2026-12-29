@@ -24,6 +24,22 @@ if ! CHANGED=$(git diff --name-only "$before" HEAD); then
   all_areas
   exit 0
 fi
+# A backend-only repair after an unsuccessful Android release must not
+# drop Android changes that never reached the latest published release.
+# No release base (first release/API or fetch failure) means conservatively
+# build all areas rather than silently leave the APK stale.
+if [[ "${CHECK_PENDING_RELEASE:-false}" == true ]]; then
+  release_base="${PUBLISHED_RELEASE_BASE:-}"
+  if [[ ! "$release_base" =~ ^([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$ ]] ||
+      ! git cat-file -e "$release_base^{commit}" 2>/dev/null ||
+      ! UNRELEASED=$(git diff --name-only "$release_base" HEAD); then
+    all_areas
+    exit 0
+  fi
+  if grep -qE '^(app/|config/|tools/verify_kingdoms\.py$|\.github/workflows/ci-android\.yml$|tools/(detect_changed_areas|test_detect_changed_areas)\.sh$)' <<< "$UNRELEASED"; then
+    CHANGED=$(printf '%s\n%s\n' "$CHANGED" "$UNRELEASED" | sort -u)
+  fi
+fi
 printf 'Changed files:\n%s\n' "$CHANGED"
 BACKEND=false
 ANDROID=false

@@ -3486,7 +3486,7 @@ export class AscendraStore {
     for (const ch of this.friendChallenges.values()) {
       if (ch.status === 'accepted' && (ch.challengerId === userId || ch.opponentId === userId) && ch.matchId) {
         const activeMatch = this.matches.get(ch.matchId);
-        if (activeMatch && (activeMatch.status === 'active' || activeMatch.status === 'waiting_for_players')) {
+        if (activeMatch && !this.pendingOnlineCreations.has(activeMatch.id) && (activeMatch.status === 'active' || activeMatch.status === 'waiting_for_players')) {
           const enriched = this.enrichMatchPayload(activeMatch);
           recentlyAccepted.push({
             challengeId: ch.id,
@@ -3535,7 +3535,7 @@ export class AscendraStore {
     return { incoming, outgoing, recentlyAccepted };
   }
 
-  public respondToFriendChallenge(challengeId: string, userId: string, accept: boolean, mode: 'ranked' | 'casual' = 'casual') {
+  public respondToFriendChallenge(challengeId: string, userId: string, accept: boolean, mode: 'ranked' | 'casual' = 'casual', deferAnnouncement = false) {
     this.expirePendingChallenges();
     const ch = this.friendChallenges.get(challengeId);
     if (!ch || (ch.opponentId !== userId && ch.challengerId !== userId)) {
@@ -3546,6 +3546,7 @@ export class AscendraStore {
     if (accept && ch.status === 'accepted' && ch.opponentId === userId && ch.matchId) {
       const existingMatch = this.matches.get(ch.matchId);
       if (existingMatch) {
+        if (this.pendingOnlineCreations.has(existingMatch.id)) throw new DomainError(409, 'Match is still being prepared', 'MATCH_PREPARING');
         const enriched = this.enrichMatchPayload(existingMatch);
         return {
           challenge: ch,
@@ -3623,6 +3624,15 @@ export class AscendraStore {
     ch.status = 'accepted';
     ch.matchId = match.id;
     ch.respondedAt = new Date().toISOString();
+    if (deferAnnouncement) {
+      this.pendingOnlineCreations.add(match.id);
+      const enriched = this.enrichMatchPayload(match);
+      return { challenge: ch, match: enriched, participants: enriched.participants, color: match.whiteUserId === userId ? 'white' as const : 'black' as const };
+    }
+    return this.announceAcceptedChallenge(ch, match);
+  }
+
+  public announceAcceptedChallenge(ch: FriendChallengeRecord, match: MatchRecord) {
     const enriched = this.enrichMatchPayload(match);
     const sharedPayload = {
       challengeId: ch.id,
@@ -3974,7 +3984,7 @@ export class AscendraStore {
     return true;
   }
 
-  public joinPrivateRoom(roomCode: string, guestUserId: string, mode: 'ranked' | 'casual' = 'casual') {
+  public joinPrivateRoom(roomCode: string, guestUserId: string, mode: 'ranked' | 'casual' = 'casual', deferAnnouncement = false) {
     const room = this.getPrivateRoom(roomCode);
     if (!room) throw new DomainError(404, 'Room not found');
     if (room.status !== 'open') throw new DomainError(409, 'Room is no longer open');
@@ -3997,6 +4007,14 @@ export class AscendraStore {
     room.guestUserId = guestUserId;
     room.matchId = match.id;
     room.status = 'started';
+    if (deferAnnouncement) {
+      this.pendingOnlineCreations.add(match.id);
+      return { room, match: this.projectMatchCountryPrivacy(match), participants: this.getMatchParticipantsMeta(match) };
+    }
+    return this.announceJoinedRoom(room, match);
+  }
+
+  public announceJoinedRoom(room: PrivateRoomRecord, match: MatchRecord) {
     const participants = this.getMatchParticipantsMeta(match);
     this.emitToUser?.(room.hostUserId, 'room:joined', {
       roomCode: room.roomCode,

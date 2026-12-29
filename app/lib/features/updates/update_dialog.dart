@@ -33,7 +33,7 @@ class UpdateAvailableDialog extends StatefulWidget {
   State<UpdateAvailableDialog> createState() => _UpdateAvailableDialogState();
 }
 
-enum _UpdatePhase { idle, downloading, verifying, needsPermission, installing, error }
+enum _UpdatePhase { idle, downloading, verifying, ready, checkingPermission, needsPermission, installing, error }
 
 class _UpdateAvailableDialogState extends State<UpdateAvailableDialog> {
   _UpdatePhase _phase = _UpdatePhase.idle;
@@ -58,8 +58,17 @@ class _UpdateAvailableDialogState extends State<UpdateAvailableDialog> {
     }
   }
 
+  bool get _canInstallHere => mounted &&
+      ModalRoute.of(context)?.isCurrent != false &&
+      AppUpdateService.canLaunchInstaller;
+
+  void _deferInstallation() {
+    if (!mounted) return;
+    setState(() => _phase = _UpdatePhase.ready);
+  }
+
   Future<void> _startUpdate() async {
-    if (!widget.update.recommendedAsset.hasVerifiedChecksum) return;
+    if (!widget.update.recommendedAsset.hasVerifiedChecksum || !_canInstallHere) return;
     setState(() {
       _phase = _UpdatePhase.downloading;
       _progress = 0.0;
@@ -84,15 +93,9 @@ class _UpdateAvailableDialogState extends State<UpdateAvailableDialog> {
       if (!mounted) return;
       _downloadedPath = file.path;
 
-      final canInstall = await widget.service.canRequestPackageInstalls();
-      if (!mounted) return;
-      if (!canInstall) {
-        setState(() => _phase = _UpdatePhase.needsPermission);
-        return;
-      }
-
-      setState(() => _phase = _UpdatePhase.installing);
-      await widget.service.installApk(file.path);
+      // Verification does not imply consent to interrupt another route/game.
+      // Keep the verified APK and require an explicit Install tap.
+      _deferInstallation();
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -104,17 +107,32 @@ class _UpdateAvailableDialogState extends State<UpdateAvailableDialog> {
 
   Future<void> _proceedAfterPermission() async {
     final path = _downloadedPath;
-    if (path == null) return;
-    final ok = await widget.service.canRequestPackageInstalls();
-    if (!ok) {
-      await widget.service.openInstallPermissionSettings();
-      return;
-    }
-    setState(() => _phase = _UpdatePhase.installing);
+    if (path == null || !_canInstallHere) return;
+    final alreadyRequested = _phase == _UpdatePhase.needsPermission;
+    setState(() => _phase = _UpdatePhase.checkingPermission);
     try {
+      final ok = await widget.service.canRequestPackageInstalls();
+      if (!mounted) return;
+      if (!_canInstallHere) {
+        _deferInstallation();
+        return;
+      }
+      if (!ok) {
+        setState(() => _phase = _UpdatePhase.needsPermission);
+        if (alreadyRequested && _canInstallHere) {
+          await widget.service.openInstallPermissionSettings();
+        }
+        return;
+      }
+      // No asynchronous gap between the final guard and native invocation.
+      setState(() => _phase = _UpdatePhase.installing);
       await widget.service.installApk(path);
     } catch (e) {
       if (!mounted) return;
+      if (!_canInstallHere) {
+        _deferInstallation();
+        return;
+      }
       setState(() {
         _phase = _UpdatePhase.error;
         _error = e.toString();
@@ -127,7 +145,9 @@ class _UpdateAvailableDialogState extends State<UpdateAvailableDialog> {
     final installed = widget.update.installed;
     final latest = widget.update.latest;
     final asset = widget.update.recommendedAsset;
-    final isBusy = _phase == _UpdatePhase.downloading || _phase == _UpdatePhase.verifying;
+    final isBusy = _phase == _UpdatePhase.downloading ||
+        _phase == _UpdatePhase.verifying ||
+        _phase == _UpdatePhase.checkingPermission;
 
     return AlertDialog(
       title: Row(
@@ -188,6 +208,14 @@ class _UpdateAvailableDialogState extends State<UpdateAvailableDialog> {
                   style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
                 ),
               ],
+              if (_phase == _UpdatePhase.ready ||
+                  _phase == _UpdatePhase.checkingPermission) ...[
+                const SizedBox(height: 12),
+                const Text(
+                  'Verified APK is ready. Finish any match before tapping Install APK.',
+                  style: TextStyle(fontSize: 12, color: AscendraColors.mint),
+                ),
+              ],
               if (_phase == _UpdatePhase.needsPermission) ...[
                 const SizedBox(height: 12),
                 const Text(
@@ -226,6 +254,13 @@ class _UpdateAvailableDialogState extends State<UpdateAvailableDialog> {
           ElevatedButton(
             onPressed: _openReleasePage,
             child: const Text('Open Release Page'),
+          )
+        else if (_phase == _UpdatePhase.ready ||
+            _phase == _UpdatePhase.checkingPermission ||
+            (_phase == _UpdatePhase.error && _downloadedPath != null))
+          ElevatedButton(
+            onPressed: isBusy ? null : _proceedAfterPermission,
+            child: const Text('Install APK'),
           )
         else if (_phase == _UpdatePhase.needsPermission)
           ElevatedButton(

@@ -3,6 +3,7 @@ import { Download } from 'lucide-react';
 
 interface VersionManifest {
   versionName: string;
+  tag: string;
   universalVersionCode: number;
   arm64VersionCode: number;
   releaseDate: string;
@@ -18,13 +19,36 @@ const UNIV_URL = 'https://github.com/HariAcharyaKhatri/CHESS-ASCENDRA/releases/l
 const ARM64_URL = 'https://github.com/HariAcharyaKhatri/CHESS-ASCENDRA/releases/latest/download/CHESS-ASCENDRA-arm64.apk';
 const AAB_URL = 'https://github.com/HariAcharyaKhatri/CHESS-ASCENDRA/releases/latest/download/CHESS-ASCENDRA.aab';
 const SUMS_URL = 'https://github.com/HariAcharyaKhatri/CHESS-ASCENDRA/releases/latest/download/SHA256SUMS.txt';
+const RELEASE_ROOT = 'https://github.com/HariAcharyaKhatri/CHESS-ASCENDRA/releases';
+
+export function normalizeDownloadManifest(raw: unknown): VersionManifest | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const m = raw as VersionManifest;
+  if (typeof m.versionName !== 'string' || !/^\d+\.\d+\.\d+$/.test(m.versionName) ||
+      (m.tag !== undefined && m.tag !== 'v' + m.versionName) ||
+      typeof m.releaseDate !== 'string' || !Number.isSafeInteger(m.universalVersionCode) ||
+      !Number.isSafeInteger(m.arm64VersionCode) || !Array.isArray(m.changelog) ||
+      !m.changelog.every(line => typeof line === 'string') || !m.assets) return null;
+  const tag = 'v' + m.versionName;
+  const assets = { ...m.assets };
+  for (const [key, filename] of [['universal', 'CHESS-ASCENDRA.apk'], ['arm64', 'CHESS-ASCENDRA-arm64.apk'], ['aab', 'CHESS-ASCENDRA.aab']] as const) {
+    const a = assets[key];
+    const pinned = RELEASE_ROOT + '/download/' + tag + '/' + filename;
+    if (!a || typeof a.sha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(a.sha256) ||
+        !Number.isSafeInteger(a.sizeBytes) || a.sizeBytes <= 0 ||
+        (a.url !== pinned && a.url !== RELEASE_ROOT + '/latest/download/' + filename)) return null;
+    assets[key] = {...a, url: pinned};
+  }
+  return {...m, tag, assets};
+}
+
 const fmtMb = (b?: number) => (b ? ` (${(b / (1024 * 1024)).toFixed(1)} MB)` : '');
 
 export const DownloadPage: React.FC = () => {
   const [meta, setMeta] = useState<VersionManifest | null>(null);
 
   useEffect(() => {
-    fetch('./version.json').then((r) => (r.ok ? r.json() : null)).then((d) => d?.versionName && setMeta(d)).catch(() => {});
+    fetch('./version.json', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).then((d) => setMeta(normalizeDownloadManifest(d))).catch(() => {});
   }, []);
 
   return (
@@ -47,7 +71,7 @@ export const DownloadPage: React.FC = () => {
           </a>
           <a href={meta?.assets.universal.url ?? UNIV_URL} className="btn">Universal APK{fmtMb(meta?.assets.universal.sizeBytes)}</a>
           <a href={meta?.assets.aab.url ?? AAB_URL} className="btn btn-sm">AAB{fmtMb(meta?.assets.aab.sizeBytes)}</a>
-          <a href={SUMS_URL} className="btn btn-sm">SHA256SUMS.txt</a>
+          <a href={meta ? RELEASE_ROOT + '/download/' + meta.tag + '/SHA256SUMS.txt' : SUMS_URL} className="btn btn-sm">SHA256SUMS.txt</a>
         </div>
         {meta && (
           <div className="tiny muted">

@@ -35,7 +35,17 @@ jobs:
       - id: filter
         env:
           PUSH_BEFORE: ${{ github.event.before }}
-        run: bash tools/detect_changed_areas.sh
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          release_base=""
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            tag="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName || true)"
+            if [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] &&
+                git fetch --no-tags --depth=1 origin "refs/tags/$tag"; then
+              release_base="$(git rev-parse 'FETCH_HEAD^{commit}')"
+            fi
+          fi
+          CHECK_PENDING_RELEASE=true PUBLISHED_RELEASE_BASE="$release_base" bash tools/detect_changed_areas.sh
 
   backend-tests:
     name: Backend Lint, Build & Tests (incl. Socket.IO E2E)
@@ -264,7 +274,7 @@ jobs:
           vname = os.environ["VERSION_NAME"]
           univ_code = int(os.environ["UNIV_CODE"])
           arm64_code = int(os.environ["ARM64_CODE"])
-          base_url = f"https://github.com/{repo}/releases/latest/download"
+          base_url = f"https://github.com/{repo}/releases/download/v{vname}"
 
           manifest = {
               "appName": "Chess Ascendra",
@@ -372,7 +382,7 @@ jobs:
               "",
               f"**Release Date:** {m['releaseDate']}",
               f"**Universal versionCode:** `{m['universalVersionCode']}` | **ARM64 versionCode:** `{m['arm64VersionCode']}`",
-              f"**Permanent Download URL:** {u['url']}",
+              f"**Permanent Download URL:** https://github.com/HariAcharyaKhatri/CHESS-ASCENDRA/releases/latest/download/CHESS-ASCENDRA.apk",
               "",
               "### Downloads",
               f"- **Universal APK (`CHESS-ASCENDRA.apk`):** {u['sizeBytes'] / (1024*1024):.1f} MB — SHA-256: `{u['sha256']}`",

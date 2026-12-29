@@ -4,6 +4,23 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 
+const _releaseRoot = 'https://github.com/HariAcharyaKhatri/CHESS-ASCENDRA/releases';
+
+String _checkedReleaseTag(String version, String tag) {
+  if (!RegExp(r'^\d+\.\d+\.\d+$').hasMatch(version) || tag != 'v$version') {
+    throw const FormatException('Invalid release version/tag');
+  }
+  return tag;
+}
+
+String _pinnedReleaseAsset(String tag, String filename, String rawUrl) {
+  final pinned = '$_releaseRoot/download/$tag/$filename';
+  if (rawUrl != pinned && rawUrl != '$_releaseRoot/latest/download/$filename') {
+    throw const FormatException('Unexpected release asset URL');
+  }
+  return pinned;
+}
+
 class ReleaseAssetInfo {
   final String filename;
   final String url;
@@ -57,23 +74,34 @@ class ReleaseManifest {
   });
 
   factory ReleaseManifest.fromJson(Map<String, dynamic> json) {
+    final version = json['versionName']?.toString() ?? '';
+    final tag = _checkedReleaseTag(version, json['tag']?.toString() ?? 'v$version');
     final assets = (json['assets'] as Map<String, dynamic>?) ?? const {};
+    ReleaseAssetInfo readAsset(String key, String filename) {
+      final asset = ReleaseAssetInfo.fromJson(assets[key] as Map<String, dynamic>);
+      if (asset.filename != filename || asset.sizeBytes <= 0) {
+        throw const FormatException('Invalid release asset');
+      }
+      return ReleaseAssetInfo(filename: filename,
+        url: _pinnedReleaseAsset(tag, filename, asset.url),
+        sizeBytes: asset.sizeBytes, sha256: asset.sha256);
+    }
     final baseCode = (json['versionCode'] as num?)?.toInt() ?? 0;
     final univCode = (json['universalVersionCode'] as num?)?.toInt() ?? baseCode;
     final armCode = (json['arm64VersionCode'] as num?)?.toInt() ?? (univCode + 2000);
     return ReleaseManifest(
-      versionName: json['versionName']?.toString() ?? '0.0.0',
+      versionName: version,
       universalVersionCode: univCode,
       arm64VersionCode: armCode,
-      tag: json['tag']?.toString() ?? '',
+      tag: tag,
       releaseDate: json['releaseDate']?.toString() ?? '',
       productionSigned: json['productionSigned'] as bool? ?? false,
       changelog: ((json['changelog'] as List<dynamic>?) ?? const [])
           .map((e) => e.toString())
           .toList(),
-      universal: ReleaseAssetInfo.fromJson((assets['universal'] as Map<String, dynamic>?) ?? const {}),
+      universal: readAsset('universal', 'CHESS-ASCENDRA.apk'),
       arm64: assets['arm64'] is Map<String, dynamic>
-          ? ReleaseAssetInfo.fromJson(assets['arm64'] as Map<String, dynamic>)
+          ? readAsset('arm64', 'CHESS-ASCENDRA-arm64.apk')
           : null,
     );
   }
@@ -136,6 +164,23 @@ class AppUpdateService {
   static const MethodChannel _channel = MethodChannel('com.haryx.chessascendra/updater');
   static String? _dismissedTagThisSession;
   static bool _isInActiveGame = false;
+  static int _pendingMatchTransitions = 0;
+  static bool _installerLaunching = false;
+
+  static bool get isInstallerLaunching => _installerLaunching;
+  static bool get canLaunchInstaller =>
+      !_isInActiveGame && _pendingMatchTransitions == 0 && !_installerLaunching;
+
+  /// Reserve a challenge acceptance/navigation before the gameplay screen mounts.
+  static void Function() beginMatchTransition() {
+    _pendingMatchTransitions++;
+    var released = false;
+    return () {
+      if (released) return;
+      released = true;
+      _pendingMatchTransitions--;
+    };
+  }
 
   static void setActiveGame(bool active) {
     _isInActiveGame = active;
@@ -246,15 +291,18 @@ class AppUpdateService {
       if (apiRes.statusCode == 200 && apiRes.body.isNotEmpty) {
         final data = jsonDecode(apiRes.body) as Map<String, dynamic>;
         final tag = data['tag_name']?.toString() ?? '';
+        final vName = tag.startsWith('v') ? tag.substring(1) : '';
+        _checkedReleaseTag(vName, tag);
         final assets = (data['assets'] as List<dynamic>? ?? const [])
             .cast<Map<String, dynamic>>();
         final versionAsset = assets.where((a) => a['name'] == 'version.json').firstOrNull;
         final vUrl = versionAsset?['browser_download_url']?.toString();
         if (vUrl != null && isTrustedDownloadUrl(vUrl)) {
           try {
-            final vRes = await httpClient.get(Uri.parse(vUrl)).timeout(const Duration(seconds: 12));
+            final vRes = await httpClient.get(Uri.parse(_pinnedReleaseAsset(tag, 'version.json', vUrl))).timeout(const Duration(seconds: 12));
             if (vRes.statusCode == 200) {
-              return ReleaseManifest.fromJson(jsonDecode(vRes.body) as Map<String, dynamic>);
+              final manifest = ReleaseManifest.fromJson(jsonDecode(vRes.body) as Map<String, dynamic>);
+              if (manifest.tag == tag) return manifest;
             }
           } catch (_) {
             // The APK asset's GitHub-provided digest is the next verification source.
@@ -263,7 +311,6 @@ class AppUpdateService {
         final apkAsset = assets.where((a) => a['name'] == 'CHESS-ASCENDRA.apk').firstOrNull;
         final armAsset = assets.where((a) => a['name'] == 'CHESS-ASCENDRA-arm64.apk').firstOrNull;
         if (apkAsset != null) {
-          final vName = tag.startsWith('v') ? tag.substring(1) : tag;
           return ReleaseManifest(
             versionName: vName,
             universalVersionCode: 0,
@@ -279,14 +326,14 @@ class AppUpdateService {
                 .toList(),
             universal: ReleaseAssetInfo(
               filename: 'CHESS-ASCENDRA.apk',
-              url: apkAsset['browser_download_url']?.toString() ?? permanentApkUrl,
+              url: _pinnedReleaseAsset(tag, 'CHESS-ASCENDRA.apk', apkAsset['browser_download_url']?.toString() ?? ''),
               sizeBytes: (apkAsset['size'] as num?)?.toInt() ?? 0,
               sha256: ReleaseAssetInfo.githubDigest(apkAsset['digest']),
             ),
             arm64: armAsset != null
                 ? ReleaseAssetInfo(
                     filename: 'CHESS-ASCENDRA-arm64.apk',
-                    url: armAsset['browser_download_url']?.toString() ?? '',
+                    url: _pinnedReleaseAsset(tag, 'CHESS-ASCENDRA-arm64.apk', armAsset['browser_download_url']?.toString() ?? ''),
                     sizeBytes: (armAsset['size'] as num?)?.toInt() ?? 0,
                     sha256: ReleaseAssetInfo.githubDigest(armAsset['digest']),
                   )
@@ -324,9 +371,15 @@ class AppUpdateService {
   }
 
   Future<void> openInstallPermissionSettings() async {
+    if (!canLaunchInstaller) {
+      throw StateError('Finish your match before changing install permissions.');
+    }
+    _installerLaunching = true;
     try {
       await _channel.invokeMethod<void>('openInstallPermissionSettings');
-    } catch (_) {}
+    } finally {
+      _installerLaunching = false;
+    }
   }
 
   Future<String> computeFileSha256(String path) async {
@@ -397,6 +450,14 @@ class AppUpdateService {
   }
 
   Future<void> installApk(String filePath) async {
-    await _channel.invokeMethod<void>('installApk', {'path': filePath});
+    if (!canLaunchInstaller) {
+      throw StateError('Finish your match before installing the update.');
+    }
+    _installerLaunching = true;
+    try {
+      await _channel.invokeMethod<void>('installApk', {'path': filePath});
+    } finally {
+      _installerLaunching = false;
+    }
   }
 }

@@ -273,7 +273,7 @@
       <p style="margin:12px 0 6px;">ARM64 APK (<code>CHESS-ASCENDRA-arm64.apk</code>)</p>
       <div class="hash-box" id="arm64Hash">—</div>
       <p style="margin:12px 0 0;">
-        <a style="color:var(--mint);font-weight:700;text-decoration:none;" href="https://github.com/HariAcharyaKhatri/CHESS-ASCENDRA/releases/latest/download/SHA256SUMS.txt">Download SHA256SUMS.txt</a>
+        <a id="downloadChecksums" style="color:var(--mint);font-weight:700;text-decoration:none;" href="https://github.com/HariAcharyaKhatri/CHESS-ASCENDRA/releases/latest/download/SHA256SUMS.txt">Download SHA256SUMS.txt</a>
         &nbsp;•&nbsp;
         <a style="color:var(--muted);text-decoration:none;" href="https://github.com/HariAcharyaKhatri/CHESS-ASCENDRA/releases/latest">All Release Assets (.aab, checksums)</a>
       </p>
@@ -290,14 +290,35 @@
       if (!bytes || isNaN(bytes)) return "—";
       return (bytes / (1024 * 1024)).toFixed(1) + " MB";
     }
+    function pinnedManifest(m) {
+      if (!m || typeof m.versionName !== "string" || !/^\d+\.\d+\.\d+$/.test(m.versionName) ||
+          (m.tag !== undefined && m.tag !== "v" + m.versionName) ||
+          typeof m.releaseDate !== "string" || !Array.isArray(m.changelog) ||
+          !m.changelog.every(x => typeof x === "string") || !m.assets) return null;
+      const root = "https://github.com/HariAcharyaKhatri/CHESS-ASCENDRA/releases";
+      const tag = "v" + m.versionName;
+      const assets = {...m.assets};
+      for (const [key, filename] of [["universal", "CHESS-ASCENDRA.apk"], ["arm64", "CHESS-ASCENDRA-arm64.apk"]]) {
+        const a = assets[key];
+        const pinned = root + "/download/" + tag + "/" + filename;
+        if (!a || typeof a.sha256 !== "string" || !/^[a-f0-9]{64}$/i.test(a.sha256) ||
+            !Number.isSafeInteger(a.sizeBytes) || a.sizeBytes <= 0 ||
+            (a.url !== pinned && a.url !== root + "/latest/download/" + filename)) return null;
+        assets[key] = {...a, url: pinned};
+      }
+      return {...m, assets, checksumsUrl: root + "/download/" + tag + "/SHA256SUMS.txt"};
+    }
     async function loadManifest() {
       const urls = ["./version.json", "https://github.com/HariAcharyaKhatri/CHESS-ASCENDRA/releases/latest/download/version.json"];
       for (const u of urls) {
         try {
           const res = await fetch(u, { cache: "no-store" });
           if (!res.ok) continue;
-          const m = await res.json();
-          if (!m || !m.versionName) continue;
+          const m = pinnedManifest(await res.json());
+          if (!m) continue;
+          document.getElementById("downloadUniversal").href = m.assets.universal.url;
+          document.getElementById("downloadArm64").href = m.assets.arm64.url;
+          document.getElementById("downloadChecksums").href = m.checksumsUrl;
           document.getElementById("versionPill").textContent = "v" + m.versionName;
           document.getElementById("verName").textContent = "v" + m.versionName + " (code " + (m.universalVersionCode || m.versionCode) + ")";
           document.getElementById("verDate").textContent = (m.releaseDate || "").slice(0, 10) || "—";

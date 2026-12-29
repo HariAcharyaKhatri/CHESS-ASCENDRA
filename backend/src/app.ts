@@ -72,6 +72,26 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
   const botEnginePool = deps.botEnginePool ?? new BotEnginePool({ forceInProcess: config.nodeEnv === 'test' });
   const isAuthoritativeAi = (m: MatchRecord) => Boolean(m.aiIdentityId && m.verificationLevel === 'server_authoritative' &&
     (m.mode === 'ranked_online' || m.mode === 'casual_online'));
+  // Prepared human matches reserve both players but cannot be joined or announced until flushed.
+  const persistPreparedHumanMatch = async (match: MatchRecord, rollback: () => void) => {
+    try {
+      await deps.ensurePersisted?.();
+      if (store.matches.get(match.id) !== match || match.status !== 'waiting_for_players') {
+        throw new DomainError(409, 'Match expired while preparing. Please retry.', 'MATCH_PREPARING');
+      }
+      match.readinessDeadlineMs = Date.now() + 15_000;
+      deps.onMutate?.(false);
+    } catch (err) {
+      if (store.matches.get(match.id) === match && match.status === 'waiting_for_players') {
+        rollback();
+        store.abortOnlineMatch(match.id, 'match_creation_failed', null);
+        deps.onMutate?.(true);
+      }
+      throw err;
+    } finally {
+      store.pendingOnlineCreations.delete(match.id);
+    }
+  };
   const sharedReviews = deps.sharedReviewQueue ?? new SharedReviewQueue(store, async () => {
     deps.onMutate?.(true);
     await deps.ensurePersisted?.();
@@ -1421,7 +1441,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
   app.post(
     '/api/v1/friends/challenges/:challengeId/respond',
     requireAuth,
-    asyncWrap((req, res) => {
+    asyncWrap(async (req, res) => {
       const schema = z.object({
         accept: z.boolean().optional(),
         action: z.enum(['accept', 'decline', 'cancel']).optional(),
@@ -1429,9 +1449,18 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       });
       const parsed = schema.parse(req.body ?? {});
       const accept = typeof parsed.accept === 'boolean' ? parsed.accept : parsed.action === 'accept';
-      res.json(
-        store.respondToFriendChallenge(String(req.params.challengeId), req.auth!.sub, accept, parsed.mode),
-      );
+      const result = store.respondToFriendChallenge(String(req.params.challengeId), req.auth!.sub, accept, parsed.mode, true);
+      if (!result.match || !store.pendingOnlineCreations.has(result.match.id)) return res.json(result);
+      const created = store.matches.get(result.match.id)!;
+      const ch = result.challenge;
+      await persistPreparedHumanMatch(created, () => {
+        if (store.friendChallenges.get(ch.id) === ch && ch.matchId === created.id) {
+          ch.status = 'pending';
+          ch.matchId = null;
+          ch.respondedAt = null;
+        }
+      });
+      return res.json(store.announceAcceptedChallenge(ch, created));
     }),
   );
 
@@ -1441,6 +1470,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     asyncWrap((req, res) => {
       const room = store.getPrivateRoom(String(req.params.code));
       if (!room) throw new DomainError(404, 'Room not found');
+      if (room.matchId && store.pendingOnlineCreations.has(room.matchId)) throw new DomainError(409, 'Match is still being prepared', 'MATCH_PREPARING');
       const isParticipant = room.hostUserId === req.auth!.sub || room.guestUserId === req.auth!.sub;
       if (!isParticipant) {
         return res.json({
@@ -1472,9 +1502,19 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
   app.post(
     '/api/v1/rooms/:code/join',
     requireAuth,
-    asyncWrap((req, res) => {
+    asyncWrap(async (req, res) => {
       const body = z.object({mode:z.enum(['ranked','casual']).default('casual')}).parse(req.body ?? {});
-      res.json(store.joinPrivateRoom(String(req.params.code), req.auth!.sub, body.mode));
+      const result = store.joinPrivateRoom(String(req.params.code), req.auth!.sub, body.mode, true);
+      const created = store.matches.get(result.match.id)!;
+      const room = result.room;
+      await persistPreparedHumanMatch(created, () => {
+        if (store.privateRooms.get(room.roomCode) === room && room.matchId === created.id) {
+          room.guestUserId = null;
+          room.matchId = null;
+          room.status = 'open';
+        }
+      });
+      res.json(store.announceJoinedRoom(room, created));
     }),
   );
 

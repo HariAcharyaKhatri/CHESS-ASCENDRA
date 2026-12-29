@@ -90,10 +90,21 @@ void main() {
     });
     final result = await AppUpdateService().fetchLatestManifest(client: client);
     expect(result!.universal.sha256, valid);
+    expect(result.universal.url, contains('/releases/download/v1.2.3/CHESS-ASCENDRA.apk'));
+    expect(result.arm64!.url, contains('/releases/download/v1.2.3/CHESS-ASCENDRA-arm64.apk'));
     expect(result.universal.hasVerifiedChecksum, isTrue);
     expect(result.arm64!.hasVerifiedChecksum, isFalse);
     expect(ReleaseAssetInfo.githubDigest('md5:$valid'), isEmpty);
     expect(ReleaseAssetInfo.githubDigest('sha256:abc'), isEmpty);
+  });
+
+  test('legacy latest links are pinned to manifest version before download', () {
+    final m = ReleaseManifest.fromJson(sampleManifestJson);
+    expect(m.universal.url, contains('/releases/download/v1.0.50/CHESS-ASCENDRA.apk'));
+    expect(m.arm64!.url, contains('/releases/download/v1.0.50/CHESS-ASCENDRA-arm64.apk'));
+    expect(m.universal.sha256, List.filled(64, 'a').join());
+    expect(() => ReleaseManifest.fromJson({...sampleManifestJson, 'tag': 'v1.0.51'}), throwsFormatException);
+    expect(() => ReleaseManifest.fromJson({...sampleManifestJson, 'versionName': '../unsafe'}), throwsFormatException);
   });
 
   test('isVersionNameNewer compares semantic versions properly', () {

@@ -22,6 +22,7 @@ describe('Real Two-Client Socket.IO Multiplayer End-to-End', () => {
   let store: AscendraStore;
   let port: number;
   let jwtSecret: string;
+  let persistHook: (() => Promise<void>) | undefined;
 
   beforeAll(async () => {
     const cfg = loadConfig();
@@ -29,7 +30,7 @@ describe('Real Two-Client Socket.IO Multiplayer End-to-End', () => {
     store = new AscendraStore(cfg);
     const app = createApp(store, cfg);
     server = http.createServer(app);
-    attachSocketServer(server, store, cfg);
+    attachSocketServer(server, store, cfg, {ensurePersisted: () => persistHook?.() ?? Promise.resolve()});
     await new Promise<void>((resolve) => {
       server.listen(0, '127.0.0.1', () => resolve());
     });
@@ -54,6 +55,11 @@ describe('Real Two-Client Socket.IO Multiplayer End-to-End', () => {
 
     await Promise.all([waitForEvent(sockA, 'connect'), waitForEvent(sockB, 'connect')]);
 
+    let releaseSave!:()=>void, enteredSave!:()=>void;
+    const saveBegun = new Promise<void>(r=>enteredSave=r);
+    persistHook = ()=>new Promise<void>(r=>{releaseSave=r;enteredSave();});
+    let matchedEarly = false;
+    sockA.once('matchmaking:matched',()=>{matchedEarly=true;});
     // Queue both clients for 3+2 Blitz Ranked matchmaking
     const matchedAP = waitForEvent<{ matchId: string; color: string }>(sockA, 'matchmaking:matched');
     const matchedBP = waitForEvent<{ matchId: string; color: string }>(sockB, 'matchmaking:matched');
@@ -73,9 +79,18 @@ describe('Real Two-Client Socket.IO Multiplayer End-to-End', () => {
       incrementSeconds: 2,
     });
 
+    await saveBegun;
+    const prepared = store.getActiveCompetitiveMatchForUser(pA.id)!;
+    expect(store.pendingOnlineCreations.has(prepared.id)).toBe(true);
+    expect(matchedEarly).toBe(false);
+    expect(()=>store.markMatchPlayerReady(prepared.id,pA.id)).toThrow(/still being prepared/);
+    prepared.readinessDeadlineMs=Date.now()-1;
+    persistHook=undefined;
+    releaseSave();
     const [matchA, matchB] = await Promise.all([matchedAP, matchedBP]);
     expect(matchA.matchId).toBe(matchB.matchId);
     expect(matchA.color).not.toBe(matchB.color);
+    expect(prepared.readinessDeadlineMs).toBeGreaterThan(Date.now()+14_000);
 
     const whiteSock = matchA.color === 'white' ? sockA : sockB;
     const blackSock = matchA.color === 'white' ? sockB : sockA;
