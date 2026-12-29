@@ -1197,7 +1197,9 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
 
   void _presentPendingResult(Map data) {
     if (!mounted || _lastResultData != null || !_identityConfirmed ||
-        ref.read(appStateProvider.notifier).localOwnerKey != _historyOwner) return;
+        ref.read(appStateProvider.notifier).localOwnerKey != _historyOwner) {
+      return;
+    }
     final outcome = data['outcome']?.toString();
     final reason = data['terminationReason']?.toString() ?? 'completed';
     final draw = outcome == 'draw' || outcome == '1/2-1/2';
@@ -1343,7 +1345,9 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     }
     final endedMatchId = (data['id'] ?? data['matchId'])?.toString();
     if (_matchId == null || endedMatchId != _matchId ||
-        (data['status'] != 'completed' && data['status'] != 'aborted')) return;
+        (data['status'] != 'completed' && data['status'] != 'aborted')) {
+      return;
+    }
     if (_endedBanner != null || _processingFinalResult) return; // Idempotent.
     _processingFinalResult = true;
     _presentPendingResult(data);
@@ -1375,7 +1379,9 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     // Let the last position paint before export/opening/summary calculation.
     await WidgetsBinding.instance.endOfFrame;
     if (!mounted || _matchId != endedMatchId ||
-        ref.read(appStateProvider.notifier).localOwnerKey != _historyOwner) return;
+        ref.read(appStateProvider.notifier).localOwnerKey != _historyOwner) {
+      return;
+    }
     if (fen != null && fen.isNotEmpty &&
         (_game.fen != fen || (serverMoves is List && serverMoves.length != _game.moves.length))) {
       final initialFen = data['initialFen']?.toString() ?? _game.initialFen;
@@ -1388,7 +1394,9 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
           (initialFen: initialFen, finalFen: fen, moves: moves));
       } catch (_) {}
       if (!mounted || _matchId != endedMatchId ||
-        ref.read(appStateProvider.notifier).localOwnerKey != _historyOwner) return;
+          ref.read(appStateProvider.notifier).localOwnerKey != _historyOwner) {
+        return;
+      }
       if (rebuilt != null) {
         _game = rebuilt;
       } else {
@@ -1482,7 +1490,9 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       }
     } catch (_) {}
     if (!mounted || _matchId != endedMatchId ||
-        ref.read(appStateProvider.notifier).localOwnerKey != _historyOwner) return;
+        ref.read(appStateProvider.notifier).localOwnerKey != _historyOwner) {
+      return;
+    }
     final opening = _matchOpeningName ??
         data['openingName']?.toString() ??
         GameReviewService.identifyOpening(_game.uciMoves);

@@ -26,7 +26,7 @@ async function select(id:string){
 const draft=()=>screen.getByRole('textbox',{name:'Reply'}) as HTMLTextAreaElement;
 const send=()=>screen.getByRole('button',{name:'Send reply'});
 describe('support ticket view and draft isolation',()=>{
-  beforeEach(()=>mocks.apiRequest.mockReset());
+  beforeEach(()=>{ mocks.apiRequest.mockReset(); });
   afterEach(cleanup);
 
   it('preserves independent drafts when switching tickets', async()=>{
