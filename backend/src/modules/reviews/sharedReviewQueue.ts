@@ -52,7 +52,7 @@ export class SharedReviewQueue {
     const key=match.id+':'+level;
     const job=this.jobs.get(key);
     if(job)return {status:job.status,done:job.done,total:match.moves.length}; // wait for persistence
-    const saved=[...this.store.gameReviews.values()].find(r=>sharedCacheMatches(r,match,level));
+    const saved=[...this.store.gameReviews.values()].find(r=>!this.store.pendingSharedReviews.has(r.id)&&sharedCacheMatches(r,match,level));
     if(saved)return {status:'ready',review:saved};
     if(!this.enabled)return {status:'unavailable',reason:'Shared engine disabled'};
     const fail=this.failures.get(key);
@@ -74,20 +74,17 @@ export class SharedReviewQueue {
           if(!this.canAnalyze(true))throw new Error('Gameplay priority');
           const record=await this.analyze(job.match,job.level,n=>{job.done=n;},()=>this.canAnalyze(false));
           if(isRequestDraining()||this.store.matches.get(job.match.id)!==job.match)throw new Error('Match removed during analysis');
-          const saved=this.store.saveGameReview(job.match.id,null,record);
-          try{await this.persist?.();}catch(err){
-            if(saved.accepted&&saved.review){
-              this.store.gameReviews.delete(saved.review.id);
-              for(const user of [job.match.whiteUserId,job.match.blackUserId]){
-                if(!user||this.store.getReviewsForMatch(job.match.id,user)[job.level])continue;
-                for(const entry of this.store.analysisJobs.values()){
-                  if(entry.matchId===job.match.id&&entry.analysisLevel===job.level&&entry.requestedByUserId===user){
-                    entry.status='PENDING';entry.progressPct=0;entry.completedPositions=0;entry.lastCheckpoint=0;
-                  }
-                }
-              }
+          const saved=this.store.saveGameReview(job.match.id,null,record,true);
+          if(saved.accepted&&saved.review){
+            const id=saved.review.id;
+            try{await this.persist?.();}catch(err){
+              this.store.finishSharedReview(id,false);
+              throw err;
             }
-            throw err;
+            this.store.finishSharedReview(id,true);
+            // The review itself is already durable. Persist the completed
+            // job bookkeeping separately; failure cannot revoke the review.
+            try{await this.persist?.();}catch{/* eligible jobs already have a durable cached review */}
           }
         }catch{
           // Bounded retry memory; failed results never appear as verified rows.

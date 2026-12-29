@@ -109,14 +109,14 @@ export const CampaignPlayPanel: React.FC<Props> = ({
       });
       setPendingRetry(null);
       setMatch(res.match);
-      vibrateMove(controls.prefs.vibration);
+      if (!res.duplicate) vibrateMove(controls.prefs.vibration);
       onMatchUpdated(res.match);
-      if (res.botMove?.san?.includes('+')) soundService.playCheck();
-      else if (res.botMove?.san?.includes('O-O')) soundService.playCastle();
-      else if (res.botMove) soundService.playMove();
-      if (res.completion) {
+      if (!res.duplicate && res.botMove?.san?.includes('+')) soundService.playCheck();
+      else if (!res.duplicate && res.botMove?.san?.includes('O-O')) soundService.playCastle();
+      else if (!res.duplicate && res.botMove) soundService.playMove();
+      if (res.match.status !== 'active') {
         soundService.playGameEnd();
-        setCompletion(res.completion);
+        setCompletion((res.receiptPly ?? res.ply) === res.match.moves.length ? (res.completion ?? null) : null);
         setResultOpen(true);
         onFinalized();
       }

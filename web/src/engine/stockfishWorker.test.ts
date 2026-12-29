@@ -11,6 +11,62 @@ describe('engine startup', () => {
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(a).toBe(b);
   });
+  it('uses a cached blob without downloading again', async () => {
+    const fetch = vi.fn();
+    const put = vi.fn();
+    const match = vi.fn().mockResolvedValue(new Response('cached'));
+    vi.stubGlobal('caches', { open: vi.fn().mockResolvedValue({ match, put }) });
+    vi.stubGlobal('fetch', fetch);
+    const blob = await loadFullEngineAsset('https://example.invalid/cache-hit.js');
+    expect(await blob.text()).toBe('cached');
+    expect(fetch).not.toHaveBeenCalled();
+    expect(put).not.toHaveBeenCalled();
+  });
+  it.each(['open', 'match', 'body'])('downloads after a stalled cache %s', async (stage) => {
+    vi.useFakeTimers();
+    const pending = new Promise(() => {});
+    const match = vi.fn().mockResolvedValue(stage === 'body' ? { blob: () => pending } : undefined);
+    if (stage === 'match') match.mockReturnValue(pending);
+    const open = vi.fn().mockResolvedValue({ match, put: vi.fn() });
+    if (stage === 'open') open.mockReturnValue(pending);
+    const fetch = vi.fn().mockImplementation(() => Promise.resolve(new Response('engine')));
+    vi.stubGlobal('caches', { open });
+    vi.stubGlobal('fetch', fetch);
+    const url = `https://example.invalid/stalled-${stage}.js`;
+    const first = loadFullEngineAsset(url);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(await (await first).text()).toBe('engine');
+    const again = loadFullEngineAsset(url);
+    await vi.advanceTimersByTimeAsync(2_000);
+    await again;
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+  it('never waits for a blocked cache write or starts another pending write', async () => {
+    const put = vi.fn().mockReturnValue(new Promise(() => {}));
+    const match = vi.fn().mockResolvedValue(undefined);
+    const fetch = vi.fn().mockImplementation(() => Promise.resolve(new Response('engine')));
+    vi.stubGlobal('caches', { open: vi.fn().mockResolvedValue({ match, put }) });
+    vi.stubGlobal('fetch', fetch);
+    const url = 'https://example.invalid/stalled-write.js';
+    expect(await (await loadFullEngineAsset(url)).text()).toBe('engine');
+    expect(await (await loadFullEngineAsset(url)).text()).toBe('engine');
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+  it('retries failed downloads and tolerates failed cache writes', async () => {
+    const put = vi.fn().mockRejectedValue(new Error('quota'));
+    const match = vi.fn().mockResolvedValue(undefined);
+    const fetch = vi.fn().mockRejectedValueOnce(new Error('offline'))
+      .mockImplementation(() => Promise.resolve(new Response('engine')));
+    vi.stubGlobal('caches', { open: vi.fn().mockResolvedValue({ match, put }) });
+    vi.stubGlobal('fetch', fetch);
+    const url = 'https://example.invalid/retry.js';
+    await expect(loadFullEngineAsset(url)).rejects.toThrow('offline');
+    expect(await (await loadFullEngineAsset(url)).text()).toBe('engine');
+    expect(await (await loadFullEngineAsset(url)).text()).toBe('engine');
+    expect(put).toHaveBeenCalledTimes(2);
+  });
   it('terminates a silent search and retries startup after initialization failure', async()=>{
     vi.useFakeTimers();
     class MockWorker {

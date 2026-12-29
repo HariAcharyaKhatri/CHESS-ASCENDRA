@@ -32,7 +32,9 @@ describe('independently computed shared reviews',()=>{
     const token=(u:typeof a)=>'Bearer '+signAccessToken({sub:u.id,username:u.username,role:'player',isGuest:false},cfg.jwtSecret);
     const match=store.createOnlineMatch({mode:'casual_online',timeCategory:'rapid',timeControlLabel:'10+0',initialSeconds:600,incrementSeconds:0,whiteUserId:a.id,blackUserId:b.id});
     let calls=0,saves=0;
-    const queue=new SharedReviewQueue(store,async()=>{saves++;},async(...args)=>{calls++;return analyzeSharedReview(...args);});
+    let releaseSave!:()=>void;
+    const saveGate=new Promise<void>(resolve=>{releaseSave=resolve;});
+    const queue=new SharedReviewQueue(store,async()=>{saves++;if(saves===1)await saveGate;},async(...args)=>{calls++;return analyzeSharedReview(...args);});
     const app=createApp(store,cfg,{sharedReviewQueue:queue});
     const path='/api/v1/matches/'+match.id+'/review';
     expect((await request(app).post(path+'/shared').set('Authorization',token(a)).send({})).status).toBe(409);
@@ -45,6 +47,16 @@ describe('independently computed shared reviews',()=>{
     expect((await request(app).post(path+'/shared').set('Authorization',token(a)).send({})).status).toBe(202);
     const concurrent=await request(app).post(path+'/shared').set('Authorization',token(b)).send({});
     expect([200,202]).toContain(concurrent.status);
+    try {
+      for(let i=0;i<80&&saves===0;i++)await new Promise(r=>setTimeout(r,100));
+      expect(saves).toBe(1);
+      expect(store.pendingSharedReviews.size).toBe(1);
+      const duringSave=await request(app).get(path).set('Authorization',token(b));
+      expect(duringSave.body.preferred).toBeNull();
+      expect(duringSave.body.jobs[0].status).toBe('PENDING');
+      expect(store.getReviewStatusForMatch(match.id,b.id)).toBe('pending');
+      expect((await request(app).post(path+'/shared').set('Authorization',token(a)).send({})).status).toBe(202);
+    } finally {releaseSave();}
     let got:any;
     for(let i=0;i<80;i++){
       got=await request(app).post(path+'/shared').set('Authorization',token(b)).send({});
@@ -53,7 +65,7 @@ describe('independently computed shared reviews',()=>{
     }
     expect(got.status).toBe(200);
     const r=got.body.review;
-    expect(calls).toBe(1);expect(saves).toBe(1);
+    expect(calls).toBe(1);expect(saves).toBe(2);
     expect(r.verificationStatus).toBe('verified');
     expect(r.positions).toHaveLength(4);expect(r.positions[2].accuracy).toBeLessThan(25);
     expect(r.whiteAccuracy).toBeLessThan(70);expect(r.blackAccuracy).toBeGreaterThan(70);

@@ -181,6 +181,8 @@ export class AscendraStore {
   public readonly aiIdentities = new Map<string, AiIdentityRecord>();
   public readonly aiRatingHistory: AiRatingHistoryRecord[] = [];
   public readonly gameReviews = new Map<string, StoredGameReviewRecord>();
+  // Staged rows are serialized by persistence, but never served before that write succeeds.
+  public readonly pendingSharedReviews = new Set<string>();
   public readonly analysisJobs = new Map<string, AnalysisJobRecord>();
   public readonly reviewEntitlements = new Map<string, { userId: string; matchId: string; accessLevel: AnalysisLevel; source: string; grantedAt: string }>();
   public readonly legalAcceptances: LegalAcceptanceRecord[] = [];
@@ -1239,7 +1241,20 @@ export class AscendraStore {
         if (cached.userId !== userId || cached.requestFingerprint !== fingerprint) {
           throw new DomainError(409, 'Idempotency key already used with different move parameters', 'IDEMPOTENCY_KEY_REUSE');
         }
-        return { duplicate: true, cachedResponse: { ...cached.responseJson, duplicate: true } };
+        const match = this.matches.get(matchId);
+        if (!match) throw new DomainError(404, 'Match not found');
+        if (match.whiteUserId !== userId && match.blackUserId !== userId) {
+          throw new DomainError(403, 'Not a participant in this match');
+        }
+        if (match.botId !== botId) throw new DomainError(400, 'Bot ID does not match this match', 'BOT_MISMATCH');
+        // The historical move receipt is immutable; match and ply are always the
+        // current authoritative snapshot, even after another device advances it.
+        // Do not trust the embedded match from older persisted receipts.
+        const receipt = cached.responseJson;
+        return { duplicate: true, cachedResponse: {
+          ...receipt, duplicate: true, receiptPly: receipt.receiptPly ?? receipt.ply,
+          ply: match.moves.length, match,
+        } };
       }
     }
 
@@ -1370,6 +1385,7 @@ export class AscendraStore {
       duplicate: false,
       match,
       ply: match.moves.length,
+      receiptPly: match.moves.length,
       playerMove: playerApplied,
       botMove: botApplied,
       engineMeta,
@@ -1378,6 +1394,15 @@ export class AscendraStore {
     };
 
     if (normalizedKey) {
+      // Never persist a mutable full match inside each historical response.
+      // Completion may itself contain the same live match reference.
+      const receipt = { ...response };
+      delete receipt.match;
+      if (completion) {
+        const completionReceipt: Record<string, unknown> = { ...completion };
+        delete completionReceipt.match;
+        receipt.completion = completionReceipt;
+      }
       this.botMoveIdempotency.set(this.botMoveIdempKey(userId, match.id, normalizedKey), {
         userId,
         matchId: match.id,
@@ -1385,7 +1410,7 @@ export class AscendraStore {
         requestFingerprint: fingerprint,
         expectedPly: playerApplied.ply,
         playerUci: playerApplied.uci,
-        responseJson: response,
+        responseJson: structuredClone(receipt),
         createdAt: new Date(now).toISOString(),
       });
     }
@@ -2533,6 +2558,7 @@ export class AscendraStore {
     wRatingMap[cat] = wAfter;
     bRatingMap[cat] = bAfter;
     match.ratingSystem = CATEGORY_RATING_SYSTEM;
+    match.ratingSettledAt = new Date().toISOString();
 
     match.ratingDeltaWhite = Math.round((wAfter.rating - wBefore.rating) * 100) / 100;
     match.ratingDeltaBlack = Math.round((bAfter.rating - bBefore.rating) * 100) / 100;
@@ -2677,6 +2703,7 @@ export class AscendraStore {
     const delta = Math.round((after.rating - before.rating) * 100) / 100;
     match.ratingScope = 'human_competitive';
     match.ratingSystem = CATEGORY_RATING_SYSTEM;
+    match.ratingSettledAt = new Date().toISOString();
     match.whiteRatingBefore = humanWhite ? before.rating : fixed.rating;
     match.whiteRatingAfter = humanWhite ? after.rating : fixed.rating;
     match.blackRatingBefore = humanWhite ? fixed.rating : before.rating;
@@ -3839,6 +3866,19 @@ export class AscendraStore {
     return formatMatchPgn(match, this.getMatchParticipantsMeta(match));
   }
 
+  /** Country privacy applies to legacy snapshot fields as well as participant metadata.
+   * Always project a copy: the stored historical country is not changed, and a
+   * shared REST/socket response cannot depend on which participant receives it. */
+  public projectMatchCountryPrivacy(match: MatchRecord): MatchRecord {
+    const hidden = (userId: string | null) => Boolean(userId &&
+      this.profiles.get(userId)?.privacySettings?.showCountry === false);
+    return {
+      ...match,
+      ...(hidden(match.whiteUserId) ? { whiteCountryCode: 'UN' } : {}),
+      ...(hidden(match.blackUserId) ? { blackCountryCode: 'UN' } : {}),
+    };
+  }
+
   public enrichMatchPayload(match: MatchRecord) {
     const activeColor: 'white' | 'black' = match.currentFen.split(' ')[1] === 'b' ? 'black' : 'white';
     const participants = this.getMatchParticipantsMeta(match);
@@ -3848,7 +3888,7 @@ export class AscendraStore {
     const legacy = match.status === 'completed' && match.moves.some(m => m.san === m.uci)
       ? recoverMoveHistory(match.initialFen, match.moves, match.currentFen) : null;
     return {
-      ...match,
+      ...this.projectMatchCountryPrivacy(match),
       ...(Number.isSafeInteger(match.initialSeconds) && match.initialSeconds > 0 &&
           Number.isSafeInteger(match.incrementSeconds) && match.incrementSeconds >= 0 &&
           ['ranked_online','casual_online','friend_online'].includes(match.mode)
@@ -3967,14 +4007,15 @@ export class AscendraStore {
       incrementSeconds: match.incrementSeconds,
       initialFen: match.initialFen,
       participants,
-      match,
+      match: this.projectMatchCountryPrivacy(match),
     });
-    return { room, match, participants };
+    return { room, match: this.projectMatchCountryPrivacy(match), participants };
   }
 
   public isUserInActiveMatch(userId: string): boolean {
     for (const m of this.matches.values()) {
-      if (m.status === 'active' && (m.whiteUserId === userId || m.blackUserId === userId)) {
+      if (m.status === 'active' && ['ranked_online', 'casual_online', 'friend_online'].includes(m.mode) &&
+          (m.whiteUserId === userId || m.blackUserId === userId)) {
         return true;
       }
     }
@@ -4134,6 +4175,40 @@ export class AscendraStore {
     type Point = { matchId: string; timestamp: string; rating: number; delta: number; outcome: string; source?: string };
     type DailyPoint = { timestamp: string; rating: number; source: 'daily_aggregate'; matchId?: never; delta?: never; outcome?: never };
     const series: Record<TimeCategory, Point[]> = { bullet: [], blitz: [], rapid: [], classical: [] };
+    // Legacy records did not capture settlement time. A matching online reward
+    // transaction is evidence of when the rating was applied (also covers
+    // legacy repeat-clear repairs). If rewards were zero, use the final linked
+    // investigation's clearance only when every linked case was cleared.
+    const rewardTimes = new Map<string, string>();
+    for (const tx of this.xpTransactions) {
+      if (tx.userId !== userId || !tx.matchId || tx.amount <= 0 ||
+          !/^online_(?:ranked_ai_)?(?:bullet|blitz|rapid|classical)_(?:win|draw|loss)$/.test(tx.reason) ||
+          !Number.isFinite(Date.parse(tx.createdAt))) continue;
+      const prior = rewardTimes.get(tx.matchId);
+      if (!prior || Date.parse(tx.createdAt) < Date.parse(prior)) rewardTimes.set(tx.matchId, tx.createdAt);
+    }
+    const clearedTimes = new Map<string, string | null>();
+    for (const inv of this.investigations.values()) {
+      if (!inv.matchId) continue;
+      if (inv.status !== 'cleared' || !inv.resolvedAt || !Number.isFinite(Date.parse(inv.resolvedAt))) {
+        clearedTimes.set(inv.matchId, null);
+        continue;
+      }
+      const prior = clearedTimes.get(inv.matchId);
+      if (prior === null) continue;
+      if (!prior || Date.parse(inv.resolvedAt) > Date.parse(prior)) clearedTimes.set(inv.matchId, inv.resolvedAt);
+    }
+    const ratingTimestamp = (m: MatchRecord) => {
+      const completed = m.completedAt ?? m.createdAt;
+      // Prefer durable explicit time; only use legacy evidence at/after completion.
+      for (const candidate of [m.ratingSettledAt, rewardTimes.get(m.id), clearedTimes.get(m.id)]) {
+        if (candidate && Number.isFinite(Date.parse(candidate)) && Date.parse(candidate) >= Date.parse(completed)) {
+          return new Date(candidate).toISOString();
+        }
+      }
+      return completed;
+    };
+
     for (const m of this.matches.values()) {
       if ((m.whiteUserId !== userId && m.blackUserId !== userId) || m.status !== 'completed' ||
           m.timeCategory === 'untimed' || m.ratingSystem === 'overall_v1') continue;
@@ -4144,7 +4219,7 @@ export class AscendraStore {
       const legacyRated = !m.ratingSystem && m.mode === 'ranked_online' && m.whiteUserId && m.blackUserId && m.fairPlayStatus === 'clear';
       if (m.ratingScope !== 'human_competitive' && !legacyRated) continue;
       const score = scoreForMatch(m, isWhite);
-      series[m.timeCategory].push({ matchId:m.id,timestamp:m.completedAt ?? m.createdAt,
+      series[m.timeCategory].push({ matchId:m.id,timestamp:ratingTimestamp(m),
         rating:Math.round(ratingAfter),delta:Math.round(delta),outcome:score===1?'win':score===0.5?'draw':'loss',
         source:m.ratingSystem ?? 'legacy_category' });
     }
@@ -4414,7 +4489,8 @@ export class AscendraStore {
         [m.whiteUserId, m.blackUserId].every(id => !id ||
           this.profiles.get(id)?.privacySettings?.showRecentGames !== false))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-      .slice(0, 20);
+      .slice(0, 20)
+      .map(m => this.projectMatchCountryPrivacy(m));
     return {
       ...ai,
       rating: ai.calibratedStrengthElo,
@@ -4629,10 +4705,20 @@ export class AscendraStore {
     priority: number,
     requestedByUserId: string | null = null,
   ): AnalysisJobRecord {
+    return this.ensureAnalysisJobFromCandidates(match, level, priority, requestedByUserId, this.analysisJobs.values());
+  }
+
+  private ensureAnalysisJobFromCandidates(
+    match: MatchRecord,
+    level: AnalysisLevel,
+    priority: number,
+    requestedByUserId: string | null,
+    candidates: Iterable<AnalysisJobRecord>,
+  ): AnalysisJobRecord {
     const pgnHash = match.pgnHash ?? computeCanonicalPgnHash(match.initialFen, match.moves.map((m) => m.uci));
     match.pgnHash = pgnHash;
     const key = `${match.id}:${level}:${pgnHash}:${requestedByUserId ?? 'server'}`;
-    const existing = [...this.analysisJobs.values()].find(j => j.matchId === match.id && j.analysisLevel === level && j.pgnHash === pgnHash && j.requestedByUserId === requestedByUserId);
+    const existing = [...candidates].find(j => j.matchId === match.id && j.analysisLevel === level && j.pgnHash === pgnHash && j.requestedByUserId === requestedByUserId);
     if (existing) {
       // Reuse existing job; bump priority if user explicitly requested Full Review.
       if (priority < existing.priority && existing.status !== 'COMPLETED') {
@@ -4668,8 +4754,8 @@ export class AscendraStore {
   }
 
   private reviewVisibleTo(review: StoredGameReviewRecord, viewerId: string | null): boolean {
-    return (review.verificationStatus === 'verified' && review.submittedByUserId === null) ||
-      (review.verificationStatus !== 'rejected' && viewerId !== null && review.submittedByUserId === viewerId);
+    return !this.pendingSharedReviews.has(review.id) && ((review.verificationStatus === 'verified' && review.submittedByUserId === null) ||
+      (review.verificationStatus !== 'rejected' && viewerId !== null && review.submittedByUserId === viewerId));
   }
 
   public getReviewsForMatch(matchId: string, viewerId: string | null, currentOnly = false): {
@@ -4678,10 +4764,21 @@ export class AscendraStore {
     full: StoredGameReviewRecord | null;
     jobs: AnalysisJobRecord[];
   } {
+    const reviews = this.selectReviewsForMatch(matchId, viewerId, currentOnly, this.gameReviews.values());
+    const jobs = [...this.analysisJobs.values()].filter((j) => j.matchId === matchId && viewerId !== null && j.requestedByUserId === viewerId);
+    return { ...reviews, jobs };
+  }
+
+  private selectReviewsForMatch(
+    matchId: string,
+    viewerId: string | null,
+    currentOnly: boolean,
+    candidates: Iterable<StoredGameReviewRecord>,
+  ) {
     const match = this.matches.get(matchId);
     const participant = match && (match.whiteUserId === viewerId || match.blackUserId === viewerId);
     const expectedHash = match && computeCanonicalPgnHash(match.initialFen, match.moves.map(m => m.uci));
-    const list = [...this.gameReviews.values()].filter((r) => r.matchId === matchId &&
+    const list = [...candidates].filter((r) => r.matchId === matchId &&
       r.pgnHash === expectedHash && this.reviewVisibleTo(r, viewerId) &&
       (r.executionEnv !== SHARED_ENV || (participant && sharedCacheMatches(r, match!, r.analysisLevel))) &&
       (r.accuracyFormulaVersion !== ACCURACY_V4 || accuracyEvidenceValid(r.positions,r.whiteAccuracy,r.blackAccuracy)) &&
@@ -4693,14 +4790,14 @@ export class AscendraStore {
     const normal = preferCurrent(list.filter((r) => r.analysisLevel === 'normal'));
     const full = preferCurrent(list.filter((r) => r.analysisLevel === 'full'));
     const preferred = preferCurrent(list);
-    const jobs = [...this.analysisJobs.values()].filter((j) => j.matchId === matchId && viewerId !== null && j.requestedByUserId === viewerId);
-    return { preferred, normal, full, jobs };
+    return { preferred, normal, full };
   }
 
   public saveGameReview(
     matchId: string,
     userId: string | null,
     record: Omit<StoredGameReviewRecord, 'id' | 'matchId' | 'submittedByUserId' | 'createdAt' | 'completedAt'>,
+    stageShared = false,
   ): { accepted: boolean; reason: string; review: StoredGameReviewRecord | null } {
     const match = this.matches.get(matchId);
     if (!match) throw new DomainError(404, 'Match not found');
@@ -4756,7 +4853,26 @@ export class AscendraStore {
       completedAt: nowIso,
     };
     this.gameReviews.set(saved.id, saved);
+    if (stageShared) this.pendingSharedReviews.add(saved.id);
+    else this.completeReviewJobs(saved);
 
+    return { accepted: true, reason: 'Saved permanently to review cache.', review: saved };
+  }
+
+  public finishSharedReview(reviewId: string, committed: boolean): void {
+    if (!this.pendingSharedReviews.delete(reviewId)) return;
+    const saved = this.gameReviews.get(reviewId);
+    if (!saved) return;
+    if (!committed) {
+      this.gameReviews.delete(reviewId);
+      return;
+    }
+    this.completeReviewJobs(saved);
+  }
+
+  private completeReviewJobs(record: StoredGameReviewRecord): void {
+    const {matchId, pgnHash: expectedHash, submittedByUserId: userId} = record;
+    const nowIso = new Date().toISOString();
     for (const job of this.analysisJobs.values()) {
       if (job.matchId !== matchId || job.analysisLevel !== record.analysisLevel || job.pgnHash !== expectedHash ||
         (record.verificationStatus !== 'verified' && job.requestedByUserId !== userId)) continue;
@@ -4768,18 +4884,44 @@ export class AscendraStore {
       job.updatedAt = nowIso;
     }
 
-    return { accepted: true, reason: 'Saved permanently to review cache.', review: saved };
   }
 
   public getPendingAnalysisJobsForUser(userId: string, limit = 10, currentOnly = false, analysisLevel?: AnalysisLevel): AnalysisJobRecord[] {
     const now = Date.now();
+    // Idle clients poll frequently even when every game is reviewed. Group
+    // relevant records once per poll rather than rescanning the global maps
+    // for every completed game. Local indexes cannot drift across hydration
+    // or mutations, and review selection retains the public cache checks.
+    const reviewsByMatch = new Map<string, StoredGameReviewRecord[]>();
+    for (const review of this.gameReviews.values()) {
+      if (!this.reviewVisibleTo(review, userId)) continue;
+      const rows = reviewsByMatch.get(review.matchId) ?? [];
+      rows.push(review);
+      reviewsByMatch.set(review.matchId, rows);
+    }
+    const jobsByMatch = new Map<string, AnalysisJobRecord[]>();
+    for (const job of this.analysisJobs.values()) {
+      if (job.requestedByUserId !== userId) continue;
+      const rows = jobsByMatch.get(job.matchId) ?? [];
+      rows.push(job);
+      jobsByMatch.set(job.matchId, rows);
+    }
+    const selectedByMatch = new Map<string, ReturnType<AscendraStore['selectReviewsForMatch']>>();
+    const selected = (matchId: string) => {
+      let result = selectedByMatch.get(matchId);
+      if (!result) {
+        result = this.selectReviewsForMatch(matchId, userId, currentOnly, reviewsByMatch.get(matchId) ?? []);
+        selectedByMatch.set(matchId, result);
+      }
+      return result;
+    };
     // Existing saves may predate per-participant jobs. Create an independent
     // baseline job only for eligible completed games lacking a visible review.
     for (const match of this.matches.values()) {
       if (!this.pendingOnlineSettlements.has(match.id) && match.status === 'completed' && match.outcome !== 'aborted' && match.moves.length >= 2 &&
         (match.whiteUserId === userId || match.blackUserId === userId) &&
-        !this.getReviewsForMatch(match.id, userId, currentOnly).preferred) {
-        const job = this.ensureAnalysisJob(match, 'normal', 3, userId);
+        !selected(match.id).preferred) {
+        const job = this.ensureAnalysisJobFromCandidates(match, 'normal', 3, userId, jobsByMatch.get(match.id) ?? []);
         if (job.status === 'COMPLETED') { // Legacy completion without the requested current formula
           job.status = 'PENDING'; job.attemptCount = 0; job.progressPct = 0; job.completedPositions = 0; job.lastCheckpoint = 0;
         }
@@ -4799,7 +4941,7 @@ export class AscendraStore {
       .filter((j) => analysisLevel === undefined || j.analysisLevel === analysisLevel)
       .filter((j) => {
         const m = this.matches.get(j.matchId);
-        return m && !this.pendingOnlineSettlements.has(m.id) && j.requestedByUserId === userId && (m.whiteUserId === userId || m.blackUserId === userId) && !this.getReviewsForMatch(m.id, userId, currentOnly)[j.analysisLevel];
+        return m && !this.pendingOnlineSettlements.has(m.id) && j.requestedByUserId === userId && (m.whiteUserId === userId || m.blackUserId === userId) && !selected(m.id)[j.analysisLevel];
       })
       .sort((a, b) => a.priority - b.priority || a.createdAt.localeCompare(b.createdAt))
       .slice(0, limit);

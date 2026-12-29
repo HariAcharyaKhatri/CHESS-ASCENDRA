@@ -3,6 +3,7 @@ import { apiRequest } from './api';
 export interface CampaignMoveResponse {
   duplicate: boolean;
   ply: number;
+  receiptPly?: number;
   verificationLevel: string;
   playerMove?: { uci: string; san: string } | null;
   botMove?: { uci: string; san: string } | null;

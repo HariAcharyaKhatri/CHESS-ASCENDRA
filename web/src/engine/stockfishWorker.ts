@@ -13,19 +13,65 @@ export const FULL_ENGINE_URLS = {
 // Share concurrent full-engine downloads in this tab. CacheStorage persists across
 // visits; no permanent JS ArrayBuffers retain the 108 MiB binary after boot.
 const fullAssetLoads = new Map<string, Promise<Blob>>();
+const cacheReads = new Map<string, Promise<{ cache: Cache; hit: Blob | null } | null>>();
+const cacheWrites = new Map<string, Promise<void>>();
+const CACHE_READ_TIMEOUT_MS = 2_000;
+
+function readCachedAsset(url: string): Promise<{ cache: Cache; hit: Blob | null } | null> {
+  if (typeof caches === 'undefined') return Promise.resolve(null);
+  const existing = cacheReads.get(url);
+  if (existing) return existing;
+  const read = (async () => {
+    try {
+      const cache = await caches.open(FULL_ENGINE_URLS.cacheName);
+      const response = await cache.match(url);
+      return { cache, hit: response ? await response.blob() : null };
+    } catch {
+      return null;
+    }
+  })().finally(() => cacheReads.delete(url));
+  // CacheStorage has no abort signal. Keep one underlying operation per URL,
+  // even after a caller's deadline, to avoid piling up stuck requests.
+  cacheReads.set(url, read);
+  return read;
+}
+
+async function cacheLookup(url: string): Promise<{ cache: Cache; hit: Blob | null } | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      readCachedAsset(url),
+      new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), CACHE_READ_TIMEOUT_MS); }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+function saveCachedAsset(cache: Cache, url: string, blob: Blob): void {
+  if (cacheWrites.has(url)) return;
+  // Caching downloaded bytes is optional: a blocked storage write must never
+  // delay worker creation or accumulate another large response on every retry.
+  const write = (async () => {
+    try {
+      await cache.put(url, new Response(blob, { headers: { 'Content-Type': blob.type } }));
+    } catch {
+      // Quota, private browsing and other storage failures are non-fatal.
+    }
+  })().finally(() => cacheWrites.delete(url));
+  cacheWrites.set(url, write);
+}
+
 export function loadFullEngineAsset(url: string): Promise<Blob> {
   const existing = fullAssetLoads.get(url);
   if (existing) return existing;
   const promise = (async () => {
-    const cache = typeof caches !== 'undefined' ? await caches.open(FULL_ENGINE_URLS.cacheName).catch(() => null) : null;
-    const hit = await cache?.match(url).catch(() => undefined);
-    if (hit) return hit.blob();
+    const cached = await cacheLookup(url);
+    if (cached?.hit) return cached.hit;
     const res = await fetch(url, { mode: 'cors', signal: AbortSignal.timeout(120_000) });
     if (!res.ok) throw new Error(`Engine asset HTTP ${res.status}`);
-    // Stream to the persistent cache instead of manually copying every WASM byte.
-    const save = cache ? cache.put(url, res.clone()).catch(() => {}) : Promise.resolve();
     const blob = await res.blob();
-    await save;
+    if (cached) saveCachedAsset(cached.cache, url, blob);
     return blob;
   })().finally(() => fullAssetLoads.delete(url));
   fullAssetLoads.set(url, promise);

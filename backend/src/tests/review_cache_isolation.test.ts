@@ -5,6 +5,7 @@ import { createApp } from '../app.js';
 import { AscendraStore } from '../store/inMemoryStore.js';
 import { signAccessToken } from '../auth/authService.js';
 import { computeCanonicalPgnHash } from '../modules/reviews/reviewService.js';
+import { SharedReviewQueue } from '../modules/reviews/sharedReviewQueue.js';
 import { hydrateStoreFromPayload, serializeStorePayload } from '../database/postgresPersistence.js';
 
 describe('participant-isolated review cache', () => {
@@ -47,4 +48,42 @@ describe('participant-isolated review cache', () => {
     expect(store.getReviewsForMatch(match.id,b.id).preferred?.verificationStatus).toBe('verified');
     expect(store.getReviewsForMatch(match.id,a.id).preferred?.verificationStatus).toBe('verified');
   });
+  it('hides a pending server review and preserves a concurrent device submission if persistence fails', async () => {
+    const cfg=loadConfig(),store=new AscendraStore(cfg);
+    const a=store.createUser({username:'DurableQaA',email:'durablea@example.test',password:'StrongPassword123!'});
+    const b=store.createUser({username:'DurableQaB',email:'durableb@example.test',password:'StrongPassword123!'});
+    const token=(u:typeof a)=>'Bearer '+signAccessToken({sub:u.id,username:u.username,role:'player',isGuest:false},cfg.jwtSecret);
+    const match=store.createOnlineMatch({mode:'casual_online',timeCategory:'rapid',timeControlLabel:'10+0',initialSeconds:600,incrementSeconds:0,whiteUserId:a.id,blackUserId:b.id});
+    store.applyOnlineMove(match.id,a.id,'e2e4');store.applyOnlineMove(match.id,b.id,'e7e5');store.resignOnlineMatch(match.id,b.id);
+    const app=createApp(store,cfg);
+    const path='/api/v1/matches/'+match.id+'/review';
+    const positions=match.moves.map((m,i)=>({ply:i+1,moveNumber:1,side:i===0?'w':'b',playedUci:m.uci,playedSan:m.san,evalBeforeCp:0,evalAfterCp:0,classification:'best'}));
+    const body={pgnHash:computeCanonicalPgnHash(match.initialFen,match.moves.map(m=>m.uci)),analysisLevel:'normal',engineName:'fixture',engineVersion:'same',actualAvgDepth:12,accuracyFormulaVersion:'f',classificationFormulaVersion:'f',wdlModelVersion:'f',executionEnv:'test',positions,whiteAccuracy:70,blackAccuracy:80};
+    const original=await request(app).post(path+'/submit').set('Authorization',token(a)).send(body);
+    expect(original.status).toBe(201);
+    const {id,matchId,submittedByUserId,createdAt,completedAt,...record}=original.body.review;
+    let rejectSave!:(error:Error)=>void;
+    const saveGate=new Promise<void>((_,reject)=>{rejectSave=reject;});
+    const queue=new SharedReviewQueue(store,()=>saveGate,async()=>({...record,verificationStatus:'verified',provenance:'server_worker'}),true,()=>true);
+    expect(queue.request(match,b.id,'normal').status).toBe('processing');
+    try {
+      await Promise.resolve();
+      expect(store.pendingSharedReviews.size).toBe(1);
+      expect(store.getReviewsForMatch(match.id,a.id).preferred?.id).toBe(id);
+      expect((await request(app).get(path).set('Authorization',token(b))).body.preferred).toBeNull();
+      expect(store.getReviewStatusForMatch(match.id,b.id)).toBe('pending');
+      expect(store.getPendingAnalysisJobsForUser(b.id)).toHaveLength(1);
+      const concurrent=await request(app).post(path+'/submit').set('Authorization',token(b)).send(body);
+      expect(concurrent.status).toBe(201);
+      expect(store.getReviewsForMatch(match.id,b.id).preferred?.id).toBe(concurrent.body.review.id);
+    } finally {rejectSave(new Error('simulated transaction failure'));}
+    await new Promise(resolve=>setTimeout(resolve,0));
+    expect(store.pendingSharedReviews.size).toBe(0);
+    expect(store.gameReviews.size).toBe(2);
+    expect(store.getReviewsForMatch(match.id,a.id).preferred?.id).toBe(id);
+    expect(store.getReviewsForMatch(match.id,b.id).preferred?.verificationStatus).toBe('unverified');
+    expect(store.getReviewsForMatch(match.id,b.id).jobs[0].status).toBe('COMPLETED');
+    expect(queue.request(match,b.id,'normal').status).toBe('unavailable');
+  });
+
 });

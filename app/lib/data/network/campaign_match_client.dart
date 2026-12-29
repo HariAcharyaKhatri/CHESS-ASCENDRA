@@ -8,6 +8,7 @@ class CampaignMoveResult {
   final String currentFen;
   final String pgn;
   final int ply;
+  final int receiptPly;
   final String verificationLevel;
   final String? playerMoveUci;
   final String? botMoveUci;
@@ -22,6 +23,7 @@ class CampaignMoveResult {
     required this.currentFen,
     required this.pgn,
     required this.ply,
+    required this.receiptPly,
     required this.verificationLevel,
     this.playerMoveUci,
     this.botMoveUci,
@@ -41,7 +43,10 @@ class CampaignMoveResult {
       status: match['status']?.toString() ?? 'active',
       currentFen: match['currentFen']?.toString() ?? '',
       pgn: match['pgn']?.toString() ?? '',
-      ply: (json['ply'] as num?)?.toInt() ?? ((match['moves'] as List?)?.length ?? 0),
+      // Older servers returned stale top-level ply on duplicate responses.
+      ply: (match['moves'] as List?)?.length ?? (json['ply'] as num?)?.toInt() ?? 0,
+      receiptPly: (json['receiptPly'] as num?)?.toInt() ??
+          (json['ply'] as num?)?.toInt() ?? ((match['moves'] as List?)?.length ?? 0),
       verificationLevel: json['verificationLevel']?.toString() ??
           match['verificationLevel']?.toString() ??
           'server_authoritative',

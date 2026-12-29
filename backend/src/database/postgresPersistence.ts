@@ -1072,9 +1072,9 @@ export class PostgresPersistence implements AvatarStorageProvider {
             ] as const) {
               if (!uid || before == null || after == null || delta == null) continue;
               await client.query(
-                `INSERT INTO category_rating_settlements(match_id,user_id,time_category,rating_before,rating_after,rating_delta,source)
-                 VALUES($1,$2,$3,$4,$5,$6,'category_v2') ON CONFLICT(match_id,user_id) DO NOTHING`,
-                [m.id,uid,m.timeCategory,before,after,delta],
+                `INSERT INTO category_rating_settlements(match_id,user_id,time_category,rating_before,rating_after,rating_delta,source,settled_at)
+                 VALUES($1,$2,$3,$4,$5,$6,'category_v2',COALESCE($7::timestamptz,NOW())) ON CONFLICT(match_id,user_id) DO NOTHING`,
+                [m.id,uid,m.timeCategory,before,after,delta,m.ratingSettledAt ?? null],
               );
             }
           }

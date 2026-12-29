@@ -357,6 +357,8 @@ class VoiceSessionController extends ChangeNotifier {
   StreamSubscription<VoicePlatformEvent>? _eventSub;
   Timer? _retryTimer;
   Timer? _ttsWatchdog;
+  int _ttsEpoch = 0;
+  Duration _ttsDeadline = const Duration(seconds: 12);
 
   VoiceSessionController({
     required this.speech,
@@ -499,6 +501,7 @@ class VoiceSessionController extends ChangeNotifier {
     try {
       if (_isSpeaking) {
         _ttsWatchdog?.cancel();
+        _ttsEpoch++;
         _isSpeaking = false;
         _armUtilityConfirmationWindow();
         await speech.stopSpeaking();
@@ -631,6 +634,7 @@ class VoiceSessionController extends ChangeNotifier {
     _reopenMicOnce = false;
     _endListen(cancelNative: true);
     _ttsWatchdog?.cancel();
+    _ttsEpoch++;
     _clearClarificationState();
     _isSpeaking = false;
     _setState(VoiceSessionState.stopped, message: 'Voice stopped.');
@@ -649,6 +653,7 @@ class VoiceSessionController extends ChangeNotifier {
       _endListen(cancelNative: true);
     }
     _ttsWatchdog?.cancel();
+    _ttsEpoch++;
     _isSpeaking = false;
     _setState(VoiceSessionState.idle, message: 'Voice paused.');
     await speech.stopSpeaking();
@@ -831,6 +836,7 @@ class VoiceSessionController extends ChangeNotifier {
       case 'tts_error':
         if (!_isSpeaking) return;
         _ttsWatchdog?.cancel();
+        _ttsEpoch++;
         _isSpeaking = false;
         _armUtilityConfirmationWindow();
         final reopenOnce = _reopenMicOnce;
@@ -1555,21 +1561,33 @@ class VoiceSessionController extends ChangeNotifier {
     }
   }
 
+  // Allow time for long board descriptions even at the slowest speech rate.
+  // The native engine's completion event still advances the session immediately.
+  static Duration _speechDeadline(String text, double rate) {
+    final safeRate = rate.isFinite ? rate.clamp(0.5, 1.8) : 1.0;
+    final words = text.trim().split(RegExp(r'\s+')).length;
+    final estimatedMs = 6000 + (words * 750 / safeRate).ceil();
+    return Duration(milliseconds: estimatedMs.clamp(12000, 180000).toInt());
+  }
+
   void _armTtsWatchdog() {
     _ttsWatchdog?.cancel();
-    _ttsWatchdog = Timer(const Duration(seconds: 12), () {
-      if (_disposed || !_isSpeaking) return;
-      _isSpeaking = false;
-      _armUtilityConfirmationWindow();
-      final reopenOnce = _reopenMicOnce;
-      _reopenMicOnce = false;
-      final shouldReopen =
-          (_prefs.isHandsFree && _prefs.autoListenOnMyTurn) || reopenOnce;
-      if (shouldReopen && !_manuallyStopped && callbacks.isMyTurn() && !callbacks.currentGame().isGameOver) {
-        startListeningTurn();
-      } else {
-        _setState(callbacks.isMyTurn() ? VoiceSessionState.idle : VoiceSessionState.waitingForOpponent);
+    final epoch = _ttsEpoch;
+    _ttsWatchdog = Timer(_ttsDeadline, () async {
+      if (_disposed || _paused || !_isSpeaking || epoch != _ttsEpoch) return;
+      // A missing native completion must not open the mic over live speech.
+      try {
+        await speech.stopSpeaking().timeout(const Duration(seconds: 2));
+      } catch (_) {
+        if (_disposed || _paused || !_isSpeaking || epoch != _ttsEpoch) return;
+        _isSpeaking = false;
+        _reopenMicOnce = false;
+        _manuallyStopped = true;
+        _setState(VoiceSessionState.stopped, message: 'Voice timed out. Tap mic to retry.');
+        return;
       }
+      if (_disposed || _paused || !_isSpeaking || epoch != _ttsEpoch) return;
+      _handlePlatformEvent(const VoicePlatformEvent(type: 'tts_error'));
     });
   }
 
@@ -1578,6 +1596,8 @@ class VoiceSessionController extends ChangeNotifier {
     _endListen(cancelNative: true);
     _reopenMicOnce = reopenMicOnce;
     _lastAnnouncement = text;
+    final epoch = ++_ttsEpoch;
+    _ttsDeadline = _speechDeadline(text, _prefs.speakingSpeed);
     _isSpeaking = true;
     _armTtsWatchdog();
     _setState(VoiceSessionState.speaking, message: text);
@@ -1589,7 +1609,7 @@ class VoiceSessionController extends ChangeNotifier {
       pitch: _prefs.pitch,
       volume: _prefs.volume,
     );
-    if (!ok && _isSpeaking) {
+    if (!ok && _isSpeaking && epoch == _ttsEpoch) {
       _handlePlatformEvent(const VoicePlatformEvent(type: 'tts_error'));
     }
   }
@@ -1657,6 +1677,7 @@ class VoiceSessionController extends ChangeNotifier {
     _clearFragment();
     _clearUtilityConfirmation();
     _ttsWatchdog?.cancel();
+    _ttsEpoch++;
     _eventSub?.cancel();
     speech.release();
     super.dispose();

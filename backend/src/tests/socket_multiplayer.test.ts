@@ -116,9 +116,19 @@ describe('Real Two-Client Socket.IO Multiplayer End-to-End', () => {
 
     // Test real disconnect + reconnect + state resync for Black client!
     const blackTok = matchA.color === 'white' ? tokB : tokA;
+    const beforeDisconnectRevision = store.matches.get(matchId)?.revision ?? 0;
+    const disconnectedP = waitForEvent<{revision:number; serverTimestampMs:number; deadlineMs:number; graceSeconds:number; plyCount:number}>(whiteSock,'match:opponent_disconnected');
     blackSock.disconnect();
+    const disconnected = await disconnectedP;
+    expect(disconnected.revision).toBeGreaterThan(beforeDisconnectRevision);
+    expect(disconnected.deadlineMs - disconnected.serverTimestampMs).toBe(disconnected.graceSeconds * 1000);
+    expect(disconnected.plyCount).toBe(5);
+    const reconnectedP = waitForEvent<{revision:number; serverTimestampMs:number}>(whiteSock,'match:opponent_reconnected');
     const blackReconn = ioClient(url, { auth: { token: blackTok }, transports: ['websocket'] });
     await waitForEvent(blackReconn, 'connect');
+    const reconnected = await reconnectedP;
+    expect(reconnected.revision).toBeGreaterThan(disconnected.revision);
+    expect(reconnected.serverTimestampMs).toBeGreaterThanOrEqual(disconnected.serverTimestampMs);
     const statePromise = waitForEvent<{ currentFen: string; moves: unknown[]; whiteTimeMs: number; blackTimeMs: number }>(blackReconn, 'match:state');
     blackReconn.emit('match:join', { matchId });
     const resynced = await statePromise;

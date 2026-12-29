@@ -17,6 +17,7 @@ import { resolvePremove } from '../chess/premove';
 import { usePremoveQueue } from '../utils/usePremoveQueue';
 import { useGameControls, vibrateMove } from '../utils/useGameControls';
 import { GameSettingsMenu, VoiceChessStatus } from '../components/GameSettingsMenu';
+import { disconnectDeadline, disconnectSeconds, snapshotDisconnectDeadline } from '../chess/disconnectCountdown';
 import { readClock, serverClockSnapshot, type RunningClock } from '../chess/onlineAiGame';
 
 type TimeCat = RatedCategory;
@@ -159,6 +160,11 @@ export const PlayOnlinePage: React.FC = () => {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const [opponentDiscSeconds, setOpponentDiscSeconds] = useState<number | null>(null);
+  const opponentDiscDeadlineRef = useRef<number | null>(null);
+  const setOpponentDisconnectDeadline = useCallback((deadline: number | null) => {
+    opponentDiscDeadlineRef.current = deadline;
+    setOpponentDiscSeconds(disconnectSeconds(deadline, performance.now()));
+  }, []);
   const [match, setMatch] = useState<any | null>(() => {
     if (routeHint && requestedMatchId && (routeHint.id === requestedMatchId || routeHint.matchId === requestedMatchId)) {
       return routeHint;
@@ -259,6 +265,9 @@ export const PlayOnlinePage: React.FC = () => {
     if (previous && previous.id === mid && incomingPly < previous.ply) return;
     const nextConfirmed = { id: mid, fen: nextFen, ply: incomingPly, active: merged.status === 'active' };
     confirmedRef.current = nextConfirmed;
+    const discDeadline = snapshotDisconnectDeadline(merged, assigned, performance.now());
+    if (discDeadline !== undefined) setOpponentDisconnectDeadline(discDeadline);
+    else if (!previous || previous.id !== mid) setOpponentDisconnectDeadline(null);
     const positionChanged = !previous || previous.id !== mid || previous.fen !== nextFen || previous.ply !== incomingPly;
     if (source === 'state' || previous?.id !== mid || !nextConfirmed.active || endedFlag) {
       resetQueuedMoves(); clearPending();
@@ -313,7 +322,7 @@ export const PlayOnlinePage: React.FC = () => {
     if (merged.status === 'aborted') {
       setStatus('idle');
       setMatch(null);
-      setOpponentDiscSeconds(null);
+      setOpponentDisconnectDeadline(null);
       setDrawIncoming(false);
       setDrawSent(false);
       resetQueuedMoves();
@@ -326,7 +335,7 @@ export const PlayOnlinePage: React.FC = () => {
     if (merged.status === 'settling') {
       setStatus('settling');
       setResignPrompt(false);
-      setOpponentDiscSeconds(null);
+      setOpponentDisconnectDeadline(null);
       setInfoMsg(merged.terminationReason === 'checkmate' ? 'Checkmate — saving result…' : 'Game over — saving result…');
       return;
     }
@@ -334,7 +343,7 @@ export const PlayOnlinePage: React.FC = () => {
       const alreadyHandled = endedHandledRef.current === mid;
       setStatus('ended');
       setInfoMsg(null);
-      setOpponentDiscSeconds(null);
+      setOpponentDisconnectDeadline(null);
       setDrawIncoming(false);
       setDrawSent(false);
       resetQueuedMoves();
@@ -369,7 +378,7 @@ export const PlayOnlinePage: React.FC = () => {
     if (Number(merged.initialSeconds ?? 0) >= 600) {
       try { localStorage.setItem(ACTIVE_MATCH_KEY, mid); } catch {}
     }
-  }, [user?.id, requestedMatchId, status, socket, resetQueuedMoves, clearPending, gPrefs.vibration]);
+  }, [user?.id, requestedMatchId, status, socket, resetQueuedMoves, clearPending, setOpponentDisconnectDeadline, gPrefs.vibration]);
 
   useEffect(() => {
     if (status !== 'settling' || !socket?.connected || !match?.id) return;
@@ -402,6 +411,7 @@ export const PlayOnlinePage: React.FC = () => {
   useEffect(() => {
     if (!requestedMatchId) return;
     currentMatchIdRef.current = requestedMatchId;
+    setOpponentDisconnectDeadline(null);
     lastRevisionRef.current = 0;
     prevPlyRef.current = 0;
     readySentKeyRef.current = null;
@@ -452,7 +462,7 @@ export const PlayOnlinePage: React.FC = () => {
       resetQueuedMoves(); clearPending(); confirmedRef.current = null;
       setMatch(null);
       setStatus('idle');
-      setOpponentDiscSeconds(null);
+      setOpponentDisconnectDeadline(null);
       setResultOpen(false);
       setDrawIncoming(false);
       setDrawSent(false);
@@ -564,7 +574,6 @@ export const PlayOnlinePage: React.FC = () => {
     };
     const onStarted = (data: any) => {
       setInfoMsg(null);
-      setOpponentDiscSeconds(null);
       applyMatchRef.current(data);
     };
     const onAiMatched = () => {
@@ -581,16 +590,23 @@ export const PlayOnlinePage: React.FC = () => {
     const onTerminalPreview = (data: any) => applyMatchRef.current(data, false, 'state');
     const onDrawOffered = (data: any) => applyDrawEvent(data, false);
     const onDrawDeclined = (data: any) => applyDrawEvent(data, true);
-    const onOppDisc = (data: any) => {
-      if (data?.userId && data.userId !== user.id) {
-        resetQueuedMoves();
-        const secs = Math.max(1, Math.round((Number(data.deadlineMs ?? Date.now() + 20_000) - Date.now()) / 1000));
-        setOpponentDiscSeconds(secs);
-      }
+    const applyDisconnectEvent = (data: any, reconnected: boolean) => {
+      const confirmed = confirmedRef.current;
+      if (!confirmed?.active || data?.matchId !== confirmed.id || !data.userId ||
+          data.userId === user.id || endedHandledRef.current === confirmed.id) return;
+      const rev = Number(data.revision ?? 0);
+      // Older servers do not attach revisions. Reconcile via a fresh snapshot
+      // rather than changing the countdown from an unversioned event.
+      if (!Number.isFinite(rev) || rev <= 0) { joinIfNeeded(); return; }
+      if (rev <= lastRevisionRef.current) return;
+      lastRevisionRef.current = rev;
+      resetQueuedMoves();
+      setOpponentDisconnectDeadline(reconnected ? null : disconnectDeadline(
+        data.deadlineMs, data.serverTimestampMs, data.graceSeconds, performance.now()));
+      if (Number(data.plyCount ?? confirmed.ply) > confirmed.ply) joinIfNeeded();
     };
-    const onOppReconn = (data: any) => {
-      if (data?.userId && data.userId !== user.id) { resetQueuedMoves(); setOpponentDiscSeconds(null); }
-    };
+    const onOppDisc = (data: any) => applyDisconnectEvent(data, false);
+    const onOppReconn = (data: any) => applyDisconnectEvent(data, true);
 
     s.on('connect', onConnect);
     s.on('connect_error', onConnectErr);
@@ -692,11 +708,11 @@ export const PlayOnlinePage: React.FC = () => {
   // Countdown opponent disconnect grace period
   useEffect(() => {
     if (opponentDiscSeconds == null || opponentDiscSeconds <= 0) return;
-    const t = setInterval(() => {
-      setOpponentDiscSeconds((p) => (p != null && p > 0 ? p - 1 : 0));
-    }, 1000);
-    return () => clearInterval(t);
-  }, [opponentDiscSeconds]);
+    const tick = () => setOpponentDiscSeconds(disconnectSeconds(opponentDiscDeadlineRef.current, performance.now()));
+    const t = setInterval(tick, 250);
+    document.addEventListener('visibilitychange', tick);
+    return () => { clearInterval(t); document.removeEventListener('visibilitychange', tick); };
+  }, [opponentDiscSeconds != null && opponentDiscSeconds > 0]);
 
   // Throttled browser timers may skip callbacks. Always use elapsed time.
   useEffect(() => {
@@ -725,6 +741,7 @@ export const PlayOnlinePage: React.FC = () => {
     }
     setErrorMsg(null);
     setInfoMsg(null);
+    setOpponentDisconnectDeadline(null);
     currentMatchIdRef.current = null; confirmedRef.current = null; resetQueuedMoves(); clearPending();
     lastRevisionRef.current = 0; prevPlyRef.current = 0; readySentKeyRef.current = null; endedHandledRef.current = null;
     setDrawSent(false); setDrawIncoming(false);

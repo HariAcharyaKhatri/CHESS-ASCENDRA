@@ -167,6 +167,8 @@ export interface MatchRecord {
   blackRatingAfter?: number | null;
   ratingScope?: 'human_competitive' | 'ai_competitive' | 'unrated';
   ratingSystem?: 'overall_v1' | 'category_v2';
+  /** When the category rating was actually applied, not when the game ended. */
+  ratingSettledAt?: string;
   origin?: 'matchmaking' | 'friend_challenge' | 'private_room';
   opponentFixedRating?: boolean;
   /** Server-captured effective tier at ranked human match creation. */

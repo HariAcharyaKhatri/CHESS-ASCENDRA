@@ -285,7 +285,20 @@ describe('Phase 15 Server-Authoritative Campaign, Anti-Cheat & Reward Integrity'
     });
     if (prep.duplicate) throw new Error('unexpected dup');
     const orig = store.commitBotCampaignMove(u.id, prep, { uci: 'e7e5', san: 'e5' });
-    const snap = serializeStorePayload(store);
+    const second = store.prepareBotCampaignMove(u.id, 'bot_mochi_100', s.match.id, 'g1f3', {
+      expectedPly: 2, idempotencyKey: 'persist-key-002',
+    });
+    if (second.duplicate) throw new Error('unexpected dup');
+    store.commitBotCampaignMove(u.id, second, { uci: 'b8c6', san: 'Nc6' });
+    const liveRetry = store.prepareBotCampaignMove(u.id, 'bot_mochi_100', s.match.id, 'e2e4',
+      { expectedPly: 0, idempotencyKey: 'persist-key-001' });
+    expect(liveRetry.duplicate).toBe(true);
+    if (!liveRetry.duplicate) throw new Error('expected duplicate');
+    expect(liveRetry.cachedResponse.ply).toBe(4);
+    expect(liveRetry.cachedResponse.receiptPly).toBe(2);
+    expect((liveRetry.cachedResponse.match as { moves: unknown[] }).moves).toHaveLength(4);
+    expect([...store.botMoveIdempotency.values()][0].responseJson).not.toHaveProperty('match');
+    const snap = JSON.parse(JSON.stringify(serializeStorePayload(store)));
 
     const restored = new AscendraStore(cfg);
     hydrateStoreFromPayload(restored, snap);
@@ -297,7 +310,11 @@ describe('Phase 15 Server-Authoritative Campaign, Anti-Cheat & Reward Integrity'
     if (retry.duplicate) {
       expect((retry.cachedResponse.botMove as { uci: string }).uci).toBe((orig.botMove as { uci: string }).uci);
     }
-    expect(restored.matches.get(s.match.id)!.moves.length).toBe(2);
+    if (!retry.duplicate) throw new Error('expected duplicate');
+    expect(retry.cachedResponse.ply).toBe(4);
+    expect(retry.cachedResponse.receiptPly).toBe(2);
+    expect((retry.cachedResponse.match as { moves: unknown[] }).moves).toHaveLength(4);
+    expect(restored.matches.get(s.match.id)!.moves.length).toBe(4);
   });
 
   it('15 & 16. AI fallback never touches veteran counters; human online match keeps human_online_authoritative; engine telemetry bounded', async () => {

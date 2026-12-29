@@ -1905,7 +1905,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       // are created by the authenticated server matchmaking/clock protocol.
       const result = store.completeAiFallbackMatch(req.auth!.sub, body);
       await deps.ensurePersisted?.();
-      res.status(201).json(result);
+      res.status(201).json({ ...result, match: result.match ? store.projectMatchCountryPrivacy(result.match) : null });
     }),
   );
 

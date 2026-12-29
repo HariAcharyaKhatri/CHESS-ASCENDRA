@@ -616,8 +616,9 @@ export function attachSocketServer(
           cleared = true;
         }
         if (cleared) {
+          m.revision = (m.revision ?? 1) + 1;
           deps.onPersist?.(false);
-          io.to(`match:${m.id}`).emit('match:opponent_reconnected', { matchId: m.id, userId });
+          io.to(`match:${m.id}`).emit('match:opponent_reconnected', { matchId: m.id, userId, revision: m.revision, plyCount: m.moves.length, serverTimestampMs: Date.now() });
         }
       }
       const p = store.getPresence(userId, null);
@@ -1104,20 +1105,28 @@ export function attachSocketServer(
         if (m.whiteUserId === userId) {
           inActiveOrWaiting = true;
           m.disconnectedWhiteAtMs = discNow;
+          m.revision = (m.revision ?? 1) + 1;
           io.to(`match:${m.id}`).emit('match:opponent_disconnected', {
             matchId: m.id,
             userId,
             graceSeconds,
             deadlineMs: discNow + graceSeconds * 1000,
+            revision: m.revision,
+            plyCount: m.moves.length,
+            serverTimestampMs: discNow,
           });
         } else if (m.blackUserId === userId) {
           inActiveOrWaiting = true;
           m.disconnectedBlackAtMs = discNow;
+          m.revision = (m.revision ?? 1) + 1;
           io.to(`match:${m.id}`).emit('match:opponent_disconnected', {
             matchId: m.id,
             userId,
             graceSeconds,
             deadlineMs: discNow + graceSeconds * 1000,
+            revision: m.revision,
+            plyCount: m.moves.length,
+            serverTimestampMs: discNow,
           });
         }
       }

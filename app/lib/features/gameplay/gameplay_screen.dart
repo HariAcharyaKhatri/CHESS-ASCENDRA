@@ -604,9 +604,10 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
         expectedPly: expectedPly,
         idempotencyKey: idempotencyKey,
       );
-      if (!mounted) return;
-      _pendingRetryMove = null;
-      if (res.botMoveUci != null && res.botMoveUci!.isNotEmpty) {
+      if (!mounted || _serverMatchId != matchId) return;
+      // A duplicate may describe a former turn while its match snapshot has
+      // already advanced on another device. Never play that old reply again.
+      if (!res.duplicate && res.botMoveUci != null && res.botMoveUci!.isNotEmpty) {
         if (_game.playUci(res.botMoveUci!)) {
           _playMoveFeedback();
           final botRec = _game.lastMove;
@@ -620,14 +621,26 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
           }
         }
       }
+      if (res.duplicate || _game.moves.length != res.ply || _game.fen != res.currentFen) {
+        _applyCampaignSnapshot(res.matchJson);
+      }
+      if (res.status != 'active' && res.status != 'completed') {
+        throw StateError('Campaign match is no longer active');
+      }
+      _pendingRetryMove = null;
       setState(() => _aiThinking = false);
-      if (res.completion != null || _game.isGameOver) {
-        _handleGameFinished(serverCompletion: res.completion);
+      if (res.status == 'completed' || _game.isGameOver) {
+        // A prior receipt may already be reflected in refreshed totals on
+        // this device. Reconcile duplicates instead of adding XP again.
+        final completion = !res.duplicate && res.receiptPly == res.ply
+            ? res.completion : null;
+        _handleGameFinished(serverCompletion: completion,
+          reconciledServerResult: res.status == 'completed' && completion == null);
       } else {
         _voice?.onTurnChanged();
       }
     } on ApiException catch (e) {
-      if (!mounted) return;
+      if (!mounted || _serverMatchId != matchId) return;
       if (e.statusCode == 409 && e.message.toLowerCase().contains('sequence')) {
         await _resyncServerBoard(bot.id, matchId);
       } else if (e.statusCode == 503 || e.statusCode >= 500) {
@@ -637,12 +650,12 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
         });
       } else {
         await _resyncServerBoard(bot.id, matchId);
-        if (mounted) {
+        if (mounted && _serverMatchId == matchId && !_resultShown) {
           setState(() => _serverStatusNote = 'Could not complete the move. Try again.');
         }
       }
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || _serverMatchId != matchId) return;
       setState(() {
         _aiThinking = false;
         _serverStatusNote = 'Connection interrupted · Retry';
@@ -650,28 +663,58 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     }
   }
 
+  void _applyCampaignSnapshot(Map match) {
+    final moves = match['moves'] as List?;
+    if (moves == null) throw StateError('Missing campaign move history');
+    final rebuilt = ChessGameController(
+      initialFen: match['initialFen']?.toString() ?? widget.config.initialFen,
+      allowUndo: false,
+      allowHints: false,
+    );
+    for (final mv in moves) {
+      if (mv is! Map || mv['uci'] == null || !rebuilt.playUci(mv['uci'].toString())) {
+        throw StateError('Invalid campaign move history');
+      }
+    }
+    // Chess libraries can differ in how they serialize an impossible
+    // en-passant target; compare every other FEN field after legal replay.
+    String comparableFen(String fen) {
+      final parts = fen.split(' ');
+      if (parts.length == 6) parts[3] = '-';
+      return parts.join(' ');
+    }
+    if (comparableFen(rebuilt.fen) != comparableFen(match['currentFen']?.toString() ?? '')) {
+      throw StateError('Campaign snapshot position mismatch');
+    }
+    if (match['status'] == 'completed' && !rebuilt.isGameOver) {
+      final outcome = match['outcome'];
+      if (outcome == 'draw') {
+        rebuilt.applyServerDraw(match['terminationReason']?.toString());
+      } else if (outcome == 'white_win' || outcome == 'black_win') {
+        rebuilt.resign(outcome == 'white_win' ? Side.black : Side.white);
+      }
+    }
+    _game = rebuilt;
+  }
+
   Future<void> _resyncServerBoard(String botId, String matchId) async {
     try {
       final snap = await _campaignClient.getSnapshot(botId: botId, matchId: matchId);
-      if (!mounted) return;
+      if (!mounted || _serverMatchId != matchId) return;
       final match = (snap['match'] as Map?) ?? const {};
-      final moves = (match['moves'] as List?) ?? const [];
-      _game = ChessGameController(
-        initialFen: widget.config.initialFen,
-        allowUndo: false,
-        allowHints: false,
-      );
-      for (final mv in moves) {
-        if (mv is Map && mv['uci'] != null) _game.playUci(mv['uci'].toString());
-      }
+      _applyCampaignSnapshot(match);
       setState(() {
         _pendingRetryMove = null;
         _aiThinking = false;
         _serverStatusNote = 'Game resumed';
       });
-      _voice?.onTurnChanged();
+      if (match['status'] == 'completed' || _game.isGameOver) {
+        _handleGameFinished(reconciledServerResult: match['status'] == 'completed');
+      } else {
+        _voice?.onTurnChanged();
+      }
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || _serverMatchId != matchId) return;
       setState(() {
         _aiThinking = false;
         _serverStatusNote = 'Could not reconnect · Retry';
@@ -905,7 +948,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     _handleGameFinished();
   }
 
-  Future<void> _handleGameFinished({Map<String, dynamic>? serverCompletion}) async {
+  Future<void> _handleGameFinished({Map<String, dynamic>? serverCompletion, bool reconciledServerResult = false}) async {
     if (_resultShown) return;
     _resultShown = true;
     _clockTimer?.cancel();
@@ -933,7 +976,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     bool hasNewJump = false;
     String reviewId = _matchId;
     final finishedId = _matchId;
-    final localUnverifiedCampaign = !app.isGuest && serverCompletion == null && !widget.config.isOnlineAi;
+    final localUnverifiedCampaign = !app.isGuest && serverCompletion == null && !reconciledServerResult && !widget.config.isOnlineAi;
 
     final whiteName = widget.config.bot != null
         ? (_playerSide == Side.white ? _matchPlayerName : widget.config.bot!.kingName)
@@ -990,6 +1033,10 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       notifier.playSound(result == 'win' ? AscendraSoundEvent.victory
           : result == 'loss' ? AscendraSoundEvent.defeat : AscendraSoundEvent.draw,
           dedupeKey: '$finishedId:end');
+    } else if (reconciledServerResult) {
+      // The match ended elsewhere. Only fetch canonical totals/history;
+      // do not re-credit rewards or create a local unverified practice record.
+      unawaited(notifier.refreshServerProfile());
     } else if (widget.config.bot != null) {
       final resStr = _game.winner == null
           ? 'draw'

@@ -15,6 +15,7 @@ class _Phase4FakeBridge implements VoicePlatformBridge {
   final _ctrl = StreamController<VoicePlatformEvent>.broadcast();
   List<String> lastBiasingStrings = const [];
   int startListenCalls = 0;
+  int stopSpeakingCalls = 0;
   final spoken = <String>[];
   bool deferTtsDone = false;
   void finishTts() => _ctrl.add(const VoicePlatformEvent(type: 'tts_done'));
@@ -66,7 +67,9 @@ class _Phase4FakeBridge implements VoicePlatformBridge {
   }
 
   @override
-  Future<void> stopSpeaking() async {}
+  Future<void> stopSpeaking() async {
+    stopSpeakingCalls++;
+  }
   @override
   Future<List<VoiceDeviceOption>> listVoices() async => const [];
   @override
@@ -79,6 +82,7 @@ VoiceSessionController _makeCtrl({
   required ChessGameController game,
   required List<String> played,
   VoiceConfirmPolicy policy = VoiceConfirmPolicy.instant,
+  double speakingSpeed = 1.0,
   void Function()? onResign,
   bool Function()? onDeclineDraw,
 }) {
@@ -92,6 +96,7 @@ VoiceSessionController _makeCtrl({
       mode: VoiceMode.handsFree,
       autoListenOnMyTurn: true,
       confirmPolicy: policy,
+      speakingSpeed: speakingSpeed,
     ),
     callbacks: VoiceSessionCallbacks(
       currentSnapshot: () => VoiceTurnSnapshot(
@@ -131,6 +136,63 @@ void main() {
       captureCommandsJson: io.File('assets/voice/capture_commands.json').readAsStringSync(),
       vocabularyJson: io.File('assets/voice/vocabulary.json').readAsStringSync(),
     );
+  });
+
+  testWidgets('slow board announcement survives 12 seconds and resumes on native completion', (tester) async {
+    final bridge = _Phase4FakeBridge()..deferTtsDone = true;
+    final game = ChessGameController();
+    final ctrl = _makeCtrl(
+      dict: dict,
+      bridge: bridge,
+      game: game,
+      played: [],
+      speakingSpeed: 0.5,
+    );
+    try {
+      await ctrl.processTranscript('read board');
+      await tester.pump();
+      expect(ctrl.isSpeaking, isTrue);
+      expect(bridge.spoken.single.split(' ').length, greaterThan(12));
+      await tester.pump(const Duration(seconds: 13));
+      expect(ctrl.isSpeaking, isTrue);
+      expect(bridge.stopSpeakingCalls, 0);
+      expect(bridge.startListenCalls, 0);
+
+      bridge.finishTts();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(ctrl.isSpeaking, isFalse);
+      expect(bridge.startListenCalls, 1);
+    } finally {
+      ctrl.dispose();
+    }
+  });
+
+  testWidgets('missing short TTS completion stops speech before reopening; manual stop cancels timeout', (tester) async {
+    final bridge = _Phase4FakeBridge()..deferTtsDone = true;
+    final game = ChessGameController();
+    final ctrl = _makeCtrl(dict: dict, bridge: bridge, game: game, played: []);
+    try {
+      await ctrl.processTranscript('whose turn');
+      await tester.pump();
+      expect(ctrl.isSpeaking, isTrue);
+      await tester.pump(const Duration(seconds: 12));
+      await tester.pump();
+      expect(bridge.stopSpeakingCalls, 1);
+      expect(ctrl.isSpeaking, isFalse);
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(bridge.startListenCalls, 1);
+      await ctrl.processTranscript('read board');
+      await tester.pump();
+      await ctrl.stopSession();
+      final stops = bridge.stopSpeakingCalls;
+      await tester.pump(const Duration(minutes: 4));
+      expect(bridge.stopSpeakingCalls, stops);
+      expect(bridge.startListenCalls, 1);
+      expect(ctrl.state, VoiceSessionState.stopped);
+    } finally {
+      ctrl.dispose();
+    }
   });
 
   testWidgets('unknown-only recognition re-arms mic, damaged move requires confirmation', (tester) async {

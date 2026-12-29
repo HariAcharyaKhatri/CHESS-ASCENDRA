@@ -82,6 +82,15 @@ void main() {
       expect(r1.botMoveUci, r2.botMoveUci);
     });
 
+    test('duplicate keeps receipt ply distinct from current snapshot', () {
+      final res = CampaignMoveResult.fromJson({
+        'duplicate': true, 'ply': 2, 'receiptPly': 2,
+        'match': {'id': 'm', 'moves': List.generate(4, (i) => {'ply': i + 1})},
+      });
+      expect(res.ply, 4);
+      expect(res.receiptPly, 2);
+    });
+
     test('surfaces 503 ENGINE_BUSY cleanly for retry handling', () async {
       final client = CampaignMatchClient.withHandlers(
         onGet: (_) async => {},

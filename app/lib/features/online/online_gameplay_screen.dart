@@ -854,24 +854,46 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       _handleMatchEnded({...data, 'id': aid, 'status': 'aborted', 'outcome': 'aborted', 'terminationReason': data['terminationReason'] ?? 'aborted'});
     });
 
+    void applyOpponentConnectionEvent(dynamic data, {required bool reconnected}) {
+      if (!mounted || data is! Map || _matchId == null ||
+          data['matchId']?.toString() != _matchId || !_identityConfirmed ||
+          _endedBanner != null || _settlingResult) {
+        return;
+      }
+      final participant = _mySide == Side.white ? _blackParticipant : _whiteParticipant;
+      if (participant == null || participant.id == null || data['userId']?.toString() != participant.id) {
+        return;
+      }
+      final revision = (data['revision'] as num?)?.toInt() ?? 0;
+      if (revision <= 0) {
+        _socket?.emit('match:join', {'matchId': _matchId});
+        return;
+      }
+      if (revision <= _lastRevision) {
+        return;
+      }
+      final grace = (data['graceSeconds'] as num?)?.toInt() ?? 120;
+      final deadline = data['deadlineMs'] as num?;
+      final serverNow = data['serverTimestampMs'] as num?;
+      final seconds = deadline == null || serverNow == null
+          ? grace : ((deadline - serverNow) / 1000).ceil();
+      setState(() {
+        _lastRevision = revision;
+        _clearMovePlan();
+        _startOpponentDisconnectCountdown(reconnected ? null : seconds.clamp(0, grace));
+      });
+      final ply = (data['plyCount'] as num?)?.toInt();
+      if (ply != null && ply > _lastProcessedPly) {
+        _socket?.emit('match:join', {'matchId': _matchId});
+      }
+    }
+
     _bind(sock, 'match:opponent_disconnected', (data) {
-      if (!mounted || data is! Map) return;
-      if (_matchId != null && data['matchId']?.toString() != _matchId) return;
-      final discUser = data['userId']?.toString();
-      final opp = _mySide == Side.white ? _blackParticipant : _whiteParticipant;
-      if (discUser != null && opp?.id != null && discUser != opp!.id) return;
-      setState(() => _startOpponentDisconnectCountdown(
-        ((data['graceSeconds'] as num?)?.toInt() ?? 120).clamp(0, 120),
-      ));
+      applyOpponentConnectionEvent(data, reconnected: false);
     });
 
     _bind(sock, 'match:opponent_reconnected', (data) {
-      if (!mounted || data is! Map) return;
-      if (_matchId != null && data['matchId']?.toString() != _matchId) return;
-      final reconnectedUser = data['userId']?.toString();
-      final opponent = _mySide == Side.white ? _blackParticipant : _whiteParticipant;
-      if (reconnectedUser != null && opponent?.id != null && reconnectedUser != opponent!.id) return;
-      setState(() => _startOpponentDisconnectCountdown(null));
+      applyOpponentConnectionEvent(data, reconnected: true);
     });
 
     _bind(sock, 'match:state', (data) {
