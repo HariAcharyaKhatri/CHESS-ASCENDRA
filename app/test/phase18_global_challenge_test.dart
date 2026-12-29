@@ -135,4 +135,38 @@ void main() {
     expect(rt.activePopup, isNull);
     rt.dispose();
   });
+
+  testWidgets('Notification OFF dismisses popup without removing challenge or accepted navigation', (tester) async {
+    AppUpdateService.setActiveGame(false);
+    final api = _FixtureApi();
+    bool notify = true;
+    final rt = RealtimeCoordinator(apiClient: api, timeControlsProvider: () => const [],
+      challengeNotificationsEnabled: () => notify,
+      matchPageBuilder: (id, _) => Scaffold(body: Text('Match $id')));
+    await tester.pumpWidget(MaterialApp(navigatorKey: RealtimeCoordinator.rootNavigatorKey,
+      builder: (_, child) => GlobalChallengeHost(coordinator: rt, onOpenSocial: () {}, child: child!),
+      home: const Scaffold(body: Text('Home'))));
+    api.payload = {'incoming': [_incoming()]};
+    await rt.reconcileState();
+    await tester.pump();
+    expect(rt.activePopup, isNotNull);
+    notify = false;
+    rt.reconcileChallengeNotifications();
+    await tester.pump();
+    expect(rt.activePopup, isNull);
+    expect(rt.pendingCount, 1);
+    api.payload = {'incoming': [{..._incoming(), 'id': 'challenge2'}]};
+    await rt.reconcileState();
+    expect(rt.activePopup, isNull);
+    expect(rt.pendingCount, 1);
+    notify = true;
+    rt.reconcileChallengeNotifications();
+    await rt.reconcileState();
+    expect(rt.activePopup, isNull); // muted alerts are not replayed
+    api.payload = {'incoming': [], 'recentlyAccepted': [_accepted()]};
+    await rt.reconcileState();
+    await tester.pumpAndSettle();
+    expect(find.text('Match match1'), findsOneWidget);
+    rt.dispose();
+  });
 }

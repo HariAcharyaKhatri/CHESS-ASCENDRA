@@ -15,11 +15,14 @@ class FakeApi extends AscendraApiClient {
   final calls = <String>[];
   final submissions = <Map<String, dynamic>>[];
   bool existing = false;
+  List<Map<String, dynamic>>? pendingJobs;
+  int? serverTimestampMs;
+  int leaseRemainingMs = 600000;
   @override
   Future<Map<String, dynamic>> getJson(String path, {Duration timeout = const Duration(seconds: 25)}) async {
     calls.add(path);
     if (path.startsWith('/reviews/jobs/pending')) {
-      return {'jobs': [
+      return {'jobs': pendingJobs ?? [
         {'id': 'full', 'analysisLevel': 'full'},
         {'id': 'job', 'matchId': 'match', 'requestedByUserId': 'owner', 'pgnHash': hash,
           'analysisLevel': 'normal', 'match': {'id': 'match', 'status': 'completed',
@@ -34,8 +37,11 @@ class FakeApi extends AscendraApiClient {
       {Duration timeout = const Duration(seconds: 30)}) async {
     calls.add(path);
     if (path.endsWith('/claim')) {
-      return {'job': {'id': 'job', 'status': 'PROCESSING', 'workerIdentity': body['workerIdentity'],
-        'pgnHash': hash, 'leaseExpiresAt': DateTime.now().add(const Duration(minutes: 10)).toIso8601String()}};
+      final now = serverTimestampMs ?? DateTime.now().millisecondsSinceEpoch;
+      return {if (serverTimestampMs != null) 'serverTimestampMs': now,
+        'job': {'id': path.split('/')[3], 'status': 'PROCESSING', 'workerIdentity': body['workerIdentity'],
+          'pgnHash': hash, 'leaseExpiresAt': DateTime.fromMillisecondsSinceEpoch(
+            now + leaseRemainingMs, isUtc: true).toIso8601String()}};
     }
     submissions.add(body);
     if (path.endsWith('/submit')) existing = true;
@@ -83,6 +89,60 @@ void main() {
     expect((api.submissions.single['positions'] as List).length, 1);
     expect(await worker.runOnce(), isTrue);
     expect(api.submissions.length, 1);
+    worker.dispose();
+  });
+
+  test('a valid server lease survives a device clock years ahead', () async {
+    api.serverTimestampMs = DateTime.utc(2020).millisecondsSinceEpoch;
+    final report = GameReviewService.analyzeGame(initialFen: fen,
+        uciMoves: ['e2e4'], isActiveRankedGame: false);
+    final worker = BackgroundReviewWorker(api: api, isAllowed: () => true,
+      engine: ({required initialFen, required uciMoves, required isActiveRankedGame}) =>
+        Stream.value(GameReviewProgress(done: 1, total: 1, report: report)));
+    expect(await worker.runOnce(), isTrue);
+    expect(api.calls.last, '/matches/match/review/submit');
+    worker.dispose();
+  });
+
+  test('short server lease is released without starting the engine', () async {
+    api.serverTimestampMs = DateTime.utc(2020).millisecondsSinceEpoch;
+    api.leaseRemainingMs = 1000;
+    var started = false;
+    final worker = BackgroundReviewWorker(api: api, isAllowed: () => true,
+      engine: ({required initialFen, required uciMoves, required isActiveRankedGame}) {
+        started = true;
+        return const Stream<GameReviewProgress>.empty();
+      });
+    expect(await worker.runOnce(), isFalse);
+    expect(started, isFalse);
+    expect(api.calls.last, '/reviews/jobs/job/fail');
+    expect(api.submissions.single['cancelled'], isTrue);
+    worker.dispose();
+  });
+
+  test('job failure backs off and later polling selects an independent job', () async {
+    Map<String, dynamic> job(String id) => {
+      'id': id, 'matchId': id, 'requestedByUserId': 'owner', 'pgnHash': hash,
+      'analysisLevel': 'normal', 'match': {
+        'id': id, 'status': 'completed', 'initialFen': fen, 'uciMoves': ['e2e4'],
+      },
+    };
+    api.pendingJobs = [job('stalled'), job('short')];
+    final report = GameReviewService.analyzeGame(initialFen: fen,
+        uciMoves: ['e2e4'], isActiveRankedGame: false);
+    var attempts = 0;
+    final worker = BackgroundReviewWorker(api: api, isAllowed: () => true,
+      engine: ({required initialFen, required uciMoves, required isActiveRankedGame}) {
+        attempts++;
+        return attempts == 1 ? const Stream<GameReviewProgress>.empty()
+            : Stream.value(GameReviewProgress(done: 1, total: 1, report: report));
+      });
+    expect(await worker.runOnce(), isFalse);
+    expect(api.calls.last, '/reviews/jobs/stalled/fail');
+    expect(await worker.runOnce(), isTrue);
+    expect(api.calls, contains('/reviews/jobs/short/claim'));
+    expect(api.calls.last, '/matches/short/review/submit');
+    expect(api.calls.where((c) => c.contains('exclude=stalled')), isNotEmpty);
     worker.dispose();
   });
 

@@ -6,6 +6,7 @@ import 'package:dartchess/dartchess.dart';
 import '../../data/network/api_client.dart';
 import 'game_review_service.dart';
 import 'review_variation.dart';
+import 'review_lease.dart';
 import 'shared_review_client.dart';
 
 typedef BackgroundReviewEngine = Stream<GameReviewProgress> Function({
@@ -38,12 +39,18 @@ class BackgroundReviewWorker {
   bool _disposed = false;
   bool _foreground = true;
   int _generation = 0;
-  DateTime? _nextPoll;
+  final Stopwatch _elapsed = Stopwatch()..start();
+  Duration _nextPoll = Duration.zero;
+  final Map<String, Duration> _retryAfter = {};
+  int? _retryRevision;
+  String? _retryBase;
+  static const _retryDelay = Duration(minutes: 2);
+  static const _maxExcluded = 100;
 
   void start() {
     if (_disposed || _poll != null) return;
     _poll = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (_nextPoll?.isAfter(DateTime.now()) != true) unawaited(runOnce());
+      if (_elapsed.elapsed >= _nextPoll) unawaited(runOnce());
     });
   }
 
@@ -70,12 +77,12 @@ class BackgroundReviewWorker {
   Future<bool> runOnce() async {
     if (_running || !_idle) return false;
     _running = true;
-    _nextPoll = DateTime.now().add(pollInterval);
+    _nextPoll = _elapsed.elapsed + pollInterval;
     final generation = _generation;
     final revision = api.authRevision;
     final base = api.baseUrl;
-    String? token, owner, leaseJobId, leaseWorkerId;
-    DateTime? leaseExpires;
+    String? token, owner, leaseJobId, leaseWorkerId, attemptedJobId;
+    bool leaseBudgetExpired = false;
     bool completed = false;
     bool sameAuth() => api.isCurrentAuth(token, revision) && api.baseUrl == base &&
         api.authenticatedUserId == owner && token != null && owner != null;
@@ -88,16 +95,26 @@ class BackgroundReviewWorker {
       _guard = Timer.periodic(const Duration(milliseconds: 100), (_) {
         if (!current()) interrupt();
       });
-      final pending = await api.getJson('/reviews/jobs/pending?limit=20&analysisLevel=normal&formulaVersion=${GameReviewService.accuracyFormulaVersion}');
+      if (_retryRevision != revision || _retryBase != base) {
+        _retryAfter.clear();
+        _retryRevision = revision;
+        _retryBase = base;
+      }
+      _retryAfter.removeWhere((_, deadline) => deadline <= _elapsed.elapsed);
+      final exclude = _retryAfter.keys.take(_maxExcluded).join(',');
+      final pending = await api.getJson('/reviews/jobs/pending?limit=20&analysisLevel=normal&formulaVersion=${GameReviewService.accuracyFormulaVersion}'
+          '${exclude.isEmpty ? "" : "&exclude=${Uri.encodeQueryComponent(exclude)}"}');
       if (!current()) return false;
       final jobs = pending['jobs'];
       if (jobs is! List) return false;
       final job = jobs.whereType<Map>().where((j) =>
           j['analysisLevel'] == 'normal' && j['requestedByUserId'] == owner &&
+          j['id'] is String && !_retryAfter.containsKey(j['id']) &&
           j['match'] is Map && (j['match'] as Map)['status'] == 'completed').firstOrNull;
       if (job == null) return false;
       final match = job['match'] as Map;
       final id = job['id'];
+      if (id is String) attemptedJobId = id;
       final matchId = job['matchId'];
       final hash = job['pgnHash'];
       final fen = match['initialFen'];
@@ -111,23 +128,31 @@ class BackgroundReviewWorker {
       if (_useShared) {
         final shared = await requestSharedReview(api, matchId, isCurrent: current);
         if (!current()) return false;
-        if (shared != null) return true; // Both participant jobs now complete.
+        if (shared != null) {
+          completed = true;
+          return true; // Both participant jobs now complete.
+        }
       }
       final workerId = 'android_bg_${DateTime.now().microsecondsSinceEpoch}_${Random.secure().nextInt(1 << 31)}';
+      const requestedLeaseMs = 600000;
+      final claimWatch = Stopwatch()..start();
       final response = await api.postJson('/reviews/jobs/$id/claim', {
-        'workerIdentity': workerId, 'leaseMs': 600000,
+        'workerIdentity': workerId, 'leaseMs': requestedLeaseMs,
       });
       final claimed = response['job'];
       if (claimed is! Map || claimed['status'] != 'PROCESSING' ||
           claimed['workerIdentity'] != workerId || claimed['id'] != id ||
           claimed['pgnHash'] != hash) { return false; }
-      final expiration = DateTime.tryParse(claimed['leaseExpiresAt']?.toString() ?? '');
       leaseJobId = id;
       leaseWorkerId = workerId;
-      leaseExpires = expiration;
+      final budget = reviewLeaseBudgetMs(requestedLeaseMs,
+          response['serverTimestampMs'], claimed['leaseExpiresAt']);
+      bool leaseValid() {
+        final valid = claimWatch.elapsedMilliseconds + 35000 < budget;
+        if (!valid) leaseBudgetExpired = true;
+        return valid;
+      }
       if (!current()) return false;
-      bool leaseValid() => expiration != null &&
-          expiration.isAfter(DateTime.now().add(const Duration(seconds: 35)));
       if (!leaseValid()) return false;
       // Stop as soon as this lease can no longer safely cover an HTTP submit.
       _guard?.cancel();
@@ -159,17 +184,25 @@ class BackgroundReviewWorker {
       _guard = null;
       await _iterator?.cancel();
       _iterator = null;
-      if (!completed && leaseJobId != null && leaseWorkerId != null &&
-          leaseExpires?.isAfter(DateTime.now()) == true && sameAuth()) {
+      if (!completed && leaseJobId != null && leaseWorkerId != null && sameAuth()) {
         // Matching server lease identity makes cancellation safe even if another
         // client raced us. No new account credentials are ever used to release it.
         try {
           await api.postJson('/reviews/jobs/$leaseJobId/fail', {
-            'reason': generation != _generation || !_idle ? 'CANCELLED' : 'Review could not complete',
+            'reason': generation != _generation || !_idle || leaseBudgetExpired ? 'CANCELLED' : 'Review could not complete',
             'workerIdentity': leaseWorkerId,
-            'cancelled': generation != _generation || !_idle,
+            'cancelled': generation != _generation || !_idle || leaseBudgetExpired,
           });
         } catch (_) {}
+      }
+      // A per-job failure must not monopolize subsequent polling passes,
+      // but an intentional foreground/game/account cancellation is not a failure.
+      if (!completed && attemptedJobId != null && sameAuth() &&
+          (leaseBudgetExpired || (_idle && generation == _generation))) {
+        _retryAfter[attemptedJobId] = _elapsed.elapsed + _retryDelay;
+        if (_retryAfter.length > _maxExcluded) {
+          _retryAfter.remove(_retryAfter.keys.first);
+        }
       }
       _running = false;
     }

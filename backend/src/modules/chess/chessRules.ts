@@ -37,9 +37,8 @@ export function validateFenString(fen: string): { valid: boolean; normalized: st
 }
 
 export function isStandardStartFen(fen: string): boolean {
-  const trimmed = fen.trim();
-  const base = (f: string) => f.split(/\s+/).slice(0, 4).join(' ');
-  return base(trimmed) === base(STANDARD_START_FEN);
+  // Starting-position eligibility includes both move counters, unlike repetition keys.
+  return fen.trim().split(/\s+/).join(' ') === STANDARD_START_FEN;
 }
 
 export function parseUci(uci: string): { from: Square; to: Square; promotion?: PieceSymbol } | null {

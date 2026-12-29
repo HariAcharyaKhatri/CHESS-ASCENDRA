@@ -10,23 +10,57 @@
 }
 .match-search-status h2 { margin: 3px 0 0; font-size: 1.2rem; }
 .match-search-status p { margin: 0; }
-.match-search-orbit {
-  display: grid;
-  place-items: center;
-  width: 78px;
-  height: 78px;
-  border-radius: 50%;
+.chess-waiting-skeleton {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 7px;
+  width: 112px;
+  padding: 10px 12px;
   border: 1px solid var(--border-subtle);
+  border-radius: 14px;
   background: var(--elevated);
-  color: #8ab4ff;
+  animation: chess-waiting-reveal 750ms ease-out both;
 }
-.match-search-status svg { animation: match-search-spin 1.4s linear infinite; }
+.chess-waiting-player { display: flex; align-items: center; gap: 7px; }
+.chess-waiting-player.reverse { flex-direction: row-reverse; }
+.chess-waiting-player i {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  background: var(--primary-soft);
+}
+.chess-waiting-player span {
+  width: 45px;
+  height: 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--accent) 20%, var(--elevated));
+}
+.chess-waiting-board {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  grid-template-rows: repeat(4, 1fr);
+  aspect-ratio: 1;
+  overflow: hidden;
+  border-radius: 7px;
+  background: var(--elevated);
+}
+.chess-waiting-board .lit { background: color-mix(in srgb, var(--primary) 36%, var(--elevated)); }
+.chess-waiting-board span:not(.lit) { background: var(--surface); }
+.chess-waiting-skeleton.is-compact {
+  width: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+}
+.chess-waiting-skeleton.is-compact .chess-waiting-board { border-radius: 4px; }
+@keyframes chess-waiting-reveal { from { opacity: .5; } to { opacity: 1; } }
+[data-motion="reduced"] .chess-waiting-skeleton { animation: none; }
+@media (prefers-reduced-motion: reduce) { .chess-waiting-skeleton { animation: none; } }
 .match-search-status.compact { min-height: 80px; padding: 12px; gap: 5px; }
 .match-options { padding: 5px 2px; }
 .match-options summary { cursor: pointer; }
 .match-options p { margin: 6px 0 0; }
-@keyframes match-search-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .match-search-status svg { animation: none; } }
 
 /* On a single-column screen show the lobby/search first, not an inert full board
    that pushes the Cancel action behind the mobile navigation. */

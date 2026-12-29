@@ -10,6 +10,7 @@ import {
 } from '../chess/classifier';
 import { accuracyCentipawns, displayRootCp, estimateRootWdl, ASCENDRA_ACCURACY_VERSION, ascendraMoveAccuracy, ascendraAggregate, validAccuracyInput, scoreInMoverPerspective, moverWinProbability, type AccuracyInput } from '../chess/ascendraAccuracy';
 import { replayVariation } from '../chess/variation';
+import { reviewLeaseDeadline } from './reviewLease';
 
 export const REVIEW_PROFILES = {
   normal: { variant: 'lite', depth: 12, multipv: 2, hashMb: 16 },
@@ -425,8 +426,8 @@ export async function submitReviewToServer(params: {
  * by both players; old/offline/busy backends fall back to private local review. */
 export async function requestSharedReview(matchId:string, level:'normal'|'full', isCancelled:()=>boolean,
   progress?:(done:number,total:number)=>void):Promise<any|null>{
-  const token=getStoredToken(), deadline=Date.now()+35000;
-  const current=()=>!isCancelled()&&getStoredToken()===token&&Date.now()<deadline;
+  const token=getStoredToken(), deadline=performance.now()+35000;
+  const current=()=>!isCancelled()&&getStoredToken()===token&&performance.now()<deadline;
   if(!token)return null;
   try{
     while(current()){
@@ -460,22 +461,25 @@ export async function executePendingAnalysisJob(
   const token = getStoredToken();
   let leaseDeadline = Infinity;
   const cancelled = () => Boolean(isCancelled?.()) || getStoredToken() !== token ||
-    Date.now() + 10_000 >= leaseDeadline;
+    performance.now() + 10_000 >= leaseDeadline;
   if (!token || cancelled()) return { ok: false, message: 'CANCELLED' };
   const shared=await requestSharedReview(job.matchId,job.analysisLevel,cancelled,(done,total)=>onProgress?.(`${done}/${total}`));
   if(cancelled())return {ok:false,message:'CANCELLED'};
   if(shared)return {ok:true,message:'Shared verified review completed.'};
   const workerIdentity = `web_bg_${crypto.randomUUID()}`;
-  const claim = await apiRequest<{ job?: { status: string; workerIdentity: string | null; leaseExpiresAt?: string | null } }>(`/api/v1/reviews/jobs/${job.id}/claim`, {
+  const requestedLeaseMs = 180_000;
+  const claimStarted = performance.now();
+  const claim = await apiRequest<{ serverTimestampMs?: number; job?: { status: string; workerIdentity: string | null; leaseExpiresAt?: string | null } }>(`/api/v1/reviews/jobs/${job.id}/claim`, {
     method: 'POST',
-    body: { workerIdentity, leaseMs: 180_000 },
+    body: { workerIdentity, leaseMs: requestedLeaseMs },
   });
   if (claim.job?.status === 'COMPLETED') return { ok: true, message: 'Review already complete.' };
   if (claim.job?.status !== 'PROCESSING' || claim.job.workerIdentity !== workerIdentity) {
     return { ok: false, message: 'Review lease unavailable.' };
   }
-  leaseDeadline = Date.parse(claim.job.leaseExpiresAt ?? '');
-  if (!Number.isFinite(leaseDeadline)) return { ok: false, message: 'Review lease expiry unavailable.' };
+  // The server's UTC clock is unrelated to a user's wall clock. Anchor the
+  // conservative budget to the request start, subtracting the whole RTT.
+  leaseDeadline = reviewLeaseDeadline(claimStarted, requestedLeaseMs, claim.serverTimestampMs, claim.job.leaseExpiresAt);
   const profile = REVIEW_PROFILES[job.analysisLevel];
   const worker = new StockfishWorkerClient(profile.variant, {hashMb: profile.hashMb});
   // Interrupt the active WASM search, not just the next position, when a new

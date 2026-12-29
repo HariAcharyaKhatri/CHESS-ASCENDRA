@@ -18,6 +18,11 @@ class RatingsStatsScreen extends ConsumerStatefulWidget {
 class _RatingsStatsScreenState extends ConsumerState<RatingsStatsScreen> {
   Map<String, dynamic>? _history;
   bool _loading = true;
+  String? _error;
+  String? _owner;
+  String? _target;
+  int? _authRevision;
+  int _request = 0;
   late String _selectedCategory;
 
   @override
@@ -27,28 +32,74 @@ class _RatingsStatsScreenState extends ConsumerState<RatingsStatsScreen> {
     Future.microtask(_load);
   }
 
+  @override
+  void didUpdateWidget(covariant RatingsStatsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.userId != widget.userId) {
+      _selectedCategory = widget.initialCategory;
+      _load();
+    }
+  }
+
   Future<void> _load() async {
-    final api = ref.read(appStateProvider.notifier).apiClient;
+    if (!mounted) return;
+    final notifier = ref.read(appStateProvider.notifier);
+    final api = notifier.apiClient;
     final uid = widget.userId ?? api.authenticatedUserId;
+    final owner = notifier.localOwnerKey;
+    final authRevision = api.authRevision;
+    final request = ++_request;
+    final sameOwner = _owner == owner && _target == uid && _authRevision == authRevision;
+    _owner = owner;
+    _target = uid;
+    _authRevision = authRevision;
+    setState(() {
+      _loading = true;
+      _error = null;
+      if (!sameOwner) _history = null;
+    });
+    bool current() => mounted && request == _request &&
+        notifier.localOwnerKey == owner && api.authRevision == authRevision &&
+        (widget.userId ?? api.authenticatedUserId) == uid;
     if (uid == null || uid.isEmpty) {
-      if (mounted) setState(() => _loading = false);
+      if (current()) {
+        setState(() {
+          _loading = false;
+          _error = 'Sign in to load your rating history.';
+        });
+      }
       return;
     }
     try {
       final res = await api.getJson('/profiles/$uid/rating-history');
-      if (mounted) {
-        setState(() {
-          _history = res;
-          _loading = false;
-        });
+      if (!current()) return;
+      if (res['userId'] != uid || res['series'] is! Map) {
+        throw const FormatException('Invalid rating history response');
       }
+      setState(() {
+        _history = res;
+        _loading = false;
+      });
     } catch (_) {
-      if (mounted) setState(() => _loading = false);
+      if (!current()) return;
+      setState(() {
+        _loading = false;
+        _error = 'Could not load rating history.';
+      });
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(appStateProvider, (_, _) {
+      final notifier = ref.read(appStateProvider.notifier);
+      final api = notifier.apiClient;
+      if (_owner != notifier.localOwnerKey ||
+          _authRevision != api.authRevision ||
+          _target != (widget.userId ?? api.authenticatedUserId)) {
+        _load();
+      }
+    });
     final app = ref.watch(appStateProvider);
     final scheme = Theme.of(context).colorScheme;
     final categoryRatings = _history?['ratingSystem'] == 'category_v2' ||
@@ -113,6 +164,22 @@ class _RatingsStatsScreenState extends ConsumerState<RatingsStatsScreen> {
                   const SizedBox(height: 10),
                   if (_loading)
                     const SizedBox(height: 120, child: Center(child: CircularProgressIndicator()))
+                  else if (_error != null)
+                    Column(
+                      children: [
+                        Semantics(
+                          liveRegion: true,
+                          child: Text(
+                            _error!,
+                            textAlign: TextAlign.center,
+                            style: TextStyle(color: scheme.onSurfaceVariant),
+                          ),
+                        ),
+                        TextButton(onPressed: _load, child: const Text('Retry rating history')),
+                        if (_history != null)
+                          const Text('Previously loaded rating data is retained but may be outdated.'),
+                      ],
+                    )
                   else if (points.length < 2)
                     SizedBox(
                       height: 110,

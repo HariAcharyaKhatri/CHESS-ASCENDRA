@@ -1926,9 +1926,9 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       const schema = z.object({
         aiIdentityId: z.string().uuid(),
         matchClassification: z.enum(['HUMAN_VS_AI_FALLBACK', 'HUMAN_VS_AI_PRACTICE']).default('HUMAN_VS_AI_FALLBACK'),
-        timeCategory: z.enum(['bullet', 'blitz', 'rapid', 'classical']),
+        timeCategory: z.enum(['bullet', 'blitz', 'rapid', 'classical', 'untimed']),
         timeControlLabel: z.string().min(1).max(16),
-        initialSeconds: z.number().int().min(30).max(7200),
+        initialSeconds: z.number().int().min(0).max(7200),
         incrementSeconds: z.number().int().min(0).max(120),
         playerColor: z.enum(['white', 'black']),
         uciMoves: z.array(z.string().min(4).max(5)).max(600),
@@ -1939,7 +1939,9 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         ecoCode: z.string().max(12).nullable().optional(),
         durationSeconds: z.number().int().min(0).max(86400).nullable().optional(),
         initialFen: z.string().optional(),
-      });
+      }).refine(body => body.timeCategory === 'untimed'
+        ? body.matchClassification === 'HUMAN_VS_AI_PRACTICE' && body.initialSeconds === 0 && body.incrementSeconds === 0
+        : body.initialSeconds >= 30, { message: 'Untimed games must be practice with zero clock and increment.' });
       const body = schema.parse(req.body);
       // Legacy offline replay is archival/practice only. Ranked AI results
       // are created by the authenticated server matchmaking/clock protocol.
@@ -1960,7 +1962,11 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     asyncWrap((req, res) => {
       const limit = Number(req.query.limit ?? 10) || 10;
       const analysisLevel = z.enum(['normal', 'full']).optional().parse(req.query.analysisLevel);
-      const jobs = store.getPendingAnalysisJobsForUser(req.auth!.sub, Math.max(1,Math.min(100,Math.trunc(limit))), req.query.formulaVersion===ACCURACY_V4, analysisLevel).map((job) => {
+      // Idle workers can skip their own newly failed or already-seen jobs
+      // before the page is sliced. Bound the query even for older clients.
+      const skip = z.string().max(7000).optional().parse(req.query.exclude);
+      const excludedIds = new Set((skip ?? '').split(',').filter(id => id.length > 0 && id.length <= 64).slice(0, 100));
+      const jobs = store.getPendingAnalysisJobsForUser(req.auth!.sub, Math.max(1,Math.min(100,Math.trunc(limit))), req.query.formulaVersion===ACCURACY_V4, analysisLevel, excludedIds).map((job) => {
         const m = store.matches.get(job.matchId);
         return {
           ...job,
@@ -1991,7 +1997,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       });
       const body = schema.parse(req.body ?? {});
       const job = store.claimAnalysisJob(String(req.params.jobId), req.auth!.sub, body.workerIdentity, body.leaseMs);
-      res.json({ job });
+      res.json({ job, serverTimestampMs: Date.now() });
     }),
   );
 

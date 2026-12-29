@@ -74,6 +74,15 @@ import type {
 
 const START_FEN = STANDARD_START_FEN;
 
+/** Generate an unused short identifier before mutating any store records. */
+function allocateUniqueCode(generate: () => string, exists: (code: string) => boolean): string {
+  for (let attempt = 0; attempt < 32; attempt++) {
+    const code = generate();
+    if (!exists(code)) return code;
+  }
+  throw new DomainError(503, 'Could not allocate a unique code. Please retry.', 'CODE_ALLOCATION_FAILED');
+}
+
 function hashFingerprint(parts: unknown): string {
   return crypto.createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 }
@@ -402,7 +411,9 @@ export class AscendraStore {
     }
     const normalizedUsername = params.username.trim();
     assertEmailNotReserved(this,params.email);
+    const usedPlayerCodes = new Set<string>();
     for (const u of this.users.values()) {
+      usedPlayerCodes.add(u.playerCode.toUpperCase());
       if (u.username.toLowerCase() === normalizedUsername.toLowerCase()) {
         throw new DomainError(409, 'Username already taken', 'USERNAME_EXISTS');
       }
@@ -414,7 +425,7 @@ export class AscendraStore {
     const id = crypto.randomUUID();
     const user: UserRecord = {
       id,
-      playerCode: generatePlayerCode(),
+      playerCode: allocateUniqueCode(generatePlayerCode, code => usedPlayerCodes.has(code)),
       username: normalizedUsername,
       email: params.email?.trim().toLowerCase() ?? null,
       passwordHash: params.passwordHashOverride ?? (params.password ? hashPassword(params.password) : null),
@@ -3940,6 +3951,7 @@ export class AscendraStore {
     assertFeature(this,'room');
     assertPlayerAllowed(this,hostUserId,'friend');
     if (mode === 'ranked') assertPlayerAllowed(this,hostUserId,'ranked');
+    const code = allocateUniqueCode(generateRoomCode, candidate => this.privateRooms.has(candidate));
     // Expire unused open rooms older than 30 minutes without touching active matches.
     const cutoff = Date.now() - 30 * 60 * 1000;
     for (const [k, r] of this.privateRooms.entries()) {
@@ -3947,7 +3959,6 @@ export class AscendraStore {
         this.privateRooms.delete(k);
       }
     }
-    const code = generateRoomCode();
     const room: PrivateRoomRecord = {
       id: crypto.randomUUID(),
       roomCode: code,
@@ -4530,7 +4541,7 @@ export class AscendraStore {
     payload: {
       aiIdentityId: string;
       matchClassification: 'HUMAN_VS_AI_FALLBACK' | 'HUMAN_VS_AI_PRACTICE';
-      timeCategory: TimeCategory;
+      timeCategory: TimeCategory | 'untimed';
       timeControlLabel: string;
       initialSeconds: number;
       incrementSeconds: number;
@@ -4545,6 +4556,13 @@ export class AscendraStore {
       initialFen?: string;
     },
   ) {
+    const untimed = payload.timeCategory === 'untimed';
+    if (untimed
+      ? payload.matchClassification !== 'HUMAN_VS_AI_PRACTICE' || payload.initialSeconds !== 0 || payload.incrementSeconds !== 0
+      : !Number.isInteger(payload.initialSeconds) || payload.initialSeconds < 30 || payload.initialSeconds > 7200 ||
+        !Number.isInteger(payload.incrementSeconds) || payload.incrementSeconds < 0 || payload.incrementSeconds > 120) {
+      throw new DomainError(400, 'Invalid practice time control', 'INVALID_TIME_CONTROL');
+    }
     const scopedKey = scopedClaimKey(userId, 'ai_match', payload.aiIdentityId, payload.idempotencyKey);
     const fingerprint = hashFingerprint({
       userId,
@@ -4622,7 +4640,7 @@ export class AscendraStore {
       outcome = checked.outcome;
     }
 
-    const cat = this.timeCategoryForSeconds(payload.initialSeconds, payload.incrementSeconds);
+    const cat = untimed ? 'untimed' : this.timeCategoryForSeconds(payload.initialSeconds, payload.incrementSeconds);
     const eligible = !isCustomPosition && payload.uciMoves.length >= 4 && payload.terminationReason !== 'aborted';
     const matchId = crypto.randomUUID();
     const nowIso = new Date().toISOString();
@@ -4632,7 +4650,7 @@ export class AscendraStore {
       id: matchId,
       mode: 'bot_practice',
       timeCategory: cat,
-      timeControlLabel: canonicalTimeControlLabel(payload.initialSeconds, payload.incrementSeconds),
+      timeControlLabel: untimed ? 'untimed' : canonicalTimeControlLabel(payload.initialSeconds, payload.incrementSeconds),
       initialSeconds: payload.initialSeconds,
       incrementSeconds: payload.incrementSeconds,
       whiteUserId: payload.playerColor === 'white' ? userId : null,
@@ -4702,14 +4720,14 @@ export class AscendraStore {
     return {
       duplicate: false,
       match,
-      humanAiPracticeRating: this.getCategoryRating(userId, cat),
+      humanAiPracticeRating: cat === 'untimed' ? null : this.getCategoryRating(userId, cat),
       humanRatingDelta,
       aiOpponent: {
         id: ai.id,
         displayName: ai.displayName,
         countryCode: ai.countryCode,
         countryFlag: ai.countryFlag,
-        rating: ai.ratings[cat],
+        rating: cat === 'untimed' ? null : ai.ratings[cat],
         ratingDelta: 0,
         fixedRating: true,
       },
@@ -4904,7 +4922,7 @@ export class AscendraStore {
 
   }
 
-  public getPendingAnalysisJobsForUser(userId: string, limit = 10, currentOnly = false, analysisLevel?: AnalysisLevel): AnalysisJobRecord[] {
+  public getPendingAnalysisJobsForUser(userId: string, limit = 10, currentOnly = false, analysisLevel?: AnalysisLevel, excludedIds: ReadonlySet<string> = new Set()): AnalysisJobRecord[] {
     const now = Date.now();
     // Idle clients poll frequently even when every game is reviewed. Group
     // relevant records once per poll rather than rescanning the global maps
@@ -4956,12 +4974,20 @@ export class AscendraStore {
     }
     return [...this.analysisJobs.values()]
       .filter((j) => j.status === 'PENDING' || j.status === 'PAUSED' || j.status === 'QUEUED')
-      .filter((j) => analysisLevel === undefined || j.analysisLevel === analysisLevel)
+      .filter((j) => (analysisLevel === undefined || j.analysisLevel === analysisLevel) && !excludedIds.has(j.id))
       .filter((j) => {
         const m = this.matches.get(j.matchId);
         return m && !this.pendingOnlineSettlements.has(m.id) && j.requestedByUserId === userId && (m.whiteUserId === userId || m.blackUserId === userId) && !selected(m.id)[j.analysisLevel];
       })
-      .sort((a, b) => a.priority - b.priority || a.createdAt.localeCompare(b.createdAt))
+      // Give untouched jobs a turn before retrying interrupted/failed work.
+      // Among retries, rotate least-recently attempted first, even if an
+      // interrupted older game has a higher original priority.
+      .sort((a, b) => {
+        const retry = (j: AnalysisJobRecord) => j.status === 'PAUSED' || j.attemptCount > 0;
+        return Number(retry(a)) - Number(retry(b)) ||
+          (retry(a) && retry(b) ? a.updatedAt.localeCompare(b.updatedAt) : 0) ||
+          a.priority - b.priority || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id);
+      })
       .slice(0, limit);
   }
 

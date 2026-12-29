@@ -93,6 +93,9 @@ function normalizeChallenge(raw: any, serverNow?: number): IncomingChallengeItem
 export const RealtimeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user, token: authToken } = useAuth();
   const { prefs } = useThemePrefs();
+  const challengePopupsEnabled = prefs.notifyChallenges !== false;
+  const challengePopupsRef = useRef(challengePopupsEnabled);
+  challengePopupsRef.current = challengePopupsEnabled;
   const navigate = useNavigate();
   const [socket, setSocket] = useState<Socket | null>(null);
   const [connected, setConnected] = useState(false);
@@ -113,6 +116,9 @@ export const RealtimeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     return () => { challengeGeneration.current++; };
   }, [viewer]);
   const [popupQueue, setPopupQueue] = useState<string[]>([]);
+  useLayoutEffect(() => {
+    if (!challengePopupsEnabled) setPopupQueue([]);
+  }, [challengePopupsEnabled]);
   const [isInActiveGame, setIsInActiveGame] = useState(false);
   const [lastNotice, setLastNotice] = useState<string | null>(null);
   const [lastAbortedMatchId, setLastAbortedMatchId] = useState<string | null>(null);
@@ -152,7 +158,7 @@ export const RealtimeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     });
     if (!seenChallengeIdsRef.current.has(norm.id)) {
       seenChallengeIdsRef.current.add(norm.id);
-      setPopupQueue((prev) => (prev.includes(norm.id) ? prev : [...prev, norm.id].slice(-5)));
+      if (challengePopupsRef.current) setPopupQueue((prev) => (prev.includes(norm.id) ? prev : [...prev, norm.id].slice(-5)));
     }
   }, []);
 
@@ -188,7 +194,7 @@ export const RealtimeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       for (const item of validIncoming) {
         if (!seenChallengeIdsRef.current.has(item.id)) {
           seenChallengeIdsRef.current.add(item.id);
-          setPopupQueue((prev) => (prev.includes(item.id) ? prev : [...prev, item.id].slice(-5)));
+          if (challengePopupsRef.current) setPopupQueue((prev) => (prev.includes(item.id) ? prev : [...prev, item.id].slice(-5)));
         }
       }
       // Reconcile missed friend:challenge_accepted event (e.g., PC woken from sleep/reload!)
@@ -344,13 +350,13 @@ export const RealtimeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, [removeChallenge, navigateToMatchOnce, refreshChallenges]);
 
   const activePopup = useMemo(() => {
-    if (isInActiveGame || !viewerCurrent) return null;
+    if (!challengePopupsEnabled || isInActiveGame || !viewerCurrent) return null;
     for (const id of popupQueue) {
       const found = incomingChallenges.find((c) => c.id === id);
       if (found && Date.parse(found.expiresAt) > Date.now()) return found;
     }
     return null;
-  }, [isInActiveGame, popupQueue, incomingChallenges, viewerCurrent]);
+  }, [challengePopupsEnabled, isInActiveGame, popupQueue, incomingChallenges, viewerCurrent]);
 
   const value = useMemo<RealtimeContextValue>(() => ({
     socket,

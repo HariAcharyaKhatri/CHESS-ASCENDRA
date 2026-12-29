@@ -151,9 +151,9 @@ export const PlayComputerPage: React.FC = () => {
         body: {
           aiIdentityId: session.opponent.id,
           matchClassification: 'HUMAN_VS_AI_PRACTICE',
-          timeCategory: 'rapid',
-          timeControlLabel: '10+0',
-          initialSeconds: 600,
+          timeCategory: 'untimed',
+          timeControlLabel: 'untimed',
+          initialSeconds: 0,
           incrementSeconds: 0,
           playerColor: session.color === 'w' ? 'white' : 'black',
           uciMoves: finalUcis,

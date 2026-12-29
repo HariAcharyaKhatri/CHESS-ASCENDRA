@@ -110,6 +110,7 @@ class RealtimeCoordinator extends ChangeNotifier {
   final AscendraApiClient apiClient;
   final List<TimeControlPreset> Function() timeControlsProvider;
   final Widget Function(String matchId, Map payload)? matchPageBuilder;
+  final bool Function()? challengeNotificationsEnabled;
 
   io.Socket? _socket;
   bool _connected = false;
@@ -145,6 +146,7 @@ class RealtimeCoordinator extends ChangeNotifier {
     required this.apiClient,
     required this.timeControlsProvider,
     this.matchPageBuilder,
+    this.challengeNotificationsEnabled,
   }) {
     current = this;
     apiClient.onTokenChanged = (token) {
@@ -342,8 +344,21 @@ class RealtimeCoordinator extends ChangeNotifier {
   Map<String, dynamic>? get recoverableMatch => _recoverableMatch;
   String? get lastNotice => _lastNotice;
 
+  bool get _challengeNotificationsEnabled => challengeNotificationsEnabled?.call() ?? true;
+
+  // Preferences control alerts, not challenge availability or accepted games.
+  void reconcileChallengeNotifications() {
+    if (_disposed) return;
+    if (!_challengeNotificationsEnabled && _popupQueue.isNotEmpty) {
+      _popupQueue.clear();
+      _popupTimer?.cancel();
+      _popupTimerFor = null;
+      notifyListeners();
+    }
+  }
+
   IncomingChallenge? get activePopup {
-    if (!_inForeground || AppUpdateService.isInActiveGame) return null;
+    if (!_challengeNotificationsEnabled || !_inForeground || AppUpdateService.isInActiveGame) return null;
     final now = DateTime.now();
     for (final id in _popupQueue) {
       for (final c in _incoming) {
@@ -605,7 +620,7 @@ class RealtimeCoordinator extends ChangeNotifier {
       _incoming.insert(0, item);
       if (_incoming.length > 10) _incoming.removeLast();
     }
-    if (_seenChallengeIds.add(item.id)) {
+    if (_seenChallengeIds.add(item.id) && _challengeNotificationsEnabled) {
       if (AppUpdateService.isInActiveGame) {
         HapticFeedback.lightImpact();
       } else {
@@ -667,7 +682,7 @@ class RealtimeCoordinator extends ChangeNotifier {
               continue;
             }
             _incoming.add(parsed);
-            if (_seenChallengeIds.add(parsed.id) && !AppUpdateService.isInActiveGame) {
+            if (_seenChallengeIds.add(parsed.id) && _challengeNotificationsEnabled && !AppUpdateService.isInActiveGame) {
               _popupQueue.add(parsed.id);
             }
           }

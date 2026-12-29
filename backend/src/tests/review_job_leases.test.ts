@@ -6,6 +6,21 @@ import { AscendraStore } from '../store/inMemoryStore.js';
 import { signAccessToken } from '../auth/authService.js';
 
 describe('idle on-device review lease lifecycle', () => {
+  it('rotates paused work behind untouched jobs and applies exclusions before limiting', () => {
+    const cfg=loadConfig(), store=new AscendraStore(cfg);
+    const a=store.createUser({username:'QueueFixtureA'}), b=store.createUser({username:'QueueFixtureB'});
+    const make=()=>{
+      const m=store.createOnlineMatch({mode:'casual_online',timeCategory:'rapid',timeControlLabel:'10+0',initialSeconds:600,incrementSeconds:0,whiteUserId:a.id,blackUserId:b.id});
+      store.applyOnlineMove(m.id,a.id,'e2e4');store.applyOnlineMove(m.id,b.id,'e7e5');store.resignOnlineMatch(m.id,b.id);
+      return store.ensureAnalysisJob(m,'normal',3,a.id);
+    };
+    const first=make(), second=make(), third=make();
+    store.claimAnalysisJob(first.id,a.id,'web_bg_first');
+    store.failAnalysisJob(first.id,a.id,'CANCELLED','web_bg_first',true);
+    expect(first.attemptCount).toBe(0);
+    expect(store.getPendingAnalysisJobsForUser(a.id,2,false,'normal').map(j=>j.id).sort()).toEqual([second.id,third.id].sort());
+    expect(store.getPendingAnalysisJobsForUser(a.id,1,false,'normal',new Set([second.id,third.id])).map(j=>j.id)).toEqual([first.id]);
+  });
   it('pauses without exhausting attempts, refuses stale devices and preserves genuine failure limits', async () => {
     const cfg = loadConfig();
     const store = new AscendraStore(cfg);
@@ -21,7 +36,12 @@ describe('idle on-device review lease lifecycle', () => {
     const base = '/api/v1/reviews/jobs/'+job.id;
     const claim = (workerIdentity:string) => request(app).post(base+'/claim').set('Authorization',token(a)).send({workerIdentity});
     const fail = (workerIdentity:string, cancelled:boolean) => request(app).post(base+'/fail').set('Authorization',token(a)).send({workerIdentity,cancelled,reason:cancelled?'CANCELLED':'test failure'});
-    expect((await claim('android_bg_first')).body.job.attemptCount).toBe(1);
+    const first = await claim('android_bg_first');
+    expect(first.body.job.attemptCount).toBe(1);
+    expect(Number.isFinite(first.body.serverTimestampMs)).toBe(true);
+    const remaining = Date.parse(first.body.job.leaseExpiresAt) - first.body.serverTimestampMs;
+    expect(remaining).toBeGreaterThan(0);
+    expect(remaining).toBeLessThanOrEqual(120_000);
     expect((await fail('web_bg_other',true)).status).toBe(409);
     expect((await fail('android_bg_first',true)).body.job.status).toBe('PAUSED');
     expect(job.attemptCount).toBe(0);

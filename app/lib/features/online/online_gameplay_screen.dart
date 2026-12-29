@@ -22,6 +22,7 @@ import '../../domain/voice/voice_preferences.dart';
 import '../../domain/voice/voice_session_controller.dart';
 import '../../shared/widgets/ascendra_logo.dart';
 import '../../shared/widgets/chess_board_widget.dart';
+import '../../shared/widgets/chess_waiting_skeleton.dart';
 import '../../shared/widgets/country_flag_widget.dart';
 import '../../shared/widgets/friend_challenge_mode.dart';
 import '../../shared/widgets/move_strip_widget.dart';
@@ -2114,16 +2115,23 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
+                    if (_waitingForPlayers && _endedBanner == null) ...[
+                      ChessWaitingSkeleton(compact: true, reducedMotion: app.reducedMotion),
+                      const SizedBox(width: 8),
+                    ],
                     Flexible(
-                      child: Text(
-                        _status,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: _endedBanner != null ? AscendraColors.gold : Colors.grey.shade300,
+                      child: Semantics(
+                        liveRegion: true,
+                        child: Text(
+                          _status,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: _endedBanner != null ? AscendraColors.gold : Colors.grey.shade300,
+                          ),
                         ),
                       ),
                     ),
@@ -2150,19 +2158,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       if (widget.waitingRoomCode == null || _searching)
-                        Container(
-                          width: 84,
-                          height: 84,
-                          alignment: Alignment.center,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: Theme.of(context).colorScheme.surfaceContainerHighest,
-                          ),
-                          child: const SizedBox(
-                            width: 43, height: 43,
-                            child: CircularProgressIndicator(strokeWidth: 3, color: AscendraColors.gold),
-                          ),
-                        ),
+                        ChessWaitingSkeleton(reducedMotion: app.reducedMotion),
                       const SizedBox(height: 16),
                       if (widget.waitingRoomCode != null) ...[
                         SelectableText(
@@ -2188,11 +2184,14 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                           },
                         ),
                       ] else ...[
-                        Text(
-                          _pendingAiOfferId != null ? 'Opponent found' :
-                            _connected ? 'Finding an opponent' : 'Connecting to game server',
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 20),
+                        Semantics(
+                          liveRegion: true,
+                          child: Text(
+                            _pendingAiOfferId != null ? 'Opponent found' :
+                              _connected ? 'Finding an opponent' : 'Connecting to game server',
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 20),
+                          ),
                         ),
                         const SizedBox(height: 8),
                         Text('${widget.timeControl.label} · ${widget.timeControl.category.name} · ${widget.mode}',

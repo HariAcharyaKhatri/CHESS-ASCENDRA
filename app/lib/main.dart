@@ -153,6 +153,7 @@ class _MainShellState extends MainShellControllerMixin<MainShell> with WidgetsBi
   int _index = 0;
   bool _updateCheckStarted = false;
   RealtimeCoordinator? _realtime;
+  ProviderSubscription<AppState>? _challengePreferenceSubscription;
   BackgroundReviewWorker? _backgroundReview;
   ModalRoute<dynamic>? _observedRoute;
   bool _routeVisible = true;
@@ -213,7 +214,17 @@ class _MainShellState extends MainShellControllerMixin<MainShell> with WidgetsBi
     final rt = RealtimeCoordinator(
       apiClient: api,
       timeControlsProvider: () => container.read(bootstrapProvider).config.timeControls,
+      challengeNotificationsEnabled: () {
+        final app = container.read(appStateProvider);
+        final owner = container.read(appStateProvider.notifier).localOwnerKey;
+        return api.authenticatedUserId != null &&
+            owner == 'user:${api.authenticatedUserId}' &&
+            app.sessionActive &&
+            app.appPreferences['notifyChallenges'] != false;
+      },
     );
+    _challengePreferenceSubscription = container.listen(appStateProvider,
+      (_, _) => rt.reconcileChallengeNotifications());
     setState(() => _realtime = rt);
     _appRealtime.value = rt;
     _openSocialFromOverlay = () {
@@ -241,6 +252,7 @@ class _MainShellState extends MainShellControllerMixin<MainShell> with WidgetsBi
       _appRealtime.value = null;
       _openSocialFromOverlay = null;
     }
+    _challengePreferenceSubscription?.close();
     _realtime?.dispose();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();

@@ -1,13 +1,14 @@
 import './matchmaking.css';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { Chess } from 'chess.js';
-import { ChevronDown, Flag, Handshake, LoaderCircle, RotateCw, SlidersHorizontal, Swords, Users } from 'lucide-react';
+import { ChevronDown, Flag, Handshake, RotateCw, SlidersHorizontal, Swords, Users } from 'lucide-react';
 import { ACTIVE_MATCH_KEY, apiRequest } from '../services/api';
 import { useAuth } from '../services/authContext';
 import { useRealtime } from '../services/realtimeContext';
 import { soundService } from '../services/soundService';
 import { ChessBoard, computeCapturedMaterial, pieceUrl } from '../components/ChessBoard';
+import { ChessWaitingSkeleton } from '../components/ChessWaitingSkeleton';
 import { CountryFlag } from '../components/CountryFlag';
 import { MoveList } from '../components/MoveList';
 import { PlayerAvatar } from '../components/PlayerAvatar';
@@ -19,6 +20,7 @@ import { useGameControls, vibrateMove } from '../utils/useGameControls';
 import { GameSettingsMenu, VoiceChessStatus } from '../components/GameSettingsMenu';
 import { disconnectDeadline, disconnectSeconds, snapshotDisconnectDeadline } from '../chess/disconnectCountdown';
 import { readClock, serverClockSnapshot, type RunningClock } from '../chess/onlineAiGame';
+import { rematchMode, validateRematchResponse } from '../chess/onlineRematch';
 
 type TimeCat = RatedCategory;
 type PageState =
@@ -97,7 +99,7 @@ interface QueueRequest {
 }
 
 export const PlayOnlinePage: React.FC = () => {
-  const { user, loading: authLoading, refreshUser } = useAuth();
+  const { user, token, loading: authLoading, refreshUser } = useAuth();
   const {
     socket,
     connected,
@@ -182,6 +184,53 @@ export const PlayOnlinePage: React.FC = () => {
   const lowTimeWarningRef=useRef<string|null>(null);
   const [resignPrompt, setResignPrompt] = useState(false);
   const [resultOpen, setResultOpen] = useState(false);
+  const [rematchPending, setRematchPending] = useState(false);
+  const [rematchNotice, setRematchNotice] = useState<string | null>(null);
+  const rematchRef = useRef<{ busy: boolean; timer?: ReturnType<typeof setTimeout> }>({ busy: false });
+  useLayoutEffect(() => {
+    rematchRef.current = { busy: false };
+    setRematchPending(false);
+    setRematchNotice(null);
+    return () => {
+      if (rematchRef.current.timer) clearTimeout(rematchRef.current.timer);
+      rematchRef.current = { busy: false };
+    };
+  }, [user?.id, token, requestedMatchId, match?.id]);
+  const requestRematch = async () => {
+    const source = match;
+    const owner = user?.id;
+    const mode = rematchMode(source, owner);
+    const current = rematchRef.current;
+    if (!mode || !owner || current.busy || status !== 'ended') return;
+    current.busy = true;
+    setRematchPending(true);
+    setRematchNotice('Requesting rematch…');
+    const stillCurrent = () => rematchRef.current === current && currentMatchIdRef.current === source.id;
+    try {
+      const response = await apiRequest(`/api/v1/matches/${encodeURIComponent(source.id)}/rematch`, {
+        method: 'POST', body: { mode },
+      });
+      if (!stillCurrent()) return;
+      const verified = validateRematchResponse(response, source, owner, mode);
+      if (verified.kind === 'matched') {
+        setResultOpen(false);
+        nav(`/play?matchId=${encodeURIComponent(verified.match.id)}`, { state: { matchHint: verified.match } });
+        return;
+      }
+      setRematchNotice('Rematch requested. Waiting for opponent consent…');
+      current.timer = setTimeout(() => {
+        if (!stillCurrent()) return;
+        current.busy = false;
+        setRematchPending(false);
+        setRematchNotice('Rematch expired or not accepted. You can try again.');
+      }, verified.waitMs);
+    } catch (err: any) {
+      if (!stillCurrent()) return;
+      current.busy = false;
+      setRematchPending(false);
+      setRematchNotice(err?.message ?? 'Could not request a rematch. Please retry.');
+    }
+  };
   const premoves = usePremoveQueue();
   const [pendingMove, setPendingMove] = useState(false);
   const pendingRef = useRef<{ key: string; timer: ReturnType<typeof setTimeout> | null } | null>(null);
@@ -808,7 +857,8 @@ export const PlayOnlinePage: React.FC = () => {
   // Explicit loading / error state when opening a specific match URL (NEVER flashes 15:00 idle screen!)
   if (status === 'fetching_match' || (requestedMatchId && authLoading)) {
     return (
-      <div className="card" style={{ maxWidth: 480, margin: '48px auto', textAlign: 'center', padding: 28 }}>
+      <div className="card match-search-status" role="status" aria-live="polite" style={{ maxWidth: 480, margin: '48px auto', textAlign: 'center', padding: 28 }}>
+        <ChessWaitingSkeleton />
         <div style={{ fontSize: '1.1rem', fontWeight: 800, marginBottom: 6 }}>Loading Match…</div>
         <div className="small secondary">Syncing player colors, time control, and authoritative board state.</div>
       </div>
@@ -947,7 +997,7 @@ export const PlayOnlinePage: React.FC = () => {
         {status === 'queued' ? (
           <div className="side-panel">
             <div className="match-search-status" role="status" aria-live="polite">
-              <div className="match-search-orbit"><LoaderCircle size={42} aria-hidden="true" /></div>
+              <ChessWaitingSkeleton />
               <h2>{serverWaking ? 'Connecting to game server' : acceptingAi ? 'Opponent found' : 'Finding an opponent'}</h2>
               <p className="tiny muted">{selectedPreset.label} · {selectedPreset.category} · {mode}</p>
               <p className="secondary small">{serverWaking ? 'Reconnecting automatically…' : acceptingAi ? 'Getting your game ready…' : 'Searching for a suitable match…'}</p>
@@ -1024,7 +1074,7 @@ export const PlayOnlinePage: React.FC = () => {
               </button>
             </div>
             {status === 'waiting_opponent' && (
-              <div className="match-search-status compact" role="status"><LoaderCircle size={22} aria-hidden="true" /><strong>Getting your game ready…</strong><span className="tiny muted">Clocks start when both players are ready.</span></div>
+              <div className="match-search-status compact" role="status"><ChessWaitingSkeleton compact /><strong>Getting your game ready…</strong><span className="tiny muted">Clocks start when both players are ready.</span></div>
             )}
             {isPlaying && <div className={`online-turn-status ${myTurn ? 'is-my-turn' : ''}`} role="status">
               <span aria-hidden="true" /> {pendingMove ? 'Move sent · syncing' : myTurn ? 'Your turn' : isAiMatch ? 'Opponent thinking…' : 'Opponent turn'}
@@ -1153,6 +1203,10 @@ export const PlayOnlinePage: React.FC = () => {
         analysisHref="/analysis"
         opponentProfileHref={isAiMatch && aiOpponent?.id ? `/ai/${aiOpponent.id}` :
           (myColor === 'white' ? (match?.blackUserId ? `/profile/${match.blackUserId}` : undefined) : (match?.whiteUserId ? `/profile/${match.whiteUserId}` : undefined))}
+        onRematch={status === 'ended' && rematchMode(match, user?.id) ? () => void requestRematch() : undefined}
+        rematchPending={rematchPending}
+        rematchNotice={rematchNotice}
+        keepOpenOnRematch
         onNewGame={() => { clearQueue(); setStatus('idle'); setMatch(null); currentMatchIdRef.current = null; setDrawSent(false); setDrawIncoming(false); setResultOpen(false); nav('/play', { replace: true }); }}
       />
     </div>

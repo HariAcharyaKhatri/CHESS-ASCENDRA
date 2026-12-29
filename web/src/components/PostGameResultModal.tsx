@@ -117,6 +117,9 @@ export interface PostGameResultProps {
   analysisHref?: string;
   opponentProfileHref?: string;
   onRematch?: () => void;
+  rematchPending?: boolean;
+  rematchNotice?: string | null;
+  keepOpenOnRematch?: boolean;
   onNewGame?: () => void;
   kingdomUnlock?: KingdomUnlock;
   onKingdomMap?: () => void;
@@ -158,6 +161,9 @@ export const PostGameResultModal: React.FC<PostGameResultProps> = ({
   analysisHref,
   opponentProfileHref,
   onRematch,
+  rematchPending,
+  rematchNotice,
+  keepOpenOnRematch,
   onNewGame,
   kingdomUnlock,
   onKingdomMap,
@@ -327,11 +333,12 @@ export const PostGameResultModal: React.FC<PostGameResultProps> = ({
               {kingdomUnlock && <button type="button" className="btn btn-primary btn-block" onClick={() => setShowUnlock(true)}>Continue</button>}
               {reviewHref && <Link to={reviewHref} className={`btn btn-block ${kingdomUnlock ? '' : 'btn-primary'}`} onClick={onClose}>Game Review</Link>}
               <div className="result-secondary-actions">
-                {onRematch && <button type="button" className="btn" onClick={() => { onClose(); onRematch(); }}>Rematch</button>}
+                {onRematch && <button type="button" className="btn" disabled={rematchPending} onClick={() => { if (!keepOpenOnRematch) onClose(); onRematch(); }}>{rematchPending ? 'Rematch pending…' : 'Rematch'}</button>}
                 {onNewGame && <button type="button" className="btn" onClick={() => { onClose(); onNewGame(); }}>New Game</button>}
                 {onKingdomMap && <button type="button" className="btn" onClick={() => { onClose(); onKingdomMap(); }}>Kingdom map</button>}
                 <Link to="/" className="btn" onClick={onClose}>Home</Link>
               </div>
+              {rematchNotice && <p className="small secondary" role="status">{rematchNotice}</p>}
               <details className="phase11-result-details">
                 <summary>More options</summary>
                 <div className="result-secondary-actions">
