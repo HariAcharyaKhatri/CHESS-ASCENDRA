@@ -793,7 +793,9 @@ class RealtimeCoordinator extends ChangeNotifier {
   }
   Future<void> respondChallenge(String challengeId, bool accept, {bool ranked = false}) async {
     if (_disposed || (accept && AppUpdateService.isInstallerLaunching) ||
-        !_responding.add(challengeId)) return;
+        !_responding.add(challengeId)) {
+      return;
+    }
     final finishTransition = accept ? AppUpdateService.beginMatchTransition() : null;
     final revision = apiClient.authRevision;
     notifyListeners();
