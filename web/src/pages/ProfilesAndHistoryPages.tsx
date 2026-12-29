@@ -76,6 +76,8 @@ export const HumanProfilePage: React.FC = () => {
 
   const isMe = Boolean(user && user.id === userId);
   const profileGeneration = useRef(0);
+  const editGeneration = useRef(0);
+  const savingProfile = useRef(false);
   const scopeKey = userId + ':' + (user?.id ?? 'guest');
   const currentScope = useRef(scopeKey);
   currentScope.current = scopeKey;
@@ -96,9 +98,6 @@ export const HumanProfilePage: React.FC = () => {
       const p = await apiRequest<any>(`/api/v1/profiles/${userId}`);
       if (!current()) return;
       setData(p);
-      setDispName(p.displayName ?? p.username ?? '');
-      setBio(p.bio ?? p.profile?.bio ?? '');
-      setCountryCode(p.countryCode ?? 'UN');
       apiRequest<{series?: Record<string, RatingPoint[]>}>(`/api/v1/profiles/${userId}/rating-history`, {auth: Boolean(user)})
         .then(rh => { if (current()) setRatingSeries(rh.series ?? {}); })
         .catch((e: any) => { if (current()) setRatingHistoryError(e?.message || 'Could not load rating history.'); })
@@ -114,7 +113,16 @@ export const HumanProfilePage: React.FC = () => {
           .finally(() => { if (current()) setMatchesLoading(false); });
       } else { setMatches([]); setMatchesLoading(false); }
     } catch (e: any) {
-      if (current()) { setData(null); setErr(e?.message || 'Could not load profile.'); }
+      if (current()) {
+        const message = e?.message || 'Could not load profile.';
+        // Retain the owner's last view on transient refresh failure so a draft
+        // stays visible; never retain another viewer's potentially private view.
+        if (!isMe) setData(null);
+        setErr(message);
+        setMatchesLoading(false); setMatchesError(message);
+        setFriendsLoading(false); setFriendsError(message);
+        setRatingHistoryLoading(false); setRatingHistoryError(message);
+      }
     }
   };
 
@@ -133,13 +141,15 @@ export const HumanProfilePage: React.FC = () => {
     finally { if(current())setMoreBusy(false); }
   };
   useEffect(() => {
+    editGeneration.current++; savingProfile.current = false;
+    setEditOpen(false); setAvatarOpen(false); setSaving(false);
     setErr(null); setNotice(null); setTab('overview'); setChallengeMode('ranked');
     setData(null); setRatingSeries({}); setMatches([]); setFriends([]); setFriendsPrivate(false);
     void load();
     // Focus refresh retains selected tab and rejects stale responses.
     const refreshOnFocus = () => { if (document.visibilityState === 'visible') void load(); };
     window.addEventListener('focus', refreshOnFocus);
-    return () => { profileGeneration.current++; window.removeEventListener('focus', refreshOnFocus); };
+    return () => { profileGeneration.current++; editGeneration.current++; window.removeEventListener('focus', refreshOnFocus); };
   }, [userId, user?.id]);
 
   if (loadedScope === scopeKey && err && !data) {
@@ -172,7 +182,27 @@ export const HumanProfilePage: React.FC = () => {
   const equippedRelicName = data.equippedRelic?.name ?? RELIC_TIERS.slice().reverse().find((r) => humanWins >= r.minWins)?.name ?? 'Unranked';
   const memberSince = data.createdAt ? new Date(data.createdAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : '';
 
+  const openProfileEditor = () => {
+    if (savingProfile.current) return;
+    editGeneration.current++;
+    setDispName(data.displayName ?? data.username ?? '');
+    setBio(data.bio ?? data.profile?.bio ?? '');
+    setCountryCode(data.countryCode ?? data.profile?.countryCode ?? 'UN');
+    setShowCountry(user?.profile?.privacySettings?.showCountry ?? true);
+    setShowRecent(user?.profile?.privacySettings?.showRecentGames ?? true);
+    setAllowChallenges(user?.profile?.privacySettings?.allowChallenges ?? true);
+    setEditOpen(true);
+  };
+  const closeProfileEditor = () => {
+    if (savingProfile.current) return;
+    editGeneration.current++;
+    setEditOpen(false);
+  };
   const saveProfile = async () => {
+    if (!isMe || savingProfile.current || currentScope.current !== scopeKey) return;
+    const generation = editGeneration.current;
+    const current = () => currentScope.current === scopeKey && editGeneration.current === generation;
+    savingProfile.current = true;
     setSaving(true); setErr(null); setNotice(null);
     try {
       await apiRequest('/api/v1/profiles/me', {
@@ -184,12 +214,15 @@ export const HumanProfilePage: React.FC = () => {
           privacySettings: { showCountry, showRecentGames: showRecent, allowChallenges },
         },
       });
+      if (!current()) return;
       await refreshUser();
+      if (!current()) return;
       await load();
+      if (!current()) return;
       setEditOpen(false);
       setNotice('Profile saved.');
-    } catch (e: any) { setErr(e.message); }
-    finally { setSaving(false); }
+    } catch (e: any) { if (current()) setErr(e.message); }
+    finally { if (current()) { savingProfile.current = false; setSaving(false); } }
   };
 
   const categoryRatings = RATED_CATEGORIES.map(category => {
@@ -250,12 +283,7 @@ export const HumanProfilePage: React.FC = () => {
           {isMe ? (
             <>
               <button className="btn btn-sm" onClick={() => setAvatarOpen(true)}>Photo</button>
-              <button className="btn btn-primary btn-sm" onClick={() => {
-                setShowCountry(user?.profile.privacySettings?.showCountry ?? true);
-                setShowRecent(user?.profile.privacySettings?.showRecentGames ?? true);
-                setAllowChallenges(user?.profile.privacySettings?.allowChallenges ?? true);
-                setEditOpen(true);
-              }}>
+              <button className="btn btn-primary btn-sm" onClick={openProfileEditor}>
                 <Edit3 size={14} /> Edit Profile
               </button>
             </>
@@ -495,36 +523,36 @@ export const HumanProfilePage: React.FC = () => {
       )}
 
       {editOpen && isMe && (
-        <div className="modal-backdrop" onClick={() => setEditOpen(false)}>
+        <div className="modal-backdrop" onClick={closeProfileEditor}>
           <div role="dialog" aria-label="Edit Profile" className="modal-card profile-edit-card" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 440 }}>
             <h3 style={{ marginTop: 0 }}>Edit Profile</h3>
             <label className="label" htmlFor="edit-display-name">Display Name</label>
-            <input id="edit-display-name" className="input" value={dispName} onChange={(e) => setDispName(e.target.value)} maxLength={32} style={{ marginBottom: 10 }} />
+            <input id="edit-display-name" disabled={saving} className="input" value={dispName} onChange={(e) => setDispName(e.target.value)} maxLength={32} style={{ marginBottom: 10 }} />
             <label className="label" htmlFor="edit-biography">Biography (optional)</label>
-            <textarea id="edit-biography" className="textarea" rows={3} value={bio} onChange={(e) => setBio(e.target.value)} maxLength={240} placeholder="Favorite openings, goals, chess notes…" style={{ marginBottom: 10 }} />
+            <textarea id="edit-biography" disabled={saving} className="textarea" rows={3} value={bio} onChange={(e) => setBio(e.target.value)} maxLength={240} placeholder="Favorite openings, goals, chess notes…" style={{ marginBottom: 10 }} />
             <label className="label" htmlFor="edit-profile-country">Country / Region</label>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
               <CountryFlag code={countryCode} width={26} height={19} />
-              <select id="edit-profile-country" aria-label="Country / Region" className="select" value={countryCode} onChange={e => setCountryCode(e.target.value)}>
+              <select id="edit-profile-country" disabled={saving} aria-label="Country / Region" className="select" value={countryCode} onChange={e => setCountryCode(e.target.value)}>
                 {Object.entries(COUNTRY_NAMES).map(([code, name]) => <option key={code} value={code}>{name}</option>)}
               </select>
             </div>
             {countryCode === 'UN' && suggestCountryFromLocale() && (
-              <button className="btn btn-sm" type="button" style={{ marginBottom: 12 }} onClick={() => {const suggested = suggestCountryFromLocale(); if (suggested) setCountryCode(suggested.code);}}>
+              <button className="btn btn-sm" type="button" disabled={saving} style={{ marginBottom: 12 }} onClick={() => {const suggested = suggestCountryFromLocale(); if (suggested) setCountryCode(suggested.code);}}>
                 Use suggested region: {suggestCountryFromLocale()?.name}
               </button>
             )}
             <label className="tiny secondary" style={{ display: 'flex', gap: 7, alignItems: 'center', marginBottom: 6 }}>
-              <input type="checkbox" checked={showCountry} onChange={(e) => setShowCountry(e.target.checked)} /> Show country flag publicly
+              <input type="checkbox" disabled={saving} checked={showCountry} onChange={(e) => setShowCountry(e.target.checked)} /> Show country flag publicly
             </label>
             <label className="tiny secondary" style={{ display: 'flex', gap: 7, alignItems: 'center', marginBottom: 6 }}>
-              <input type="checkbox" checked={showRecent} onChange={(e) => setShowRecent(e.target.checked)} /> Allow others to view recent games
+              <input type="checkbox" disabled={saving} checked={showRecent} onChange={(e) => setShowRecent(e.target.checked)} /> Allow others to view recent games
             </label>
             <label className="tiny secondary" style={{ display: 'flex', gap: 7, alignItems: 'center', marginBottom: 14 }}>
-              <input type="checkbox" checked={allowChallenges} onChange={(e) => setAllowChallenges(e.target.checked)} /> Allow friend challenges
+              <input type="checkbox" disabled={saving} checked={allowChallenges} onChange={(e) => setAllowChallenges(e.target.checked)} /> Allow friend challenges
             </label>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-              <button className="btn" onClick={() => setEditOpen(false)}>Cancel</button>
+              <button className="btn" disabled={saving} onClick={closeProfileEditor}>Cancel</button>
               <button className="btn btn-primary" disabled={saving} onClick={saveProfile}>{saving ? 'Saving…' : 'Save'}</button>
             </div>
           </div>

@@ -1085,7 +1085,7 @@ export const PlayOnlinePage: React.FC = () => {
             <VoiceChessStatus controls={controls}/>
             {premoves.queue.length > 0 && (
               <div className="notice tiny" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap:6 }}>
-                <span>Premoves ({premoves.queue.length}/{gPrefs.premoveLimit}): {premoves.queue.map(p=>p.from+'→'+p.to+(p.promotion??'')).join(' · ')}</span>
+                <span>Premoves queued</span>
                 <button className="btn btn-sm btn-ghost" onClick={resetQueuedMoves}>Cancel All</button>
               </div>
             )}

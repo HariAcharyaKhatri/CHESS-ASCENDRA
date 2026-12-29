@@ -1,3 +1,4 @@
+import 'online_match_geometry.dart';
 import 'package:dartchess/dartchess.dart';
 import 'package:material_ui/material_ui.dart';
 import '../../domain/cosmetics/cosmetics_models.dart';
@@ -49,7 +50,6 @@ class ChessBoardWidget extends StatefulWidget {
   final bool allowPremove;
   final Board? premoveBoard;
   final Set<Square> premoveSquares;
-  final Map<Square, int> premoveOrder;
   final Square? premoveFrom;
   final Square? premoveTo;
   final void Function(Square from, Square to, Role? promotion)? onPremove;
@@ -87,7 +87,6 @@ class ChessBoardWidget extends StatefulWidget {
     this.allowPremove = false,
     this.premoveBoard,
     this.premoveSquares = const {},
-    this.premoveOrder = const {},
     this.premoveFrom,
     this.premoveTo,
     this.onPremove,
@@ -102,7 +101,7 @@ class ChessBoardWidget extends StatefulWidget {
 
 class _ChessBoardWidgetState extends State<ChessBoardWidget> with TickerProviderStateMixin {
   static const double _pieceScale = 0.96;
-  static const double _coordGutter = 13.0;
+  static const double _coordGutter = OnlineMatchGeometry.coordinateGutter;
 
   Square? _selectedSquare;
   Set<Square> _legalTargets = const {};
@@ -420,6 +419,7 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> with TickerProvider
         _animTo != null;
 
     return Container(
+      key: const ValueKey('chess-board-grid'),
       width: boardSide,
       height: boardSide,
       decoration: BoxDecoration(
@@ -441,7 +441,6 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> with TickerProvider
                       final isSelected = _selectedSquare == sq;
                       final isLast = widget.lastFrom == sq || widget.lastTo == sq;
                       final isPremoveSq = widget.premoveSquares.contains(sq) || widget.premoveFrom == sq || widget.premoveTo == sq;
-                      final premoveNumber = widget.premoveOrder[sq];
                       final isConfirmFrom = widget.confirmFrom == sq;
                       final isConfirmTo = widget.confirmTo == sq;
                       final numberLabel = widget.numberedSquares[sq];
@@ -589,18 +588,6 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> with TickerProvider
                                             child: _pieceWidget(piece, sqSize * _pieceScale),
                                           ),
                                   ),
-                                if (premoveNumber != null)
-                                  Positioned(right: 2, top: 2, child: IgnorePointer(
-                                    child: Container(
-                                      key: ValueKey('premove-order-${sq.name}'),
-                                      width: (sqSize * .42).clamp(17.0,24.0),
-                                      height: (sqSize * .42).clamp(17.0,24.0),
-                                      alignment: Alignment.center,
-                                      decoration: BoxDecoration(color: const Color(0xFF40116D),
-                                        shape: BoxShape.circle, border: Border.all(color: Colors.white,width: 1.5)),
-                                      child: Text('$premoveNumber',style: const TextStyle(color:Colors.white,fontWeight:FontWeight.w900,fontSize:11)),
-                                    ),
-                                  )),
                                 // Optional floating badge (Game Review quality indicator)
                                 if (widget.squareBadgeBuilder != null)
                                   if (widget.squareBadgeBuilder!(sq, sqSize) case final badge?)
@@ -772,12 +759,7 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> with TickerProvider
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final maxW = constraints.maxWidth;
-        final maxH = constraints.hasBoundedHeight ? constraints.maxHeight : maxW;
-        final boardSide = (maxW - _coordGutter < maxH - _coordGutter
-                ? maxW - _coordGutter
-                : maxH - _coordGutter)
-            .clamp(120.0, 900.0);
+        final boardSide = onlineBoardSide(constraints, coordinates: true);
 
         return Column(
           mainAxisSize: MainAxisSize.min,

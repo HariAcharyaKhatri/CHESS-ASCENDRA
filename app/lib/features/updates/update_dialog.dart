@@ -8,32 +8,69 @@ Future<void> showUpdateDialog(
   BuildContext context, {
   required UpdateCheckResult update,
   AppUpdateService? service,
-}) {
-  return showDialog<void>(
+}) async {
+  final updater = service ?? AppUpdateService();
+  Future<Object?>? dialogExit;
+  final path = await showDialog<String>(
     context: context,
     barrierDismissible: false,
-    builder: (_) => UpdateAvailableDialog(
-      update: update,
-      service: service ?? AppUpdateService(),
-    ),
+    builder: (dialogContext) {
+      dialogExit = ModalRoute.of(dialogContext)?.completed;
+      return UpdateAvailableDialog(
+        update: update,
+        service: updater,
+        onInstallRequested: (path) => Navigator.of(dialogContext).pop(path),
+      );
+    },
   );
+  if (path == null) return;
+  // Wait until the update dialog's exit animation has removed its overlay,
+  // then allow the underlying app screen to render before opening Android.
+  // Otherwise the native installer can capture a frame with the old popup.
+  final exit = dialogExit;
+  if (exit != null) {
+    await exit;
+  }
+  await WidgetsBinding.instance.endOfFrame;
+  if (!context.mounted) return;
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  final lifecycle = WidgetsBinding.instance.lifecycleState;
+  if ((lifecycle != null && lifecycle != AppLifecycleState.resumed) ||
+      ModalRoute.of(context)?.isCurrent == false ||
+      !AppUpdateService.canLaunchInstaller) {
+    messenger?.showSnackBar(const SnackBar(
+      content: Text('APK ready. Open Check for Updates when you are ready to install.'),
+    ));
+    return;
+  }
+  try {
+    await updater.installApk(path);
+  } catch (_) {
+    if (context.mounted) {
+      messenger?.showSnackBar(const SnackBar(
+        content: Text('Could not open Android installer. Check for Updates to retry.'),
+      ));
+    }
+  }
 }
 
 class UpdateAvailableDialog extends StatefulWidget {
   final UpdateCheckResult update;
   final AppUpdateService service;
+  final ValueChanged<String>? onInstallRequested;
 
   const UpdateAvailableDialog({
     super.key,
     required this.update,
     required this.service,
+    this.onInstallRequested,
   });
 
   @override
   State<UpdateAvailableDialog> createState() => _UpdateAvailableDialogState();
 }
 
-enum _UpdatePhase { idle, downloading, verifying, ready, checkingPermission, needsPermission, installing, installerOpened, error }
+enum _UpdatePhase { idle, downloading, verifying, ready, checkingPermission, needsPermission, installing, error }
 
 class _UpdateAvailableDialogState extends State<UpdateAvailableDialog> {
   _UpdatePhase _phase = _UpdatePhase.idle;
@@ -168,13 +205,18 @@ class _UpdateAvailableDialogState extends State<UpdateAvailableDialog> {
         _deferInstallation();
         return;
       }
-      // No asynchronous gap between the final guard and native invocation.
       setState(() => _phase = _UpdatePhase.installing);
+      final requestInstall = widget.onInstallRequested;
+      if (requestInstall != null) {
+        requestInstall(path);
+        return;
+      }
+      // The standalone widget is useful in tests/embedded flows. It does
+      // not claim installation success after the native dispatch.
       await widget.service.installApk(path);
-      if (!mounted) return;
-      // startActivity returning is not an installation confirmation. Keep
-      // the verified file and let the user reopen the Android prompt.
-      setState(() => _phase = _UpdatePhase.installerOpened);
+      if (mounted) {
+        _deferInstallation();
+      }
     } catch (e) {
       if (!mounted) return;
       if (!_canInstallHere) {
@@ -279,13 +321,6 @@ class _UpdateAvailableDialogState extends State<UpdateAvailableDialog> {
                   style: TextStyle(fontSize: 12, color: AscendraColors.mint, fontWeight: FontWeight.w600),
                 ),
               ],
-              if (_phase == _UpdatePhase.installerOpened) ...[
-                const SizedBox(height: 12),
-                const Text(
-                  'The verified APK is ready. Approve the Android install prompt. If it did not appear or you cancelled, tap Reopen Installer. Your update is not complete until Android installs it.',
-                  style: TextStyle(fontSize: 12, color: AscendraColors.mint),
-                ),
-              ],
               if (_phase == _UpdatePhase.error && _error != null) ...[
                 const SizedBox(height: 12),
                 Text(
@@ -323,11 +358,10 @@ class _UpdateAvailableDialogState extends State<UpdateAvailableDialog> {
             onPressed: _proceedAfterPermission,
             child: const Text('Allow & Install'),
           )
-        else if (_phase == _UpdatePhase.installing ||
-            _phase == _UpdatePhase.installerOpened)
-          ElevatedButton(
-            onPressed: isBusy ? null : _proceedAfterPermission,
-            child: const Text('Reopen Installer'),
+        else if (_phase == _UpdatePhase.installing)
+          const ElevatedButton(
+            onPressed: null,
+            child: Text('Opening installer…'),
           )
         else
           ElevatedButton(

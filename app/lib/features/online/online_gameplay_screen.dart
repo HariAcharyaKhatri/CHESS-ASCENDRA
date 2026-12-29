@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:dartchess/dartchess.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart' as foundation;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:socket_io_client/socket_io_client.dart' as io;
@@ -24,6 +25,7 @@ import '../../shared/widgets/ascendra_logo.dart';
 import '../../shared/widgets/chess_board_widget.dart';
 import '../../shared/widgets/chess_waiting_skeleton.dart';
 import '../../shared/widgets/matchmaking_waiting_screen.dart';
+import '../../shared/widgets/online_match_geometry.dart';
 import '../../shared/widgets/country_flag_widget.dart';
 import '../../shared/widgets/friend_challenge_mode.dart';
 import '../../shared/widgets/move_strip_widget.dart';
@@ -83,6 +85,22 @@ class MatchParticipant {
       isAi: raw['isAi'] == true,
       online: raw['online'] != false,
     );
+  }
+}
+
+/// Pure PGN normalization on a background isolate, not the rendering isolate.
+String normalizeOnlineResultPgn(({StoredMatchSummary match, Map<String, dynamic> metadata, Side side}) input) =>
+    GameHistoryEntry(input.match, metadata: input.metadata, playerSide: input.side).exportPgn ?? '';
+
+ChessGameController? rebuildOnlineResultTimeline(({String initialFen, String finalFen, List<String> moves}) input) {
+  try {
+    final rebuilt = ChessGameController(initialFen: input.initialFen, allowUndo: false, allowHints: false);
+    for (final uci in input.moves) {
+      if (!rebuilt.playUci(uci)) return null;
+    }
+    return rebuilt.fen == input.finalFen ? rebuilt : null;
+  } catch (_) {
+    return null;
   }
 }
 
@@ -218,6 +236,9 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
   Timer? _resultRecoveryTimer;
   PostGameResultData? _lastResultData;
   StoredMatchSummary? _lastCompletedSummary;
+  final _liveResult = foundation.ValueNotifier<PostGameResultData?>(null);
+  bool _resultModalVisible = false;
+  bool _resultModalPresented = false;
   MatchParticipant? _whiteParticipant;
   MatchParticipant? _blackParticipant;
   double? _ratingDeltaWhite;
@@ -271,7 +292,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       setState(() {});
     } else {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text(_premoves.isFull ? 'Premove queue full (${_premoves.limit}). Clear it to change your plan.' : 'That premove is not possible in the planned position.')));
+        content: Text(_premoves.isFull ? 'Clear premoves to change your plan.' : 'That premove is not possible in the planned position.')));
     }
   }
 
@@ -914,6 +935,12 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
           return;
         }
         if (rev > _lastRevision) _lastRevision = rev;
+        // The terminal handler reveals the result before reconstructing history.
+        if (data['status'] == 'completed' || data['status'] == 'aborted') {
+          _syncIdentityAndTimeControl(data);
+          _handleMatchEnded(data);
+          return;
+        }
         _applyParticipantsMap(data['participants']);
         _syncIdentityAndTimeControl(data);
         final fen = data['currentFen']?.toString();
@@ -1168,6 +1195,53 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     }
   }
 
+  void _presentPendingResult(Map data) {
+    if (!mounted || _lastResultData != null || !_identityConfirmed ||
+        ref.read(appStateProvider.notifier).localOwnerKey != _historyOwner) return;
+    final outcome = data['outcome']?.toString();
+    final reason = data['terminationReason']?.toString() ?? 'completed';
+    final draw = outcome == 'draw' || outcome == '1/2-1/2';
+    final whiteWon = outcome == 'white_win' || outcome == '1-0';
+    final blackWon = outcome == 'black_win' || outcome == '0-1';
+    if (!draw && !whiteWon && !blackWon) return;
+    final win = (_mySide == Side.white && whiteWon) || (_mySide == Side.black && blackWon);
+    final app = ref.read(appStateProvider);
+    final api = ref.read(appStateProvider.notifier).apiClient;
+    final mine = _mySide == Side.white ? _whiteParticipant : _blackParticipant;
+    final recordedBefore = data['status'] == 'completed'
+        ? data[_mySide == Side.white ? 'whiteRatingBefore' : 'blackRatingBefore'] : null;
+    final rating = recordedBefore is num && recordedBefore.isFinite
+        ? recordedBefore.round() : mine?.rating ?? app.ratingForTimeCategory(_activeTc.category)?.round();
+    String? avatar(MatchParticipant? p, bool mine) => api.participantAvatarUrl(
+      userId: p?.id, avatarVersion: p?.avatarVersion, avatarUrl: p?.avatarUrl,
+      isCurrentPlayer: mine, isAi: p?.isAi == true, thumb: false);
+    final preview = PostGameResultData(
+      title: draw ? 'Draw' : (win ? 'Victory' : 'Defeat'),
+      score: draw ? '1/2-1/2' : whiteWon ? '1-0' : '0-1',
+      terminationReason: formatTerminationReason(reason, isDraw: draw, isWin: win),
+      matchClassification: (_serverMatchMode ?? data['mode']) == 'ranked_online'
+          ? 'Ranked · ${_activeTc.label}' : (_serverMatchMode ?? data['mode']) == 'friend_online'
+              ? 'Friend · ${_activeTc.label}' : 'Casual · ${_activeTc.label}',
+      whiteName: _whiteParticipant?.displayName ?? (_mySide == Side.white ? app.username : 'White'),
+      blackName: _blackParticipant?.displayName ?? (_mySide == Side.black ? app.username : 'Black'),
+      whiteCountryCode: _whiteParticipant?.countryCode ?? (_mySide == Side.white ? app.countryCode : 'UN'),
+      blackCountryCode: _blackParticipant?.countryCode ?? (_mySide == Side.black ? app.countryCode : 'UN'),
+      whiteAvatarUrl: avatar(_whiteParticipant, _mySide == Side.white),
+      blackAvatarUrl: avatar(_blackParticipant, _mySide == Side.black),
+      whiteRatingText: _whiteParticipant?.rating?.toString(),
+      blackRatingText: _blackParticipant?.rating?.toString(),
+      whiteIsAi: _whiteParticipant?.isAi == true,
+      blackIsAi: _blackParticipant?.isAi == true,
+      isVictory: win, isDraw: draw, reducedMotion: app.reducedMotion,
+      ratingBefore: rating, settlementPending: true,
+      totalMoves: (((data['plyCount'] as num?)?.toInt() ?? _game.moves.length) / 2).ceil(),
+      pgn: '',
+    );
+    _lastResultData = preview;
+    _liveResult.value = preview;
+    if (ModalRoute.of(context)?.isCurrent != false) _openResultModal();
+  }
+
   void _handleTerminalPreview(Map data) {
     if (!mounted || _matchId == null ||
         (data['matchId'] ?? data['id'])?.toString() != _matchId || _endedBanner != null ||
@@ -1178,6 +1252,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     if (revision > 0 && revision < _lastRevision) return;
     final fen = data['currentFen']?.toString();
     if (fen == null || fen.isEmpty) return;
+    _presentPendingResult(data);
     final rawMoves = data['moves'];
     ChessGameController? confirmed;
     if (rawMoves is List && rawMoves.length == _game.moves.length + 1 && rawMoves.last is Map) {
@@ -1187,8 +1262,14 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
         if (probe?.fen == fen && _game.playUci(uci)) confirmed = _game;
       }
     }
-    final next = confirmed ?? _rebuildGameFromPayload(initialFen: data['initialFen']?.toString() ?? _game.initialFen,
-      currentFen: fen, rawMoves: rawMoves);
+    // A terminal event only needs the final board for presentation. The full
+    // replay is reconstructed off the UI thread when the durable result arrives.
+    ChessGameController next = confirmed ?? _game;
+    if (next.fen != fen) {
+      try {
+        next = ChessGameController(initialFen: fen, allowUndo: false, allowHints: false);
+      } catch (_) {}
+    }
     _clockTimer?.cancel();
     _clockElapsed.stop();
     _discTimer?.cancel();
@@ -1255,10 +1336,17 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
   }
 
   Future<void> _handleMatchEnded(Map data) async {
-    final endedMatchId = data['id']?.toString();
-    if (_matchId != null && endedMatchId != null && endedMatchId != _matchId) return;
+    if (!mounted || ref.read(appStateProvider.notifier).localOwnerKey != _historyOwner) return;
+    if (data['status'] == 'settling') {
+      _handleTerminalPreview(data);
+      return;
+    }
+    final endedMatchId = (data['id'] ?? data['matchId'])?.toString();
+    if (_matchId == null || endedMatchId != _matchId ||
+        (data['status'] != 'completed' && data['status'] != 'aborted')) return;
     if (_endedBanner != null || _processingFinalResult) return; // Idempotent.
     _processingFinalResult = true;
+    _presentPendingResult(data);
     _resultRecoveryTimer?.cancel();
 
     _resignFallbackTimer?.cancel();
@@ -1275,15 +1363,6 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
 
     final fen = data['currentFen']?.toString();
     final serverMoves = data['moves'];
-    if (fen != null && fen.isNotEmpty &&
-        (_game.fen != fen || (serverMoves is List && serverMoves.length != _game.moves.length))) {
-      _game = _rebuildGameFromPayload(
-        initialFen: data['initialFen']?.toString() ?? _game.initialFen,
-        currentFen: fen,
-        rawMoves: serverMoves,
-      );
-    }
-
     final outcome = data['outcome']?.toString() ?? '';
     final reason = data['terminationReason']?.toString() ?? 'completed';
     if (mounted) {
@@ -1295,7 +1374,29 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     }
     // Let the last position paint before export/opening/summary calculation.
     await WidgetsBinding.instance.endOfFrame;
-    if (!mounted) return;
+    if (!mounted || _matchId != endedMatchId ||
+        ref.read(appStateProvider.notifier).localOwnerKey != _historyOwner) return;
+    if (fen != null && fen.isNotEmpty &&
+        (_game.fen != fen || (serverMoves is List && serverMoves.length != _game.moves.length))) {
+      final initialFen = data['initialFen']?.toString() ?? _game.initialFen;
+      final moves = serverMoves is List
+          ? serverMoves.map((item) => (item is Map ? item['uci'] : item)?.toString() ?? '').toList()
+          : <String>[];
+      ChessGameController? rebuilt;
+      try {
+        rebuilt = await foundation.compute(rebuildOnlineResultTimeline,
+          (initialFen: initialFen, finalFen: fen, moves: moves));
+      } catch (_) {}
+      if (!mounted || _matchId != endedMatchId ||
+        ref.read(appStateProvider.notifier).localOwnerKey != _historyOwner) return;
+      if (rebuilt != null) {
+        _game = rebuilt;
+      } else {
+        try {
+          _game = ChessGameController(initialFen: fen, allowUndo: false, allowHints: false);
+        } catch (_) {}
+      }
+    }
     final isAbort = data['status'] == 'aborted' || outcome == 'aborted';
     final isDraw = !isAbort && (outcome.contains('draw') || outcome == '1/2-1/2');
     final whiteWon = outcome == 'white_win' || outcome == '1-0';
@@ -1369,11 +1470,19 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       terminationReason: reason, pgn: rawPgn, initialFen: _game.initialFen, finalFen: _game.fen,
       uciMoves: _game.uciMoves, playedAt: playedAt,
     );
-    final pgn = GameHistoryEntry(exportRecord, metadata: {
+    var pgn = rawPgn;
+    try {
+      final normalized = await foundation.compute(normalizeOnlineResultPgn, (match: exportRecord, metadata: <String, dynamic>{
       if (createdAt != null) 'createdAt': createdAt.toUtc().toIso8601String(),
       'initialSeconds': _activeTc.initialSeconds, 'incrementSeconds': _activeTc.incrementSeconds,
       'outcome': score,
-    }, playerSide: _mySide).exportPgn ?? '';
+      }, side: _mySide));
+      if (normalized.isNotEmpty) {
+        pgn = normalized;
+      }
+    } catch (_) {}
+    if (!mounted || _matchId != endedMatchId ||
+        ref.read(appStateProvider.notifier).localOwnerKey != _historyOwner) return;
     final opening = _matchOpeningName ??
         data['openingName']?.toString() ??
         GameReviewService.identifyOpening(_game.uciMoves);
@@ -1482,6 +1591,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       _lastResultData = resultData;
       _lastCompletedSummary = summary;
     });
+    _liveResult.value = resultData;
 
     if (!isAbort) unawaited(ref.read(appStateProvider.notifier).recordCompletedOnlineHistory(_historyOwner, summary).catchError((_) {}));
     if (ratingAfter != null) {
@@ -1491,7 +1601,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     }
     unawaited(ref.read(appStateProvider.notifier).refreshServerProfile());
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _openResultModal();
+      if (mounted && !_resultModalPresented && ModalRoute.of(context)?.isCurrent != false) _openResultModal();
     });
   }
 
@@ -1538,13 +1648,18 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
 
   void _openResultModal() {
     final resData = _lastResultData;
-    final summary = _lastCompletedSummary;
-    if (resData == null || summary == null) return;
+    if (resData == null || _resultModalVisible) return;
+    _resultModalVisible = true;
+    _resultModalPresented = true;
     final opponent = _mySide == Side.white ? _blackParticipant : _whiteParticipant;
-    showPostGameResultModal(
+    unawaited(showPostGameResultModal(
       context,
       data: resData,
+      liveData: _liveResult,
       onGameReview: () {
+        if (!mounted) return;
+        final summary = _lastCompletedSummary;
+        if (summary == null) return;
         Navigator.push(context, MaterialPageRoute(builder: (_) => GameReviewScreen(match: summary)));
       },
       // The server derives the previous opponent and requires human consent.
@@ -1553,6 +1668,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
           ? () => unawaited(_requestRematch(opponent))
           : null,
       onNewGame: () {
+        if (!mounted) return;
         Navigator.pushReplacement(
           context,
           MaterialPageRoute(
@@ -1560,11 +1676,14 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
           ),
         );
       },
-      onReturnHome: () => Navigator.of(context).popUntil((r) => r.isFirst),
+      onReturnHome: () {
+        if (mounted) Navigator.of(context).popUntil((r) => r.isFirst);
+      },
       opponentIsWhite: _mySide == Side.black,
       onViewOpponentProfile: opponent?.id == null
           ? null
           : () {
+              if (!mounted) return;
               if (opponent!.isAi) {
                 Navigator.push(context, MaterialPageRoute(builder: (_) => AiProfileScreen(aiIdentityId: opponent.id!)));
               } else {
@@ -1576,7 +1695,9 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                 );
               }
             },
-    );
+    ).whenComplete(() {
+      _resultModalVisible = false;
+    }));
   }
 
   void _startClock() {
@@ -1856,6 +1977,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
   @override
   void dispose() {
     _resultRecoveryTimer?.cancel();
+    _liveResult.dispose();
     _drawRequestTimer?.cancel();
     AppUpdateService.setActiveGame(false);
     WidgetsBinding.instance.removeObserver(this);
@@ -1901,8 +2023,11 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       isCurrentPlayer: isCurrentPlayer, isAi: participant?.isAi == true,
     );
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+    return SizedBox(
+      key: ValueKey(isCurrentPlayer ? 'live-current-player-row' : 'live-opponent-row'),
+      height: OnlineMatchGeometry.playerHeight(context),
+      child: Padding(
+      padding: OnlineMatchGeometry.playerPadding,
       child: Row(
         children: [
           PlayerAvatarWidget(
@@ -1917,6 +2042,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
           const SizedBox(width: 10),
           Expanded(
             child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
@@ -1999,6 +2125,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
           ),
         ],
       ),
+      ),
     );
   }
 
@@ -2025,17 +2152,20 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
         preparing: _pendingAiOfferId != null,
         unavailable: _connected && !_searching && _status.startsWith('Match unavailable'),
         connectionStatus: _status,
-        playerName: app.username.isNotEmpty ? app.username : app.displayName,
+        playerName: app.displayName.isNotEmpty ? app.displayName : app.username,
+        showCoordinates: app.showCoordinates,
+        playerFlag: CountryFlagWidget(countryCode: app.countryCode, width: 17, height: 12),
+        playerRating: app.ratingForTimeCategory(_activeTc.category)?.round(),
         playerAvatar: PlayerAvatarWidget(
           resolver: boot.resolver,
           armyId: app.cosmetics.avatarArmyId,
           pieceColor: app.cosmetics.avatarPieceColor,
           pieceRole: app.cosmetics.avatarPieceRole,
           frameColor: AscendraColors.gold,
-          size: 45,
+          size: 36,
           avatarUrl: api.participantAvatarUrl(userId: api.authenticatedUserId, isCurrentPlayer: true),
         ),
-        relic: RelicBadgeWidget(tier: myRelic, size: 18),
+        relic: RelicBadgeWidget(tier: myRelic, size: 16),
         onCancel: () {
           _roomPollTimer?.cancel();
           _searchTimer?.cancel();
@@ -2077,7 +2207,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       },
       child: Scaffold(
       appBar: AppBar(
-        toolbarHeight: 46,
+        toolbarHeight: OnlineMatchGeometry.headerHeight,
         title: Text(
           '${(_serverMatchMode == 'ranked_online' || (_serverMatchMode == null && widget.mode == 'ranked')) ? 'Ranked' : 'Casual'} • ${_activeTc.label}',
           style: const TextStyle(
@@ -2117,7 +2247,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
               CheckedPopupMenuItem(value: 'premove-single',checked: _premoves.limit == 1,
                 child: const Text('Single premove')),
               CheckedPopupMenuItem(value: 'premove-multiple',checked: _premoves.limit == 5,
-                child: const Text('Multiple premoves (up to 5)')),
+                child: const Text('Multiple premoves')),
             ],
           ),
           if (_endedBanner == null)
@@ -2149,7 +2279,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                   style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
                 ),
               ),
-              if ((_matchId != null && (!_connected || _waitingForPlayers)) || _endedBanner != null || _settlingResult)
+              if ((_matchId != null && !_connected && !_waitingForPlayers) || _endedBanner != null || _settlingResult)
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
                 child: Row(
@@ -2179,7 +2309,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                       const SizedBox(width: 8),
                       const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
                     ],
-                    if (_endedBanner != null && _lastResultData != null) ...[
+                    if (_lastResultData != null) ...[
                       const SizedBox(width: 8),
                       TextButton(
                         onPressed: _openResultModal,
@@ -2277,11 +2407,25 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                 ),
               )
             else ...[
-              TopMoveStrip(
-                moves: _game.moves,
-                labelAt: _game.moveLabelAt,
-                activeIndex: _game.moves.length - 1,
-              ),
+              if (_waitingForPlayers && _endedBanner == null)
+                SizedBox(
+                  height: OnlineMatchGeometry.stripHeight,
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      ChessWaitingSkeleton(compact: true, reducedMotion: app.reducedMotion),
+                      const SizedBox(width: 8),
+                      Flexible(child: Text(_status, maxLines: 1, overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600))),
+                    ],
+                  ),
+                )
+              else
+                TopMoveStrip(
+                  moves: _game.moves,
+                  labelAt: _game.moveLabelAt,
+                  activeIndex: _game.moves.length - 1,
+                ),
               _buildPlayerBar(
                 side: topSide,
                 isCurrentPlayer: topSide == _mySide,
@@ -2337,7 +2481,6 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                           allowPremove: _canInteract && _game.turn != _mySide,
                           premoveBoard: _premoves.isNotEmpty ? _premoves.projected(_game.board, _mySide) : null,
                           premoveSquares: {for (final move in _premoves.moves) ...[move.from,move.to]},
-                          premoveOrder: {for (var i=0;i<_premoves.moves.length;i++) _premoves.moves[i].to:i+1},
                           onPremove: _queuePremove,
                           onCancelPremove: () => setState(_premoves.clear),
                           lastFrom: visualGame.lastMove?.from,
@@ -2426,8 +2569,10 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                     ],
                   ),
                 ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(14, 4, 14, 10),
+              SizedBox(
+                height: OnlineMatchGeometry.footerHeight(context),
+                child: Padding(
+                padding: OnlineMatchGeometry.footerPadding,
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
@@ -2480,6 +2625,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                       ],
                     ),
                   ],
+                ),
                 ),
               ),
             ],

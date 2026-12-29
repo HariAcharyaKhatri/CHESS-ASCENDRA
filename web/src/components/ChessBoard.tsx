@@ -413,8 +413,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
             const piece = boardPiece(sq);
             const isLight = (FILES.indexOf(f) + RANKS.indexOf(r)) % 2 === 0;
             const isLast = lastMove && (lastMove.from === sq || lastMove.to === sq);
-            const preIndices = queued.flatMap((m,i) => m.from === sq || m.to === sq ? [i+1] : []);
-            const isPre = preIndices.length > 0;
+            const isPre = queued.some(m => m.from === sq || m.to === sq);
             const isPreDest = queued.some(m => m.to === sq);
             const isSel = selected === sq;
             const isChk = kingInCheckSq === sq;
@@ -456,7 +455,6 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                     draggable={false}
                   />
                 )}
-                {queued.length > 1 && isPre && <span className="premove-number" aria-label={`Premove ${preIndices.join(', ')}`}>{preIndices.join(',')}</span>}
                 {target && !target.capture && <span className="legal-dot" />}
                 {target && target.capture && <span className="legal-ring" />}
                 {squareBadge && squareBadge.square === sq && (

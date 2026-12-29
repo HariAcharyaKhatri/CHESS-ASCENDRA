@@ -3,7 +3,9 @@ import { Chess, type Square, type PieceSymbol, type Color } from 'chess.js';
 /** Client intent queue; never changes the authoritative game or clock. */
 export interface Premove { from: string; to: string; promotion?: string; }
 export interface ProjectedPiece { color: Color; type: PieceSymbol; }
-export const MAX_PREMOVES = 5;
+// The persisted value 5 identifies multiple-premove mode, not a quantity.
+// Retain a generous internal memory/work guard without a visible game limit.
+export const MAX_PREMOVES = 256;
 const square = /^[a-h][1-8]$/;
 
 export function projectPremoves(fen: string, queue: readonly Premove[]): Map<string, ProjectedPiece> {
@@ -52,7 +54,7 @@ export function plausiblePremove(piece: ProjectedPiece, m: Premove): boolean {
 
 export function enqueuePremove(fen: string, current: readonly Premove[], move: Premove, color: Color, limit: 1 | 5): Premove[] {
   const prefix = limit === 1 ? [] : current;
-  if (prefix.length >= limit) return [...current];
+  if (prefix.length >= (limit === 1 ? 1 : MAX_PREMOVES)) return [...current];
   const piece = projectPremoves(fen, prefix).get(move.from);
   if (!piece || piece.color !== color || !plausiblePremove(piece, move)) return [...current];
   const isPromotion = piece.type === 'p' && (move.to[1] === (color === 'w' ? '8' : '1'));

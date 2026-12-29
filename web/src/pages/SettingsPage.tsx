@@ -397,7 +397,7 @@ export const SettingsPage: React.FC = () => {
               <div>
                 <label className="label">Premove queue</label>
                 <select className="select" aria-label="Premove queue size" value={gPrefs.premoveLimit} disabled={!gPrefs.enablePremoves} onChange={e => updateGPrefs({ premoveLimit: e.target.value === '5' ? 5 : 1 })}>
-                  <option value={1}>Single premove</option><option value={5}>Multiple premoves (up to five)</option>
+                  <option value={1}>Single premove</option><option value={5}>Multiple premoves</option>
                 </select>
               </div>
               {vibrationSupported() && <label className="settings-toggle-row">

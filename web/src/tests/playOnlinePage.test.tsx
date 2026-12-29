@@ -123,7 +123,7 @@ describe('PlayOnlinePage regressions', () => {
     game.move('e4');emit('match:moved',{match:snapshot(2)});
     fireEvent.click(screen.getByText('Queue Nf3'));
     fireEvent.click(screen.getByText('Queue Ng1'));
-    expect(screen.getByText(/Premoves \(2\/5\)/)).toBeTruthy();
+    expect(screen.getByText('Premoves queued')).toBeTruthy();
     game.move('e5');emit('match:moved',{match:snapshot(3)});
     emit('match:moved',{match:snapshot(3)}); // duplicate event
     expect(mocks.emitter.mock.calls.filter(c=>c[0]==='match:move').map(c=>c[1].uci)).toEqual(['e2e4','g1f3']);
@@ -133,7 +133,7 @@ describe('PlayOnlinePage regressions', () => {
     game.move('Ng1');emit('match:moved',{match:snapshot(6)});
     fireEvent.click(screen.getByText('Queue Nf3'));
     game.move('Nf6');emit('match:state',snapshot(7)); // reconnect snapshot, not move
-    expect(screen.queryByText(/Premoves \(1\/5\)/)).toBeNull();
+    expect(screen.queryByText('Premoves queued')).toBeNull();
     expect(mocks.emitter.mock.calls.filter(c=>c[0]==='match:move')).toHaveLength(3);
     expect(mocks.emitter.mock.calls.filter(c=>c[0]==='match:move').map(c=>c[1].expectedPly)).toEqual([0,2,4]);
   });
@@ -147,9 +147,9 @@ describe('PlayOnlinePage regressions', () => {
     emit('match:state',snapshot(1));
     fireEvent.click(screen.getByText('Queue Nf3'));
     fireEvent.click(screen.getByText('Queue Ng1'));
-    expect(screen.getByText(/Premoves \(2\/5\)/)).toBeTruthy();
+    expect(screen.getByText('Premoves queued')).toBeTruthy();
     game.move('Qe2+');emit('match:moved',snapshot(2));
-    expect(screen.queryByText(/Premoves \(/)).toBeNull();
+    expect(screen.queryByText('Premoves queued')).toBeNull();
     expect(mocks.emitter.mock.calls.filter(c=>c[0]==='match:move')).toHaveLength(0);
   });
 
@@ -165,12 +165,12 @@ describe('PlayOnlinePage regressions', () => {
     expect(screen.getAllByRole('switch').length).toBeLessThanOrEqual(5);
     const size=screen.getByRole('combobox',{name:'Premove queue size'});
     fireEvent.change(size,{target:{value:'5'}});
-    expect(screen.queryByText(/Premoves \(1\/1\)/)).toBeNull();
+    expect(screen.queryByText('Premoves queued')).toBeNull();
     fireEvent.click(screen.getByText('Queue Nf3'));
     fireEvent.click(screen.getByText('Queue Ng1'));
-    expect(screen.getByText(/Premoves \(2\/5\)/)).toBeTruthy();
+    expect(screen.getByText('Premoves queued')).toBeTruthy();
     fireEvent.click(screen.getByRole('switch',{name:'Premove'}));
-    expect(screen.queryByText(/Premoves \(2\/5\)/)).toBeNull();
+    expect(screen.queryByText('Premoves queued')).toBeNull();
     expect((size as HTMLSelectElement).disabled).toBe(true);
   });
 

@@ -1,4 +1,5 @@
 import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart' as foundation;
 import 'package:material_ui/material_ui.dart';
 
 import 'country_flag_widget.dart';
@@ -99,6 +100,7 @@ class PostGameResultData {
   final int xpAwarded, apAwarded;
   final String? rewardNote;
   final bool ratingPending;
+  final bool settlementPending;
   final String? openingName,
       durationText,
       unlockedArmyName,
@@ -138,6 +140,7 @@ class PostGameResultData {
     this.ratingAfter,
     this.ratingCategory,
     this.ratingPending = false,
+    this.settlementPending = false,
     this.xpAwarded = 0,
     this.apAwarded = 0,
     this.rewardNote,
@@ -157,6 +160,7 @@ class PostGameResultData {
 Future<void> showPostGameResultModal(
   BuildContext context, {
   required PostGameResultData data,
+  foundation.ValueListenable<PostGameResultData?>? liveData,
   required VoidCallback onGameReview,
   VoidCallback? onRematch,
   String rematchLabel = 'Rematch',
@@ -177,6 +181,7 @@ Future<void> showPostGameResultModal(
     animationStyle: reduce ? AnimationStyle.noAnimation : null,
     barrierColor: Colors.black.withValues(alpha: 0.48),
     builder: (ctx) {
+      Widget content(PostGameResultData data) {
       final s = Theme.of(ctx).colorScheme;
       final draw = data.isDraw ?? data.title.toLowerCase().contains('draw');
       final abort = data.isAbort || data.title.toLowerCase().contains('abort');
@@ -200,13 +205,14 @@ Future<void> showPostGameResultModal(
       final hasUnlock =
           data.unlockedArmyName != null || data.unlockedOpponentName != null;
       final hasRating =
-          !abort && data.ratingBefore != null && data.ratingAfter != null;
+          !abort && !data.settlementPending && data.ratingBefore != null && data.ratingAfter != null;
       final score = abort
           ? '—'
           : data.score == '1/2-1/2'
           ? '½ – ½'
           : data.score.replaceAll('-', ' – ');
       void run(VoidCallback cb) {
+        if (data.settlementPending) return;
         Navigator.pop(ctx);
         cb();
       }
@@ -257,7 +263,7 @@ Future<void> showPostGameResultModal(
                   onContinue: onContinue == null ? null : () => run(onContinue),
                   continueLabel: continueLabel,
                   opponentIsWhite: opponentIsWhite,
-                  onViewOpponentProfile: onViewOpponentProfile == null
+                  onViewOpponentProfile: data.settlementPending || onViewOpponentProfile == null
                       ? null
                       : () => run(onViewOpponentProfile),
                   onCopyPgn: copyPgn,
@@ -379,9 +385,13 @@ Future<void> showPostGameResultModal(
                 ),
             ],
           ),
-          if (hasRating ||
+          if (data.settlementPending) ...[
+            const Divider(height: 25),
+            _PendingSettlement(data: data),
+          ],
+          if (!data.settlementPending && (hasRating ||
               data.ratingPending ||
-              (!abort && (data.xpAwarded > 0 || data.apAwarded > 0))) ...[
+              (!abort && (data.xpAwarded > 0 || data.apAwarded > 0)))) ...[
             const Divider(height: 25),
             if (hasRating)
               _RatingTransition(
@@ -486,6 +496,7 @@ Future<void> showPostGameResultModal(
               ),
             ],
           ],
+          if (!data.settlementPending) ...[
           const SizedBox(height: 20),
           FilledButton.icon(
             icon: Icon(
@@ -550,6 +561,7 @@ Future<void> showPostGameResultModal(
 
               ],
             ),
+          ],
         ],
       );
       return Dialog(
@@ -576,7 +588,34 @@ Future<void> showPostGameResultModal(
           ),
         ),
       );
+      }
+      if (liveData == null) return content(data);
+      return ValueListenableBuilder<PostGameResultData?>(
+        valueListenable: liveData,
+        builder: (_, value, _) => content(value ?? data),
+      );
     },
+  );
+}
+
+class _PendingSettlement extends StatelessWidget {
+  final PostGameResultData data;
+  final bool victoryStyle;
+  const _PendingSettlement({required this.data, this.victoryStyle = false});
+  @override
+  Widget build(BuildContext context) => Semantics(
+    liveRegion: true,
+    child: Column(
+      children: [
+        if (data.ratingBefore != null)
+          Text('Current rating: ${data.ratingBefore}',
+            style: TextStyle(fontWeight: FontWeight.w700, color: victoryStyle ? _victoryCream : null)),
+        const SizedBox(height: 6),
+        Text('Saving result… Rating and rewards will appear once confirmed.',
+          style: TextStyle(color: victoryStyle ? _victoryMuted : null),
+          textAlign: TextAlign.center),
+      ],
+    ),
   );
 }
 
@@ -618,8 +657,8 @@ class _VictoryResultBody extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final campaignContinue = data.isCampaign && onContinue != null;
-    final hasRating = data.ratingBefore != null && data.ratingAfter != null;
-    final hasRewards = data.xpAwarded > 0 || data.apAwarded > 0;
+    final hasRating = !data.settlementPending && data.ratingBefore != null && data.ratingAfter != null;
+    final hasRewards = !data.settlementPending && (data.xpAwarded > 0 || data.apAwarded > 0);
     final hasUnlock =
         data.unlockedArmyName != null || data.unlockedOpponentName != null;
     final whiteWon = data.score == '1-0';
@@ -758,7 +797,11 @@ class _VictoryResultBody extends StatelessWidget {
                   ],
                 ],
               ),
-              if (hasRating || data.ratingPending) ...[
+              if (data.settlementPending) ...[
+                const Divider(height: 20, color: _victoryBorder),
+                _PendingSettlement(data: data, victoryStyle: true),
+              ],
+              if (!data.settlementPending && (hasRating || data.ratingPending)) ...[
                 const Divider(height: 20, color: _victoryBorder),
                 if (hasRating)
                   _RatingTransition(
@@ -832,6 +875,7 @@ class _VictoryResultBody extends StatelessWidget {
                   ),
                 ),
               ],
+              if (!data.settlementPending) ...[
               const SizedBox(height: 12),
               DecoratedBox(
                 decoration: BoxDecoration(
@@ -918,6 +962,7 @@ class _VictoryResultBody extends StatelessWidget {
                     ),
                 ],
               ),
+              ],
 
             ],
           ),
@@ -1490,7 +1535,8 @@ class _RatingTransition extends StatelessWidget {
             begin: reduce ? after.toDouble() : before.toDouble(),
             end: after.toDouble(),
           ),
-          duration: reduce ? Duration.zero : const Duration(milliseconds: 450),
+          duration: reduce ? Duration.zero : const Duration(milliseconds: 650),
+          curve: Curves.easeOutCubic,
           builder: (_, value, _) => Text(
             '$before → ${value.round()}',
             style: TextStyle(
@@ -1529,7 +1575,8 @@ class _RewardNumber extends StatelessWidget {
   @override
   Widget build(BuildContext context) => TweenAnimationBuilder<double>(
     tween: Tween(begin: reduce ? value.toDouble() : 0, end: value.toDouble()),
-    duration: reduce ? Duration.zero : const Duration(milliseconds: 420),
+    duration: reduce ? Duration.zero : const Duration(milliseconds: 600),
+    curve: Curves.easeOutCubic,
     builder: (_, n, _) => Text(
       '+${n.round()} $label',
       style: TextStyle(

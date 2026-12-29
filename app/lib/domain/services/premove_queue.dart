@@ -11,12 +11,14 @@ class QueuedPremove {
 /// Projection applies ONLY the user's future moves. Opponent responses, check,
 /// castling rights and en passant are resolved against fresh authoritative FEN.
 class PremoveQueue {
-  static const capacity = 5;
+  // Persisted 5 is a legacy marker for the multiple-premove mode, not a count.
+  static const capacity = 256; // Internal memory/work guard, not a gameplay setting.
+  static const multipleMode = 5;
   int _limit;
-  PremoveQueue({int limit=1}): _limit = limit == capacity ? capacity : 1;
+  PremoveQueue({int limit=1}): _limit = limit == multipleMode ? multipleMode : 1;
   int get limit => _limit;
   void setLimit(int value) {
-    final next = value == capacity ? capacity : 1;
+    final next = value == multipleMode ? multipleMode : 1;
     if (next != _limit) {
       clear();
       _limit = next;
@@ -27,7 +29,7 @@ class PremoveQueue {
   List<QueuedPremove> get moves => List.unmodifiable(_moves);
   bool get isEmpty => _moves.isEmpty;
   bool get isNotEmpty => _moves.isNotEmpty;
-  bool get isFull => _moves.length >= _limit;
+  bool get isFull => _moves.length >= (_limit == 1 ? 1 : capacity);
   void clear() => _moves.clear();
 
   Board projected(Board board, Side side) {

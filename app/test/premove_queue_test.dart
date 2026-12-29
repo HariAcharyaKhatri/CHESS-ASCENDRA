@@ -12,7 +12,7 @@ QueuedPremove move(String uci) {
 }
 
 void main() {
-  test('Default single, opt-in five, projected own pieces and bounded queue', () {
+  test('Default single, multiple beyond five, projected own pieces and bounded queue', () {
     final q=PremoveQueue();
     final b=Chess.initial.board;
     expect(q.enqueue(b,Side.white,move('e2e4')),isTrue);
@@ -22,13 +22,24 @@ void main() {
     for(final uci in ['e2e4','e4e5','g1f3','f3h4','h4g6']) {
       expect(q.enqueue(b,Side.white,move(uci)),isTrue,reason:uci);
     }
-    expect(q.isFull,isTrue);
-    expect(q.enqueue(b,Side.white,move('b1c3')),isFalse);
+    expect(q.isFull,isFalse);
+    expect(q.enqueue(b,Side.white,move('b1c3')),isTrue);
+    expect(q.moves.length,6);
     final projected=q.projected(b,Side.white);
     expect(projected.pieceAt(Square.e5)?.role,Role.pawn);
     expect(projected.pieceAt(Square.g6)?.role,Role.knight);
     expect(b.pieceAt(Square.e2)?.role,Role.pawn);
     expect(b.pieceAt(Square.g1)?.role,Role.knight);
+  });
+
+  test('Safety guard bounds long repeated projected cycles', () {
+    final q = PremoveQueue(limit:5);
+    final b = Chess.initial.board;
+    for (var i = 0; i < PremoveQueue.capacity; i++) {
+      expect(q.enqueue(b, Side.white, move(i.isEven ? 'g1f3' : 'f3g1')), isTrue);
+    }
+    expect(q.isFull, isTrue);
+    expect(q.enqueue(b, Side.white, move('g1f3')), isFalse);
   });
 
   test('Exactly one premove per contiguous opponent turn; no leapfrog or stale move', () {
@@ -91,7 +102,6 @@ void main() {
         showCoordinates:false,flipped:flipped,interactive:false,allowPremove:true,
         premoveBoard:q.projected(b,Side.white),
         premoveSquares:{for(final p in q.moves)...[p.from,p.to]},
-        premoveOrder:{for(var i=0;i<q.moves.length;i++) q.moves[i].to:i+1},
         legalDestinationsFor:(_)=>{},isPromotionMove:(_,_ )=>false,
         onPremove:(a,z,p)=>setState(()=>q.enqueue(b,Side.white,QueuedPremove(a,z,p))),
       ));
@@ -106,14 +116,12 @@ void main() {
     await tester.tapAt(at(Square.e4));await tester.pump();
     await tester.tapAt(at(Square.e5));await tester.pump();
     expect(q.moves.map((p)=>p.uci),['e2e4','e4e5']);
-    expect(find.byKey(const ValueKey('premove-order-e4')),findsOneWidget);
-    final marker=find.byKey(const ValueKey('premove-order-e5'));
-    expect(marker,findsOneWidget);
-    final before=tester.getCenter(marker);
+    expect(find.byKey(const ValueKey('premove-order-e4')),findsNothing);
+    expect(find.byKey(const ValueKey('premove-order-e5')),findsNothing);
+    expect(tester.widget<ChessBoardWidget>(board).premoveSquares, containsAll([Square.e2, Square.e4, Square.e5]));
     repaint(()=>flipped=true);
     await tester.pump();
-    expect(marker,findsOneWidget);
-    expect(tester.getCenter(marker),isNot(before));
+    expect(tester.widget<ChessBoardWidget>(board).premoveSquares, containsAll([Square.e2, Square.e4, Square.e5]));
     expect(q.moves.map((p)=>p.uci),['e2e4','e4e5']);
     expect(tester.takeException(),isNull);
   });

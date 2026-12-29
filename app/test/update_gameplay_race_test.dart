@@ -12,6 +12,7 @@ class _DeferredUpdater extends AppUpdateService {
   int installs = 0;
   bool cached = false;
   bool verified = true;
+  VoidCallback? onInstall;
 
   @override
   Future<File?> findVerifiedApk({
@@ -40,6 +41,7 @@ class _DeferredUpdater extends AppUpdateService {
   Future<void> installApk(String filePath) async {
     expect(filePath, '/tmp/verified.apk');
     installs++;
+    onInstall?.call();
   }
 }
 
@@ -137,25 +139,54 @@ void main() {
     expect(updater.installs, 1);
   });
 
-  testWidgets('verified cached APK can reopen installer without download or success claim', (tester) async {
+  testWidgets('native installer dispatch dismisses update dialog; recheck reuses verified APK', (tester) async {
     final updater = _DeferredUpdater()..cached = true;
     updater.permission.complete(true);
-    await tester.pumpWidget(MaterialApp(home: Scaffold(body:
-      UpdateAvailableDialog(update: _result, service: updater),
+    updater.onInstall = () => expect(find.text('Update Available'), findsNothing);
+    await tester.pumpWidget(MaterialApp(home: Builder(
+      builder: (context) => Scaffold(body: TextButton(
+        onPressed: () => showUpdateDialog(context, update: _result, service: updater),
+        child: const Text('Check again'),
+      )),
     )));
+    await tester.tap(find.text('Check again'));
     await tester.pumpAndSettle();
     expect(find.text('Update Now'), findsNothing);
     expect(find.text('Install APK'), findsOneWidget);
     await tester.tap(find.text('Install APK'));
     await tester.pumpAndSettle();
     expect(updater.installs, 1);
+    expect(find.text('Update Available'), findsNothing);
     expect(find.text('Done'), findsNothing);
-    expect(find.text('Reopen Installer'), findsOneWidget);
-    expect(find.textContaining('Your update is not complete'), findsOneWidget);
-    await tester.tap(find.text('Reopen Installer'));
+    // Simulate returning from a cancelled native installer. The user can
+    // reopen via Check for Updates, without another APK download.
+    await tester.tap(find.text('Check again'));
+    await tester.pumpAndSettle();
+    expect(find.text('Install APK'), findsOneWidget);
+    await tester.tap(find.text('Install APK'));
     await tester.pumpAndSettle();
     expect(updater.installs, 2);
+    expect(find.text('Update Available'), findsNothing);
     expect(updater.download.isCompleted, isFalse);
+  });
+
+  testWidgets('match starts while update dialog exits: do not launch installer', (tester) async {
+    final updater = _DeferredUpdater()..cached = true;
+    updater.permission.complete(true);
+    await tester.pumpWidget(MaterialApp(home: Builder(
+      builder: (context) => Scaffold(body: TextButton(
+        onPressed: () => showUpdateDialog(context, update: _result, service: updater),
+        child: const Text('Check'),
+      )),
+    )));
+    await tester.tap(find.text('Check'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Install APK'));
+    await tester.pump(); // verified, begins closing dialog
+    AppUpdateService.setActiveGame(true);
+    await tester.pumpAndSettle();
+    expect(updater.installs, 0);
+    expect(find.text('Update Available'), findsNothing);
   });
 
   testWidgets('missing or altered cached APK requires download, not installer', (tester) async {

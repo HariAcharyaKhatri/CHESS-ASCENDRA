@@ -166,6 +166,10 @@ class AppUpdateService {
   static bool _isInActiveGame = false;
   static int _pendingMatchTransitions = 0;
   static bool _installerLaunching = false;
+  // A dialog may still hold a verified path, and Android can keep reading
+  // a granted URI after the launcher returns. Never prune a claimed APK in
+  // this process (successful app updates start a fresh process).
+  static final Set<String> _claimedApkPaths = {};
 
   static bool get isInstallerLaunching => _installerLaunching;
   static bool get canLaunchInstaller =>
@@ -354,10 +358,12 @@ class AppUpdateService {
     if (installed == null) return null;
     final latest = await fetchLatestManifest();
     if (latest == null) return null;
+    final asset = latest.pickBestAsset(installed.supportedAbis);
+    await pruneObsoleteApks(installed: installed, asset: asset);
     return UpdateCheckResult(
       installed: installed,
       latest: latest,
-      recommendedAsset: latest.pickBestAsset(installed.supportedAbis),
+      recommendedAsset: asset,
       hasUpdate: evaluateHasUpdate(installed: installed, latest: latest),
     );
   }
@@ -399,6 +405,43 @@ class AppUpdateService {
     return File('${installed.updatesDir}/chess-ascendra-${asset.sha256.toLowerCase()}.apk');
   }
 
+  /// Keep the current release and every path claimed by a live dialog or
+  /// installer. Only clean old digest-named files, never staging directories,
+  /// other cache contents, or recently downloaded packages. The age grace
+  /// also protects an installer whose originating process was reclaimed.
+  Future<void> pruneObsoleteApks({
+    required InstalledAppVersion installed,
+    required ReleaseAssetInfo asset,
+    DateTime? now,
+  }) async {
+    final keep = _cachedApk(installed, asset);
+    if (keep == null) return;
+    final cutoff = (now ?? DateTime.now()).subtract(const Duration(hours: 1));
+    final pattern = RegExp(r'^chess-ascendra-[a-f0-9]{64}\.apk$');
+    try {
+      final directory = Directory(installed.updatesDir);
+      if (!await directory.exists()) return;
+      await for (final entry in directory.list(followLinks: false)) {
+        if (entry is! File ||
+            !pattern.hasMatch(entry.uri.pathSegments.last) ||
+            entry.path == keep.path ||
+            _claimedApkPaths.contains(entry.path)) {
+          continue;
+        }
+        try {
+          if ((await entry.lastModified()).isBefore(cutoff) &&
+              !_claimedApkPaths.contains(entry.path)) {
+            // Check and remove synchronously: no other Dart task can claim
+            // this path between our final check and deletion.
+            entry.deleteSync();
+          }
+        } catch (_) {
+          // Cache cleanup is best effort; never block an update on it.
+        }
+      }
+    } catch (_) {}
+  }
+
   Future<bool> verifyDownloadedApk({
     required InstalledAppVersion installed,
     required ReleaseAssetInfo asset,
@@ -406,6 +449,7 @@ class AppUpdateService {
   }) async {
     final file = _cachedApk(installed, asset);
     if (file == null || file.path != filePath) return false;
+    _claimedApkPaths.add(file.path);
     try {
       if (!file.existsSync() ||
           (asset.sizeBytes > 0 && file.lengthSync() != asset.sizeBytes)) {
@@ -448,6 +492,7 @@ class AppUpdateService {
     final cached = await findVerifiedApk(installed: installed, asset: asset);
     if (cached != null) return cached;
     final dest = _cachedApk(installed, asset)!;
+    _claimedApkPaths.add(dest.path);
     // Only publish a complete verified file. A cancelled download cannot
     // truncate an APK another dialog has already verified.
     final stagingDir = dir.createTempSync('download-');

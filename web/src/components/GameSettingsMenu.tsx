@@ -29,7 +29,7 @@ export const GameSettingsMenu: React.FC<Props> = ({controls:c,premovesSupported=
         <select aria-label="Premove queue size" className="select" value={c.prefs.premoveLimit} disabled={!c.prefs.enablePremoves}
           onChange={e=>c.updatePrefs({premoveLimit:e.target.value==='5'?5:1})}>
           <option value={1}>Single move</option>
-          <option value={5}>Up to 5 moves</option>
+          <option value={5}>Multiple moves</option>
         </select>
         <small>One queued move executes per turn, if still legal.</small>
       </label>}

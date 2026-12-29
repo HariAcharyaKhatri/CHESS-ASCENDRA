@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { Chess } from 'chess.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { classifyTimeControl } from '../chess/timeCategory';
-import { enqueuePremove, projectPremoves, resolvePremove, type Premove } from '../chess/premove';
+import { MAX_PREMOVES, enqueuePremove, projectPremoves, resolvePremove, type Premove } from '../chess/premove';
 import { resolveVoiceMove } from '../chess/voiceMoves';
 import { ChessBoard } from '../components/ChessBoard';
 
@@ -30,7 +30,16 @@ describe('Phase 12 time category, premove and voice legal commands',()=>{
     expect(key(resolvePremove(g.fen(),queue[0],'w')!)).toBe('g1f3');
     expect(resolvePremove(g.fen(),queue[1],'w')).toBeNull();
     expect(enqueuePremove(g.fen(),queue,{from:'a2',to:'a3'},'w',1)).toHaveLength(1);
-    expect(enqueuePremove(g.fen(),[...queue,{from:'a2',to:'a3'},{from:'b2',to:'b3'},{from:'c2',to:'c3'}],{from:'d2',to:'d3'},'w',5)).toHaveLength(5);
+    expect(enqueuePremove(g.fen(),[...queue,{from:'a2',to:'a3'},{from:'b2',to:'b3'},{from:'c2',to:'c3'}],{from:'d2',to:'d3'},'w',5)).toHaveLength(6);
+  });
+  it('bounds repeated queued cycles only at the internal guard, not at five',()=>{
+    const g=new Chess();
+    let queue:Premove[]=[];
+    for(let i=0;i<MAX_PREMOVES;i++) {
+      queue=enqueuePremove(g.fen(),queue,i%2===0?{from:'g1',to:'f3'}:{from:'f3',to:'g1'},'w',5);
+      expect(queue).toHaveLength(i+1);
+    }
+    expect(enqueuePremove(g.fen(),queue,{from:'g1',to:'f3'},'w',5)).toHaveLength(MAX_PREMOVES);
   });
   it('requires explicit promotion and confirms castling/capture legal after the opponent move',()=>{
     const promo='4k3/P7/8/8/8/8/8/4K3 w - - 0 1';
@@ -55,7 +64,7 @@ describe('Phase 12 time category, premove and voice legal commands',()=>{
     expect(resolveVoiceMove('4k3/P7/8/8/8/8/8/4K3 w - - 0 1','pawn alpha eight promote to rook').map(key)).toEqual(['a7a8r']);
     expect(resolveVoiceMove('4k3/8/8/3p4/4P3/8/8/4K3 w - - 0 1','pawn takes delta five').map(key)).toEqual(['e4d5']);
   });
-  it('taps queue a premove, cancels on Escape/right click, previews numbered dependent intents',()=>{
+  it('taps queue a premove, cancels on Escape/right click, previews dependent intents without numbered badges',()=>{
     const game=new Chess();game.move('e4');
     const onPremove=vi.fn(),cancel=vi.fn();
     const view=render(<ChessBoard fen={game.fen()} interactive={false} allowPremove onPremove={onPremove} onCancelPremove={cancel}/>);
@@ -63,7 +72,7 @@ describe('Phase 12 time category, premove and voice legal commands',()=>{
     fireEvent.click(sq('g1'));fireEvent.click(sq('f3'));
     expect(onPremove).toHaveBeenCalledWith('g1','f3',undefined);
     view.rerender(<ChessBoard fen={game.fen()} interactive={false} allowPremove premoves={[{from:'g1',to:'f3'},{from:'f3',to:'g1'}]} projectQueuedMoves onCancelPremove={cancel}/>);
-    expect(screen.getAllByLabelText(/Premove /).length).toBeGreaterThan(0);
+    expect(view.container.querySelectorAll('.premove-number')).toHaveLength(0);
     expect(sq('f3').classList.contains('premove-destination')).toBe(true);
     expect(sq('g1').classList.contains('premove-destination')).toBe(true);
     fireEvent.keyDown(window,{key:'Escape'});

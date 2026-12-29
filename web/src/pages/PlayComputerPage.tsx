@@ -401,7 +401,7 @@ export const PlayComputerPage: React.FC = () => {
               <button className="btn btn-danger btn-sm" onClick={()=>setResignPrompt(true)}><Flag size={14}/> Resign</button>
             )}
             <VoiceChessStatus controls={controls}/>
-            {premoves.queue.length>0&&<div className="notice tiny">Premoves: {premoves.queue.map(p=>p.from+'→'+p.to).join(' · ')} <button className="btn btn-sm" onClick={premoves.clear}>Cancel All</button></div>}
+            {premoves.queue.length>0&&<div className="notice tiny">Premoves queued <button className="btn btn-sm" onClick={premoves.clear}>Cancel All</button></div>}
             {resultMeta && <button className="btn btn-sm" onClick={() => setResultOpen(true)}>View Result ({resultMeta.score})</button>}
             {savedNotice && <div className="tiny secondary">{savedNotice}</div>}
             <div className="tiny muted">{engineNote}</div>

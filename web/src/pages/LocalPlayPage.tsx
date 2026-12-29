@@ -446,7 +446,7 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
         </button>
 
         <VoiceChessStatus controls={controls}/>
-        {premoves.queue.length>0&&<div className="notice tiny">Premoves: {premoves.queue.map(p=>p.from+'→'+p.to).join(' · ')} <button className="btn btn-sm" onClick={premoves.clear}>Cancel All</button></div>}
+        {premoves.queue.length>0&&<div className="notice tiny">Premoves queued <button className="btn btn-sm" onClick={premoves.clear}>Cancel All</button></div>}
         <MoveList moves={moveItems} height={240} emptyText="Make a move on the board" />
 
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6 }}>

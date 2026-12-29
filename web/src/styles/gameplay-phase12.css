@@ -35,7 +35,6 @@
 .game-setting-queue{display:grid;grid-template-columns:1fr auto;align-items:center;gap:6px;padding:6px 7px 12px;font-size:.8rem}
 .game-setting-queue small{grid-column:1/-1;color:var(--text-secondary);line-height:1.35}
 .game-setting-queue select{max-width:140px;padding:5px;font-size:.76rem}
-.sq.premove .premove-number{position:absolute;z-index:4;top:3px;right:3px;font-size:.62rem;line-height:1.1;font-weight:800;background:#713f8f;color:#fff;border-radius:4px;padding:2px 3px;pointer-events:none}
 @media(max-width:620px){
   .category-rating-grid{gap:8px}
   .category-rating-card{padding:10px}

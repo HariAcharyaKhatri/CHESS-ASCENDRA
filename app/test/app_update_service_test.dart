@@ -191,4 +191,44 @@ void main() {
       dir.deleteSync(recursive: true);
     }
   });
+  test('cache pruning preserves current, claimed, recent, and unrelated files', () async {
+    final dir = Directory.systemTemp.createTempSync('ascendra-prune-test');
+    try {
+      final now = DateTime.now();
+      final old = now.subtract(const Duration(hours: 3));
+      final updater = _CacheUpdater();
+      final installed = InstalledAppVersion(
+        versionName: '1.0.0', versionCode: 2000,
+        updatesDir: dir.path, supportedAbis: const [],
+      );
+      ReleaseAssetInfo asset(String hex) => ReleaseAssetInfo(
+        filename: 'CHESS-ASCENDRA.apk',
+        url: AppUpdateService.permanentApkUrl,
+        sizeBytes: 5, sha256: List.filled(64, hex).join(),
+      );
+      File create(String hex, DateTime time) {
+        final file = File('${dir.path}/chess-ascendra-${asset(hex).sha256}.apk');
+        file.writeAsStringSync('valid');
+        file.setLastModifiedSync(time);
+        return file;
+      }
+      final claimed = create('a', old);
+      expect(await updater.findVerifiedApk(installed: installed, asset: asset('a')), isNotNull);
+      final current = create('b', old);
+      final stale = create('c', old);
+      final recent = create('d', now);
+      final other = File('${dir.path}/unrelated.apk')..writeAsStringSync('other');
+      final staging = Directory('${dir.path}/download-test')..createSync();
+      await updater.pruneObsoleteApks(installed: installed, asset: asset('b'), now: now);
+      expect(claimed.existsSync(), isTrue);
+      expect(current.existsSync(), isTrue);
+      expect(stale.existsSync(), isFalse);
+      expect(recent.existsSync(), isTrue);
+      expect(other.existsSync(), isTrue);
+      expect(staging.existsSync(), isTrue);
+    } finally {
+      dir.deleteSync(recursive: true);
+    }
+  });
+
 }
