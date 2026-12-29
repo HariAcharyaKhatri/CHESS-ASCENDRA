@@ -1,6 +1,7 @@
 package com.haryx.chessascendra
 
 import android.Manifest
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -312,7 +313,7 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
     private fun computeFileSha256(filePath: String): String {
         val allowedRoot = File(cacheDir, "updates").canonicalPath
         val target = File(filePath).canonicalFile
-        if (!target.path.startsWith(allowedRoot)) {
+        if (!target.path.startsWith(allowedRoot + File.separator)) {
             throw SecurityException("APK path must reside inside updates cache directory")
         }
         val md = MessageDigest.getInstance("SHA-256")
@@ -328,9 +329,12 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun launchApkInstaller(filePath: String) {
+        if (isFinishing || isDestroyed) {
+            throw IllegalStateException("Return to Chess Ascendra to open the installer")
+        }
         val allowedRoot = File(cacheDir, "updates").canonicalPath
         val apkFile = File(filePath).canonicalFile
-        if (!apkFile.path.startsWith(allowedRoot) || !apkFile.exists()) {
+        if (!apkFile.path.startsWith(allowedRoot + File.separator) || !apkFile.isFile) {
             throw SecurityException("Invalid or missing update APK file")
         }
         val apkUri = FileProvider.getUriForFile(
@@ -340,8 +344,10 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
         )
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(apkUri, "application/vnd.android.package-archive")
+            clipData = ClipData.newRawUri("Chess Ascendra update", apkUri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            // Launch from the current Activity task (not a separate task).
+            // Android still controls its consent and signature checks.
         }
         startActivity(intent)
     }

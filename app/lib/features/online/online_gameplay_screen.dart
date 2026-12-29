@@ -23,6 +23,7 @@ import '../../domain/voice/voice_session_controller.dart';
 import '../../shared/widgets/ascendra_logo.dart';
 import '../../shared/widgets/chess_board_widget.dart';
 import '../../shared/widgets/chess_waiting_skeleton.dart';
+import '../../shared/widgets/matchmaking_waiting_screen.dart';
 import '../../shared/widgets/country_flag_widget.dart';
 import '../../shared/widgets/friend_challenge_mode.dart';
 import '../../shared/widgets/move_strip_widget.dart';
@@ -2009,6 +2010,45 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     final oppArmy = app.cosmetics.opponentPieceSetId;
     final boardTheme = boot.config.themeFor(app.cosmetics.equippedBoardThemeId, highContrast: app.highContrast);
     final myRelic = RelicSystem.tierById(app.cosmetics.equippedRelicId, tiers: boot.config.relicTiers);
+
+    // Public matchmaking gets a dedicated lobby without game controls or
+    // placeholder opponent identity. Keep private room code/copy flow intact.
+    if (_matchId == null && widget.waitingRoomCode == null) {
+      final api = ref.read(appStateProvider.notifier).apiClient;
+      return MatchmakingWaitingScreen(
+        lightSquare: boardTheme.lightSquare,
+        darkSquare: boardTheme.darkSquare,
+        accent: boardTheme.accentColor,
+        boardBorder: boardTheme.boardBorder,
+        reducedMotion: app.reducedMotion,
+        connected: _connected,
+        preparing: _pendingAiOfferId != null,
+        unavailable: _connected && !_searching && _status.startsWith('Match unavailable'),
+        connectionStatus: _status,
+        playerName: app.username.isNotEmpty ? app.username : app.displayName,
+        playerAvatar: PlayerAvatarWidget(
+          resolver: boot.resolver,
+          armyId: app.cosmetics.avatarArmyId,
+          pieceColor: app.cosmetics.avatarPieceColor,
+          pieceRole: app.cosmetics.avatarPieceRole,
+          frameColor: AscendraColors.gold,
+          size: 45,
+          avatarUrl: api.participantAvatarUrl(userId: api.authenticatedUserId, isCurrentPlayer: true),
+        ),
+        relic: RelicBadgeWidget(tier: myRelic, size: 18),
+        onCancel: () {
+          _roomPollTimer?.cancel();
+          _searchTimer?.cancel();
+          _aiAcceptanceTimeout?.cancel();
+          _searching = false;
+          _pendingAiOfferId = null;
+          _aiFallbackOffer = null;
+          _socket?.emit('matchmaking:leave');
+          Navigator.pop(context);
+        },
+        onRetry: _connect,
+      );
+    }
 
     final topSide = _flipped ? Side.white : Side.black;
     final bottomSide = _flipped ? Side.black : Side.white;

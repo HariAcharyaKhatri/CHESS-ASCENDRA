@@ -10,6 +10,21 @@ class _DeferredUpdater extends AppUpdateService {
   final download = Completer<File>();
   final permission = Completer<bool>();
   int installs = 0;
+  bool cached = false;
+  bool verified = true;
+
+  @override
+  Future<File?> findVerifiedApk({
+    required InstalledAppVersion installed,
+    required ReleaseAssetInfo asset,
+  }) async => cached ? File('/tmp/verified.apk') : null;
+
+  @override
+  Future<bool> verifyDownloadedApk({
+    required InstalledAppVersion installed,
+    required ReleaseAssetInfo asset,
+    required String filePath,
+  }) async => verified && filePath == '/tmp/verified.apk';
 
   @override
   Future<File> downloadAndVerifyApk({
@@ -120,5 +135,42 @@ void main() {
     await tester.tap(find.text('Install APK'));
     await tester.pumpAndSettle();
     expect(updater.installs, 1);
+  });
+
+  testWidgets('verified cached APK can reopen installer without download or success claim', (tester) async {
+    final updater = _DeferredUpdater()..cached = true;
+    updater.permission.complete(true);
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body:
+      UpdateAvailableDialog(update: _result, service: updater),
+    )));
+    await tester.pumpAndSettle();
+    expect(find.text('Update Now'), findsNothing);
+    expect(find.text('Install APK'), findsOneWidget);
+    await tester.tap(find.text('Install APK'));
+    await tester.pumpAndSettle();
+    expect(updater.installs, 1);
+    expect(find.text('Done'), findsNothing);
+    expect(find.text('Reopen Installer'), findsOneWidget);
+    expect(find.textContaining('Your update is not complete'), findsOneWidget);
+    await tester.tap(find.text('Reopen Installer'));
+    await tester.pumpAndSettle();
+    expect(updater.installs, 2);
+    expect(updater.download.isCompleted, isFalse);
+  });
+
+  testWidgets('missing or altered cached APK requires download, not installer', (tester) async {
+    final updater = _DeferredUpdater()
+      ..cached = true
+      ..verified = false;
+    updater.permission.complete(true);
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body:
+      UpdateAvailableDialog(update: _result, service: updater),
+    )));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Install APK'));
+    await tester.pumpAndSettle();
+    expect(updater.installs, 0);
+    expect(find.textContaining('cached APK is missing or no longer verified'), findsOneWidget);
+    expect(find.text('Retry'), findsOneWidget);
   });
 }

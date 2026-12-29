@@ -390,6 +390,45 @@ class AppUpdateService {
     return digest.toLowerCase();
   }
 
+  // The digest-specific cache cannot be mistaken for a different release or ABI.
+  File? _cachedApk(InstalledAppVersion installed, ReleaseAssetInfo asset) {
+    if (installed.updatesDir.isEmpty || !asset.hasVerifiedChecksum ||
+        !isTrustedDownloadUrl(asset.url)) {
+      return null;
+    }
+    return File('${installed.updatesDir}/chess-ascendra-${asset.sha256.toLowerCase()}.apk');
+  }
+
+  Future<bool> verifyDownloadedApk({
+    required InstalledAppVersion installed,
+    required ReleaseAssetInfo asset,
+    required String filePath,
+  }) async {
+    final file = _cachedApk(installed, asset);
+    if (file == null || file.path != filePath) return false;
+    try {
+      if (!file.existsSync() ||
+          (asset.sizeBytes > 0 && file.lengthSync() != asset.sizeBytes)) {
+        return false;
+      }
+      return await computeFileSha256(file.path) == asset.sha256.toLowerCase();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<File?> findVerifiedApk({
+    required InstalledAppVersion installed,
+    required ReleaseAssetInfo asset,
+  }) async {
+    final file = _cachedApk(installed, asset);
+    if (file != null && await verifyDownloadedApk(
+        installed: installed, asset: asset, filePath: file.path)) {
+      return file;
+    }
+    return null;
+  }
+
   Future<File> downloadAndVerifyApk({
     required InstalledAppVersion installed,
     required ReleaseAssetInfo asset,
@@ -406,8 +445,13 @@ class AppUpdateService {
     }
     final dir = Directory(installed.updatesDir);
     if (!dir.existsSync()) dir.createSync(recursive: true);
-    final dest = File('${dir.path}/chess-ascendra-update.apk');
-    if (dest.existsSync()) dest.deleteSync();
+    final cached = await findVerifiedApk(installed: installed, asset: asset);
+    if (cached != null) return cached;
+    final dest = _cachedApk(installed, asset)!;
+    // Only publish a complete verified file. A cancelled download cannot
+    // truncate an APK another dialog has already verified.
+    final stagingDir = dir.createTempSync('download-');
+    final staging = File('${stagingDir.path}/update.apk');
 
     final client = http.Client();
     IOSink? sink;
@@ -419,7 +463,7 @@ class AppUpdateService {
       }
       final total = streamed.contentLength ?? asset.sizeBytes;
       int received = 0;
-      sink = dest.openWrite();
+      sink = staging.openWrite();
       await for (final chunk in streamed.stream.timeout(const Duration(seconds: 30))) {
         sink.add(chunk);
         received += chunk.length;
@@ -429,18 +473,18 @@ class AppUpdateService {
       await sink.close();
       sink = null;
 
-      final actual = await computeFileSha256(dest.path);
-      if (actual != asset.sha256.toLowerCase()) {
-        if (dest.existsSync()) dest.deleteSync();
+      final actual = await computeFileSha256(staging.path);
+      if (actual != asset.sha256.toLowerCase() ||
+          (asset.sizeBytes > 0 && staging.lengthSync() != asset.sizeBytes)) {
         throw StateError('SHA-256 verification failed. The download was deleted for safety.');
       }
-      return dest;
+      return await staging.rename(dest.path);
     } catch (_) {
       await sink?.close();
-      if (dest.existsSync()) dest.deleteSync();
       rethrow;
     } finally {
       client.close();
+      if (stagingDir.existsSync()) stagingDir.deleteSync(recursive: true);
     }
   }
 

@@ -1,10 +1,19 @@
 import 'dart:convert';
+import 'dart:io';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:chess_ascendra/domain/updates/app_update_service.dart';
 import 'package:chess_ascendra/features/updates/update_dialog.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+
+class _CacheUpdater extends AppUpdateService {
+  @override
+  Future<String> computeFileSha256(String path) async =>
+      File(path).readAsStringSync() == 'valid'
+          ? List.filled(64, 'a').join()
+          : List.filled(64, 'b').join();
+}
 
 void main() {
   const sampleManifestJson = {
@@ -145,5 +154,41 @@ void main() {
     expect(find.textContaining('Connected production Render HTTPS backend'), findsOneWidget);
     expect(find.text('Update Now'), findsOneWidget);
     expect(find.text('Later'), findsOneWidget);
+  });
+
+  test('only matching, reverified cache is reused after dialog recreation', () async {
+    final dir = Directory.systemTemp.createTempSync('ascendra-update-test');
+    try {
+      final asset = ReleaseAssetInfo(
+        filename: 'CHESS-ASCENDRA.apk',
+        url: AppUpdateService.permanentApkUrl,
+        sizeBytes: 5,
+        sha256: List.filled(64, 'a').join(),
+      );
+      final installed = InstalledAppVersion(
+        versionName: '1.0.0', versionCode: 2000,
+        updatesDir: dir.path, supportedAbis: const [],
+      );
+      final file = File('${dir.path}/chess-ascendra-${asset.sha256}.apk');
+      final updater = _CacheUpdater();
+      expect(await updater.findVerifiedApk(installed: installed, asset: asset), isNull);
+      file.writeAsStringSync('valid');
+      final cached = await updater.downloadAndVerifyApk(
+        installed: installed, asset: asset, onProgress: (progress, received, total) {},
+      );
+      expect(cached.path, file.path); // no HTTP request needed
+      final recreated = _CacheUpdater();
+      expect((await recreated.findVerifiedApk(installed: installed, asset: asset))?.path, file.path);
+      file.writeAsStringSync('wrong');
+      expect(await recreated.verifyDownloadedApk(
+        installed: installed, asset: asset, filePath: file.path,
+      ), isFalse);
+      expect(await recreated.findVerifiedApk(installed: installed, asset: asset), isNull);
+      expect(await recreated.verifyDownloadedApk(
+        installed: installed, asset: asset, filePath: '${dir.path}/other.apk',
+      ), isFalse);
+    } finally {
+      dir.deleteSync(recursive: true);
+    }
   });
 }

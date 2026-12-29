@@ -33,7 +33,7 @@ class UpdateAvailableDialog extends StatefulWidget {
   State<UpdateAvailableDialog> createState() => _UpdateAvailableDialogState();
 }
 
-enum _UpdatePhase { idle, downloading, verifying, ready, checkingPermission, needsPermission, installing, error }
+enum _UpdatePhase { idle, downloading, verifying, ready, checkingPermission, needsPermission, installing, installerOpened, error }
 
 class _UpdateAvailableDialogState extends State<UpdateAvailableDialog> {
   _UpdatePhase _phase = _UpdatePhase.idle;
@@ -42,6 +42,24 @@ class _UpdateAvailableDialogState extends State<UpdateAvailableDialog> {
   int _total = 0;
   String? _downloadedPath;
   String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _restoreVerifiedDownload();
+  }
+
+  Future<void> _restoreVerifiedDownload() async {
+    final file = await widget.service.findVerifiedApk(
+      installed: widget.update.installed,
+      asset: widget.update.recommendedAsset,
+    );
+    if (!mounted || _phase != _UpdatePhase.idle || file == null) return;
+    setState(() {
+      _downloadedPath = file.path;
+      _phase = _UpdatePhase.ready;
+    });
+  }
 
   Future<void> _openReleasePage() async {
     try {
@@ -60,6 +78,8 @@ class _UpdateAvailableDialogState extends State<UpdateAvailableDialog> {
 
   bool get _canInstallHere => mounted &&
       ModalRoute.of(context)?.isCurrent != false &&
+      (WidgetsBinding.instance.lifecycleState == null ||
+          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) &&
       AppUpdateService.canLaunchInstaller;
 
   void _deferInstallation() {
@@ -106,6 +126,8 @@ class _UpdateAvailableDialogState extends State<UpdateAvailableDialog> {
   }
 
   Future<void> _proceedAfterPermission() async {
+    if (_phase == _UpdatePhase.checkingPermission ||
+        _phase == _UpdatePhase.installing) return;
     final path = _downloadedPath;
     if (path == null || !_canInstallHere) return;
     final alreadyRequested = _phase == _UpdatePhase.needsPermission;
@@ -124,9 +146,33 @@ class _UpdateAvailableDialogState extends State<UpdateAvailableDialog> {
         }
         return;
       }
+      // The OS may clear cached files or a release may have changed since
+      // download. Verify again on each explicit installer request.
+      final verified = await widget.service.verifyDownloadedApk(
+        installed: widget.update.installed,
+        asset: widget.update.recommendedAsset,
+        filePath: path,
+      );
+      if (!mounted) return;
+      if (!verified) {
+        setState(() {
+          _downloadedPath = null;
+          _phase = _UpdatePhase.error;
+          _error = 'The cached APK is missing or no longer verified. Download it again.';
+        });
+        return;
+      }
+      if (!_canInstallHere) {
+        _deferInstallation();
+        return;
+      }
       // No asynchronous gap between the final guard and native invocation.
       setState(() => _phase = _UpdatePhase.installing);
       await widget.service.installApk(path);
+      if (!mounted) return;
+      // startActivity returning is not an installation confirmation. Keep
+      // the verified file and let the user reopen the Android prompt.
+      setState(() => _phase = _UpdatePhase.installerOpened);
     } catch (e) {
       if (!mounted) return;
       if (!_canInstallHere) {
@@ -147,7 +193,8 @@ class _UpdateAvailableDialogState extends State<UpdateAvailableDialog> {
     final asset = widget.update.recommendedAsset;
     final isBusy = _phase == _UpdatePhase.downloading ||
         _phase == _UpdatePhase.verifying ||
-        _phase == _UpdatePhase.checkingPermission;
+        _phase == _UpdatePhase.checkingPermission ||
+        _phase == _UpdatePhase.installing;
 
     return AlertDialog(
       title: Row(
@@ -226,8 +273,15 @@ class _UpdateAvailableDialogState extends State<UpdateAvailableDialog> {
               if (_phase == _UpdatePhase.installing) ...[
                 const SizedBox(height: 12),
                 const Text(
-                  'Opening Android installer — approve the prompt to complete update.',
+                  'Opening Android installer…',
                   style: TextStyle(fontSize: 12, color: AscendraColors.mint, fontWeight: FontWeight.w600),
+                ),
+              ],
+              if (_phase == _UpdatePhase.installerOpened) ...[
+                const SizedBox(height: 12),
+                const Text(
+                  'The verified APK is ready. Approve the Android install prompt. If it did not appear or you cancelled, tap Reopen Installer. Your update is not complete until Android installs it.',
+                  style: TextStyle(fontSize: 12, color: AscendraColors.mint),
                 ),
               ],
               if (_phase == _UpdatePhase.error && _error != null) ...[
@@ -267,10 +321,11 @@ class _UpdateAvailableDialogState extends State<UpdateAvailableDialog> {
             onPressed: _proceedAfterPermission,
             child: const Text('Allow & Install'),
           )
-        else if (_phase == _UpdatePhase.installing)
+        else if (_phase == _UpdatePhase.installing ||
+            _phase == _UpdatePhase.installerOpened)
           ElevatedButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('Done'),
+            onPressed: isBusy ? null : _proceedAfterPermission,
+            child: const Text('Reopen Installer'),
           )
         else
           ElevatedButton(

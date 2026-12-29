@@ -1,5 +1,5 @@
 import '../styles/gameplay-phase12.css';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { Award, Clock, Cpu, Crown, Edit3, Flame, Hourglass, Lock, Sparkles, Swords, UserPlus, Zap } from 'lucide-react';
 import { CATEGORY_LABEL, RATED_CATEGORIES, type RatedCategory } from '../chess/timeCategory';
@@ -696,6 +696,12 @@ export const GameHistoryPage: React.FC = () => {
 
 export const CampaignPage: React.FC = () => {
   const { user, refreshUser } = useAuth();
+  // Identity-keyed state prevents a single render of the previous account's
+  // private progress or open board after sign-out/account switch.
+  return <CampaignContent key={user ? `user:${user.id}` : 'guest'} user={user} refreshUser={refreshUser} />;
+};
+
+const CampaignContent: React.FC<Pick<ReturnType<typeof useAuth>, 'user' | 'refreshUser'>> = ({ user, refreshUser }) => {
   const [bots, setBots] = useState<any[]>([]);
   const [activeMatches, setActiveMatches] = useState<CampaignMoveResponse['match'][]>([]);
   const [openMatch, setOpenMatch] = useState<CampaignMoveResponse['match'] | null>(null);
@@ -703,28 +709,55 @@ export const CampaignPage: React.FC = () => {
   const [startingBotId, setStartingBotId] = useState<string | null>(null);
   const [campErr, setCampErr] = useState<string | null>(null);
 
+  const alive = useRef(false);
+  const loadGeneration = useRef(0);
+  const startGeneration = useRef(0);
+  const startInFlight = useRef(false);
+  const openMatchId = useRef<string | null>(null);
+  const showMatch = (m: CampaignMoveResponse['match'] | null) => {
+    if (!alive.current) return;
+    openMatchId.current = m?.id ?? null;
+    setOpenMatch(m);
+  };
+
   const loadCampaign = () => {
+    if (!alive.current) return;
+    const generation = ++loadGeneration.current;
+    const current = () => alive.current && generation === loadGeneration.current;
+    const loadRegistry = () => apiRequest('/api/v1/config/registry', { auth: false })
+      .then((d) => { if (current()) setBots(d.bots ?? []); }).catch(() => {});
     if (user) {
       apiRequest<{ bots: any[] }>('/api/v1/bots')
-        .then((d) => setBots(d.bots ?? []))
-        .catch(() => {
-          apiRequest('/api/v1/config/registry', { auth: false }).then((d) => setBots(d.bots ?? [])).catch(() => {});
-        });
+        .then((d) => { if (current()) setBots(d.bots ?? []); })
+        .catch(() => { if (current()) void loadRegistry(); });
       listActiveCampaignMatches()
-        .then((d) => setActiveMatches(d.matches ?? []))
+        .then((d) => { if (current()) setActiveMatches(d.matches ?? []); })
         .catch(() => {});
     } else {
-      apiRequest('/api/v1/config/registry', { auth: false }).then((d) => setBots(d.bots ?? [])).catch(() => {});
+      void loadRegistry();
       setActiveMatches([]);
     }
   };
 
-  useEffect(() => {
+  // Only the keyed owner lifetime controls reset; profile refreshes within that
+  // identity must not unmount the active board or clear the user's draft FEN.
+  useLayoutEffect(() => {
+    alive.current = true;
     loadCampaign();
-  }, [user]);
+    return () => {
+      alive.current = false;
+      ++loadGeneration.current;
+      ++startGeneration.current;
+      startInFlight.current = false;
+      openMatchId.current = null;
+    };
+  }, []);
 
   const handleStartBot = async (botId: string, mode: 'campaign' | 'practice', initialFen?: string) => {
-    if (!user) return;
+    if (!user || !alive.current || startInFlight.current) return;
+    startInFlight.current = true;
+    const generation = ++startGeneration.current;
+    const current = () => alive.current && generation === startGeneration.current;
     setCampErr(null);
     setStartingBotId(botId);
     try {
@@ -732,7 +765,7 @@ export const CampaignPage: React.FC = () => {
         ? activeMatches.find((m) => m.botId === botId && m.status === 'active' && m.mode === `bot_${mode}` && !m.isCustomPosition)
         : undefined;
       if (existing) {
-        setOpenMatch(existing);
+        showMatch(existing);
         return;
       }
       const res = await startCampaignMatch({
@@ -741,12 +774,17 @@ export const CampaignPage: React.FC = () => {
         playerColor: 'white',
         initialFen,
       });
-      setOpenMatch(res.match);
+      if (!current()) return;
+      ++loadGeneration.current; // Do not overwrite a freshly started match with an earlier list.
+      showMatch(res.match);
       setActiveMatches((prev) => [res.match, ...prev.filter((m) => m.id !== res.match.id)]);
     } catch (e: any) {
-      setCampErr(e?.message || 'Could not start server-authoritative match.');
+      if (current()) setCampErr(e?.message || 'Could not start server-authoritative match.');
     } finally {
-      setStartingBotId(null);
+      if (current()) {
+        startInFlight.current = false;
+        setStartingBotId(null);
+      }
     }
   };
 
@@ -797,7 +835,7 @@ export const CampaignPage: React.FC = () => {
       {user && activeMatches.length > 0 && !openMatch && (
         <div className="notice" style={{ marginBottom: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
           <span className="small">Active server campaign match ready to resume (ply {activeMatches[0].moves.length}).</span>
-          <button className="btn btn-primary btn-sm" onClick={() => setOpenMatch(activeMatches[0])}>Resume Match</button>
+          <button className="btn btn-primary btn-sm" onClick={() => showMatch(activeMatches[0])}>Resume Match</button>
         </div>
       )}
 
@@ -810,21 +848,23 @@ export const CampaignPage: React.FC = () => {
           armyId={openBot?.armyId}
           armyName={openBot?.armyName}
           bots={bots}
-          onNextOpponent={(botId) => { setOpenMatch(null); void handleStartBot(botId, 'campaign'); }}
+          onNextOpponent={(botId) => { if (alive.current && openMatchId.current === openMatch.id) { showMatch(null); void handleStartBot(botId, 'campaign'); } }}
           playerName={user.profile.displayName || user.username}
           playerId={user.id}
           playerAvatarVersion={user.profile.avatarVersion}
           playerCountryCode={user.profile.countryCode}
-          onClose={() => { setOpenMatch(null); loadCampaign(); }}
+          onClose={() => { if (alive.current && openMatchId.current === openMatch.id) { showMatch(null); loadCampaign(); } }}
           onMatchUpdated={(m) => {
-            setOpenMatch(m);
+            if (!alive.current || openMatchId.current !== openMatch.id || m.id !== openMatch.id) return;
+            ++loadGeneration.current;
+            showMatch(m);
             setActiveMatches((prev) =>
               m.status === 'active'
                 ? [m, ...prev.filter((x) => x.id !== m.id)]
                 : prev.filter((x) => x.id !== m.id),
             );
           }}
-          onFinalized={() => { void refreshUser(); loadCampaign(); }}
+          onFinalized={() => { if (alive.current && openMatchId.current === openMatch.id) { void refreshUser(); loadCampaign(); } }}
         />
       )}
 
@@ -885,7 +925,7 @@ export const CampaignPage: React.FC = () => {
                 <div style={{ display: 'flex', gap: 6, marginTop: 10 }}>
                   <button
                     className={`btn btn-sm ${isCurrent || hasActive ? 'btn-primary' : ''}`}
-                    disabled={startingBotId === b.id}
+                    disabled={startingBotId !== null}
                     onClick={() => void handleStartBot(b.id, gateLocked || customFen.trim() ? 'practice' : 'campaign', customFen.trim() || undefined)}
                   >
                     {hasActive
