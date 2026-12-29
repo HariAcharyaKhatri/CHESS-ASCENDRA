@@ -21,8 +21,9 @@ function fixture() {
     analysisLevel:'normal',engineName:'fixture',engineVersion:'test',
     actualAvgDepth:12, accuracyFormulaVersion:'legacy',classificationFormulaVersion:'fixture',wdlModelVersion:'fixture',
     executionEnv:'test',positions:m.moves.map((v,i)=>({ply:i+1,moveNumber:1,side:i===0?'w':'b',playedUci:v.uci,playedSan:v.san,evalBeforeCp:0,evalAfterCp:0,classification:'best'})),
-    whiteAccuracy:100,blackAccuracy:100,verificationStatus:'unverified',
+    whiteAccuracy:100,blackAccuracy:100,verificationStatus:'unverified',completionStatus:'completed',
   } as Parameters<AscendraStore['saveGameReview']>[2]).review!;
+  expect(store.getReviewsForMatch(m.id,a.id).normal?.id).toBe(review.id);
   return {cfg,store,a,b,m,job,review};
 }
 describe('bounded review queue lookup',()=>{
