@@ -1666,7 +1666,9 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     final summary = _lastCompletedSummary;
     if (!mounted || summary == null || summary.uciMoves.isEmpty ||
         _historyOwner != ref.read(appStateProvider.notifier).localOwnerKey ||
-        AppUpdateService.isInActiveGame) return;
+        AppUpdateService.isInActiveGame) {
+      return;
+    }
     Navigator.push(context, MaterialPageRoute(builder: (_) =>
         GameReviewScreen(match: summary, playerSide: _mySide)));
   }
@@ -1675,7 +1677,9 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     final summary = _lastCompletedSummary;
     if (!mounted || summary == null || summary.uciMoves.isEmpty ||
         _historyOwner != ref.read(appStateProvider.notifier).localOwnerKey ||
-        AppUpdateService.isInActiveGame) return;
+        AppUpdateService.isInActiveGame) {
+      return;
+    }
     final entry = GameHistoryEntry(summary, metadata: summary.historyMetadata, playerSide: _mySide);
     Navigator.push(context, MaterialPageRoute(builder: (_) => GameReplayScreen(
       entry: entry, owner: _historyOwner, startAnalysis: true,

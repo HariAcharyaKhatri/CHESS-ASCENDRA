@@ -450,7 +450,7 @@ class _CompactGameHistoryRowState extends ConsumerState<CompactGameHistoryRow> {
       _ => scheme.onSurfaceVariant,
     };
     final accuracy = entry.playerAccuracy ?? _localAccuracy;
-    final accuracyLabel = accuracy == null ? null : accuracy.toStringAsFixed(1);
+    final accuracyLabel = accuracy?.toStringAsFixed(1);
     final isAi = avatar?.isAi == true || (opponent != null && entry.match.botId != null);
     final avatarFallback = Icon(isAi ? Icons.smart_toy_outlined : Icons.person_outline,
       size: 20, color: scheme.onSurfaceVariant);
@@ -846,10 +846,12 @@ class _GameReplayScreenState extends ConsumerState<GameReplayScreen> {
       final lines = await (load != null ? load(fen) : GameReviewService.analyzePositionLines(
         fen: fen, isActiveRankedGame: AppUpdateService.isInActiveGame, lineCount: 2,
       ));
-      if (current()) setState(() {
-        _lines = lines;
-        _lineError = lines.isEmpty ? 'Engine lines unavailable. Tap Retry.' : null;
-      });
+      if (current()) {
+        setState(() {
+          _lines = lines;
+          _lineError = lines.isEmpty ? 'Engine lines unavailable. Tap Retry.' : null;
+        });
+      }
     } catch (_) {
       if (current()) setState(() => _lineError = 'Could not analyze this position. Tap Retry.');
     } finally {

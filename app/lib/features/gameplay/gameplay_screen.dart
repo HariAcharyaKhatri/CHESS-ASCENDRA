@@ -1272,7 +1272,9 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
   StoredMatchSummary? _completedReviewSummary() {
     final summary = _lastCompletedSummary;
     if (summary == null || !mounted || AppUpdateService.isInActiveGame ||
-        ref.read(appStateProvider.notifier).localOwnerKey != _matchOwner) return null;
+        ref.read(appStateProvider.notifier).localOwnerKey != _matchOwner) {
+      return null;
+    }
     return widget.config.isOnlineAi ? _currentAiSummary(ref.read(appStateProvider), summary) : summary;
   }
 
