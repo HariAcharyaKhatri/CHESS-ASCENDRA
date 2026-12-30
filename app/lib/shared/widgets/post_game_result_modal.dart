@@ -1216,8 +1216,11 @@ class _ReferenceMatchResult extends ConsumerWidget {
           const Spacer(),
           IconButton(tooltip: 'Close result', onPressed: onClose, icon: const Icon(Icons.close_rounded, color: _victoryCream)),
         ]),
-        Expanded(child: SingleChildScrollView(padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Column(children: [
+        Expanded(child: LayoutBuilder(builder: (context, bounds) => SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: ConstrainedBox(constraints: BoxConstraints(minHeight: bounds.maxHeight),
+            child: Column(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
+            Column(mainAxisSize: MainAxisSize.min, children: [
             Text(title, textAlign: TextAlign.center, style: TextStyle(fontSize: 34,
               height: 1.08, fontWeight: FontWeight.w900, color: accent)),
             const SizedBox(height: 5),
@@ -1240,19 +1243,22 @@ class _ReferenceMatchResult extends ConsumerWidget {
                 style: OutlinedButton.styleFrom(minimumSize: const Size(0, 48), backgroundColor: const Color(0xFF2B3B35)),
                 child: Text(newGameLabel, textAlign: TextAlign.center))),
             ]),
-            const SizedBox(height: 26),
+            ]),
+            Padding(padding: const EdgeInsets.symmetric(vertical: 10), child: Column(
+              mainAxisSize: MainAxisSize.min, children: [
             Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Expanded(child: ratingBlock()), Expanded(child: awardsBlock()),
             ]),
             if (data.rewardNote != null) Padding(padding: const EdgeInsets.only(top: 7),
               child: Text(data.rewardNote!, textAlign: TextAlign.center, style: const TextStyle(color: _victoryMuted, fontSize: 11))),
-            const SizedBox(height: 8),
-          ]))),
+            ])),
+            if (preview != null) preview! else
+              Padding(padding: const EdgeInsets.symmetric(vertical: 12),
+                child: Text(data.settlementPending ? 'Saving result…' : 'Game review unavailable',
+                  style: const TextStyle(color: _victoryMuted), textAlign: TextAlign.center)),
+            ])),
+          ))),
         Padding(padding: const EdgeInsets.fromLTRB(14, 4, 14, 10), child: Column(mainAxisSize: MainAxisSize.min, children: [
-          if (preview != null) preview! else
-            SizedBox(height: 112, child: Center(child: Text(data.settlementPending ? 'Preparing game review…' : 'Game review unavailable',
-              style: const TextStyle(color: _victoryMuted), textAlign: TextAlign.center))),
-          const SizedBox(height: 8),
           SizedBox(key: const ValueKey('result-pinned-review'), width: double.infinity,
             child: FilledButton.icon(onPressed: onReview,
               style: FilledButton.styleFrom(backgroundColor: _victoryMint, foregroundColor: const Color(0xFF04251B),
@@ -1278,7 +1284,7 @@ class _ResultBoardBackdrop extends CustomPainter {
     final paint = Paint();
     for (var y = 0; y * cell < size.height; y++) {
       for (var x = 0; x < 5; x++) {
-        paint.color = ((x+y).isEven ? light : dark).withValues(alpha: .66);
+        paint.color = ((x+y).isEven ? light : dark).withValues(alpha: .42);
         canvas.drawRect(Rect.fromLTWH(x*cell, y*cell, cell, cell), paint);
       }
     }

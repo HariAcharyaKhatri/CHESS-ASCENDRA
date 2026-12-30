@@ -163,7 +163,10 @@ class AppUpdateService {
 
   static const MethodChannel _channel = MethodChannel('com.haryx.chessascendra/updater');
   static String? _dismissedTagThisSession;
-  static bool _isInActiveGame = false;
+  // Replacement routes mount before the old route is disposed. Each active
+  // gameplay screen therefore releases only its own registration.
+  static final Set<Object> _activeGameOwners = Set<Object>.identity();
+  static final Object _defaultGameOwner = Object();
   static int _pendingMatchTransitions = 0;
   static bool _installerLaunching = false;
   // A dialog may still hold a verified path, and Android can keep reading
@@ -173,7 +176,7 @@ class AppUpdateService {
 
   static bool get isInstallerLaunching => _installerLaunching;
   static bool get canLaunchInstaller =>
-      !_isInActiveGame && _pendingMatchTransitions == 0 && !_installerLaunching;
+      !isInActiveGame && _pendingMatchTransitions == 0 && !_installerLaunching;
 
   /// Reserve a challenge acceptance/navigation before the gameplay screen mounts.
   static void Function() beginMatchTransition() {
@@ -186,11 +189,16 @@ class AppUpdateService {
     };
   }
 
-  static void setActiveGame(bool active) {
-    _isInActiveGame = active;
+  static void setActiveGame(bool active, {Object? owner}) {
+    final key = owner ?? _defaultGameOwner;
+    if (active) {
+      _activeGameOwners.add(key);
+    } else {
+      _activeGameOwners.remove(key);
+    }
   }
 
-  static bool get isInActiveGame => _isInActiveGame;
+  static bool get isInActiveGame => _activeGameOwners.isNotEmpty;
 
   static const Set<String> _allowedHosts = {
     'github.com',

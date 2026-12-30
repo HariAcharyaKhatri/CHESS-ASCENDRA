@@ -95,18 +95,25 @@ void main() {
       );
       await tester.pump();
 
-      // Loading is a dedicated state; no final board, navigation or fabricated accuracy.
-      expect(find.byType(ChessBoardWidget), findsNothing);
-      expect(find.text('Preparing Game Review'), findsOneWidget);
+      // Recorded board and navigation are usable immediately; no fabricated accuracy.
+      expect(find.byType(ChessBoardWidget), findsOneWidget);
+      expect(find.byKey(const ValueKey('anchored-review-board')), findsOneWidget);
+      expect(find.text('Reviewing moves…'), findsOneWidget);
+      expect(find.byType(LinearProgressIndicator), findsNothing);
       expect(find.text('Start Review'), findsNothing);
       expect(find.textContaining('White Accuracy:'), findsNothing);
-      expect(find.text('Analyzing move 1 of 1 · 0%'), findsOneWidget);
+      expect(find.textContaining('0%'), findsNothing);
 
       ctrl.add(const GameReviewProgress(done: 1, total: 2));
       await tester.pump();
       await tester.pump();
-      expect(find.text('Analyzing move 1 of 1 · 50%'), findsOneWidget);
+      expect(find.text('Reviewing moves…'), findsOneWidget);
+      expect(find.textContaining('50%'), findsNothing);
       expect(find.textContaining('White Accuracy:'), findsNothing);
+      final anchor = tester.getRect(find.byKey(const ValueKey('anchored-review-board')));
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('1. e4  ·  Move 1 of 1'), findsOneWidget);
 
       final p0 = Chess.initial;
       final p1 = p0.playUnchecked(NormalMove.fromUci('e2e4'));
@@ -161,10 +168,14 @@ void main() {
       await tester.pump();
 
       await tester.pump();
+      expect(find.text('Reviewing moves…'), findsNothing);
+      expect(find.byType(ChessBoardWidget), findsOneWidget);
+      expect(tester.getRect(find.byKey(const ValueKey('anchored-review-board'))), anchor);
+      expect(find.textContaining('1. e4  ·  Move 1 of 1'), findsOneWidget);
+      await tester.tap(find.text('Summary'));
+      await tester.pumpAndSettle();
       expect(find.text('95.0%'), findsOneWidget);
       expect(find.text('92.5%'), findsOneWidget);
-      expect(find.text('Preparing Game Review'), findsNothing);
-      expect(find.byType(ChessBoardWidget), findsOneWidget);
       expect(find.text('Start Review'), findsOneWidget);
       await tester.tap(find.text('Start Review'));
       await tester.pumpAndSettle();

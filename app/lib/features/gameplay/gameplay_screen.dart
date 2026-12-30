@@ -274,7 +274,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
   }
 
   void _initMatch() {
-    AppUpdateService.setActiveGame(true);
+    AppUpdateService.setActiveGame(true, owner: this);
     _voice?.deactivateSession();
     _showVoicePanel = false;
     _matchId = _uuid.v4();
@@ -447,7 +447,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
 
   @override
   void dispose() {
-    AppUpdateService.setActiveGame(false);
+    AppUpdateService.setActiveGame(false, owner: this);
     WidgetsBinding.instance.removeObserver(this);
     _clockTimer?.cancel();
     _voice?.dispose();
@@ -795,7 +795,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     if (!widget.config.allowUndo || _aiThinking) return;
     final plies = widget.config.bot != null && _game.moves.length >= 2 ? 2 : 1;
     if (!_game.undoLastMove(plies: plies)) return;
-    AppUpdateService.setActiveGame(true);
+    AppUpdateService.setActiveGame(true, owner: this);
     setState(() {
       final restoredPly = _game.moves.length;
       if (_clockBeforeMove.length > restoredPly) {
@@ -1253,7 +1253,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       progressionLabel: widget.config.isRewardEligibleConquest ? 'Conquest progress' : null,
     );
 
-    AppUpdateService.setActiveGame(false);
+    AppUpdateService.setActiveGame(false, owner: this);
     setState(() {
       _serverStatusNote = null;
       _lastResultData = resultData;

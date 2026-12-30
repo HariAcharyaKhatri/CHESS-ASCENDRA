@@ -293,7 +293,7 @@ class GameReviewService {
   static const int reviewNodes = 200000; // Full / deeper positions.
   /// Normal analysis uses a deterministic per-position budget, scaled to game
   /// length. Real reported depth is retained; never label this as full review.
-  static int normalReviewNodes(int plies) => plies <= 40 ? 40000 : plies <= 100 ? 30000 : 24000;
+  static int normalReviewNodes(int plies) => plies <= 40 ? 32000 : plies <= 100 ? 24000 : 18000;
 
   /// Documented version tags for analysis provenance and permanent review caching.
   static const String accuracyFormulaVersion = 'ascendra_accuracy_v4';
@@ -898,7 +898,7 @@ class GameReviewService {
             'ucinewgame',
           ],
           positionCommand: posCmd,
-          goCommand: 'go depth ${deeper ? 16 : 12} nodes $budget',
+          goCommand: 'go depth ${deeper ? 16 : 10} nodes $budget',
           isCancelled: isCancelled,
         );
         if (res == null || isCancelled?.call() == true) return null;

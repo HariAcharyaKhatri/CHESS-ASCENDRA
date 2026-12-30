@@ -7,6 +7,8 @@ import '../../core/theme/app_theme.dart';
 import '../../domain/analysis/game_review_service.dart';
 import '../../domain/analysis/review_variation.dart';
 import '../../domain/analysis/shared_review_client.dart';
+import '../../domain/analysis/stored_review_codec.dart';
+import '../../domain/analysis/prepared_game_review.dart';
 import '../../domain/updates/app_update_service.dart';
 import '../../domain/chess/chess_game_controller.dart';
 import '../../domain/models/bot_model.dart';
@@ -70,6 +72,7 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
   late final ChessGameController _timeline;
   late final String _openingPreview;
   late final Side? _playerSide;
+  late final String _reviewOwner;
   late bool _flipped;
 
   Side? _resolvePlayerSide() {
@@ -131,7 +134,8 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
   bool _showSummary = true;
   bool _requestedFull = false;
   bool _completedFull = false;
-  bool _waitingShared = false;
+  PreparedGameReview? _prepared;
+  bool _navigatedWhileLoading = false;
   ReviewVariation? _variation;
   int _variationPly = 0; // zero = analyzed root, distinct from the main game cursor
   final ScrollController _reviewScroll = ScrollController();
@@ -141,8 +145,8 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
   bool get _analysisBlocked => AppUpdateService.isInActiveGame;
 
   void _setMainCursor(int cursor, {bool openReview = true, bool keepFilter = false}) {
-    if (_report == null) return;
-    final last = _report!.moves.length - 1;
+    final last = (_report?.moves.length ?? _timeline.moves.length) - 1;
+    if (_report == null) _navigatedWhileLoading = true;
     setState(() {
       _cursor = cursor.clamp(-1, last);
       if (openReview) _showSummary = false;
@@ -270,6 +274,7 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
   @override
   void initState() {
     super.initState();
+    _reviewOwner = ref.read(appStateProvider.notifier).localOwnerKey;
     _playerSide = _resolvePlayerSide();
     _flipped = _playerSide == Side.black;
     // Paint board & move list immediately before depth-3 numbers arrive.
@@ -303,6 +308,24 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
   Future<void> _loadCachedOrAnalyze() async {
     if (widget.reviewStreamFactory != null) {
       if (mounted) _startReviewStream();
+      return;
+    }
+    _detachPreparedReview();
+    if (_analysisBlocked) {
+      if (mounted) setState(() => _error = 'Game analysis is unavailable while another game is active.');
+      return;
+    }
+    if (!_requestedFull) {
+      final notifier = ref.read(appStateProvider.notifier);
+      final owner = notifier.localOwnerKey;
+      final prepared = PreparedGameReview.acquire(
+        match: widget.match, owner: owner, api: notifier.apiClient,
+        database: ref.read(bootstrapProvider).database,
+        ownerCurrent: () => notifier.localOwnerKey == owner,
+      );
+      _prepared = prepared;
+      prepared.addListener(_onPreparedReview);
+      _onPreparedReview();
       return;
     }
     final cacheKey = _reviewCacheKey;
@@ -345,14 +368,12 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
             }
             privateSaved ??= report;
           }
-          if (mounted) setState(() => _waitingShared = true);
           final shared = await requestSharedReview(api,widget.match.id,
             level: _requestedFull ? 'full' : 'normal', isCurrent: current,
             onProgress: (done,total) {
               if(current())setState((){_progressDone=done;_progressTotal=total;});
             });
           if (!current()) return;
-          setState(() => _waitingShared = false);
           if (shared != null) {
             final report = _decodeCachedReview(shared);
             if (report != null) {
@@ -366,7 +387,6 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
         }
       } catch (_) { /* use saved on-device analysis */ }
     }
-    if (mounted) setState(() => _waitingShared = false);
     if (!mounted || cacheKey != _reviewCacheKey) return;
     if (local != null) {
       _completedFull = local.analysisSource.contains('deeper');
@@ -376,19 +396,57 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
     _startReviewStream();
   }
 
-  void _completeReview(GameReviewReport report) {
+  void _detachPreparedReview() {
+    final prepared = _prepared;
+    _prepared = null;
+    prepared?.removeListener(_onPreparedReview);
+    prepared?.release();
+  }
+
+  void _onPreparedReview() {
+    final prepared = _prepared;
+    if (!mounted || prepared == null || _report != null) return;
+    if (!prepared.current || prepared.failed) {
+      setState(() => _error = 'Review could not finish. Try again.');
+      return;
+    }
+    final report = prepared.report;
+    if (report != null) {
+      _completedFull = prepared.full;
+      _completeReview(report, openMoves: prepared.fromPreview);
+      if (prepared.freshLocal) unawaited(_syncReviewToServer(report));
+    } else {
+      setState(() {
+        _progressDone = prepared.done;
+        _progressTotal = prepared.total;
+      });
+    }
+  }
+
+  void _completeReview(GameReviewReport report, {bool openMoves = false}) {
     if (!mounted) return;
     setState(() {
       _report = report;
       _progressDone = report.moves.length;
       _progressTotal = report.moves.length;
-      _cursor = report.moves.length - 1;
-      _showSummary = true;
+      if (_navigatedWhileLoading) {
+        _cursor = _cursor.clamp(-1, report.moves.length - 1);
+        _showSummary = false;
+      } else {
+        _cursor = openMoves ? _firstOwnMove : report.moves.length - 1;
+        _showSummary = !openMoves;
+      }
+      _navigatedWhileLoading = false;
       _variation = null;
       _variationPly = 0;
       _error = null;
     });
-    _recordOwnReviewStats(report);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && identical(_report, report) &&
+          _reviewOwner == ref.read(appStateProvider.notifier).localOwnerKey) {
+        _recordOwnReviewStats(report);
+      }
+    });
   }
 
   Future<void> _saveLocalReview(GameReviewReport report, String? key) async {
@@ -414,119 +472,9 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
     } catch (_) {}
   }
 
-  GameReviewReport? _decodeCachedReview(Map raw) {
-    if (raw['accuracyFormulaVersion'] != GameReviewService.accuracyFormulaVersion) return null;
-    if (raw['executionEnv'] == 'android_on_device' &&
-        raw['classificationFormulaVersion'] != GameReviewService.classificationFormulaVersion) {
-      return null;
-    }
-    final positions = raw['positions'];
-    final timeline = _timeline.moves;
-    final source = raw['source']?.toString() ??
-        (raw['verificationStatus'] == 'verified' && raw['executionEnv'] == 'server_stockfish_v1'
-          ? 'Verified server Stockfish ${raw['analysisLevel'] == 'full' ? 'deeper' : 'normal'}'
-          : 'Saved own ${raw['engineName'] ?? 'device'} review');
-    if (positions is! List || positions.isEmpty ||
-        positions.length != timeline.length ||
-        timeline.length != widget.match.uciMoves.length) {
-      return null;
-    }
-    final whiteAccuracy = raw['whiteAccuracy'];
-    final blackAccuracy = raw['blackAccuracy'];
-    bool validAccuracy(dynamic value) => value == null ||
-        (value is num && value.isFinite && value >= 0 && value <= 100);
-    if (!validAccuracy(whiteAccuracy) || !validAccuracy(blackAccuracy)) return null;
-    final moves = <AnalyzedMove>[];
-    final graph = <int>[];
-    final graphWin = <double>[];
-    for (int i = 0; i < positions.length; i++) {
-      final row = positions[i];
-      final move = timeline[i];
-      if (row is! Map || row['ply'] != i + 1 ||
-          row['playedUci'] != move.uci ||
-          row['side'] != (move.movedBy == Side.white ? 'w' : 'b')) {
-        return null;
-      }
-      final before = row['evalBeforeCp'];
-      final after = row['evalAfterCp'];
-      if (before is! num || after is! num || !before.isFinite || !after.isFinite ||
-          row['accuracy'] == null || !validAccuracy(row['accuracy'])) {
-        return null;
-      }
-      final input = ReviewAccuracyInput.fromJson(row['accuracyInput']);
-      if (input == null || (input.accuracy - (row['accuracy'] as num)).abs() > 0.11 ||
-          row['depth'] != input.depth) { return null; }
-      final classification = row['classification'].toString().toLowerCase()
-          .replaceAll(RegExp(r'[^a-z]'), '');
-      final quality = MoveQuality.values.where((q) =>
-          q.name.toLowerCase() == classification ||
-          q.displayLabel.toLowerCase().replaceAll(RegExp(r'[^a-z]'), '') == classification ||
-          (q == MoveQuality.missedOpportunity && classification == 'missedwin')).firstOrNull;
-      if (quality == null) return null;
-      final beforeCp = before.toInt();
-      final afterCp = after.toInt();
-      final moverDelta = move.movedBy == Side.white ? beforeCp - afterCp : afterCp - beforeCp;
-      final win = move.movedBy == Side.white ? input.playedWin : 100.0 - input.playedWin;
-      if (i == 0) {
-        graph.add(beforeCp);
-        graphWin.add(move.movedBy == Side.white ? input.bestWin : 100.0 - input.bestWin);
-      }
-      graph.add(afterCp);
-      graphWin.add(win);
-      moves.add(AnalyzedMove(
-        ply: i + 1,
-        san: move.san,
-        uci: move.uci,
-        fenBefore: i == 0 ? _initialFen : timeline[i - 1].fenAfter,
-        fenAfter: move.fenAfter,
-        playedBy: move.movedBy,
-        evalBeforeCp: beforeCp,
-        evalAfterCp: afterCp,
-        winPercentAfter: win,
-        moveAccuracy: input.accuracy,
-        accuracyInput: input,
-        cpLoss: moverDelta < 0 ? 0 : moverDelta,
-        isBookMove: quality == MoveQuality.book,
-        principalVariationSan: (row['pvSan'] is List)
-            ? (row['pvSan'] as List).map((e) => e.toString()).toList()
-            : const [],
-        bestAlternativeUci: row['bestUci']?.toString(),
-        bestAlternativeSan: row['bestSan']?.toString(),
-        actualDepth: (row['depth'] as num?)?.toInt(),
-        quality: quality,
-        alternatives: ReviewVariation.vettedAlternatives(
-          i == 0 ? _initialFen : timeline[i - 1].fenAfter,
-          row['alternatives'] is List
-            ? (row['alternatives'] as List).whereType<Map>().where((a) => a['uci'] is String &&
-                a['san'] is String && a['evalWhiteCp'] is num && (a['evalWhiteCp'] as num).isFinite).map((a) => MoveAlternative(
-                uci: a['uci'] as String, san: a['san'] as String, evalWhiteCp: (a['evalWhiteCp'] as num).toInt(),
-                pvUci: a['pvUci'] is List ? (a['pvUci'] as List).whereType<String>().toList() : const [],
-                depth: a['depth'] is num && (a['depth'] as num).isFinite ? (a['depth'] as num).toInt() : null,
-                mateInWhite: a['mateInWhite'] is num && (a['mateInWhite'] as num).isFinite ? (a['mateInWhite'] as num).toInt() : null,
-              )) : const <MoveAlternative>[],
-        ),
-        explanation: row['explanation']?.toString() ?? 'Saved review · ${quality.displayLabel}',
-        analysisSource: source,
-      ));
-    }
-    final derivedWhite = GameReviewService.aggregateStandardAccuracy(
-        moves.where((m) => m.playedBy == Side.white).map((m) => m.moveAccuracy));
-    final derivedBlack = GameReviewService.aggregateStandardAccuracy(
-        moves.where((m) => m.playedBy == Side.black).map((m) => m.moveAccuracy));
-    bool agrees(num? saved, double? derived) =>
-        saved == null ? derived == null : derived != null && (saved - derived).abs() <= 0.11;
-    if (!agrees(whiteAccuracy as num?, derivedWhite) || !agrees(blackAccuracy as num?, derivedBlack)) return null;
-    return GameReviewReport(
-      openingName: raw['openingName']?.toString() ?? _openingPreview,
-      evalGraphCp: graph,
-      evalGraphWinPercent: graphWin,
-      moves: moves,
-      whiteAccuracy: derivedWhite,
-      blackAccuracy: derivedBlack,
-      accuracyVersion: raw['accuracyFormulaVersion']?.toString() ?? 'unversioned',
-      analysisSource: source,
-    );
-  }
+  GameReviewReport? _decodeCachedReview(Map raw) => decodeStoredGameReview(raw,
+    initialFen: _initialFen, game: _timeline,
+    expectedPlyCount: widget.match.uciMoves.length, openingPreview: _openingPreview);
 
   void _startReviewStream() {
     if (_analysisBlocked) {
@@ -592,13 +540,19 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
   /// Best-effort sync of completed on-device review into PostgreSQL shared cache.
   /// Strictly skipped for offline/local-only matches; never marks client data as verified.
   Future<void> _syncReviewToServer(GameReviewReport report) async {
+    if (_reviewOwner != ref.read(appStateProvider.notifier).localOwnerKey || _analysisBlocked) return;
     final mode = widget.match.mode.toLowerCase();
     if (!mode.contains('online') || report.analysisSource == GameReviewService.dartFallbackSource) return;
     final api = ref.read(appStateProvider.notifier).apiClient;
     try {
+      final revision = api.authRevision;
+      final base = api.baseUrl;
       final token = await api.loadToken();
-      if (token == null || token.isEmpty) return;
+      bool current() => mounted && !_analysisBlocked && api.isCurrentAuth(token, revision) &&
+          api.baseUrl == base && _reviewOwner == ref.read(appStateProvider.notifier).localOwnerKey;
+      if (token == null || token.isEmpty || !current()) return;
       final existing = await api.getJson('/matches/${widget.match.id}/review');
+      if (!current()) return;
       final jobs = existing['jobs'] as List<dynamic>? ?? const [];
       String? pgnHash;
       if (jobs.isNotEmpty && jobs.first is Map) {
@@ -636,6 +590,7 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
 
       final isStockfish = report.analysisSource.toLowerCase().contains('stockfish');
       final depths = report.moves.map((m) => m.actualDepth).whereType<int>().toList()..sort();
+      if (!current()) return;
       await api.postJson('/matches/${widget.match.id}/review/submit', {
         'pgnHash': pgnHash,
         'analysisLevel': _completedFull ? 'full' : 'normal',
@@ -661,6 +616,7 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
 
   @override
   void dispose() {
+    _detachPreparedReview();
     _reviewSub?.cancel();
     _reviewScroll.dispose();
     super.dispose();
@@ -670,6 +626,10 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
   Widget build(BuildContext context) {
     final boot = ref.watch(bootstrapProvider);
     final app = ref.watch(appStateProvider);
+    if (_reviewOwner != ref.read(appStateProvider.notifier).localOwnerKey) {
+      return Scaffold(appBar: AppBar(title: const Text('Game Review')),
+        body: const Center(child: Text('Account changed. Reopen Game Review.')));
+    }
     final report = _report;
     final rawMoves = _timeline.moves;
     final analyzedMove = report != null && _cursor >= 0 && _cursor < report.moves.length
@@ -789,7 +749,7 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
                     child: Text('Best  ${move.bestAlternativeSan}',
                       style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: palette.accent))),
               ] else
-                Text('Starting position — tap Next to step through your game.',
+                Text(rawMove == null ? 'Starting position' : numberedMove(_cursor),
                   style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13, color: palette.muted)),
             ]),
           ),
@@ -882,28 +842,18 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
                   margin: EdgeInsets.zero,
                   child: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          _waitingShared && _progressDone == 0
-                              ? 'Preparing shared server review…'
-                              : _progressTotal <= 0
-                              ? 'Preparing engine…'
-                              : _progressDone >= _progressTotal
-                                  ? 'Finishing your review…'
-                                  : 'Analyzing move ${_progressDone ~/ 2 + 1} of ${(_progressTotal + 1) ~/ 2} · ${(_progressDone * 100 / _progressTotal).floor()}%',
-                          style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12.5),
-                        ),
-                        const SizedBox(height: 6),
-                        LinearProgressIndicator(
-                          value: _progressTotal > 0
-                              ? (_progressDone / _progressTotal).clamp(0.0, 0.99)
-                              : null,
-                          color: const Color(0xFF5D9948),
-                        ),
-                      ],
-                    ),
+                    child: Row(children: [
+                      AnimatedSwitcher(
+                        duration: app.reducedMotion ? Duration.zero : const Duration(milliseconds: 180),
+                        child: Icon(Icons.insights_rounded,
+                          key: ValueKey('review-work-${_progressTotal > 0 && _progressDone >= _progressTotal ? 3 : _progressDone % 3}'),
+                          size: 24, color: palette.accent),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(child: Text('Reviewing moves…',
+                        style: TextStyle(color: palette.text, fontWeight: FontWeight.w700))),
+
+                    ]),
                   ),
                 ),
               ),
@@ -1061,7 +1011,7 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
     final filteredIndex = _filterIndices.indexOf(_cursor);
     final canGoNext = inVariation ? _variationPly < variation.ucis.length
         : filtered ? filteredIndex < _filterIndices.length - 1 : _cursor + 1 < moveCount;
-    final canFinish = !inVariation && !canGoNext && moveCount > 0;
+    final canFinish = report != null && !inVariation && !canGoNext && moveCount > 0;
     final canGoPrev = inVariation ? _variationPly > 0
         : filtered ? filteredIndex > 0 : _cursor >= 0;
     void previousMain() => _setMainCursor(filtered ? _filterIndices[filteredIndex - 1] : _cursor - 1, keepFilter: filtered);
@@ -1181,27 +1131,8 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
       body: SafeArea(
         child: LayoutBuilder(
           builder: (context, constraints) {
-            if (report == null) {
-              return Center(child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 480),
-                child: Padding(
-                  padding: const EdgeInsets.all(22),
-                  child: Column(mainAxisSize: MainAxisSize.min, children: [
-                    const Icon(Icons.insights_outlined, size: 52),
-                    const SizedBox(height: 16),
-                    Text(_error == null ? 'Preparing Game Review' : 'Review unavailable',
-                      style: Theme.of(context).textTheme.titleLarge),
-                    const SizedBox(height: 8),
-                    Text('${widget.match.whiteName} vs ${widget.match.blackName}', textAlign: TextAlign.center),
-                    Text(_openingPreview, textAlign: TextAlign.center),
-                    const SizedBox(height: 16),
-                    buildProgressOrError(),
-                  ]),
-                ),
-              ));
-            }
             final isWide = constraints.maxWidth >= 820 && constraints.maxHeight >= 360;
-            if (isWide) {
+            if (report != null && isWide) {
               // Laptop / tablet landscape: board + vertical eval bar beside Summary or Review panel.
               final boardSize = (constraints.maxHeight - 24).clamp(280.0, (constraints.maxWidth - 465).clamp(280.0, 620.0));
               return Row(
@@ -1301,7 +1232,7 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
             // Mobile portrait:
             // Summary mode ("Game Review Now On Mobile Apps"): Board -> Accuracy -> Classifications -> Eval graph -> Start Review
             // Review mode ("Game Review Now With New Features"): Move strip -> Coach bubble ABOVE board -> Eval bar -> Board -> Next bar
-            if (isSummaryMode) {
+            if (report != null && isSummaryMode) {
               final previewSize = (constraints.maxWidth * .55).clamp(180.0, 245.0);
               return Column(
                 children: [
@@ -1378,7 +1309,7 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
                           initialMoveNumber: _timeline.initialFullmoveNumber,
                           startsBlack: _timeline.initialSideToMove == Side.black,
                           activeIndex: _cursor,
-                          analyzedMoves: report.moves,
+                          analyzedMoves: report?.moves,
                           onTapMove: _setMainCursor,
                         ),
                 ),
@@ -1401,6 +1332,7 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
                   key: ValueKey('saved-lines-$_cursor-$inVariation'),
                   padding: const EdgeInsets.fromLTRB(8, 5, 8, 4),
                   children: [
+                    if (report == null) buildProgressOrError(),
                     if (terminalResult != null)
                       Center(child: Text(pos.isCheckmate ? 'Checkmate · $terminalResult' : 'Game ended · $terminalResult',
                         key: const ValueKey('review-terminal-result'), style: TextStyle(color: palette.text, fontWeight: FontWeight.w700)))

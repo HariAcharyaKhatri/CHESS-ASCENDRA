@@ -82,6 +82,28 @@ void main() {
     expect(AppUpdateService.canLaunchInstaller, isTrue);
   });
 
+  test('disposing a replaced game preserves the newer active game', () async {
+    final previous = Object();
+    final next = Object();
+    addTearDown(() {
+      AppUpdateService.setActiveGame(false, owner: previous);
+      AppUpdateService.setActiveGame(false, owner: next);
+    });
+    AppUpdateService.setActiveGame(true, owner: previous);
+    // Result appears; pushReplacement mounts the new game before disposing old.
+    AppUpdateService.setActiveGame(false, owner: previous);
+    AppUpdateService.setActiveGame(true, owner: next);
+    AppUpdateService.setActiveGame(false, owner: previous);
+    expect(AppUpdateService.isInActiveGame, isTrue);
+    expect(AppUpdateService.canLaunchInstaller, isFalse);
+    await expectLater(AppUpdateService().installApk('/tmp/a.apk'), throwsStateError);
+    // Undo/rematch within the same state must not stack registrations.
+    AppUpdateService.setActiveGame(true, owner: next);
+    AppUpdateService.setActiveGame(false, owner: next);
+    expect(AppUpdateService.isInActiveGame, isFalse);
+    expect(AppUpdateService.canLaunchInstaller, isTrue);
+  });
+
   testWidgets('download completing under a newly pushed match does not install',
       (tester) async {
     final updater = _DeferredUpdater();

@@ -376,7 +376,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     super.initState();
     _historyOwner = ref.read(appStateProvider.notifier).localOwnerKey;
     WidgetsBinding.instance.addObserver(this);
-    AppUpdateService.setActiveGame(true);
+    AppUpdateService.setActiveGame(true, owner: this);
     _activeTc = widget.timeControl;
     _matchId = widget.existingMatchId;
     if (widget.assignedColor == 'black') {
@@ -1655,7 +1655,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       playedAt: playedAt,
     );
 
-    AppUpdateService.setActiveGame(false);
+    AppUpdateService.setActiveGame(false, owner: this);
     setState(() {
       _drawOfferedByMe = false;
       _drawOfferedByOpponent = false;
@@ -2091,7 +2091,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     _resultRecoveryTimer?.cancel();
     _liveResult.dispose();
     _drawRequestTimer?.cancel();
-    AppUpdateService.setActiveGame(false);
+    AppUpdateService.setActiveGame(false, owner: this);
     WidgetsBinding.instance.removeObserver(this);
     _clockTimer?.cancel();
     _discTimer?.cancel();

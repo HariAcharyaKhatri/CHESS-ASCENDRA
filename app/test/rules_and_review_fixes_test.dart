@@ -393,7 +393,7 @@ void main() {
         stockfishService: sf,
       );
       expect(runner.sent.contains('setoption name MultiPV value 2'), isTrue);
-      expect(runner.sent.contains('go depth 12 nodes 40000'), isTrue);
+      expect(runner.sent.contains('go depth 10 nodes 32000'), isTrue);
       expect(report.analysisSource, GameReviewService.stockfishSource);
       expect(report.moves.every((m) => m.analysisSource == GameReviewService.stockfishSource), isTrue);
       // Both moves are book moves, and book moves are now included with non-null accuracy.
