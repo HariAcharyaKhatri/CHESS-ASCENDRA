@@ -66,7 +66,9 @@ class GameHistoryEntry {
         (username != null && RegExp(r'^ai_\d+$', caseSensitive: false).hasMatch(username))) {
       final displayName = value('${color}DisplayName') ?? recordedName;
       if (!RegExp(r'^ai_\d+$', caseSensitive: false).hasMatch(displayName) &&
-          displayName.trim().isNotEmpty) return displayName;
+          displayName.trim().isNotEmpty) {
+        return displayName;
+      }
     }
     return username ?? recordedName;
   }

@@ -19,7 +19,9 @@ Map<MoveQuality, (int, int)>? victoryReviewCounts(
       (raw['classificationFormulaVersion'] != GameReviewService.classificationFormulaVersion &&
        !(raw['verificationStatus'] == 'verified' && raw['executionEnv'] == 'server_stockfish_v1' &&
          raw['classificationFormulaVersion'] == 'ascendra-shared-v2')) ||
-      (raw['initialFen'] != null && raw['initialFen'] != fen)) return null;
+      (raw['initialFen'] != null && raw['initialFen'] != fen)) {
+    return null;
+  }
   final rows = raw['positions'];
   if (rows is! List || rows.isEmpty || rows.length != match.uciMoves.length) return null;
   final fields = fen.split(' ');
@@ -30,7 +32,9 @@ Map<MoveQuality, (int, int)>? victoryReviewCounts(
     final row = rows[i];
     final white = i.isEven != startsBlack;
     if (row is! Map || row['playedUci'] != match.uciMoves[i] ||
-        row['side'] != (white ? 'w' : 'b')) return null;
+        row['side'] != (white ? 'w' : 'b')) {
+      return null;
+    }
     final label = row['classification'].toString().toLowerCase().replaceAll(RegExp(r'[^a-z]'), '');
     final quality = MoveQuality.values.where((q) => q.name.toLowerCase() == label ||
       q.displayLabel.toLowerCase().replaceAll(RegExp(r'[^a-z]'), '') == label ||
@@ -130,7 +134,9 @@ class _VictoryReviewPreviewState extends ConsumerState<VictoryReviewPreview> {
             if (!current()) return;
             for (final entry in [response['full'], response['preferred'], response['normal']]) {
               if (entry is Map && entry['verificationStatus'] == 'verified' &&
-                  entry['executionEnv'] == 'server_stockfish_v1' && _accept(entry)) return;
+                  entry['executionEnv'] == 'server_stockfish_v1' && _accept(entry)) {
+                return;
+              }
             }
           } catch (_) { /* Try shared worker or local analysis. */ }
           if (!current()) return;

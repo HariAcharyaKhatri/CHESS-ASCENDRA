@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../domain/models/game_history_entry.dart';
+import '../../domain/models/bot_model.dart';
 import '../../shared/widgets/country_flag_widget.dart';
 import '../../shared/widgets/chess_board_widget.dart';
 import '../../shared/widgets/move_strip_widget.dart';
@@ -1003,11 +1004,13 @@ class _GameReplayScreenState extends ConsumerState<GameReplayScreen> {
           category: classifyCompetitiveTimeControl(base, increment, serverCategory: match['timeCategory']?.toString()),
           initialSeconds: base, incrementSeconds: increment);
         final participants = result['participants'] ?? match['participants'];
-        if (mounted) Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => OnlineGameplayScreen(
+        if (mounted) {
+          Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => OnlineGameplayScreen(
           mode: mode, timeControl: tc, existingMatchId: matchId,
           assignedColor: result['color']?.toString(), initialFen: match['initialFen']?.toString(),
           initialParticipants: participants is Map ? Map<String, dynamic>.from(participants) : null,
-        )));
+          )));
+        }
       } else {
         throw const FormatException('Invalid rematch response');
       }

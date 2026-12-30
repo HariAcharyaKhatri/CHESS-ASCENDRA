@@ -1141,15 +1141,19 @@ Future<void> _shareVictory(BuildContext context, String pgn,
     ],
   ));
   if (selection == null || !context.mounted ||
-      container.read(appStateProvider.notifier).localOwnerKey != owner) return;
+      container.read(appStateProvider.notifier).localOwnerKey != owner) {
+    return;
+  }
   try {
     await const MethodChannel('com.haryx.chessascendra/media').invokeMethod<void>(
       'shareGame', {'pgn': selection});
   } catch (_) {
     if (!context.mounted || container.read(appStateProvider.notifier).localOwnerKey != owner) return;
     await Clipboard.setData(ClipboardData(text: selection));
-    if (context.mounted) ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-      const SnackBar(content: Text('Copied to clipboard')));
+    if (context.mounted) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(content: Text('Copied to clipboard')));
+    }
   }
 }
 
