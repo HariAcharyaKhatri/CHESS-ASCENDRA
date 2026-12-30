@@ -242,6 +242,18 @@ Future<void> showPostGameResultModal(
         run(onGameReview);
       }
 
+      void startGame(StoredMatchSummary? summary, VoidCallback action) {
+        if (summary != null && matchOwner != null) {
+          final notifier = ProviderScope.containerOf(ctx, listen: false)
+              .read(appStateProvider.notifier);
+          if (notifier.localOwnerKey == matchOwner) {
+            PreparedGameReview.cancelForGameStart(
+              match: summary, owner: matchOwner, api: notifier.apiClient);
+          }
+        }
+        run(action);
+      }
+
       void copyPgn() {
         Clipboard.setData(ClipboardData(text: data.pgn));
         ScaffoldMessenger.maybeOf(context)
@@ -266,8 +278,8 @@ Future<void> showPostGameResultModal(
               onShare: data.settlementPending || data.pgn.isEmpty ? null
                 : () => shareCompletedGame(ctx, data.pgn, summary, matchOwner),
               onReview: canReview ? () => openReview(summary) : null,
-              onRematch: onRematch == null || data.settlementPending || abort ? null : () => run(onRematch),
-              onNewGame: data.settlementPending ? null : () => run(onNewGame),
+              onRematch: onRematch == null || data.settlementPending || abort ? null : () => startGame(summary, onRematch),
+              onNewGame: data.settlementPending ? null : () => startGame(summary, onNewGame),
               rematchLabel: rematchLabel, newGameLabel: newGameLabel,
               onOpponent: data.settlementPending || onViewOpponentProfile == null ? null
                 : () => run(onViewOpponentProfile),
@@ -291,9 +303,9 @@ Future<void> showPostGameResultModal(
           score: score,
           onClose: () => Navigator.pop(ctx),
           onGameReview: () => openReview(fullLayout ? summary : null),
-          onRematch: onRematch == null ? null : () => run(onRematch),
+          onRematch: onRematch == null ? null : () => startGame(summary, onRematch),
           rematchLabel: rematchLabel,
-          onNewGame: () => run(onNewGame),
+          onNewGame: () => startGame(summary, onNewGame),
           onReturnHome: () => run(onReturnHome),
           onContinue: onContinue == null ? null : () => run(onContinue),
           continueLabel: continueLabel,

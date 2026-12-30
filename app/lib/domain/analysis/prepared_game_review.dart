@@ -19,6 +19,12 @@ typedef PreparedReviewEngine = Stream<GameReviewProgress> Function({
 });
 
 typedef _ReviewKey = (AscendraApiClient, String, int, String, String, String, String);
+typedef _StoredPreparedReview = ({
+  GameReviewReport report,
+  bool full,
+  bool verified,
+  Map<String, dynamic>? serverRaw,
+});
 
 /// Normal review has one in-flight job per exact owner/auth/game. The result
 /// preview and the full review share both its progress and completed report.
@@ -124,6 +130,18 @@ class PreparedGameReview extends ChangeNotifier {
     }
   }
 
+  /// New Game/Rematch does not need a completed review. Stop the matching
+  /// unfinished worker before dispatching the navigation callback.
+  static void cancelForGameStart({
+    required StoredMatchSummary match,
+    required String owner,
+    required AscendraApiClient api,
+  }) {
+    final key = (api, owner, api.authRevision, api.baseUrl, match.id,
+        match.initialFen ?? Chess.initial.fen, match.uciMoves.join(' '));
+    _sessions[key]?._cancel();
+  }
+
   void release() {
     if (_leases > 0) _leases--;
     if (_leases != 0) return;
@@ -197,62 +215,88 @@ class PreparedGameReview extends ChangeNotifier {
       final cacheKey = 'game-review-v4:${uid ?? 'guest'}:${match.id}';
       final online = match.isVerifiedServer && match.mode.toLowerCase().contains('online') &&
           uid != null && _key.$2 == 'user:$uid';
-      Future<({GameReviewReport report, bool full})?> readCache() async {
+      bool verifiedServer(Map raw) =>
+          raw['matchId'] == match.id &&
+          raw['verificationStatus'] == 'verified' &&
+          raw['provenance'] == 'server_worker' &&
+          raw['completionStatus'] == 'completed' &&
+          raw['executionEnv'] == 'server_stockfish_v1' &&
+          (raw['analysisLevel'] == 'normal' || raw['analysisLevel'] == 'full');
+
+      Future<_StoredPreparedReview?> readCache() async {
         if (!cacheAllowed) return null;
+        _StoredPreparedReview? fallback;
         try {
           for (final suffix in [':full', '']) {
             final raw = await database.getJson('$cacheKey$suffix');
-            if (!current) return null;
+            if (!current || _terminal) return null;
             if (raw == null || raw['initialFen'] != fen) continue;
             final report = decode(raw);
-            if (report != null && (suffix.isEmpty || report.analysisSource.contains('deeper'))) {
-              return (report: report, full: suffix.isNotEmpty || report.analysisSource.contains('deeper'));
-            }
+            if (report == null) continue;
+            final verified = verifiedServer(raw);
+            final full = verified
+                ? raw['analysisLevel'] == 'full'
+                : report.analysisSource.contains('deeper');
+            if (suffix.isNotEmpty && !full) continue;
+            final _StoredPreparedReview candidate = (report: report, full: full,
+                verified: verified, serverRaw: null);
+            // A verified normal report is preferable to an unverified full
+            // local report. The latter still serves as an offline fallback.
+            if (verified) return candidate;
+            fallback ??= candidate;
           }
         } catch (_) {}
-        return null;
+        return fallback;
       }
       final cachedFuture = readCache().timeout(const Duration(seconds: 2), onTimeout: () => null);
-      // A ready verified shared report wins. Do not wait tens of seconds for
-      // a server queue before starting local Stockfish when it isn't ready.
-      Future<({GameReviewReport report, bool full})?> readyShared() async {
+
+      Future<_StoredPreparedReview?> readyShared() async {
         if (!online) return null;
         try {
           final token = await api.loadToken();
-          if (!current || token == null || token.isEmpty) return null;
+          if (!current || _terminal || token == null || token.isEmpty) return null;
           final response = await api.getJson('/matches/${match.id}/review', timeout: const Duration(seconds: 2));
-          if (!current) return null;
+          if (!current || _terminal) return null;
           for (final value in [response['full'], response['preferred'], response['normal']]) {
-            if (value is! Map || value['matchId'] != match.id ||
-                value['verificationStatus'] != 'verified' ||
-                value['provenance'] != 'server_worker' ||
-                value['completionStatus'] != 'completed' ||
-                value['executionEnv'] != 'server_stockfish_v1') {
-              continue;
-            }
+            if (value is! Map || !verifiedServer(value)) continue;
             final report = decode(value);
             if (report != null) {
-              final full = value['analysisLevel'] == 'full';
-              if (cacheAllowed) {
-                unawaited(database.putJson('$cacheKey${full ? ':full' : ''}',
-                    {...Map<String, dynamic>.from(value), 'initialFen': fen}).catchError((_) {}));
-              }
-              return (report: report, full: full);
+              return (report: report, full: value['analysisLevel'] == 'full',
+                  verified: true,
+                  serverRaw: Map<String, dynamic>.from(value));
             }
           }
         } catch (_) {}
         return null;
       }
-      final ready = await readyShared();
+      final readyFuture = readyShared();
+      // Race the two ready sources. A previously verified report is already
+      // trustworthy for this immutable recorded game and need not wait for
+      // network readiness. An unverified local estimate must still yield to a
+      // ready verified server result, as before.
+      final first = await Future.any([
+        cachedFuture.then((value) => (remote: false, value: value)),
+        readyFuture.then((value) => (remote: true, value: value)),
+      ]);
       if (!current || _terminal) return;
-      if (ready != null) {
-        _finish(ready.report, full: ready.full);
-        return;
+      _StoredPreparedReview? selected;
+      if (first.value?.verified == true) {
+        selected = first.value;
+      } else if (first.remote) {
+        selected = await cachedFuture;
+      } else {
+        selected = await readyFuture ?? first.value;
       }
-      final cached = await cachedFuture;
       if (!current || _terminal) return;
-      if (cached != null) {
-        _finish(cached.report, full: cached.full);
+      if (selected != null) {
+        _finish(selected.report, full: selected.full);
+        // Persist only the selected remote report. A losing background GET
+        // cannot replace the classifications already displayed by this session.
+        final raw = selected.serverRaw;
+        if (cacheAllowed && current && raw != null) {
+          unawaited(database.putJson('$cacheKey${selected.full ? ':full' : ''}',
+              {...raw, 'initialFen': fen}).catchError((_) {}));
+        }
         return;
       }
       var workers = online ? 2 : 1;

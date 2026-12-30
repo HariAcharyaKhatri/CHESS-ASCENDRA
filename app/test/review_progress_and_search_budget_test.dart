@@ -5,6 +5,7 @@ import 'package:chess_ascendra/core/theme/app_theme.dart';
 import 'package:chess_ascendra/data/local/app_database.dart';
 import 'package:chess_ascendra/domain/ai/chess_ai_engine.dart';
 import 'package:chess_ascendra/domain/analysis/game_review_service.dart';
+import 'package:chess_ascendra/domain/analysis/prepared_game_review.dart';
 import 'package:chess_ascendra/domain/chess/chess_game_controller.dart';
 import 'package:chess_ascendra/domain/models/bot_model.dart';
 import 'package:chess_ascendra/domain/services/asset_resolver.dart';
@@ -46,6 +47,69 @@ void main() {
     setUp(() {
       SharedPreferences.setMockInitialValues({});
       driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
+    });
+
+    testWidgets('a completed Victory preview opens summary without restarting analysis', (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final boot = _makeBoot();
+      final container = ProviderContainer(overrides: [bootstrapProvider.overrideWithValue(boot)]);
+      addTearDown(container.dispose);
+      final after = Chess.initial.playUnchecked(NormalMove.fromUci('e2e4'));
+      final match = StoredMatchSummary(id: 'victory-summary-first', mode: 'Pass & Play',
+        whiteName: 'White', blackName: 'Black', result: '1-0',
+        terminationReason: 'resign', pgn: '1. e4 1-0', initialFen: Chess.initial.fen,
+        finalFen: after.fen, uciMoves: const ['e2e4'], playedAt: DateTime.utc(2026));
+      final report = GameReviewReport(openingName: 'Test',
+        evalGraphCp: const [0, 20], evalGraphWinPercent: const [50, 51],
+        whiteAccuracy: 95, blackAccuracy: null,
+        moves: [AnalyzedMove(ply: 1, san: 'e4', uci: 'e2e4',
+          fenBefore: Chess.initial.fen, fenAfter: after.fen, playedBy: Side.white,
+          evalAfterCp: 20, winPercentAfter: 51, cpLoss: 0,
+          quality: MoveQuality.book, explanation: 'Book move')]);
+      var starts = 0;
+      await tester.runAsync(() async {
+        final notifier = container.read(appStateProvider.notifier);
+        await notifier.initialLocalHydration;
+        final owner = notifier.localOwnerKey;
+        final preview = PreparedGameReview.acquire(
+          match: match, owner: owner, api: notifier.apiClient, database: boot.database,
+          ownerCurrent: () => notifier.localOwnerKey == owner, preview: true,
+          engine: ({required String initialFen, required List<String> uciMoves,
+                    required bool isActiveRankedGame}) {
+            starts++;
+            return Stream.value(GameReviewProgress(done: 1, total: 1, report: report));
+          });
+        final done = Completer<void>();
+        void observe() {
+          if (preview.report != null && !done.isCompleted) done.complete();
+        }
+        preview.addListener(observe);
+        observe();
+        await done.future.timeout(const Duration(seconds: 5));
+        preview.removeListener(observe);
+        preview.release();
+      });
+      await tester.pumpWidget(UncontrolledProviderScope(container: container,
+        child: MaterialApp(theme: AscendraTheme.dark(),
+          home: GameReviewScreen(match: match, playerSide: Side.white))));
+      await tester.pumpAndSettle();
+      expect(find.text('REVIEW COMPLETE'), findsOneWidget);
+      expect(find.text('95.0%'), findsOneWidget);
+      expect(find.text('Start Review'), findsOneWidget);
+      expect(find.byKey(const ValueKey('anchored-review-board')), findsNothing);
+      expect(starts, 1);
+      await tester.tap(find.text('Start Review'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('anchored-review-board')), findsOneWidget);
+      expect(find.text('Summary'), findsOneWidget);
+      await tester.tap(find.text('Summary'));
+      await tester.pumpAndSettle();
+      expect(find.text('REVIEW COMPLETE'), findsOneWidget);
+      expect(starts, 1);
+      await tester.pumpWidget(const SizedBox.shrink());
     });
 
     testWidgets('shows a single loading state, summary, then paired review and cancels cleanly on exit',
@@ -95,12 +159,12 @@ void main() {
       );
       await tester.pump();
 
-      // Recorded board and navigation are usable immediately; no fabricated accuracy.
+      // Summary is the first screen, even while the actual report is pending.
       expect(find.byType(ChessBoardWidget), findsOneWidget);
-      expect(find.byKey(const ValueKey('anchored-review-board')), findsOneWidget);
+      expect(find.text('GAME SUMMARY'), findsOneWidget);
       expect(find.text('Reviewing moves…'), findsOneWidget);
       expect(find.byType(LinearProgressIndicator), findsNothing);
-      expect(find.text('Start Review'), findsNothing);
+      expect(find.text('Start Review'), findsOneWidget);
       expect(find.textContaining('White Accuracy:'), findsNothing);
       expect(find.textContaining('0%'), findsNothing);
 
@@ -110,9 +174,11 @@ void main() {
       expect(find.text('Reviewing moves…'), findsOneWidget);
       expect(find.textContaining('50%'), findsNothing);
       expect(find.textContaining('White Accuracy:'), findsNothing);
-      final anchor = tester.getRect(find.byKey(const ValueKey('anchored-review-board')));
-      await tester.tap(find.byTooltip('Back'));
+      await tester.tap(find.text('Start Review'));
       await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('anchored-review-board')), findsOneWidget);
+      expect(find.text('Summary'), findsOneWidget);
+      final anchor = tester.getRect(find.byKey(const ValueKey('anchored-review-board')));
       expect(find.textContaining('1. e4  ·  Move 1 of 1'), findsOneWidget);
 
       final p0 = Chess.initial;

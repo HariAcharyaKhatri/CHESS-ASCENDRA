@@ -121,7 +121,8 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
 
   int get _firstOwnMove {
     if (_playerSide == null) return 0;
-    final index = _report?.moves.indexWhere((move) => move.playedBy == _playerSide) ?? -1;
+    final index = _report?.moves.indexWhere((move) => move.playedBy == _playerSide) ??
+        _timeline.moves.indexWhere((move) => move.movedBy == _playerSide);
     return index < 0 ? 0 : index;
   }
 
@@ -182,6 +183,7 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
   void _showReviewSummary() {
     setState(() {
       _showSummary = true;
+      _navigatedWhileLoading = false;
       _variation = null;
       _variationPly = 0;
       _filterSide = null;
@@ -413,7 +415,7 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
     final report = prepared.report;
     if (report != null) {
       _completedFull = prepared.full;
-      _completeReview(report, openMoves: prepared.fromPreview);
+      _completeReview(report);
       if (prepared.freshLocal) unawaited(_syncReviewToServer(report));
     } else {
       setState(() {
@@ -423,7 +425,7 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
     }
   }
 
-  void _completeReview(GameReviewReport report, {bool openMoves = false}) {
+  void _completeReview(GameReviewReport report) {
     if (!mounted) return;
     setState(() {
       _report = report;
@@ -433,8 +435,8 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
         _cursor = _cursor.clamp(-1, report.moves.length - 1);
         _showSummary = false;
       } else {
-        _cursor = openMoves ? _firstOwnMove : report.moves.length - 1;
-        _showSummary = !openMoves;
+        _cursor = report.moves.length - 1;
+        _showSummary = true;
       }
       _navigatedWhileLoading = false;
       _variation = null;
@@ -638,7 +640,7 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
     final rawMove = _cursor >= 0 && _cursor < rawMoves.length ? rawMoves[_cursor] : null;
     final variation = _variation;
     final inVariation = variation != null;
-    final summaryBoard = report != null && _showSummary && !inVariation;
+    final summaryBoard = _showSummary && !inVariation;
     final fen = inVariation ? variation.positions[_variationPly].fen
         : summaryBoard ? (rawMoves.isEmpty ? _initialFen : rawMoves.last.fenAfter)
         : analyzedMove?.fenAfter ?? rawMove?.fenAfter ?? _initialFen;
@@ -680,11 +682,11 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
 
     final moveCount = report?.moves.length ?? rawMoves.length;
     final showProgress = report == null && _error == null;
-    final isSummaryMode = report != null && _showSummary && !inVariation;
+    final isSummaryMode = _showSummary && !inVariation;
     final currentEvalCp = inVariation
         ? variation.evalWhiteCp
         : isSummaryMode
-            ? report.evalGraphCp.lastOrNull
+            ? report?.evalGraphCp.lastOrNull
             : analyzedMove?.evalAfterCp ?? report?.evalGraphCp.firstOrNull;
     String numberedMove(int index) {
       if (index < 0 || index >= rawMoves.length) return 'Starting position';
@@ -888,7 +890,6 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
         );
 
     Widget buildAccuracyBoxes() {
-      if (report == null) return const SizedBox.shrink();
       Widget playerCard(String name, Side side, double? accuracy) {
         final white = side == Side.white;
         final record = GameHistoryEntry(widget.match, metadata: widget.match.historyMetadata,
@@ -917,12 +918,12 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
             ]),
             const SizedBox(height: 5),
             Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
-              Expanded(child: Text(accuracy == null ? 'N/A' : '${accuracy.toStringAsFixed(1)}%',
+              Expanded(child: Text(report == null ? '—' : accuracy == null ? 'N/A' : '${accuracy.toStringAsFixed(1)}%',
                 maxLines: 1, overflow: TextOverflow.ellipsis,
                 style: TextStyle(fontSize: 23, height: 1.04, fontWeight: FontWeight.w900, color: palette.accent))),
-              Text(report.analysisSource == GameReviewService.dartFallbackSource ? 'ESTIMATE' : 'ACCURACY', style: TextStyle(fontSize: 8, color: palette.muted, fontWeight: FontWeight.w700, letterSpacing: .3)),
+              Text(report == null ? 'PENDING' : report.analysisSource == GameReviewService.dartFallbackSource ? 'ESTIMATE' : 'ACCURACY', style: TextStyle(fontSize: 8, color: palette.muted, fontWeight: FontWeight.w700, letterSpacing: .3)),
             ]),
-            Semantics(label: '${white ? "White" : "Black"} Accuracy: ${accuracy == null ? "N/A" : "${accuracy.toStringAsFixed(1)}%"}',
+            if (report != null) Semantics(label: '${white ? "White" : "Black"} Accuracy: ${accuracy == null ? "N/A" : "${accuracy.toStringAsFixed(1)}%"}',
               container: true, child: const SizedBox.shrink()),
           ]),
         ));
@@ -930,9 +931,9 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
       return Padding(
         padding: const EdgeInsets.fromLTRB(10, 0, 10, 5),
         child: Row(children: [
-          playerCard(widget.match.whiteName, Side.white, report.whiteAccuracy),
+          playerCard(widget.match.whiteName, Side.white, report?.whiteAccuracy),
           const SizedBox(width: 7),
-          playerCard(widget.match.blackName, Side.black, report.blackAccuracy),
+          playerCard(widget.match.blackName, Side.black, report?.blackAccuracy),
         ]),
       );
     }
@@ -958,7 +959,7 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
                 style: TextStyle(fontWeight: FontWeight.w900, fontSize: 15.5),
               ),
             )),
-            if (!_completedFull && widget.reviewStreamFactory == null)
+            if (report != null && !_completedFull && widget.reviewStreamFactory == null)
               TextButton(onPressed: _analysisBlocked ? null : () {
                 setState(() {
                   _requestedFull = true; _report = null; _progressDone = 0;
@@ -1095,7 +1096,7 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
             icon: const Icon(Icons.swap_vert),
             onPressed: () => setState(() => _flipped = !_flipped),
           ),
-          if (report != null && !isSummaryMode && !inVariation)
+          if (!isSummaryMode)
             TextButton(
               onPressed: _showReviewSummary,
               child: Text('Summary', style: TextStyle(color: palette.accent, fontWeight: FontWeight.w700)),
@@ -1232,7 +1233,7 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
             // Mobile portrait:
             // Summary mode ("Game Review Now On Mobile Apps"): Board -> Accuracy -> Classifications -> Eval graph -> Start Review
             // Review mode ("Game Review Now With New Features"): Move strip -> Coach bubble ABOVE board -> Eval bar -> Board -> Next bar
-            if (report != null && isSummaryMode) {
+            if (isSummaryMode) {
               final previewSize = (constraints.maxWidth * .55).clamp(180.0, 245.0);
               return Column(
                 children: [
@@ -1244,9 +1245,10 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
                         Padding(
                           padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
                           child: Row(children: [
-                            Icon(Icons.check_circle_outline, size: 15, color: palette.accent),
+                            Icon(report == null ? Icons.insights_outlined : Icons.check_circle_outline,
+                              size: 15, color: palette.accent),
                             const SizedBox(width: 5),
-                            Text('REVIEW COMPLETE', style: TextStyle(color: palette.accent, fontSize: 10,
+                            Text(report == null ? 'GAME SUMMARY' : 'REVIEW COMPLETE', style: TextStyle(color: palette.accent, fontSize: 10,
                               fontWeight: FontWeight.w900, letterSpacing: 1)),
                             const Spacer(),
                             Text('${(moveCount + 1) ~/ 2} moves', style: TextStyle(color: palette.muted, fontSize: 11)),
@@ -1263,7 +1265,7 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
                               Row(children: [
                                 Text((terminalResult ?? gameResult) == null ? 'FINAL POSITION' : 'FINAL POSITION · ${terminalResult ?? gameResult}', style: TextStyle(color: palette.muted, fontSize: 9, fontWeight: FontWeight.w900, letterSpacing: .8)),
                                 const SizedBox(width: 8),
-                                Expanded(child: Text(report.openingName, textAlign: TextAlign.end, maxLines: 1,
+                                Expanded(child: Text(report?.openingName ?? _openingPreview, textAlign: TextAlign.end, maxLines: 1,
                                   overflow: TextOverflow.ellipsis, style: TextStyle(color: palette.text, fontWeight: FontWeight.w700, fontSize: 11))),
                               ]),
                               const SizedBox(height: 5),
@@ -1271,16 +1273,18 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
                             ]),
                           ),
                         ),
-                        buildEvalGraph(),
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(10, 0, 10, 0),
-                          child: _QualitySummaryCard(report: report, onTapQuality: _openQuality),
-                        ),
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(14, 6, 14, 0),
-                          child: Text('${report.analysisSource == GameReviewService.dartFallbackSource ? 'Approximate local depth 3 (Stockfish unavailable)' : report.analysisSource} · ${report.accuracyVersion}',
-                            textAlign: TextAlign.center, style: TextStyle(fontSize: 9, color: palette.muted)),
-                        ),
+                        if (report == null) buildProgressOrError() else ...[
+                          buildEvalGraph(),
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(10, 0, 10, 0),
+                            child: _QualitySummaryCard(report: report, onTapQuality: _openQuality),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(14, 6, 14, 0),
+                            child: Text('${report.analysisSource == GameReviewService.dartFallbackSource ? 'Approximate local depth 3 (Stockfish unavailable)' : report.analysisSource} · ${report.accuracyVersion}',
+                              textAlign: TextAlign.center, style: TextStyle(fontSize: 9, color: palette.muted)),
+                          ),
+                        ],
                       ],
                     ),
                   ),

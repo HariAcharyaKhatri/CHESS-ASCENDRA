@@ -32,6 +32,19 @@ class _DelayedSharedApi extends AscendraApiClient {
   }
 }
 
+class _HeldReadyApi extends _DelayedSharedApi {
+  final getStarted = Completer<void>();
+  final ready = Completer<Map<String, dynamic>>();
+
+  @override
+  Future<Map<String, dynamic>> getJson(String path,
+      {Duration timeout = const Duration(seconds: 25)}) {
+    reads++;
+    if (!getStarted.isCompleted) getStarted.complete();
+    return ready.future;
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final p1 = Chess.initial.playUnchecked(NormalMove.fromUci('e2e4'));
@@ -49,6 +62,82 @@ void main() {
       evalAfterCp: 25, winPercentAfter: 51, cpLoss: 0,
       quality: MoveQuality.book, explanation: 'Book move')],
   );
+
+  Map<String, dynamic> diskReport({required bool verified, required String classification}) {
+    const input = ReviewAccuracyInput(best: (type: 'cp', value: 25),
+      played: (type: 'cp', value: 25), depth: 8);
+    return {
+      'matchId': match.id, 'analysisLevel': 'normal',
+      'provenance': verified ? 'server_worker' : 'device',
+      'verificationStatus': verified ? 'verified' : 'unverified',
+      'executionEnv': verified ? 'server_stockfish_v1' : 'android_on_device',
+      'completionStatus': 'completed',
+      'accuracyFormulaVersion': GameReviewService.accuracyFormulaVersion,
+      'classificationFormulaVersion': verified ? 'ascendra-shared-v2' :
+          GameReviewService.classificationFormulaVersion,
+      'initialFen': Chess.initial.fen, 'whiteAccuracy': input.accuracy,
+      'blackAccuracy': null,
+      'positions': [{
+        'ply': 1, 'playedUci': 'e2e4', 'side': 'w', 'classification': classification,
+        'evalBeforeCp': 25, 'evalAfterCp': 25, 'depth': input.depth,
+        'accuracy': input.accuracy, 'accuracyInput': input.toJson(),
+      }],
+    };
+  }
+
+  for (final verified in [true, false]) {
+    test('cold ${verified ? 'verified' : 'unverified'} disk cache respects trust while GET is held', () async {
+      final database = LocalDriftDatabase(NativeDatabase.memory());
+      final api = _HeldReadyApi();
+      final cacheKey = 'game-review-v4:test-owner:${match.id}';
+      await database.putJson(cacheKey, diskReport(verified: verified, classification: 'book'));
+      var starts = 0;
+      final preparation = PreparedGameReview.acquire(
+        match: match, owner: 'user:test-owner', api: api, database: database,
+        ownerCurrent: () => true,
+        engine: ({required String initialFen, required List<String> uciMoves,
+                  required bool isActiveRankedGame}) {
+          starts++;
+          return const Stream<GameReviewProgress>.empty();
+        });
+      addTearDown(() async {
+        preparation.release();
+        if (!api.ready.isCompleted) api.ready.complete({});
+        if (!api.response.isCompleted) api.response.complete({'status': 'unavailable'});
+        await database.close();
+      });
+      final completed = Completer<GameReviewReport>();
+      void observe() {
+        final report = preparation.report;
+        if (report != null && !completed.isCompleted) completed.complete(report);
+      }
+      preparation.addListener(observe);
+      observe();
+      await api.getStarted.future.timeout(const Duration(seconds: 5));
+      if (verified) {
+        final cached = await completed.future.timeout(const Duration(seconds: 5));
+        expect(api.ready.isCompleted, isFalse, reason: 'A trusted disk hit must not wait on GET');
+        expect(cached.countFor(Side.white, MoveQuality.book), 1);
+        // Even a later verified server response cannot replace the already
+        // displayed report or overwrite its persisted cache in this session.
+        api.ready.complete({'normal': diskReport(verified: true, classification: 'best')});
+        await Future<void>.delayed(Duration.zero);
+        expect(preparation.report, same(cached));
+        final persisted = await database.getJson(cacheKey);
+        expect((persisted!['positions'] as List).first['classification'], 'book');
+      } else {
+        await Future<void>.delayed(const Duration(milliseconds: 40));
+        expect(preparation.report, isNull, reason: 'Unverified cache must still yield to a verified server result');
+        api.ready.complete({'normal': diskReport(verified: true, classification: 'best')});
+        final shared = await completed.future.timeout(const Duration(seconds: 5));
+        expect(shared.countFor(Side.white, MoveQuality.best), 1);
+        expect(shared.analysisSource, 'Verified server Stockfish normal');
+      }
+      expect(starts, 0);
+      expect(api.requested.isCompleted, isFalse, reason: 'Do not start another shared engine job');
+      preparation.removeListener(observe);
+    });
+  }
 
   test('local analysis starts before pending shared server, and review adopts the exact in-flight and completed report', () async {
     final database = LocalDriftDatabase(NativeDatabase.memory());
@@ -139,7 +228,8 @@ void main() {
     await database.close();
   });
 
-  test('ordinary close cancels unfinished preparation synchronously', () async {
+  for (final startGame in [false, true]) {
+    test('${startGame ? 'New Game' : 'ordinary close'} cancels unfinished preparation synchronously', () async {
     final database = LocalDriftDatabase(NativeDatabase.memory());
     final api = _DelayedSharedApi();
     final stream = StreamController<GameReviewProgress>();
@@ -157,6 +247,10 @@ void main() {
         return stream.stream;
       });
     await started.future.timeout(const Duration(seconds: 5));
+    if (startGame) {
+      PreparedGameReview.cancelForGameStart(match: match, owner: 'user:test-owner', api: api);
+      expect(preparation.current, isFalse, reason: 'Cancel before the old result route is disposed');
+    }
     preparation.release();
     expect(preparation.current, isFalse);
     expect(preparation.report, isNull);
@@ -164,7 +258,8 @@ void main() {
     api.response.complete({'status': 'unavailable'});
     await stream.close();
     await database.close();
-  });
+    });
+  }
 
   test('an active game cancels unfinished preparation and prevents publication', () async {
     final database = LocalDriftDatabase(NativeDatabase.memory());
