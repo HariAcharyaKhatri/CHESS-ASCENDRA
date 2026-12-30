@@ -81,6 +81,9 @@ export const SettingsPage: React.FC = () => {
   const [showCountry, setShowCountry] = useState(true);
   const [showRecent, setShowRecent] = useState(true);
   const [allowChallenges, setAllowChallenges] = useState(true);
+  const privacyBaseline = useRef({ showCountry: true, showRecentGames: true, allowChallenges: true });
+  const passwordBusy = useRef(false);
+  const [passwordSaving, setPasswordSaving] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [curPw, setCurPw] = useState('');
@@ -94,6 +97,7 @@ export const SettingsPage: React.FC = () => {
     const scope = { owner: user?.id, token: token ?? null, busy: false };
     deletionScope.current = scope;
     setDelPw(''); setDelText(''); setShowDelete(false); setDeleting(false);
+    passwordBusy.current = false; setPasswordSaving(false);
     setCurPw(''); setNewPw(''); setErr(null); setMsg(null);
     return () => { if (deletionScope.current === scope) deletionScope.current = null; };
   }, [user?.id, token]);
@@ -120,6 +124,11 @@ export const SettingsPage: React.FC = () => {
     setBio(user.profile.bio ?? '');
     setCountryCode(user.profile.countryCode || 'UN');
     setFavOpening(user.profile.favoriteOpening || '');
+    privacyBaseline.current = {
+      showCountry: user.profile.privacySettings?.showCountry ?? true,
+      showRecentGames: user.profile.privacySettings?.showRecentGames ?? true,
+      allowChallenges: user.profile.privacySettings?.allowChallenges ?? true,
+    };
     setShowCountry(user.profile.privacySettings?.showCountry ?? true);
     setShowRecent(user.profile.privacySettings?.showRecentGames ?? true);
     setAllowChallenges(user.profile.privacySettings?.allowChallenges ?? true);
@@ -148,7 +157,9 @@ export const SettingsPage: React.FC = () => {
           bio: bio.trim(),
           countryCode,
           favoriteOpening: favOpening.trim(),
-          privacySettings: { showCountry, showRecentGames: showRecent, allowChallenges },
+          privacySettings: Object.fromEntries(Object.entries({
+            showCountry, showRecentGames: showRecent, allowChallenges,
+          }).filter(([key, value]) => privacyBaseline.current[key as keyof typeof privacyBaseline.current] !== value)),
         },
       });
       await refreshUser();
@@ -157,14 +168,23 @@ export const SettingsPage: React.FC = () => {
   };
 
   const handleChangePassword = async () => {
+    const scope = deletionScope.current;
+    if (!scope || passwordBusy.current) return;
+    passwordBusy.current = true; setPasswordSaving(true);
+    const current = () => deletionScope.current === scope && getStoredToken() === token;
     setErr(null); setMsg(null);
     try {
       const result = await apiRequest('/api/v1/auth/change-password', { method: 'POST', body: { currentPassword: curPw, newPassword: newPw } });
-      if (getStoredToken() !== token || result.user?.id !== user?.id) return;
+      if (!current() || result.user?.id !== user?.id) return;
       setSession(result.token, result.user);
       setCurPw(''); setNewPw('');
       setMsg('Password updated. Other sessions invalidated.');
-    } catch (e: any) { setErr(e.message); }
+    } catch (e: any) { if (current()) setErr(e.message); }
+    finally {
+      if (deletionScope.current === scope) {
+        passwordBusy.current = false; setPasswordSaving(false);
+      }
+    }
   };
 
   const confirmDelete = async () => {
@@ -595,7 +615,7 @@ export const SettingsPage: React.FC = () => {
                     <div className="grid" style={{ gap: 8 }}>
                       <input className="input" type="password" placeholder="Current password" value={curPw} onChange={(e) => setCurPw(e.target.value)} />
                       <input className="input" type="password" placeholder="New password (min 8 chars)" value={newPw} onChange={(e) => setNewPw(e.target.value)} />
-                      <div><button type="button" className="btn btn-sm" onClick={handleChangePassword} disabled={!curPw || newPw.length < 8}>Update Password</button></div>
+                      <div><button type="button" className="btn btn-sm" onClick={handleChangePassword} disabled={passwordSaving || !curPw || newPw.length < 8}>{passwordSaving ? 'Updating…' : 'Update Password'}</button></div>
                     </div>
                   </div>
                   <div className="notice tiny">

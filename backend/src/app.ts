@@ -1763,9 +1763,9 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
         bio: z.string().max(240).optional(),
         privacySettings: z
           .object({
-            showCountry: z.boolean(),
-            showRecentGames: z.boolean(),
-            allowChallenges: z.boolean(),
+            showCountry: z.boolean().optional(),
+            showRecentGames: z.boolean().optional(),
+            allowChallenges: z.boolean().optional(),
             showOnlineStatus: z.boolean().optional(),
             allowFriendRequests: z.boolean().optional(),
             friendsListVisibility: z.enum(['everyone', 'friends', 'nobody']).optional(),

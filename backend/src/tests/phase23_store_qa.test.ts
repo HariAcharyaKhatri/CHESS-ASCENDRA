@@ -106,3 +106,25 @@ describe('Phase23 store regressions',()=>{
     expect({games:ai.totalGames,wins:ai.wins,losses:ai.losses,draws:ai.draws}).toEqual(previouslyRated);
   });
 });
+
+
+describe('Partial privacy updates across devices', () => {
+  it('preserves unrelated private fields on partial requests and validates before mutation', async () => {
+    const {cfg, store, a, token} = setup();
+    const app = createApp(store, cfg);
+    const put = (privacySettings: Record<string, unknown>) =>
+      request(app).put('/api/v1/profiles/me').set('Authorization', token).send({privacySettings});
+    await put({showRecentGames: false, showCountry: false}).expect(200);
+    await put({showOnlineStatus: false}).expect(200);
+    expect(store.profiles.get(a.id)?.privacySettings).toMatchObject({
+      showRecentGames: false, showCountry: false, showOnlineStatus: false,
+    });
+    const before = structuredClone(store.profiles.get(a.id)?.privacySettings);
+    await put({showRecentGames: true, allowChallenges: 'invalid'}).expect(400);
+    expect(store.profiles.get(a.id)?.privacySettings).toEqual(before);
+    await put({allowChallenges: false}).expect(200);
+    expect(store.profiles.get(a.id)?.privacySettings).toMatchObject({
+      showRecentGames: false, showCountry: false, showOnlineStatus: false, allowChallenges: false,
+    });
+  });
+});

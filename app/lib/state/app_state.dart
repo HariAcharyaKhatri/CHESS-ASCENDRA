@@ -1425,7 +1425,7 @@ class AppStateNotifier extends Notifier<AppState> {
         return 'Sign in and connect to the server to change public privacy settings.';
       }
       final next = {...state.privacySettings, ...patch};
-      await apiClient.putJson('/profiles/me', {'privacySettings': next});
+      await apiClient.putJson('/profiles/me', {'privacySettings': patch});
       if (_ownerKey != owner) return 'Account changed before settings were saved.';
       state = state.copyWith(privacySettings: next);
       await _persistState();

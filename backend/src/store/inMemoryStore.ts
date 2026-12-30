@@ -4089,9 +4089,9 @@ export class AscendraStore {
       preferredTheme?: string;
       bio?: string;
       privacySettings?: {
-        showCountry: boolean;
-        showRecentGames: boolean;
-        allowChallenges: boolean;
+        showCountry?: boolean;
+        showRecentGames?: boolean;
+        allowChallenges?: boolean;
         showOnlineStatus?: boolean;
         allowFriendRequests?: boolean;
         friendsListVisibility?: 'everyone' | 'friends' | 'nobody';
@@ -4153,9 +4153,9 @@ export class AscendraStore {
     if (patch.privacySettings !== undefined) {
       const existing = profile.privacySettings;
       profile.privacySettings = {
-        showCountry: Boolean(patch.privacySettings.showCountry),
-        showRecentGames: Boolean(patch.privacySettings.showRecentGames),
-        allowChallenges: Boolean(patch.privacySettings.allowChallenges),
+        showCountry: patch.privacySettings.showCountry ?? existing?.showCountry ?? true,
+        showRecentGames: patch.privacySettings.showRecentGames ?? existing?.showRecentGames ?? true,
+        allowChallenges: patch.privacySettings.allowChallenges ?? existing?.allowChallenges ?? true,
         showOnlineStatus: patch.privacySettings.showOnlineStatus ?? existing?.showOnlineStatus ?? true,
         allowFriendRequests: patch.privacySettings.allowFriendRequests ?? existing?.allowFriendRequests ?? true,
         friendsListVisibility: patch.privacySettings.friendsListVisibility ?? existing?.friendsListVisibility ?? 'everyone',

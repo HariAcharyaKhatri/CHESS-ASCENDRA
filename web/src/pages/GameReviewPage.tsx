@@ -201,6 +201,9 @@ export const GameReviewPage: React.FC = () => {
 
   const sfRef = useRef<StockfishWorkerClient | null>(null);
 
+  // A manual analysis request belongs to this visit and viewer, not future games.
+  useEffect(() => { manualReviewId.current = null; }, [matchId, user?.id]);
+
   useEffect(() => {
     setCompletedMatches([]);setListError(null);setListOwner(user?.id??null);
     if (matchId || !user) return;
@@ -259,12 +262,13 @@ export const GameReviewPage: React.FC = () => {
 
         const revData = await apiRequest<any>(`/api/v1/matches/${encodeURIComponent(matchId)}/review`).catch((e:any) => {if(e?.code==='MATCH_ACTIVE'||e?.status===409)throw e;return null;});
         if (cancelled) return;
-        if(!prefs.reviewAutoStart && manualReviewId.current!==matchId){setStage('idle');return;}
+        // Disable automatic computation, not access to already completed reviews.
+        const mayAnalyze = prefs.reviewAutoStart || manualReviewId.current === matchId;
         const profile = REVIEW_PROFILES[requestedReview];
         let pref = requestedReview === 'full' ? revData?.full : (revData?.preferred ?? revData?.normal);
         // Real shared normal analysis avoids downloading/starting a second engine.
         // Website's explicit Full NNUE still remains available client-side.
-        if(requestedReview==='normal'&&(pref?.executionEnv!=='server_stockfish_v1'||pref?.accuracyFormulaVersion!==ASCENDRA_ACCURACY_VERSION||pref?.verificationStatus!=='verified'||pref?.provenance!=='server_worker')) {
+        if(mayAnalyze && requestedReview==='normal'&&(pref?.executionEnv!=='server_stockfish_v1'||pref?.accuracyFormulaVersion!==ASCENDRA_ACCURACY_VERSION||pref?.verificationStatus!=='verified'||pref?.provenance!=='server_worker')) {
           setStageMsg('Preparing shared server review…');
           const shared=await requestSharedReview(matchId,'normal',()=>cancelled,(done,total)=>{
             if(!cancelled){setDoneCount(done);setTotalCount(total);setStageMsg('Analyzing game…');}
@@ -318,6 +322,8 @@ export const GameReviewPage: React.FC = () => {
           setStage('ready');
           return;
         }
+
+        if (!mayAnalyze) { setStage('idle'); return; }
 
         const pgnText = String(m.pgn || '');
         if (!pgnText && (!Array.isArray(m.moves) || m.moves.length === 0)) {
@@ -990,6 +996,7 @@ export const GameReviewPage: React.FC = () => {
               className="btn btn-sm"
               title="Optional first-time download: 108 MiB; deeper analysis"
               onClick={() => {
+                manualReviewId.current = matchId;
                 setFullMatchId(matchId);
                 retryReview((n) => n + 1);
               }}

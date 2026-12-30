@@ -11,7 +11,8 @@ const mockUser = {
   profile: { displayName: 'WhiteUser', countryCode: 'IN', avatarVersion: 0 },
 };
 
-vi.mock('../services/themeContext',()=>({useThemePrefs:()=>({prefs:{reviewAutoStart:true,reviewShowEvalBar:true,reviewShowBestArrow:true}})}));
+const mockPrefs = {reviewAutoStart:true,reviewShowEvalBar:true,reviewShowBestArrow:true};
+vi.mock('../services/themeContext',()=>({useThemePrefs:()=>({prefs:mockPrefs})}));
 vi.mock('../services/authContext', () => ({
   useAuth: () => ({ user: mockUser }),
 }));
@@ -75,6 +76,7 @@ describe('GameReviewPage Summary + Move-by-Move Chess.com flow', () => {
     apiRequestMock.mockReset();
     engineAnalyzeMock.mockReset();
     runReviewMock.mockReset();
+    mockPrefs.reviewAutoStart = true;
   });
   afterEach(() => {
     cleanup();
@@ -89,6 +91,16 @@ describe('GameReviewPage Summary + Move-by-Move Chess.com flow', () => {
     render(<MemoryRouter initialEntries={['/review?matchId=done']}><GameReviewPage/></MemoryRouter>);
     await screen.findByRole('button',{name:'Retry Review'});
     expect(runReviewMock).not.toHaveBeenCalled();
+  });
+  it('does not automatically compute a missing review when auto-start is off',async()=>{
+    mockPrefs.reviewAutoStart = false;
+    apiRequestMock.mockResolvedValueOnce({id:'m-missing',status:'completed',moves:[{uci:'e2e4'}]})
+      .mockResolvedValueOnce({});
+    render(<MemoryRouter initialEntries={['/review?matchId=m-missing']}><GameReviewPage/></MemoryRouter>);
+    await screen.findByRole('button',{name:'Start analysis'});
+    expect(apiRequestMock).toHaveBeenCalledTimes(2);
+    expect(runReviewMock).not.toHaveBeenCalled();
+    expect(engineAnalyzeMock).not.toHaveBeenCalled();
   });
   it('distinguishes a failed game list from an empty list',async()=>{
     apiRequestMock.mockRejectedValueOnce(new Error('Offline'));
@@ -110,7 +122,8 @@ describe('GameReviewPage Summary + Move-by-Move Chess.com flow', () => {
     );
   });
 
-  it('opens in Summary mode (board, eval graph, accuracy boxes, symmetric classifications, Start Review), then transitions cleanly into Coach move-by-move Review', async () => {
+  it.each([true, false])('opens saved Summary and Coach review with automatic analysis %s', async (autoStart) => {
+    mockPrefs.reviewAutoStart = autoStart;
     const match = {
       id: 'm-cached',status:'completed',
       whiteUserId: 'u-white',

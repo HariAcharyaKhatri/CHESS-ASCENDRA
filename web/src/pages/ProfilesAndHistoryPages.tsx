@@ -78,6 +78,7 @@ export const HumanProfilePage: React.FC = () => {
   const profileGeneration = useRef(0);
   const editGeneration = useRef(0);
   const savingProfile = useRef(false);
+  const privacyBaseline = useRef({ showCountry: true, showRecentGames: true, allowChallenges: true });
   const scopeKey = userId + ':' + (user?.id ?? 'guest');
   const currentScope = useRef(scopeKey);
   currentScope.current = scopeKey;
@@ -188,6 +189,11 @@ export const HumanProfilePage: React.FC = () => {
     setDispName(data.displayName ?? data.username ?? '');
     setBio(data.bio ?? data.profile?.bio ?? '');
     setCountryCode(data.countryCode ?? data.profile?.countryCode ?? 'UN');
+    privacyBaseline.current = {
+      showCountry: user?.profile?.privacySettings?.showCountry ?? true,
+      showRecentGames: user?.profile?.privacySettings?.showRecentGames ?? true,
+      allowChallenges: user?.profile?.privacySettings?.allowChallenges ?? true,
+    };
     setShowCountry(user?.profile?.privacySettings?.showCountry ?? true);
     setShowRecent(user?.profile?.privacySettings?.showRecentGames ?? true);
     setAllowChallenges(user?.profile?.privacySettings?.allowChallenges ?? true);
@@ -211,7 +217,9 @@ export const HumanProfilePage: React.FC = () => {
           displayName: dispName.trim(),
           bio: bio.trim(),
           countryCode,
-          privacySettings: { showCountry, showRecentGames: showRecent, allowChallenges },
+          privacySettings: Object.fromEntries(Object.entries({
+            showCountry, showRecentGames: showRecent, allowChallenges,
+          }).filter(([key, value]) => privacyBaseline.current[key as keyof typeof privacyBaseline.current] !== value)),
         },
       });
       if (!current()) return;
