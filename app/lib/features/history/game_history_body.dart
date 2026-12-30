@@ -459,51 +459,54 @@ class _CompactGameHistoryRowState extends ConsumerState<CompactGameHistoryRow> {
       onTap: widget.onTap,
       excludeSemantics: true,
       label: 'Open game against $name${rating == null ? "" : " (${rating.round()})"}, ${result ?? entry.score}, ${accuracyLabel == null ? "accuracy not available" : "accuracy $accuracyLabel percent"}',
-      child: InkWell(
-        onTap: widget.onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-          child: Row(children: [
-            Tooltip(message: entry.timeControl ?? entry.timeCategory ?? entry.match.mode,
-              child: Icon(icon, color: categoryColor, size: 23)),
-            const SizedBox(width: 8),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(5),
-              child: SizedBox(width: 34, height: 34,
-                child: ColoredBox(color: scheme.surfaceContainerHighest,
-                  child: url == null ? avatarFallback : Image.network(url,
-                    key: ValueKey(url), fit: BoxFit.cover,
-                    frameBuilder: (_, child, frame, sync) => sync || frame != null ? child : avatarFallback,
-                    errorBuilder: (_, _, _) => avatarFallback))),
-            ),
-            const SizedBox(width: 8),
-            Expanded(child: Text.rich(
-              TextSpan(children: [
-                TextSpan(text: name, style: const TextStyle(fontWeight: FontWeight.w800)),
-                if (rating != null) TextSpan(text: ' (${rating.round()})', style: TextStyle(color: scheme.onSurfaceVariant)),
-                if (country != null) WidgetSpan(alignment: PlaceholderAlignment.middle,
-                  child: Padding(padding: const EdgeInsets.only(left: 4),
-                    child: CountryFlagWidget(countryCode: country, width: 14, height: 10))),
-                if (isAi) TextSpan(text: ' · AI', style: TextStyle(color: scheme.onSurfaceVariant)),
-              ]),
-              key: const ValueKey('history-opponent-name'), maxLines: 2,
-              overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13),
-            )),
-            const SizedBox(width: 5),
-            Container(key: const ValueKey('history-result-badge'), width: 24, height: 24,
-              alignment: Alignment.center, decoration: BoxDecoration(
-                color: color.withValues(alpha: .16), borderRadius: BorderRadius.circular(5)),
-              child: Text(label, style: TextStyle(color: color, fontWeight: FontWeight.w900, fontSize: 12))),
-            const SizedBox(width: 7),
-            SizedBox(width: 54, child: Center(child: accuracyLabel != null
-                ? Text(accuracyLabel, key: const ValueKey('history-own-accuracy'),
-                    maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700))
-                : _loading ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
-                : Container(key: const ValueKey('history-review-indicator'),
-                    width: 39, height: 36, alignment: Alignment.center,
-                    decoration: BoxDecoration(color: scheme.primaryContainer, borderRadius: BorderRadius.circular(7)),
-                    child: Icon(Icons.star_rounded, size: 21, color: scheme.onPrimaryContainer)))),
-          ]),
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          onTap: widget.onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+            child: Row(children: [
+              Tooltip(message: entry.timeControl ?? entry.timeCategory ?? entry.match.mode,
+                child: Icon(icon, color: categoryColor, size: 23)),
+              const SizedBox(width: 8),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(5),
+                child: SizedBox(width: 34, height: 34,
+                  child: ColoredBox(color: scheme.surfaceContainerHighest,
+                    child: url == null ? avatarFallback : Image.network(url,
+                      key: ValueKey(url), fit: BoxFit.cover,
+                      frameBuilder: (_, child, frame, sync) => sync || frame != null ? child : avatarFallback,
+                      errorBuilder: (_, _, _) => avatarFallback))),
+              ),
+              const SizedBox(width: 8),
+              Expanded(child: Text.rich(
+                TextSpan(children: [
+                  TextSpan(text: name, style: const TextStyle(fontWeight: FontWeight.w800)),
+                  if (rating != null) TextSpan(text: ' (${rating.round()})', style: TextStyle(color: scheme.onSurfaceVariant)),
+                  if (country != null) WidgetSpan(alignment: PlaceholderAlignment.middle,
+                    child: Padding(padding: const EdgeInsets.only(left: 4),
+                      child: CountryFlagWidget(countryCode: country, width: 14, height: 10))),
+                  if (isAi) TextSpan(text: ' · AI', style: TextStyle(color: scheme.onSurfaceVariant)),
+                ]),
+                key: const ValueKey('history-opponent-name'), maxLines: 2,
+                overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13),
+              )),
+              const SizedBox(width: 5),
+              Container(key: const ValueKey('history-result-badge'), width: 24, height: 24,
+                alignment: Alignment.center, decoration: BoxDecoration(
+                  color: color.withValues(alpha: .16), borderRadius: BorderRadius.circular(5)),
+                child: Text(label, style: TextStyle(color: color, fontWeight: FontWeight.w900, fontSize: 12))),
+              const SizedBox(width: 7),
+              SizedBox(width: 54, child: Center(child: accuracyLabel != null
+                  ? Text(accuracyLabel, key: const ValueKey('history-own-accuracy'),
+                      maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700))
+                  : _loading ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                  : Container(key: const ValueKey('history-review-indicator'),
+                      width: 39, height: 36, alignment: Alignment.center,
+                      decoration: BoxDecoration(color: scheme.primaryContainer, borderRadius: BorderRadius.circular(7)),
+                      child: Icon(Icons.star_rounded, size: 21, color: scheme.onPrimaryContainer)))),
+            ]),
+          ),
         ),
       ),
     );
