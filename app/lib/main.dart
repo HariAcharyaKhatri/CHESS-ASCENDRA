@@ -249,7 +249,7 @@ class _MainShellState extends MainShellControllerMixin<MainShell> with WidgetsBi
         notifier.permitsAutomaticUpdate(scope);
     if (!allowed()) return;
     final res = await AppUpdateService().checkForUpdates();
-    if (!allowed() || res == null || !res.hasUpdate) return;
+    if (!mounted || !allowed() || res == null || !res.hasUpdate) return;
     if (AppUpdateService.isDismissedThisSession(res.latest.tag)) return;
     await showUpdateDialog(context, update: res);
   }

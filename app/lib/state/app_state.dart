@@ -560,7 +560,9 @@ class AppStateNotifier extends Notifier<AppState> {
       final revision = apiClient.authRevision;
       final restored = await _hydrateFromLocalDb();
       if (!restored || !ref.mounted || owner != _ownerKey ||
-          revision != apiClient.authRevision) return null;
+          revision != apiClient.authRevision) {
+        return null;
+      }
       return (owner: owner, revision: revision);
     });
     unawaited(initialLocalHydration.then((_) async {
@@ -1042,7 +1044,9 @@ class AppStateNotifier extends Notifier<AppState> {
     // A successful authenticated request may have confirmed the connection
     // while the health probe was waiting for the server.
     if (!ok && state.backendOnline &&
-        state.backendStatusLabel == 'Authenticated (authoritative server)') return true;
+        state.backendStatusLabel == 'Authenticated (authoritative server)') {
+      return true;
+    }
     state = state.copyWith(
       backendOnline: ok,
       backendStatusLabel: ok
