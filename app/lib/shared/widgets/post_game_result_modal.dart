@@ -7,6 +7,7 @@ import 'country_flag_widget.dart';
 import 'victory_review_preview.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../domain/models/bot_model.dart';
+import '../../domain/analysis/prepared_game_review.dart';
 import '../../state/app_state.dart';
 
 String formatTerminationReason(
@@ -229,6 +230,18 @@ Future<void> showPostGameResultModal(
         cb();
       }
 
+      void openReview(StoredMatchSummary? summary) {
+        if (summary != null && matchOwner != null) {
+          final notifier = ProviderScope.containerOf(ctx, listen: false)
+              .read(appStateProvider.notifier);
+          if (notifier.localOwnerKey == matchOwner) {
+            PreparedGameReview.reserveHandoff(
+              match: summary, owner: matchOwner, api: notifier.apiClient);
+          }
+        }
+        run(onGameReview);
+      }
+
       void copyPgn() {
         Clipboard.setData(ClipboardData(text: data.pgn));
         ScaffoldMessenger.maybeOf(context)
@@ -252,7 +265,7 @@ Future<void> showPostGameResultModal(
               onClose: () => Navigator.pop(ctx),
               onShare: data.settlementPending || data.pgn.isEmpty ? null
                 : () => shareCompletedGame(ctx, data.pgn, summary, matchOwner),
-              onReview: canReview ? () => run(onGameReview) : null,
+              onReview: canReview ? () => openReview(summary) : null,
               onRematch: onRematch == null || data.settlementPending || abort ? null : () => run(onRematch),
               onNewGame: data.settlementPending ? null : () => run(onNewGame),
               rematchLabel: rematchLabel, newGameLabel: newGameLabel,
@@ -277,7 +290,7 @@ Future<void> showPostGameResultModal(
           fullLayout: fullLayout,
           score: score,
           onClose: () => Navigator.pop(ctx),
-          onGameReview: () => run(onGameReview),
+          onGameReview: () => openReview(fullLayout ? summary : null),
           onRematch: onRematch == null ? null : () => run(onRematch),
           rematchLabel: rematchLabel,
           onNewGame: () => run(onNewGame),

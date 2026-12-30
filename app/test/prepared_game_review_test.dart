@@ -71,6 +71,8 @@ void main() {
     await api.requested.future.timeout(const Duration(seconds: 5));
     expect(api.response.isCompleted, isFalse,
       reason: 'Local search must not await the server queue deadline');
+    PreparedGameReview.reserveHandoff(
+      match: match, owner: 'user:test-owner', api: api);
     preview.release();
     final detail = acquire();
     expect(identical(preview, detail), isTrue);
@@ -133,6 +135,33 @@ void main() {
     expect(preparation.report?.countFor(Side.white, MoveQuality.best), 1);
     expect(preparation.freshLocal, isFalse);
     preparation.release();
+    await stream.close();
+    await database.close();
+  });
+
+  test('ordinary close cancels unfinished preparation synchronously', () async {
+    final database = LocalDriftDatabase(NativeDatabase.memory());
+    final api = _DelayedSharedApi();
+    final stream = StreamController<GameReviewProgress>();
+    final started = Completer<void>();
+    final cancelled = Completer<void>();
+    stream.onCancel = () {
+      if (!cancelled.isCompleted) cancelled.complete();
+    };
+    final preparation = PreparedGameReview.acquire(
+      match: match, owner: 'user:test-owner', api: api, database: database,
+      ownerCurrent: () => true, preview: true,
+      engine: ({required String initialFen, required List<String> uciMoves,
+                required bool isActiveRankedGame}) {
+        started.complete();
+        return stream.stream;
+      });
+    await started.future.timeout(const Duration(seconds: 5));
+    preparation.release();
+    expect(preparation.current, isFalse);
+    expect(preparation.report, isNull);
+    await cancelled.future.timeout(const Duration(seconds: 5));
+    api.response.complete({'status': 'unavailable'});
     await stream.close();
     await database.close();
   });

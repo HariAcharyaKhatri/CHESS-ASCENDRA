@@ -37,6 +37,7 @@ class PreparedGameReview extends ChangeNotifier {
   bool _closed = false;
   bool _failed = false;
   bool _fromPreview = false;
+  bool _handoffRequested = false;
   Timer? _guard, _releaseTimer;
   StreamSubscription<GameReviewProgress>? _local;
   GameReviewReport? _report;
@@ -93,6 +94,7 @@ class PreparedGameReview extends ChangeNotifier {
       unawaited(created._load());
     } else {
       session._releaseTimer?.cancel();
+      session._handoffRequested = false;
       session._leases++;
       session._fromPreview = session._fromPreview || preview;
     }
@@ -107,6 +109,21 @@ class PreparedGameReview extends ChangeNotifier {
     return session;
   }
 
+  /// Reserve only an explicit navigation from the result dialog to review.
+  /// Closing the dialog without opening review must stop unfinished work now.
+  static void reserveHandoff({
+    required StoredMatchSummary match,
+    required String owner,
+    required AscendraApiClient api,
+  }) {
+    final key = (api, owner, api.authRevision, api.baseUrl, match.id,
+        match.initialFen ?? Chess.initial.fen, match.uciMoves.join(' '));
+    final session = _sessions[key];
+    if (session != null && session.current && !session._terminal) {
+      session._handoffRequested = true;
+    }
+  }
+
   void release() {
     if (_leases > 0) _leases--;
     if (_leases != 0) return;
@@ -114,8 +131,12 @@ class PreparedGameReview extends ChangeNotifier {
       if ((_failed || _closed) && identical(_sessions[_key], this)) _sessions.remove(_key);
       return;
     }
-    // Dialog pop and destination mount can straddle a frame. Give the review
-    // route a brief chance to adopt the existing worker instead of restarting.
+    if (!_handoffRequested || !current) {
+      _cancel();
+      return;
+    }
+    // Only an explicit Review tap may bridge dialog pop and route mount.
+    _handoffRequested = false;
     _releaseTimer?.cancel();
     _releaseTimer = Timer(const Duration(milliseconds: 800), () {
       if (_leases == 0 && !_terminal) _cancel();
