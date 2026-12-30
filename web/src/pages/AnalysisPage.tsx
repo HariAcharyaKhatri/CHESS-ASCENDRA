@@ -47,6 +47,9 @@ export const AnalysisPage: React.FC = () => {
   const [batchProgress,setBatchProgress]=useState('');
   const [importError,setImportError]=useState<string|null>(null);
   const importGeneration=useRef(0);
+  const importingRef=useRef<number|null>(null);
+  const collectionRevision=useRef(0);
+  const [renderedCollectionRevision,setRenderedCollectionRevision]=useState(0);
   const batchGeneration=useRef(0);
   const batchWorker=useRef<StockfishWorkerClient|null>(null);
   const batchRelease=useRef<(()=>void)|null>(null);
@@ -69,7 +72,7 @@ export const AnalysisPage: React.FC = () => {
 
   useEffect(() => {
     void loadOpenings().then(setOpenings);
-    return () => { sfRef.current?.dispose(); sfRef.current = null; importGeneration.current++; batchGeneration.current++; batchWorker.current?.dispose(); batchRelease.current?.(); };
+    return () => { sfRef.current?.dispose(); sfRef.current = null; importGeneration.current++; importingRef.current=null; batchGeneration.current++; batchWorker.current?.dispose(); batchRelease.current?.(); batchRelease.current=null; };
   }, []);
 
   useEffect(() => {
@@ -113,7 +116,9 @@ export const AnalysisPage: React.FC = () => {
   const evaluationText=terminal??formatWhiteScore(displayScore);
   const bestArrow = topLine && (topLine.pv?.[0]?.length??0)>=4 ? { from: topLine.pv[0].slice(0, 2), to: topLine.pv[0].slice(2, 4) } : null;
 
+  const boardLocked=()=>importingRef.current!==null||batchRelease.current!==null;
   const onMove = (from: string, to: string, promotion?: string) => {
+    if(boardLocked())return;
     setActiveGameId(null);
     const g = new Chess(curFen);
     const mv = g.move({ from, to, promotion: promotion ?? 'q' });
@@ -125,6 +130,7 @@ export const AnalysisPage: React.FC = () => {
   };
 
   const loadFen = () => {
+    if(boardLocked())return;
     try {
       const g = new Chess(fenInput.trim());
       setActiveGameId(null);
@@ -140,37 +146,57 @@ export const AnalysisPage: React.FC = () => {
     setVariation(null);setEngineErr(null);setLines([]);
   };
 
-  const loadPgn=async(text=pgnInput)=>{
-    if(batchRunning)return;
+  // Acquire the same synchronous import lock for file reads, pasted PGNs and
+  // route hand-offs. React's rendered importing flag alone can lag an event.
+  const importPgn=async(read:()=>string|Promise<string>,readError='Could not read PGN.')=>{
+    if(boardLocked()){
+      setImportError('Finish or cancel the current import or batch before loading another PGN.');
+      return;
+    }
     const generation=++importGeneration.current;
+    importingRef.current=generation;
+    const current=()=>importingRef.current===generation&&importGeneration.current===generation;
     setImporting(true);setImportError(null);setBatchProgress('');
-
     try{
-      const parsed=await parsePgnBatch(text,{isCancelled:()=>generation!==importGeneration.current,
-        onProgress:(done,total)=>{if(generation===importGeneration.current)setBatchProgress(`Reading games ${done}/${total}…`);}});
-      if(generation!==importGeneration.current)return;
+      const text=await read();
+      if(!current())return;
+      setPgnInput(text);
+      const parsed=await parsePgnBatch(text,{isCancelled:()=>!current(),
+        onProgress:(done,total)=>{if(current())setBatchProgress(`Reading games ${done}/${total}…`);}});
+      if(!current())return;
       const games:BatchGame[]=parsed.map(g=>({...g,status:g.duplicateOf?'duplicate':g.error?'invalid':'ready',checked:!g.error,progress:0}));
       setBatchProgress('');
-      const first=games.find(g=>!g.error);if(first){setBatchGames(games);openImportedGame(first);}else if(!batchGames.length)setBatchGames(games);
+      const first=games.find(g=>!g.error);
+      if(first||!batchGames.length){
+        // Positional PGN IDs are only unique within their own collection.
+        setRenderedCollectionRevision(++collectionRevision.current);
+        setBatchGames(games);
+        if(first)openImportedGame(first);
+      }
       if(!games.length)setImportError('Paste or upload a PGN containing recorded moves.');
       else if(!first)setImportError('No analyzable games. Check each import message below.');
     }catch(e:any){
-      if(generation===importGeneration.current)setImportError(e?.message??'Could not read PGN.');
-    }finally{if(generation===importGeneration.current)setImporting(false);}
+      if(current())setImportError(e?.message??readError);
+    }finally{
+      if(current()){importingRef.current=null;setImporting(false);}
+    }
+  };
+  const loadPgn=(text=pgnInput)=>importPgn(()=>text);
+  const cancelImport=()=>{
+    importGeneration.current++;
+    importingRef.current=null;
+    setImporting(false);setBatchProgress('Import cancelled.');
   };
 
-  useEffect(()=>{const pgn=location.state?.pgn;if(typeof pgn==='string'&&pgn.trim()){setPgnInput(pgn);void loadPgn(pgn);}},[location.key]);
+  useEffect(()=>{const pgn=location.state?.pgn;if(typeof pgn==='string'&&pgn.trim())void loadPgn(pgn);},[location.key]);
 
   const handleFile=async(e:React.ChangeEvent<HTMLInputElement>)=>{
     const files=Array.from(e.target.files??[]);e.target.value='';
-    if(!files.length||batchRunning)return;
-    const generation=++importGeneration.current;
-    setImporting(true);setImportError(null);
-    try{
-      const text=(await Promise.all(files.map(f=>f.text()))).join('\n\n');
-      if(generation!==importGeneration.current)return;
-      setPgnInput(text);await loadPgn(text);
-    }catch{if(generation===importGeneration.current){setImportError('Could not read selected PGN files.');setImporting(false);}}
+    if(!files.length)return;
+    await importPgn(async()=>{
+      try{return (await Promise.all(files.map(f=>f.text()))).join('\n\n');}
+      catch{throw new Error('Could not read selected PGN files.');}
+    });
   };
 
   const cancelBatch=()=>{
@@ -183,36 +209,38 @@ export const AnalysisPage: React.FC = () => {
 
   const runBatch=async()=>{
     const selected=batchGames.filter(g=>g.checked&&!g.error);
-    if(batchRunning||batchRelease.current||!selected.length)return;
+    if(batchRunning||boardLocked()||renderedCollectionRevision!==collectionRevision.current||!selected.length)return;
     const generation=++batchGeneration.current;
-    const current=()=>generation===batchGeneration.current;
-    const update=(id:string,patch:Partial<BatchGame>)=>{
-      if(current())setBatchGames(prev=>prev.map(g=>g.id===id?{...g,...patch}:g));
+    const collection=renderedCollectionRevision;
+    const current=()=>generation===batchGeneration.current&&collection===collectionRevision.current;
+    const sameGame=(a:BatchGame,b:BatchGame)=>a.id===b.id&&a.initialFen===b.initialFen&&a.ucis.length===b.ucis.length&&a.ucis.every((uci,i)=>uci===b.ucis[i]);
+    const update=(game:BatchGame,patch:Partial<BatchGame>)=>{
+      if(current())setBatchGames(prev=>current()?prev.map(g=>sameGame(g,game)?{...g,...patch}:g):prev);
     };
+    const release=beginForegroundReview();batchRelease.current=release;
     setEngineOn(false);sfRef.current?.dispose();sfRef.current=null;setLines([]);
     const cfg=ENGINE_CFG[mode],targetDepth=depth,targetMultipv=multipv;
     setBatchRunning(true);
-    setBatchGames(prev=>prev.map(g=>selected.some(s=>s.id===g.id)?{...g,status:'queued',progress:0,failure:undefined}:g));
-    const release=beginForegroundReview();batchRelease.current=release;
+    setBatchGames(prev=>prev.map(g=>selected.some(s=>sameGame(s,g))?{...g,status:'queued',progress:0,failure:undefined}:g));
     let completed=0,failed=0;
     try{
       for(const [i,game] of selected.entries()){
         if(!current())break;
         setBatchProgress(`Game ${i+1} of ${selected.length} · ${completed} complete · ${failed} failed`);
         openImportedGame(game);
-        update(game.id,{status:'analyzing',progress:0,progressText:'Initializing Stockfish…'});
+        update(game,{status:'analyzing',progress:0,progressText:'Initializing Stockfish…'});
         let worker:StockfishWorkerClient|null=null;
         try{
-          worker=new StockfishWorkerClient(cfg.variant,{hashMb:cfg.hashMb,onLoadProgress:(msg)=>update(game.id,{progressText:msg})});
+          worker=new StockfishWorkerClient(cfg.variant,{hashMb:cfg.hashMb,onLoadProgress:(msg)=>update(game,{progressText:msg})});
           batchWorker.current=worker;
           const result=await runPositionByPositionAnalysis({initialFen:game.initialFen,uciOrPgnMoves:{uciMoves:game.ucis},targetDepth,multipv:targetMultipv,mode:'standard',worker,
-            isCancelled:()=>!current(),onProgress:(msg,pct)=>update(game.id,{progress:pct,progressText:msg})});
+            isCancelled:()=>!current(),onProgress:(msg,pct)=>update(game,{progress:pct,progressText:msg})});
           if(!current())break;
           if(result.rows.length!==game.ucis.length||result.rows.some((r,j)=>r.uci!==game.ucis[j]))throw new Error('Incomplete or mismatched game analysis.');
-          completed++;update(game.id,{status:'complete',analysis:result,progress:100,checked:false,progressText:'Complete'});
+          completed++;update(game,{status:'complete',analysis:result,progress:100,checked:false,progressText:'Complete'});
         }catch(e:any){
           if(!current())break;
-          failed++;update(game.id,{status:'failed',failure:e?.message??'Analysis failed.',progress:0});
+          failed++;update(game,{status:'failed',failure:e?.message??'Analysis failed.',progress:0});
         }finally{
           worker?.dispose();if(batchWorker.current===worker)batchWorker.current=null;
         }
@@ -257,7 +285,7 @@ export const AnalysisPage: React.FC = () => {
               <div className="eval-bar-label" style={{ bottom: 4, color: '#13171D' }}>{evaluationText}</div>
             </div>}
             <div style={{ flex: 1 }}>
-              <ChessBoard fen={displayedFen} flipped={flipped} interactive={!variation&&!batchRunning} onMove={onMove} bestMoveArrow={prefs.reviewShowBestArrow && engineOn && !variation && !terminal ? bestArrow : null} />
+              <ChessBoard fen={displayedFen} flipped={flipped} interactive={!variation&&!batchRunning&&!importing} onMove={onMove} bestMoveArrow={prefs.reviewShowBestArrow && engineOn && !variation && !terminal ? bestArrow : null} />
             </div>
           </div>
 
@@ -273,7 +301,7 @@ export const AnalysisPage: React.FC = () => {
               const b = new Blob([buildPgn()], { type: 'text/plain' });
               const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = 'analysis.pgn'; a.click(); URL.revokeObjectURL(a.href);
             }}><Download size={13} /> PGN</button>
-            <button className="btn btn-sm" disabled={batchRunning} onClick={() => { setActiveGameId(null); const s = new Chess().fen(); setHistoryFens([s]); setHistorySans([]); setPlyIdx(0); setFenInput(s); }}>Reset</button>
+            <button className="btn btn-sm" disabled={batchRunning||importing} onClick={() => { if(boardLocked())return; setActiveGameId(null); const s = new Chess().fen(); setHistoryFens([s]); setHistorySans([]); setPlyIdx(0); setFenInput(s); }}>Reset</button>
           </div>
         </div>
 
@@ -327,8 +355,8 @@ export const AnalysisPage: React.FC = () => {
           <div className="card card-tight">
             <label className="label">Load FEN</label>
             <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
-              <input className="input" value={fenInput} onChange={(e) => setFenInput(e.target.value)} />
-              <button className="btn btn-sm" disabled={batchRunning} onClick={loadFen}>Load</button>
+              <input className="input" disabled={batchRunning||importing} value={fenInput} onChange={(e) => setFenInput(e.target.value)} />
+              <button className="btn btn-sm" disabled={batchRunning||importing} onClick={loadFen}>Load</button>
             </div>
             <label className="label">Load PGN</label>
             <textarea aria-label="PGN games" className="textarea" rows={4} value={pgnInput} disabled={importing||batchRunning} onChange={(e)=>setPgnInput(e.target.value)} placeholder="Paste one game or a collection of PGNs…" />
@@ -339,11 +367,11 @@ export const AnalysisPage: React.FC = () => {
               </label>
             </div>
           </div>
-          {importing&&<div className="tiny muted" role="status">{batchProgress||'Reading PGN files…'} <button type="button" className="btn btn-sm" onClick={()=>{importGeneration.current++;setImporting(false);setBatchProgress('Import cancelled.');}}>Cancel import</button></div>}
-          <PgnBatchPanel games={batchGames} activeId={activeGameId} running={batchRunning} batchProgress={batchProgress}
-            onOpen={id=>{const game=batchGames.find(g=>g.id===id);if(game)openImportedGame(game);}}
-            onChecked={(id,checked)=>setBatchGames(prev=>prev.map(g=>g.id===id?{...g,checked}:g))}
-            onSelectAll={checked=>setBatchGames(prev=>prev.map(g=>!g.error?{...g,checked}:g))}
+          {importing&&<div className="tiny muted" role="status">{batchProgress||'Reading PGN files…'} <button type="button" className="btn btn-sm" onClick={cancelImport}>Cancel import</button></div>}
+          <PgnBatchPanel games={batchGames} activeId={activeGameId} running={batchRunning} importing={importing} batchProgress={batchProgress}
+            onOpen={id=>{if(boardLocked())return;const game=batchGames.find(g=>g.id===id);if(game)openImportedGame(game);}}
+            onChecked={(id,checked)=>{if(!boardLocked())setBatchGames(prev=>prev.map(g=>g.id===id?{...g,checked}:g));}}
+            onSelectAll={checked=>{if(!boardLocked())setBatchGames(prev=>prev.map(g=>!g.error?{...g,checked}:g));}}
             onAnalyze={()=>void runBatch()} onCancel={cancelBatch}/>
         </div>
       </div>

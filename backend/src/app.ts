@@ -1333,9 +1333,13 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     requireAuth,
     asyncWrap((req, res) => {
       const target = String(req.params.userId);
-      store.friendships.get(req.auth!.sub)!.delete(target);
-      store.friendships.get(target)?.delete(req.auth!.sub);
-      store.invalidatePendingChallengesBetween(req.auth!.sub, target, 'cancelled');
+      const owner = req.auth!.sub;
+      const removedByOwner = store.friendships.get(owner)!.delete(target);
+      const removedByTarget = store.friendships.get(target)?.delete(owner);
+      store.invalidatePendingChallengesBetween(owner, target, 'cancelled');
+      if (removedByOwner || removedByTarget) {
+        for (const uid of [owner, target]) store.emitToUser?.(uid, 'friend:changed', {});
+      }
       res.json({ removed: true });
     }),
   );
@@ -1347,16 +1351,26 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       const target = String(req.params.userId);
       if (target === req.auth!.sub) throw new DomainError(400, 'Cannot block yourself');
       if (!store.users.has(target)) throw new DomainError(404, 'User not found');
-      store.blocks.get(req.auth!.sub)!.add(target);
+      const owner = req.auth!.sub;
+      store.blocks.get(owner)!.add(target);
+      let cancelledRequest = false;
       for (const fr of store.friendRequests.values()) {
         if (fr.status === 'pending' && (
-          (fr.senderId === req.auth!.sub && fr.receiverId === target) ||
-          (fr.receiverId === req.auth!.sub && fr.senderId === target)
-        )) { fr.status = 'cancelled'; fr.respondedAt = new Date().toISOString(); }
+          (fr.senderId === owner && fr.receiverId === target) ||
+          (fr.receiverId === owner && fr.senderId === target)
+        )) {
+          fr.status = 'cancelled';
+          fr.respondedAt = new Date().toISOString();
+          cancelledRequest = true;
+        }
       }
-      store.friendships.get(req.auth!.sub)!.delete(target);
-      store.friendships.get(target)?.delete(req.auth!.sub);
-      store.invalidatePendingChallengesBetween(req.auth!.sub, target, 'cancelled');
+      const removedByOwner = store.friendships.get(owner)!.delete(target);
+      const removedByTarget = store.friendships.get(target)?.delete(owner);
+      store.invalidatePendingChallengesBetween(owner, target, 'cancelled');
+      if (cancelledRequest || removedByOwner || removedByTarget) {
+        // Invalidate social lists without disclosing who blocked whom.
+        for (const uid of [owner, target]) store.emitToUser?.(uid, 'friend:changed', {});
+      }
       res.json({ blocked: true });
     }),
   );
@@ -1504,7 +1518,24 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     requireAuth,
     asyncWrap(async (req, res) => {
       const body = z.object({mode:z.enum(['ranked','casual']).default('casual')}).parse(req.body ?? {});
-      const result = store.joinPrivateRoom(String(req.params.code), req.auth!.sub, body.mode, true);
+      const roomCode = String(req.params.code);
+      const existing = store.getPrivateRoom(roomCode);
+      // The guest may have lost the original successful response. Return the
+      // same durable, ongoing match without creating or announcing another one.
+      if (existing?.status === 'started' && existing.guestUserId === req.auth!.sub && existing.matchId) {
+        const match = store.matches.get(existing.matchId);
+        if (match && (match.status === 'waiting_for_players' || match.status === 'active') &&
+            match.blackUserId === req.auth!.sub && match.whiteUserId === existing.hostUserId) {
+          if ((existing.mode ?? 'casual') !== body.mode) {
+            throw new DomainError(409, 'Confirm the room mode before joining', 'RANKED_CONFIRMATION_REQUIRED');
+          }
+          if (store.pendingOnlineCreations.has(match.id)) {
+            throw new DomainError(409, 'Match is still being prepared', 'MATCH_PREPARING');
+          }
+          return res.json({ room: existing, match: store.projectMatchCountryPrivacy(match), participants: store.getMatchParticipantsMeta(match) });
+        }
+      }
+      const result = store.joinPrivateRoom(roomCode, req.auth!.sub, body.mode, true);
       const created = store.matches.get(result.match.id)!;
       const room = result.room;
       await persistPreparedHumanMatch(created, () => {

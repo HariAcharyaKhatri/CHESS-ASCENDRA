@@ -171,14 +171,34 @@ class AscendraApiClient {
   /// Keep the useful status for logs, but never show raw URLs or exceptions
   /// as user-facing connection status.
   static String connectionErrorMessage(Object? error) {
-    if (isAuthRejectionMessage(error)) return 'Session expired — please sign in again.';
-    final status = error is native.WebSocketException ? error.httpStatusCode : null;
-    final detail = error.toString().toLowerCase();
-    if (status == 429 || detail.contains('hibernate-rate-limited') || detail.contains('429')) {
+    final status = error is native.WebSocketException
+        ? error.httpStatusCode
+        : error is ApiException
+            ? error.statusCode
+            : null;
+    // Prefer the actual HTTP status: a URL can contain any three digits
+    // in a port, hostname, path, or query, unrelated to the failure.
+    if (status == 429) {
       return 'Server is temporarily busy. Retrying automatically…';
     }
-    if (status == 502 || status == 503 || status == 504 || detail.contains('503')) {
+    if (status == 502 || status == 503 || status == 504) {
       return 'Server is waking up or restarting. Retrying automatically…';
+    }
+    if (isAuthRejectionMessage(error)) {
+      return 'Session expired — please sign in again.';
+    }
+    if (status == null) {
+      final detail = error.toString().toLowerCase().replaceAll(
+        RegExp(r'(?:https?|wss?)://[^\s]+'),
+        '',
+      );
+      if (detail.contains('hibernate-rate-limited') ||
+          RegExp(r'\b429\b').hasMatch(detail)) {
+        return 'Server is temporarily busy. Retrying automatically…';
+      }
+      if (RegExp(r'\b50[234]\b').hasMatch(detail)) {
+        return 'Server is waking up or restarting. Retrying automatically…';
+      }
     }
     return 'Live connection interrupted. Reconnecting…';
   }
@@ -204,7 +224,19 @@ class AscendraApiClient {
   }
 
   static bool isAuthRejectionMessage(Object? err) {
-    final msg = (err?.toString() ?? '').toLowerCase();
+    final status = err is native.WebSocketException
+        ? err.httpStatusCode
+        : err is ApiException
+            ? err.statusCode
+            : null;
+    if (status == 401) return true;
+    // A refused upgrade from a rate limiter or unavailable server is not a
+    // rejected account, even if its transport URL contains auth-related words.
+    if (status == 429 || (status != null && status >= 500)) return false;
+    final msg = (err?.toString() ?? '').toLowerCase().replaceAll(
+      RegExp(r'(?:https?|wss?)://[^\s]+'),
+      '',
+    );
     return msg.contains('authentication token') ||
         msg.contains('session expired') ||
         msg.contains('account unavailable') ||
@@ -366,20 +398,48 @@ class AscendraApiClient {
     return decoded;
   }
 
-  /// Fast probe first (6s). If the Render Free instance is sleeping, emits a
-  /// wake-up notice and waits up to 50s for the cold start to complete.
-  Future<bool> checkHealth({void Function(String status)? onStatus}) async {
+  Future<bool>? _healthInFlight;
+  String? _healthUrl;
+
+  /// A cold backend may reply with a temporary HTTP error *before* it
+  /// times out. Share the bounded wake-up attempt across startup and Retry.
+  Future<bool> checkHealth({void Function(String status)? onStatus}) {
+    final url = _baseUrl;
+    final pending = _healthInFlight;
+    if (_healthUrl == url && pending != null) return pending;
+    _healthUrl = url;
+    final task = _probeHealth(url, onStatus);
+    _healthInFlight = task;
+    return task.whenComplete(() {
+      if (identical(_healthInFlight, task)) {
+        _healthInFlight = null;
+        _healthUrl = null;
+      }
+    });
+  }
+
+  Future<bool> _probeHealth(String url, void Function(String status)? onStatus) async {
+    var delay = Duration.zero;
     try {
       final res = await getJson('/health', timeout: const Duration(seconds: 6));
-      return res['status'] == 'ok';
+      return _baseUrl == url && res['status'] == 'ok';
     } on TimeoutException {
+      if (_baseUrl != url) return false;
       onStatus?.call('Waking up server (free tier may take 30–50s)...');
-      try {
-        final retry = await getJson('/health', timeout: const Duration(seconds: 50));
-        return retry['status'] == 'ok';
-      } catch (_) {
-        return false;
-      }
+    } on ApiException catch (error) {
+      if (_baseUrl != url || !{429, 502, 503, 504}.contains(error.statusCode)) return false;
+      delay = Duration(seconds: error.statusCode == 429 ? 5 : 2);
+      onStatus?.call(error.statusCode == 429
+          ? 'Server is temporarily busy. Retrying…'
+          : 'Waking up server (free tier may take 30–50s)...');
+    } catch (_) {
+      return false;
+    }
+    if (delay > Duration.zero) await Future<void>.delayed(delay);
+    if (_baseUrl != url) return false;
+    try {
+      final retry = await getJson('/health', timeout: const Duration(seconds: 50));
+      return _baseUrl == url && retry['status'] == 'ok';
     } catch (_) {
       return false;
     }

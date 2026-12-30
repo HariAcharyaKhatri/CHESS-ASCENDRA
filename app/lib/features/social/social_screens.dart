@@ -51,6 +51,10 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
   bool _pollingChallenges = false;
   List<Map<String, dynamic>> _friends = [];
   List<Map<String,dynamic>> _serverNotifications = [];
+  int _notificationsRequest = 0;
+  bool _loadingNotifications = false;
+  bool _hasLoadedNotifications = false;
+  String? _notificationsError;
   int _socialRevision = 0;
   void _realtimeChanged() {
     final revision = widget.realtime?.socialRevision ?? 0;
@@ -226,6 +230,10 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
     _openedChallengeMatchIds.clear();
     _friends = [];
     _serverNotifications = [];
+    ++_notificationsRequest;
+    _loadingNotifications = false;
+    _hasLoadedNotifications = false;
+    _notificationsError = null;
     _blocked = [];
     _incomingRequests = [];
     _incomingChallenges = [];
@@ -268,6 +276,57 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
     }
   }
 
+  Future<void> _loadNotifications({bool silent = false}) async {
+    if (!mounted || (silent && _loadingNotifications)) return;
+    final notifier = ref.read(appStateProvider.notifier);
+    final owner = notifier.localOwnerKey;
+    final request = ++_notificationsRequest;
+    bool current() => mounted && request == _notificationsRequest &&
+        _owner == owner && notifier.localOwnerKey == owner;
+    if (ref.read(appStateProvider).isGuest) {
+      setState(() {
+        _serverNotifications = [];
+        _hasLoadedNotifications = false;
+        _loadingNotifications = false;
+        _notificationsError = null;
+      });
+      return;
+    }
+    setState(() {
+      _loadingNotifications = true;
+      _notificationsError = null;
+    });
+    try {
+      final token = await notifier.apiClient.loadToken();
+      if (!current()) return;
+      if (token == null || token.isEmpty) {
+        setState(() {
+          _loadingNotifications = false;
+          _notificationsError = 'Session unavailable. Sign in again.';
+        });
+        return;
+      }
+      final result = await notifier.apiClient.getJson('/notifications');
+      if (!current()) return;
+      final entries = result['notifications'];
+      if (entries is! List) {
+        throw const FormatException('Missing notifications');
+      }
+      setState(() {
+        _serverNotifications = entries.whereType<Map>()
+            .map((v) => Map<String, dynamic>.from(v)).toList();
+        _hasLoadedNotifications = true;
+        _loadingNotifications = false;
+      });
+    } catch (_) {
+      if (!current()) return;
+      setState(() {
+        _loadingNotifications = false;
+        _notificationsError = 'Could not load alerts.';
+      });
+    }
+  }
+
   Future<void> _loadSocialData({bool silent = false}) async {
     if (!mounted) return;
     final notifier = ref.read(appStateProvider.notifier);
@@ -280,6 +339,7 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
       if (!silent || !_hasLoadedSocial) _loadingSocial = true;
       _socialError = null;
     });
+    unawaited(_loadNotifications(silent: silent));
     bool current() => mounted && request == _socialRequest && notifier.localOwnerKey == owner;
     if (guest) {
       setState(() {
@@ -302,14 +362,12 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
         api.getJson('/friends'),
         api.getJson('/friends/requests'),
         api.getJson('/friends/challenges'),
-        api.getJson('/notifications').catchError((_) => <String,dynamic>{}),
       ]);
       if (!current()) return;
       final friendsList = (results[0]['friends'] as List<dynamic>? ?? const []).cast<Map<String, dynamic>>();
       widget.realtime?.seedPresenceFromList(friendsList);
       setState(() {
         _friends = friendsList;
-        if (results[3]['notifications'] is List) _serverNotifications = (results[3]['notifications'] as List).whereType<Map>().map((v) => Map<String,dynamic>.from(v)).toList();
         _incomingRequests = (results[1]['incoming'] as List<dynamic>? ?? const []).cast<Map<String, dynamic>>();
         _incomingChallenges = _dedupeAndPruneChallenges(
           (results[2]['incoming'] as List<dynamic>? ?? const []).cast<Map<String, dynamic>>(),
@@ -1091,16 +1149,64 @@ class _SocialScreenState extends ConsumerState<SocialScreen> {
               ],
             ),
             // Notifications
-            ListView.separated(
+            ListView(
               padding: const EdgeInsets.all(14),
-              itemCount: _serverNotifications.length + app.notifications.length,
-              separatorBuilder: (_, _) => const SizedBox(height: 8),
-              itemBuilder: (ctx, i) => Card(
-                child: ListTile(
-                  leading: const Icon(Icons.notifications_outlined, color: AscendraColors.gold),
-                  title: Text(i < _serverNotifications.length ? '${_serverNotifications[i]['title'] ?? ''}: ${_serverNotifications[i]['body'] ?? ''}' : app.notifications[i - _serverNotifications.length], style: const TextStyle(fontSize: 13)),
-                ),
-              ),
+              children: [
+                if (app.isGuest)
+                  const Card(child: Padding(
+                    padding: EdgeInsets.all(12),
+                    child: Text('Sign in to receive online alerts.'),
+                  ))
+                else if (_loadingNotifications || (!_hasLoadedNotifications && _notificationsError == null))
+                  const Card(child: Padding(
+                    padding: EdgeInsets.all(12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('Loading alerts…'),
+                        SizedBox(height: 8),
+                        LinearProgressIndicator(semanticsLabel: 'Loading alerts'),
+                      ],
+                    ),
+                  ))
+                else if (_notificationsError != null)
+                  Card(child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(_notificationsError!),
+                        if (_hasLoadedNotifications)
+                          const Text('Showing previously loaded alerts.'),
+                        TextButton(
+                          onPressed: () => _loadNotifications(),
+                          child: const Text('Retry alerts'),
+                        ),
+                      ],
+                    ),
+                  ))
+                else if (_serverNotifications.isEmpty && app.notifications.isEmpty)
+                  const Card(child: Padding(
+                    padding: EdgeInsets.all(12),
+                    child: Text('No alerts yet.'),
+                  )),
+                for (final notice in _serverNotifications)
+                  Card(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    child: ListTile(
+                      leading: const Icon(Icons.notifications_outlined, color: AscendraColors.gold),
+                      title: Text('${notice['title'] ?? ''}: ${notice['body'] ?? ''}', style: const TextStyle(fontSize: 13)),
+                    ),
+                  ),
+                for (final notice in app.notifications)
+                  Card(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    child: ListTile(
+                      leading: const Icon(Icons.notifications_outlined, color: AscendraColors.gold),
+                      title: Text(notice, style: const TextStyle(fontSize: 13)),
+                    ),
+                  ),
+              ],
             ),
           ],
         ),

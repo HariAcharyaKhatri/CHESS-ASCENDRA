@@ -121,6 +121,7 @@ export const RealtimeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, [challengePopupsEnabled]);
   const [isInActiveGame, setIsInActiveGame] = useState(false);
   const [lastNotice, setLastNotice] = useState<string | null>(null);
+  const clearLastNotice = useCallback(() => setLastNotice(null), []);
   const [lastAbortedMatchId, setLastAbortedMatchId] = useState<string | null>(null);
   const [lastAbortedMatchReason, setLastAbortedMatchReason] = useState<string | null>(null);
 
@@ -368,7 +369,7 @@ export const RealtimeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     isInActiveGame,
     setIsInActiveGame,
     lastNotice,
-    clearLastNotice: () => setLastNotice(null),
+    clearLastNotice,
     dismissPopup,
     activePopup,
     respondChallenge,
@@ -383,7 +384,7 @@ export const RealtimeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     outgoingChallenges,
     challengeStatus, viewerCurrent,
     isInActiveGame,
-    lastNotice,
+    lastNotice, clearLastNotice,
     dismissPopup,
     activePopup,
     respondChallenge,

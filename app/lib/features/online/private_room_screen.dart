@@ -116,14 +116,17 @@ class _PrivateRoomScreenState extends ConsumerState<PrivateRoomScreen> {
 
   void _startPolling(String code) {
     _pollTimer?.cancel();
+    var inFlight = false;
     _pollTimer = Timer.periodic(const Duration(seconds: 3), (timer) async {
-      if (!mounted || _matchLaunched || _roomCode != code) {
+      if (!mounted || !timer.isActive || _matchLaunched || _roomCode != code) {
         timer.cancel();
         return;
       }
+      if (inFlight) return;
+      inFlight = true;
       try {
         final res = await ref.read(appStateProvider.notifier).apiClient.getJson('/rooms/$code');
-        if (!mounted || _matchLaunched || _roomCode != code) return;
+        if (!mounted || !timer.isActive || _matchLaunched || _roomCode != code) return;
         final room = res['room'];
         if (room is Map) {
           final base = (room['initialSeconds'] as num?)?.toInt() ?? _selectedTc.initialSeconds;
@@ -158,11 +161,15 @@ class _PrivateRoomScreenState extends ConsumerState<PrivateRoomScreen> {
           );
         }
       } on ApiException catch (e) {
-        if (e.statusCode == 404 && mounted && _roomCode == code && !_matchLaunched) {
+        if (e.statusCode == 404 && mounted && timer.isActive && _roomCode == code && !_matchLaunched) {
           timer.cancel();
           setState(() { _roomCode = null; _roomTc = null; _status = null; _error = 'Room expired. Generate a new room ID.'; });
         }
-      } catch (_) {}
+      } catch (_) {
+        // Transient errors can retry on the next tick.
+      } finally {
+        inFlight = false;
+      }
     });
   }
 

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -238,8 +239,17 @@ class _MainShellState extends MainShellControllerMixin<MainShell> with WidgetsBi
   Future<void> _checkForAppUpdate() async {
     if (_updateCheckStarted || !mounted || AppUpdateService.isInActiveGame) return;
     _updateCheckStarted = true;
+    final container = ProviderScope.containerOf(context, listen: false);
+    final notifier = container.read(appStateProvider.notifier);
+    final scope = await notifier.initialLocalHydration;
+    if (!mounted || scope == null) return;
+    bool allowed() => mounted && _routeVisible &&
+        _observedRoute?.isCurrent == true &&
+        !AppUpdateService.isInActiveGame &&
+        notifier.permitsAutomaticUpdate(scope);
+    if (!allowed()) return;
     final res = await AppUpdateService().checkForUpdates();
-    if (!mounted || res == null || !res.hasUpdate || AppUpdateService.isInActiveGame) return;
+    if (!allowed() || res == null || !res.hasUpdate) return;
     if (AppUpdateService.isDismissedThisSession(res.latest.tag)) return;
     await showUpdateDialog(context, update: res);
   }
@@ -269,6 +279,12 @@ class _MainShellState extends MainShellControllerMixin<MainShell> with WidgetsBi
       }
     } else if (RealtimeCoordinator.shouldSetForeground(state)) {
       _realtime?.setForeground(true);
+      if (mounted && !AppUpdateService.isInActiveGame) {
+        final container = ProviderScope.containerOf(context, listen: false);
+        if (!container.read(appStateProvider).backendOnline) {
+          unawaited(container.read(appStateProvider.notifier).pingBackend());
+        }
+      }
     }
   }
 

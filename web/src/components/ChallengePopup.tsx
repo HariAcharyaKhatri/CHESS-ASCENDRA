@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Swords, X } from 'lucide-react';
 import { useRealtime } from '../services/realtimeContext';
@@ -21,11 +21,24 @@ export const ChallengePopup: React.FC = () => {
     clearLastNotice,
   } = useRealtime();
   const [remainingMs, setRemainingMs] = useState(8000);
-  const [busy, setBusy] = useState(false);
+  const pendingRef = useRef(new Set<string>());
+  const [pendingIds, setPendingIds] = useState<string[]>([]);
+  const busy = !!activePopup && pendingIds.includes(activePopup.id);
+
+  const respond = async (challengeId: string, accept: boolean, mode?: 'ranked' | 'casual') => {
+    if (pendingRef.current.has(challengeId)) return;
+    pendingRef.current.add(challengeId);
+    setPendingIds([...pendingRef.current]);
+    try {
+      await respondChallenge(challengeId, accept, mode);
+    } finally {
+      pendingRef.current.delete(challengeId);
+      setPendingIds([...pendingRef.current]);
+    }
+  };
 
   useEffect(() => {
     if (!activePopup) return;
-    setBusy(false);
     const start = Date.now();
     const duration = Math.max(0, Math.min(8000, Date.parse(activePopup.expiresAt) - start));
     setRemainingMs(duration);
@@ -104,24 +117,23 @@ export const ChallengePopup: React.FC = () => {
             <div style={{ width: `${Math.max(0, Math.min(100, (remainingMs / 8000) * 100))}%` }} />
           </div>
 
+          {lastNotice && (
+            <div className="notice-warn tiny" role="status" style={{ marginTop: 8, padding: 8, overflowWrap: 'anywhere' }}>
+              {lastNotice}
+            </div>
+          )}
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto', gap: 6, marginTop: 10 }}>
             <button
               className="btn btn-primary btn-sm"
               disabled={busy}
-              onClick={async () => {
-                setBusy(true);
-                await respondChallenge(activePopup.id, true, matchModeIsRanked(activePopup.mode) ? 'ranked' : 'casual');
-              }}
+              onClick={() => void respond(activePopup.id, true, matchModeIsRanked(activePopup.mode) ? 'ranked' : 'casual')}
             >
               {matchModeIsRanked(activePopup.mode) ? 'Accept Ranked' : 'Accept'}
             </button>
             <button
               className="btn btn-sm"
               disabled={busy}
-              onClick={async () => {
-                setBusy(true);
-                await respondChallenge(activePopup.id, false);
-              }}
+              onClick={() => void respond(activePopup.id, false)}
             >
               Decline
             </button>

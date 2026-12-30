@@ -7,6 +7,7 @@ interface VersionManifest {
   universalVersionCode: number;
   arm64VersionCode: number;
   releaseDate: string;
+  productionSigned: boolean;
   changelog: string[];
   assets: {
     universal: { url: string; sizeBytes: number; sha256: string };
@@ -15,10 +16,6 @@ interface VersionManifest {
   };
 }
 
-const UNIV_URL = 'https://github.com/HariAcharyaKhatri/CHESS-ASCENDRA/releases/latest/download/CHESS-ASCENDRA.apk';
-const ARM64_URL = 'https://github.com/HariAcharyaKhatri/CHESS-ASCENDRA/releases/latest/download/CHESS-ASCENDRA-arm64.apk';
-const AAB_URL = 'https://github.com/HariAcharyaKhatri/CHESS-ASCENDRA/releases/latest/download/CHESS-ASCENDRA.aab';
-const SUMS_URL = 'https://github.com/HariAcharyaKhatri/CHESS-ASCENDRA/releases/latest/download/SHA256SUMS.txt';
 const RELEASE_ROOT = 'https://github.com/HariAcharyaKhatri/CHESS-ASCENDRA/releases';
 
 export function normalizeDownloadManifest(raw: unknown): VersionManifest | null {
@@ -26,7 +23,7 @@ export function normalizeDownloadManifest(raw: unknown): VersionManifest | null 
   const m = raw as VersionManifest;
   if (typeof m.versionName !== 'string' || !/^\d+\.\d+\.\d+$/.test(m.versionName) ||
       (m.tag !== undefined && m.tag !== 'v' + m.versionName) ||
-      typeof m.releaseDate !== 'string' || !Number.isSafeInteger(m.universalVersionCode) ||
+      m.productionSigned !== true || typeof m.releaseDate !== 'string' || !Number.isSafeInteger(m.universalVersionCode) ||
       !Number.isSafeInteger(m.arm64VersionCode) || !Array.isArray(m.changelog) ||
       !m.changelog.every(line => typeof line === 'string') || !m.assets) return null;
   const tag = 'v' + m.versionName;
@@ -42,14 +39,37 @@ export function normalizeDownloadManifest(raw: unknown): VersionManifest | null 
   return {...m, tag, assets};
 }
 
+export async function loadDownloadManifest(signal: AbortSignal): Promise<VersionManifest> {
+  const response = await fetch('./version.json', { cache: 'no-store', signal });
+  if (!response.ok) throw new Error('Release information could not be loaded.');
+  const meta = normalizeDownloadManifest(await response.json());
+  if (!meta) throw new Error('Signed release information is unavailable.');
+  return meta;
+}
+
 const fmtMb = (b?: number) => (b ? ` (${(b / (1024 * 1024)).toFixed(1)} MB)` : '');
 
 export const DownloadPage: React.FC = () => {
   const [meta, setMeta] = useState<VersionManifest | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    fetch('./version.json', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).then((d) => setMeta(normalizeDownloadManifest(d))).catch(() => {});
-  }, []);
+    let active = true;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 12000);
+    setMeta(null);
+    setError(null);
+    void loadDownloadManifest(controller.signal)
+      .then((data) => { if (active) setMeta(data); })
+      .catch(() => { if (active) setError('Could not verify the signed release information.'); })
+      .finally(() => window.clearTimeout(timer));
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [attempt]);
 
   return (
     <div style={{ maxWidth: 880 }}>
@@ -65,14 +85,23 @@ export const DownloadPage: React.FC = () => {
       </div>
 
       <div className="card" style={{ marginBottom: 14 }}>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, marginBottom: 12 }}>
-          <a href={meta?.assets.arm64.url ?? ARM64_URL} className="btn btn-primary btn-lg">
-            <Download size={18} /> ARM64 APK{fmtMb(meta?.assets.arm64.sizeBytes)}
+        {!meta && (error ? (
+          <div className="notice notice-danger small" role="alert">
+            {error} You can retry or open GitHub Releases to choose a specific version.
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
+              <button className="btn btn-sm" onClick={() => { setError(null); setAttempt(n => n + 1); }}>Retry</button>
+              <a className="btn btn-sm" href={RELEASE_ROOT}>GitHub Releases</a>
+            </div>
+          </div>
+        ) : <div role="status" className="small secondary">Loading signed release information…</div>)}
+        {meta && <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, marginBottom: 12 }}>
+          <a href={meta.assets.arm64.url} className="btn btn-primary btn-lg">
+            <Download size={18} /> ARM64 APK{fmtMb(meta.assets.arm64.sizeBytes)}
           </a>
-          <a href={meta?.assets.universal.url ?? UNIV_URL} className="btn">Universal APK{fmtMb(meta?.assets.universal.sizeBytes)}</a>
-          <a href={meta?.assets.aab.url ?? AAB_URL} className="btn btn-sm">AAB{fmtMb(meta?.assets.aab.sizeBytes)}</a>
-          <a href={meta ? RELEASE_ROOT + '/download/' + meta.tag + '/SHA256SUMS.txt' : SUMS_URL} className="btn btn-sm">SHA256SUMS.txt</a>
-        </div>
+          <a href={meta.assets.universal.url} className="btn">Universal APK{fmtMb(meta.assets.universal.sizeBytes)}</a>
+          <a href={meta.assets.aab.url} className="btn btn-sm">AAB{fmtMb(meta.assets.aab.sizeBytes)}</a>
+          <a href={RELEASE_ROOT + '/download/' + meta.tag + '/SHA256SUMS.txt'} className="btn btn-sm">SHA256SUMS.txt</a>
+        </div>}
         {meta && (
           <div className="tiny muted">
             Released <strong>{meta.releaseDate.slice(0, 10)}</strong> · Universal <code>{meta.universalVersionCode}</code> · ARM64 <code>{meta.arm64VersionCode}</code> · Min Android 7.0 (SDK 24)<br />
@@ -97,7 +126,7 @@ export const DownloadPage: React.FC = () => {
               {meta.changelog.map((line, i) => <li key={i}>{line}</li>)}
             </ul>
           ) : (
-            <p className="small muted">Check GitHub Releases for changelog history.</p>
+            <p className="small muted">{!meta && !error ? 'Loading changes…' : <>Check <a href={RELEASE_ROOT}>GitHub Releases</a> for changelog history.</>}</p>
           )}
         </div>
       </div>

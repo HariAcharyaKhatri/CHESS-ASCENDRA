@@ -33,9 +33,12 @@ class _PuzzlesScreenState extends ConsumerState<PuzzlesScreen> {
     _index = idx % PuzzleRepository.puzzles.length;
     final p = PuzzleRepository.puzzles[_index];
     _game = ChessGameController(initialFen: p.fen, allowUndo: true, allowHints: true);
-    _feedback = p.description;
+    final app = ref.read(appStateProvider);
     _solved = false;
-    _hintUsed = ref.read(appStateProvider).hintedPuzzleIds.contains(p.id);
+    _hintUsed = app.hintedPuzzleIds.contains(p.id);
+    final practiceOnly = _hintUsed || app.solvedPuzzleIds.contains(p.id) ||
+        app.failedPuzzleIds.contains(p.id);
+    _feedback = practiceOnly ? '${p.description} Practice only — no rating credit.' : p.description;
   }
 
   void _onMove(Square from, Square to, Role? promotion) {
@@ -53,7 +56,7 @@ class _PuzzlesScreenState extends ConsumerState<PuzzlesScreen> {
       ref.read(appStateProvider.notifier).recordPuzzleResult(puzzleId: p.id, solved: true, assisted: _hintUsed);
       setState(() {
         _solved = true;
-        _feedback = replay || _hintUsed
+        _feedback = replay || _hintUsed || app.failedPuzzleIds.contains(p.id)
             ? 'Solved! Practice only — no rating or streak credit.'
             : 'Solved! Excellent tactical vision.';
       });
@@ -61,7 +64,7 @@ class _PuzzlesScreenState extends ConsumerState<PuzzlesScreen> {
       ref.read(appStateProvider.notifier).recordPuzzleResult(puzzleId: p.id, solved: false, assisted: _hintUsed);
       setState(() {
         _game.undoLastMove(plies: 1);
-        _feedback = 'Not the best move — try again!';
+        _feedback = 'Not the best move — try again in practice. No further rating change.';
       });
     }
   }
@@ -131,7 +134,7 @@ class _PuzzlesScreenState extends ConsumerState<PuzzlesScreen> {
                       TextButton.icon(
                         icon: const Icon(Icons.lightbulb_outline),
                         label: const Text('Hint'),
-                        onPressed: () {
+                        onPressed: _solved ? null : () {
                           ref.read(appStateProvider.notifier).recordPuzzleHint(p.id);
                           setState(() {
                             _hintUsed = true;

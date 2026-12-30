@@ -1,7 +1,7 @@
 import React from 'react';
 import { Chess } from 'chess.js';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => {
@@ -19,12 +19,13 @@ const mocks = vi.hoisted(() => {
     apiRequest: vi.fn(),
     refreshUser: vi.fn(),
     setIsInActiveGame: vi.fn(),
+    token: null as string | null,
     user: { id: 'human', username: 'QA', profile: { displayName: 'QA', countryCode: 'UN' }, ratings: {} },
   };
 });
-vi.mock('../services/authContext', () => ({ useAuth: () => ({ user: mocks.user, refreshUser: mocks.refreshUser, loading: false }) }));
+vi.mock('../services/authContext', () => ({ useAuth: () => ({ user: mocks.user, token: mocks.token, refreshUser: mocks.refreshUser, loading: false }) }));
 vi.mock('../services/realtimeContext', () => ({ useRealtime: () => ({ socket: mocks.socket, connected: true, setIsInActiveGame: mocks.setIsInActiveGame }) }));
-vi.mock('../services/api', () => ({ apiRequest: mocks.apiRequest, ACTIVE_MATCH_KEY: 'test' }));
+vi.mock('../services/api', () => ({ apiRequest: mocks.apiRequest, getStoredToken: () => mocks.token, ACTIVE_MATCH_KEY: 'test' }));
 vi.mock('../engine/stockfishWorker', () => ({ StockfishWorkerClient: class { analyze = mocks.analyze; dispose() {} } }));
 vi.mock('../services/soundService', () => ({ soundService: { playMove() {}, playCapture() {}, playCheck() {}, playGameEnd() {}, playCastle() {} } }));
 vi.mock('../components/PlayerAvatar', () => ({ PlayerAvatar: () => null }));
@@ -274,6 +275,85 @@ describe('PlayOnlinePage regressions', () => {
     expect(mocks.apiRequest.mock.calls[1][1].body).toMatchObject({ terminationReason: 'threefold_repetition', declaredResult: 'draw', uciMoves: ['g1f3','g8f6','f3g1','f6g8','g1f3','g8f6','f3g1','f6g8'] });
   });
 
+  it('Play Computer discards the previous account game and delayed AI response on account switch', async () => {
+    const ai = { id: 'ai-1', displayName: 'Test AI', handle: 'test', personality: 'Test', countryCode: 'UN', countryFlag: '🌐', calibratedStrengthElo: 2000, ratings: {} };
+    const previousUser = mocks.user;
+    const previousToken = mocks.token;
+    mocks.token = 'account-a';
+    mocks.apiRequest.mockResolvedValueOnce({ opponents: [ai], total: 1, limit: 100 })
+      .mockResolvedValueOnce({ opponents: [ai], total: 1, limit: 100 });
+    mocks.analyze.mockResolvedValueOnce({ bestMove: 'e7e5', lines: [] })
+      .mockResolvedValueOnce({ bestMove: 'b8c6', lines: [] });
+    let finish!: (r: any) => void;
+    mocks.analyze.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    try {
+      const view = () => <MemoryRouter><PlayComputerPage /></MemoryRouter>;
+      const { rerender } = render(view());
+      await waitFor(() => expect((screen.getByRole('button', { name: 'Play White' }) as HTMLButtonElement).disabled).toBe(false));
+      fireEvent.click(screen.getByRole('button', { name: 'Play White' }));
+      fireEvent.click(screen.getByText('e2e4'));
+      await waitFor(() => expect((screen.getByText('g1f3') as HTMLButtonElement).disabled).toBe(false));
+      fireEvent.click(screen.getByText('g1f3'));
+      await waitFor(() => expect((screen.getByText('f1b5') as HTMLButtonElement).disabled).toBe(false));
+      fireEvent.click(screen.getByText('f1b5'));
+      expect(screen.getByTestId('fen').textContent).not.toBe(initialFen);
+      mocks.token = 'account-b';
+      mocks.user = { ...previousUser, id: 'second', username: 'Second', profile: { ...previousUser.profile, displayName: 'Second' } };
+      rerender(view());
+      await act(async () => finish({ bestMove: 'a7a6', lines: [] }));
+      expect(screen.getByTestId('fen').textContent).toBe(initialFen);
+      expect(screen.queryByRole('button', { name: 'Resign' })).toBeNull();
+      expect(screen.queryByTestId('result')).toBeNull();
+      expect(mocks.apiRequest.mock.calls.some(c => c[0] === '/api/v1/ai/matches/complete')).toBe(false);
+    } finally {
+      mocks.user = previousUser;
+      mocks.token = previousToken;
+    }
+  });
+
+  it('Play Computer ignores a late All directory response after switching to Pilot', async () => {
+    const ai = (id: string, name: string) => ({ id, displayName: name, handle: id, personality: 'Test', countryCode: 'UN', countryFlag: '🌐', calibratedStrengthElo: 2000, ratings: {} });
+    let finishAll!: (r: any) => void;
+    mocks.apiRequest.mockReturnValueOnce(new Promise(resolve => { finishAll = resolve; }))
+      .mockResolvedValueOnce({ opponents: [ai('pilot', 'Pilot Bot')], total: 1, limit: 100 });
+    render(<MemoryRouter><PlayComputerPage /></MemoryRouter>);
+    const start = screen.getByRole('button', { name: 'Play White' }) as HTMLButtonElement;
+    expect(start.disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: '5-Bot Pilot' }));
+    await waitFor(() => expect(start.disabled).toBe(false));
+    expect(screen.getByRole('link', { name: 'Profile' }).getAttribute('href')).toBe('/ai/pilot');
+    await act(async () => finishAll({ opponents: [ai('old-all', 'Old All Bot')], total: 1, limit: 100 }));
+    expect(screen.getByRole('link', { name: 'Profile' }).getAttribute('href')).toBe('/ai/pilot');
+    expect(screen.queryByText('Old All Bot')).toBeNull();
+  });
+
+  it('Play Computer disables stale selections and honors a changed deep link', async () => {
+    const ai = (id: string) => ({ id, displayName: id, handle: id, personality: 'Test', countryCode: 'UN', countryFlag: '🌐', calibratedStrengthElo: 2000, ratings: {} });
+    const list = { opponents: [ai('bot-a'), ai('bot-b')], total: 2, limit: 100 };
+    let finish!: (r: any) => void;
+    mocks.apiRequest.mockResolvedValueOnce(list)
+      .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce(list);
+    function RouteControls() {
+      const navigate = useNavigate();
+      return <><button onClick={() => navigate('?aiId=bot-b')}>Open B</button>
+        <button onClick={() => navigate('?aiId=missing')}>Open missing</button><PlayComputerPage /></>;
+    }
+    render(<MemoryRouter initialEntries={['/computer?aiId=bot-a']}><RouteControls /></MemoryRouter>);
+    const start = screen.getByRole('button', { name: 'Play White' }) as HTMLButtonElement;
+    await waitFor(() => expect(start.disabled).toBe(false));
+    expect(screen.getByRole('link', { name: 'Profile' }).getAttribute('href')).toBe('/ai/bot-a');
+    fireEvent.click(screen.getByText('Open B'));
+    expect(start.disabled).toBe(true);
+    expect(screen.queryByRole('link', { name: 'Profile' })).toBeNull();
+    await act(async () => finish(list));
+    expect(start.disabled).toBe(false);
+    expect(screen.getByRole('link', { name: 'Profile' }).getAttribute('href')).toBe('/ai/bot-b');
+    fireEvent.click(screen.getByText('Open missing'));
+    await waitFor(() => expect(screen.getByText(/Requested opponent is unavailable/)).toBeTruthy());
+    expect(start.disabled).toBe(true);
+  });
+
   it('Play Computer ignores engine reply from resigned game after rematch', async () => {
     const ai = { id: 'ai-1', displayName: 'Test AI', handle: 'test', personality: 'Test', countryCode: 'UN', countryFlag: '🌐', calibratedStrengthElo: 2000, ratings: {} };
     mocks.apiRequest.mockResolvedValueOnce({ opponents: [ai], total: 1, limit: 100 });
@@ -292,6 +372,23 @@ describe('PlayOnlinePage regressions', () => {
     expect(screen.queryByTestId('result')).toBeNull();
     expect((screen.getByText('e2e4') as HTMLButtonElement).disabled).toBe(false);
     expect(mocks.apiRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['', '(none)', 'a1a8', 'e7e5'])('keeps local bot moving when the engine returns %s', async (bestMove) => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, 'random').mockReturnValue(0.99);
+    mocks.apiRequest.mockResolvedValue({bots:[{id:'fixture',kingName:'Fixture',armyName:'Test',targetElo:1800,personality:'Test'}]});
+    mocks.analyze.mockResolvedValue({bestMove, lines:[]});
+    render(<MemoryRouter><LocalPlayPage initialMode="bots" /></MemoryRouter>);
+    await act(async () => {});
+    fireEvent.click(screen.getByRole('button', {name:'Start Game'}));
+    fireEvent.click(screen.getByText('e2e4'));
+    await act(async () => {vi.advanceTimersByTime(320);});
+    const fen = screen.getByTestId('fen').textContent!;
+    expect(fen.split(' ')[1]).toBe('w');
+    expect(fen.split(' ')[5]).toBe('2');
+    expect(mocks.analyze).toHaveBeenCalledTimes(1);
+    if (bestMove === 'e7e5') expect(fen).toContain('4p3/4P3');
   });
 
   it('Pass & Play undo after timeout restores previous position clock, not zero or selected future control', () => {

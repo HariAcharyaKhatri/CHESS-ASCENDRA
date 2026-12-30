@@ -396,7 +396,7 @@ class RealtimeCoordinator extends ChangeNotifier {
   }
 
   void _handleConnected(io.Socket sock) {
-    if (_disposed) return;
+    if (_disposed || !identical(_socket, sock)) return;
     _connected = true;
     _reconnecting = false;
     _authRejected = false;
@@ -408,6 +408,8 @@ class RealtimeCoordinator extends ChangeNotifier {
       sock.emit('presence:heartbeat');
     } catch (_) {}
     unawaited(reconcileState());
+    // Changes made while disconnected are reconciled by visible social screens.
+    socialRevision++;
     notifyListeners();
   }
 
@@ -457,7 +459,7 @@ class RealtimeCoordinator extends ChangeNotifier {
       _bind(sock, 'connect_error', (err) {
         if (_disposed) return;
         final redacted = AscendraApiClient.redactForLog(err);
-        final isAuth = AscendraApiClient.isAuthRejectionMessage(redacted);
+        final isAuth = AscendraApiClient.isAuthRejectionMessage(err);
         debugPrint('[Realtime] connect_error authRejected=$isAuth err=$redacted');
         _connected = false;
         if (isAuth) {
@@ -517,7 +519,13 @@ class RealtimeCoordinator extends ChangeNotifier {
           notifyListeners();
         }
       });
-      _bind(sock, 'friend:request', (_) { socialRevision++; notifyListeners(); });
+      for (final event in ['friend:request', 'friend:accepted', 'friend:changed']) {
+        _bind(sock, event, (_) {
+          if (_disposed || !identical(_socket, sock)) return;
+          socialRevision++;
+          notifyListeners();
+        });
+      }
       _bind(sock, 'friend:challenge', (data) {
         if (_disposed) return;
         _enqueueChallenge(data);

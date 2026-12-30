@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:dartchess/dartchess.dart';
 import 'package:chess_ascendra/features/gameplay/gameplay_screen.dart';
+import 'package:chess_ascendra/features/online/private_room_screen.dart';
 import 'package:chess_ascendra/shared/widgets/ascendra_logo.dart';
 import 'package:chess_ascendra/shared/widgets/chess_board_widget.dart';
 import 'dart:io' as io;
@@ -52,7 +53,8 @@ AppBootstrapData _boot() {
 
 class _PreviewNotifier extends AppStateNotifier {
   final _FixtureApi fixture;
-  _PreviewNotifier(this.fixture);
+  final bool autoRotate;
+  _PreviewNotifier(this.fixture, {this.autoRotate = true});
   @override
   AppState build() {
     apiClient = fixture;
@@ -70,7 +72,7 @@ class _PreviewNotifier extends AppStateNotifier {
       backendUrl: 'http://127.0.0.1:3000',
       backendOnline: true,
       backendStatusLabel: 'Preview',
-      autoRotatePassAndPlay: true,
+      autoRotatePassAndPlay: autoRotate,
       soundEnabled: false,
       aiDepthCap: 2,
       totalXp: 249,
@@ -127,6 +129,12 @@ class _PreviewNotifier extends AppStateNotifier {
   }
 
   @override
+  void playMoveCue({required String matchId, required int ply,
+    required String armyId, required Role movingRoleBeforeMove,
+    required bool isCapture, required bool isCastle, required bool isPromotion,
+    required bool isCheck, required bool isCheckmate}) {}
+
+  @override
   Future<bool> refreshServerProfile({bool syncAiOutbox = true}) async => true;
 }
 
@@ -163,16 +171,34 @@ class _FixtureApi extends AscendraApiClient {
   final Completer<Map<String, dynamic>> firstFriends = Completer();
   final Completer<Map<String, dynamic>> firstSearch = Completer();
   int friendCalls = 0;
+  Future<Map<String, dynamic>> Function()? notificationResponse;
+  int notificationCalls = 0;
   bool profileFails = true;
+  int roomPollCalls = 0;
+  final Completer<Map<String, dynamic>> firstRoomPoll = Completer();
+
+  @override
+  Future<Map<String, dynamic>> deleteJson(String path, {
+    Duration timeout = const Duration(seconds: 30),
+  }) async => {'cancelled': true};
 
   @override
   Future<Map<String, dynamic>> getJson(String path, {
     Duration timeout = const Duration(seconds: 25),
   }) async {
+    if (path == '/rooms/ABC123') {
+      roomPollCalls++;
+      if (roomPollCalls == 1) return firstRoomPoll.future;
+      return {};
+    }
     if (path == '/friends') {
       friendCalls++;
       if (friendCalls == 1) return firstFriends.future;
       return {'friends': <Map<String, dynamic>>[]};
+    }
+    if (path == '/notifications') {
+      notificationCalls++;
+      return notificationResponse == null ? {'notifications': []} : await notificationResponse!();
     }
     if (path == '/friends/requests') return {'incoming': []};
     if (path == '/friends/challenges') return {'incoming': [], 'outgoing': []};
@@ -197,7 +223,7 @@ class _FixtureApi extends AscendraApiClient {
 }
 
 Future<void> _show(WidgetTester tester, Widget child, _FixtureApi api,
-    GlobalKey boundary, {double width=390, double height=844, double scale=1}) async {
+    GlobalKey boundary, {double width=390, double height=844, double scale=1, bool autoRotate=true}) async {
   tester.view.physicalSize = Size(width,height);
   tester.view.devicePixelRatio = 1;
   tester.platformDispatcher.textScaleFactorTestValue=scale;
@@ -209,7 +235,7 @@ Future<void> _show(WidgetTester tester, Widget child, _FixtureApi api,
   final boot=_boot();
   addTearDown(boot.database.close);
   await tester.pumpWidget(ProviderScope(
-    overrides:[bootstrapProvider.overrideWithValue(boot),appStateProvider.overrideWith(()=>_PreviewNotifier(api))],
+    overrides:[bootstrapProvider.overrideWithValue(boot),appStateProvider.overrideWith(()=>_PreviewNotifier(api, autoRotate:autoRotate))],
     child: RepaintBoundary(key: boundary, child:MaterialApp(
       debugShowCheckedModeBanner:false, theme: AscendraTheme.fromPaletteId(AscendraThemeId.midnightBlue),
       home:child))));
@@ -230,6 +256,66 @@ void main() {
       final loader=FontLoader(entry.key)..addFont(Future.value(ByteData.sublistView(file.readAsBytesSync())));
       await loader.load();
     }
+  });
+
+  testWidgets('Private room polls are single-flight and stop after disposal', (tester) async {
+    final api = _FixtureApi();
+    await _show(tester, const PrivateRoomScreen(
+      initialRoomCode: 'ABC123',
+      initialTimeControl: TimeControlPreset(label: '5+0', category: TimeCategory.blitz,
+        initialSeconds: 300, incrementSeconds: 0),
+    ), api, GlobalKey());
+    await tester.pump(const Duration(seconds: 3));
+    expect(api.roomPollCalls, 1);
+    await tester.pump(const Duration(seconds: 9));
+    expect(api.roomPollCalls, 1);
+    api.firstRoomPoll.complete({});
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 3));
+    expect(api.roomPollCalls, 2);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 9));
+    expect(api.roomPollCalls, 2);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Alerts load independently, offer retry on error and distinguish true empty', (tester) async {
+    final api = _FixtureApi();
+    final first = Completer<Map<String, dynamic>>();
+    api.notificationResponse = () => first.future;
+    await _show(tester, const SocialScreen(), api, GlobalKey());
+    await tester.tap(find.text('Alerts'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Loading alerts…'), findsOneWidget);
+    expect(find.text('No alerts yet.'), findsNothing);
+    first.completeError(Exception('offline'));
+    await tester.pump();
+    expect(find.text('Could not load alerts.'), findsOneWidget);
+    expect(find.text('No alerts yet.'), findsNothing);
+    api.notificationResponse = () async => {'notifications': [
+      {'title': 'Challenge', 'body': 'A friend is ready'}
+    ]};
+    await tester.tap(find.text('Retry alerts'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('Challenge: A friend is ready'), findsOneWidget);
+    expect(api.firstFriends.isCompleted, isFalse);
+    expect(api.notificationCalls, 2);
+    api.firstFriends.completeError(Exception('friends unavailable'));
+    await tester.pumpAndSettle();
+    expect(find.text('Challenge: A friend is ready'), findsOneWidget);
+  });
+
+  testWidgets('Successful empty alerts response is not a loading or error state', (tester) async {
+    final api = _FixtureApi();
+    api.firstFriends.complete({'friends': []});
+    await _show(tester, const SocialScreen(), api, GlobalKey());
+    await tester.tap(find.text('Alerts'));
+    await tester.pumpAndSettle();
+    expect(find.text('No alerts yet.'), findsOneWidget);
+    expect(find.text('Could not load alerts.'), findsNothing);
+    expect(find.text('Loading alerts…'), findsNothing);
   });
 
   testWidgets('Social loading, failed, retry and stale search results are distinct', (tester) async {
@@ -328,6 +414,33 @@ void main() {
     expect(tester.takeException(),isNull);
     await _capture(tester,boundary,'Phase17-Android-Own-Avatar-390');
   });
+
+  for (final autoRotate in [true, false]) {
+    testWidgets('Pass & Play Undo honors auto-rotate=$autoRotate', (tester) async {
+      await _show(tester, const GameplayScreen(config: GameplayConfig(
+        mode: GameModeType.passAndPlay)), _FixtureApi(), GlobalKey(),
+        autoRotate: autoRotate);
+      await tester.pumpAndSettle();
+      ChessBoardWidget board() => tester.widget(find.byType(ChessBoardWidget));
+      expect(board().flipped, isFalse);
+      board().onMove!(Square.e2, Square.e4, null);
+      await tester.pumpAndSettle();
+      expect(board().sideToMove, Side.black);
+      expect(board().flipped, autoRotate);
+      board().onMove!(Square.e7, Square.e5, null);
+      await tester.pumpAndSettle();
+      expect(board().sideToMove, Side.white);
+      expect(board().flipped, isFalse);
+      await tester.tap(find.text('Undo'));
+      await tester.pumpAndSettle();
+      expect(board().sideToMove, Side.black);
+      expect(board().flipped, autoRotate);
+      await tester.tap(find.text('Undo'));
+      await tester.pumpAndSettle();
+      expect(board().sideToMove, Side.white);
+      expect(board().flipped, isFalse);
+    });
+  }
 
   testWidgets('Compact 320x568 local gameplay keeps players beside stable board and controls reachable', (tester) async {
     final boundary=GlobalKey(); final api=_FixtureApi();

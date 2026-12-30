@@ -111,8 +111,9 @@ export const FriendsPage: React.FC = () => {
     const refresh = () => void loadAll();
     socket?.on('friend:request', refresh);
     socket?.on('friend:accepted', refresh);
+    socket?.on('friend:changed', refresh);
     window.addEventListener('focus', refresh);
-    return () => { socket?.off('friend:request', refresh); socket?.off('friend:accepted', refresh); window.removeEventListener('focus', refresh); };
+    return () => { socket?.off('friend:request', refresh); socket?.off('friend:accepted', refresh); socket?.off('friend:changed', refresh); window.removeEventListener('focus', refresh); };
   }, [currentOwner, socket]);
   const previousSocialTab = useRef(tab);
   const previousConnected = useRef(connected);
@@ -459,10 +460,13 @@ export const PrivateRoomsPage: React.FC = () => {
   const [err, setErr] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!room?.roomCode || !user) return;
+    if (!room?.roomCode || !user?.id) return;
     let cancelled = false;
+    let inFlight = false;
     const code = room.roomCode;
     const poll = async () => {
+      if (cancelled || inFlight) return;
+      inFlight = true;
       try {
         const result = await apiRequest(`/api/v1/rooms/${encodeURIComponent(code)}`);
         if (!cancelled && result.match?.id) nav(`/play?matchId=${encodeURIComponent(result.match.id)}`, { replace: true });
@@ -472,12 +476,14 @@ export const PrivateRoomsPage: React.FC = () => {
           setMsg(null);
           setErr('Room expired. Generate a new room ID.');
         }
+      } finally {
+        inFlight = false;
       }
     };
     const timer = setInterval(() => void poll(), 3000);
     void poll();
     return () => { cancelled = true; clearInterval(timer); };
-  }, [room?.roomCode, user, nav]);
+  }, [room?.roomCode, user?.id, nav]);
 
   if (!user) {
     return (
@@ -544,8 +550,11 @@ export const PrivateRoomsPage: React.FC = () => {
     try {
       const result = await apiRequest(`/api/v1/rooms/${encodeURIComponent(code)}`);
       if (generation !== inspectingGeneration.current) return;
-      if (!result.room || result.room.roomCode !== code || result.room.status !== 'open') throw new Error('This room is not available.');
-      setJoinPreview(result.room);
+      const candidate = result.room;
+      const resumable = candidate?.status === 'started' && candidate.guestUserId === user?.id &&
+        result.match?.id === candidate.matchId && ['waiting_for_players', 'active'].includes(result.match?.status);
+      if (!candidate || candidate.roomCode !== code || (candidate.status !== 'open' && !resumable)) throw new Error('This room is not available.');
+      setJoinPreview({ ...candidate, resumable });
     } catch (e: any) { if (generation === inspectingGeneration.current) setErr(e.message); } finally { setBusy(false); }
   };
   const joinRoom = async () => {
@@ -614,7 +623,7 @@ export const PrivateRoomsPage: React.FC = () => {
           {joinPreview && <div className="card-elevated" style={{ marginTop: 10 }}>
             <strong>{joinPreview.timeControlLabel} · {matchModeLabel(joinPreview.mode)}</strong>
             <p className="tiny muted">{matchModeIsRanked(joinPreview.mode) ? 'This is a ranked match. Your category rating may change.' : 'Casual match; competitive rating will not change.'}</p>
-            <button className="btn btn-primary btn-block" disabled={busy} onClick={joinRoom}>Join {matchModeLabel(joinPreview.mode)} Match</button>
+            <button className="btn btn-primary btn-block" disabled={busy} onClick={joinRoom}>{joinPreview.resumable ? 'Resume Match' : `Join ${matchModeLabel(joinPreview.mode)} Match`}</button>
           </div>}
         </div>
       </div>

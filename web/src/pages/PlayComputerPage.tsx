@@ -1,8 +1,8 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Chess } from 'chess.js';
 import { Flag, RotateCw, Search } from 'lucide-react';
-import { apiRequest } from '../services/api';
+import { apiRequest, getStoredToken } from '../services/api';
 import { useAuth } from '../services/authContext';
 import { soundService } from '../services/soundService';
 import { GameSettingsMenu, VoiceChessStatus } from '../components/GameSettingsMenu';
@@ -45,9 +45,20 @@ const BANDS = [
 ];
 
 export const PlayComputerPage: React.FC = () => {
-  const { user } = useAuth();
+  const { user, token } = useAuth();
+  // A local practice game belongs to the account/session that started it.
+  // Account switches must discard its pending moves, history and result modal.
+  return <PlayComputerSession key={JSON.stringify([user?.id ?? null, token ?? null])} />;
+};
+
+const PlayComputerSession: React.FC = () => {
+  const { user, token } = useAuth();
   const [params] = useSearchParams();
   const [scope, setScope] = useState<'pilot' | 'all'>('all');
+  const wantedId = params.get('aiId');
+  const directoryKey = JSON.stringify([scope, wantedId]);
+  const directoryRequest = useRef(0);
+  const [loadedDirectoryKey, setLoadedDirectoryKey] = useState<string | null>(null);
   const [band, setBand] = useState('all');
   const [query, setQuery] = useState('');
   const [page, setPage] = useState(1);
@@ -55,6 +66,8 @@ export const PlayComputerPage: React.FC = () => {
   const [loadingOpps, setLoadingOpps] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [selected, setSelected] = useState<AiOpp | null>(null);
+  const directoryLoading = loadingOpps || loadedDirectoryKey !== directoryKey;
+  const canStartSelected = !directoryLoading && !loadError && !!selected;
   const [game, setGame] = useState(() => new Chess());
   const [playing, setPlaying] = useState(false);
   const [playerColor, setPlayerColor] = useState<'w' | 'b'>('w');
@@ -72,7 +85,7 @@ export const PlayComputerPage: React.FC = () => {
   const botReplyRef=useRef<string|null>(null);
   const moveHandlerRef=useRef<(f:string,t:string,p?:string,queued?:boolean)=>boolean>(()=>false);
   const sfRef = useRef<StockfishWorkerClient | null>(null);
-  type Session = { startedAt: string; key: string; color: 'w' | 'b'; opponent: AiOpp; ply: number; finished: boolean };
+  type Session = { startedAt: string; key: string; color: 'w' | 'b'; opponent: AiOpp; ply: number; finished: boolean; ownerId: string | null; authToken: string | null };
   const sessionRef = useRef<Session | null>(null);
   const invalidateSession = () => {
     sessionRef.current = null;
@@ -81,7 +94,8 @@ export const PlayComputerPage: React.FC = () => {
     sfRef.current = null;
   };
   const isCurrent = (session: Session, ply: number) =>
-    sessionRef.current === session && !session.finished && session.ply === ply;
+    sessionRef.current === session && !session.finished && session.ply === ply &&
+    session.ownerId === (user?.id ?? null) && getStoredToken() === session.authToken;
   const controls=useGameControls({
     sessionKey:sessionRef.current?.key??null,active:playing,voiceEligible:false,
     canMove:playing&&!thinking&&game.turn()===playerColor,fen:game.fen(),
@@ -91,6 +105,7 @@ export const PlayComputerPage: React.FC = () => {
   useEffect(()=>{premoves.clear();},[gPrefs.premoveLimit,premoves.clear]);
 
   const fetchOpponents = () => {
+    const request = ++directoryRequest.current;
     setLoadingOpps(true);
     setLoadError(null);
     const load = async () => {
@@ -113,20 +128,31 @@ export const PlayComputerPage: React.FC = () => {
     };
     load()
       .then((list) => {
+        if (directoryRequest.current !== request) return;
         setOpponents(list);
-        const wantId = params.get('aiId');
-        const hit = wantId ? list.find((a) => a.id === wantId) : list[0];
-        if (hit) setSelected((prev) => prev ?? hit);
+        setPage(1);
+        // A deep link must select its actual opponent, not a previously selected bot.
+        setSelected((prev) => wantedId
+          ? list.find((a) => a.id === wantedId) ?? null
+          : list.find((a) => a.id === prev?.id) ?? list[0] ?? null);
       })
-      .catch((e: any) => setLoadError(e?.message || 'Could not reach backend (server may be waking up).'))
-      .finally(() => setLoadingOpps(false));
+      .catch((e: any) => {
+        if (directoryRequest.current !== request) return;
+        setLoadError(e?.message || 'Could not reach backend (server may be waking up).');
+      })
+      .finally(() => {
+        if (directoryRequest.current !== request) return;
+        setLoadedDirectoryKey(directoryKey);
+        setLoadingOpps(false);
+      });
   };
 
   useEffect(() => {
     fetchOpponents();
-  }, [scope, params]);
+    return () => { directoryRequest.current++; };
+  }, [scope, wantedId]);
 
-  useEffect(() => () => { invalidateSession(); }, []);
+  useLayoutEffect(() => () => { invalidateSession(); }, []);
 
   const filtered = useMemo(() => {
     const b = BANDS.find((x) => x.id === band) ?? BANDS[0];
@@ -144,7 +170,9 @@ export const PlayComputerPage: React.FC = () => {
   const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
 
   const persistCompletion = async (session: Session, finalUcis: string[], declaredResult: 'win' | 'loss' | 'draw', reason: string) => {
-    if (!user || finalUcis.length < 4) return;
+    const ownsSession = () => sessionRef.current === session &&
+      session.ownerId === (user?.id ?? null) && getStoredToken() === session.authToken;
+    if (!session.ownerId || !ownsSession() || finalUcis.length < 4) return;
     try {
       const saved = await apiRequest<{ match?: { id?: string } }>('/api/v1/ai/matches/complete', {
         method: 'POST',
@@ -162,12 +190,12 @@ export const PlayComputerPage: React.FC = () => {
           idempotencyKey: session.key,
         },
       });
-      if (sessionRef.current === session) {
+      if (ownsSession()) {
         if (saved?.match?.id) setSavedMatchId(saved.match.id);
         setSavedNotice('Practice game saved. Competitive ratings unchanged.');
       }
     } catch (e: any) {
-      if (sessionRef.current === session) setSavedNotice(`Match could not be saved: ${e.message}`);
+      if (ownsSession()) setSavedNotice(`Match could not be saved: ${e.message}`);
     }
   };
 
@@ -270,9 +298,10 @@ export const PlayComputerPage: React.FC = () => {
   };
 
   const startGame = (color: 'w' | 'b', chosen = selected) => {
-    if (!chosen) return;
+    if (!chosen || getStoredToken() !== (token ?? null)) return;
     invalidateSession();
-    const session: Session = { startedAt: new Date().toISOString(), key: `web-ai-${Date.now()}-${Math.random().toString(36).slice(2)}`, color, opponent: chosen, ply: 0, finished: false };
+    const session: Session = { startedAt: new Date().toISOString(), key: `web-ai-${Date.now()}-${Math.random().toString(36).slice(2)}`, color, opponent: chosen, ply: 0, finished: false,
+      ownerId: user?.id ?? null, authToken: token ?? null };
     sessionRef.current = session;
     const g = new Chess();
     setThinking(false);
@@ -322,7 +351,7 @@ export const PlayComputerPage: React.FC = () => {
   const lastMove = uciHistory.length ? { from: uciHistory[uciHistory.length - 1].slice(0, 2), to: uciHistory[uciHistory.length - 1].slice(2, 4) } : null;
   const topSide = flipped ? 'w' : 'b';
   const botSide = flipped ? 'b' : 'w';
-  const gameOpponent = sessionRef.current?.opponent ?? selected;
+  const gameOpponent = sessionRef.current?.opponent ?? (canStartSelected ? selected : null);
   const me = { id: user?.id, avatarVersion: user?.profile.avatarVersion, countryCode: user?.profile.countryCode, displayName: user?.profile.displayName ?? 'You' };
   const opponent = { displayName: gameOpponent?.displayName ?? 'AI', countryCode: gameOpponent?.countryCode, isAi: true, rating: gameOpponent?.calibratedStrengthElo };
   const topMeta = topSide === playerColor ? me : opponent;
@@ -351,7 +380,7 @@ export const PlayComputerPage: React.FC = () => {
                 </div>
               </div>
             </div>
-            <span className="tiny muted">{thinking ? 'Thinking…' : selected?.personality}</span>
+            <span className="tiny muted">{thinking ? 'Thinking…' : gameOpponent?.personality}</span>
           </div>
 
           <ChessBoard fen={game.fen()} flipped={flipped} interactive={playing && !thinking && game.turn() === playerColor} lastMove={lastMove} onMove={onPlayerMove}
@@ -378,7 +407,7 @@ export const PlayComputerPage: React.FC = () => {
         <div className="grid" style={{ gap: 12 }}>
           {/* Selected Opponent Detail Card */}
           <div className="side-panel">
-            {selected && (
+            {canStartSelected && selected && (
               <>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <div>
@@ -393,9 +422,12 @@ export const PlayComputerPage: React.FC = () => {
                 ) : null}
               </>
             )}
+            {!directoryLoading && !loadError && !selected && wantedId && (
+              <div className="notice small" role="status">Requested opponent is unavailable in this list. Choose another opponent or change the list.</div>
+            )}
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-              <button className="btn btn-primary" disabled={!selected} onClick={() => startGame('w')}>Play White</button>
-              <button className="btn" disabled={!selected} onClick={() => startGame('b')}>Play Black</button>
+              <button className="btn btn-primary" disabled={!canStartSelected} onClick={() => { if (canStartSelected) startGame('w'); }}>Play White</button>
+              <button className="btn" disabled={!canStartSelected} onClick={() => { if (canStartSelected) startGame('b'); }}>Play Black</button>
             </div>
             {playing && (
               <button className="btn btn-danger btn-sm" onClick={()=>setResignPrompt(true)}><Flag size={14}/> Resign</button>
@@ -410,7 +442,7 @@ export const PlayComputerPage: React.FC = () => {
           {/* Compact Searchable / Paginated 220-AI Directory */}
           <div className="card card-tight">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-              <strong className="small">Opponents ({filtered.length})</strong>
+              <strong className="small">Opponents{!directoryLoading && !loadError ? ` (${filtered.length})` : ''}</strong>
               <div className="tabs">
                 <button className={`tab ${scope === 'all' ? 'active' : ''}`} style={{ padding: '3px 9px', fontSize: '0.76rem' }} onClick={() => { setScope('all'); setPage(1); }}>All 220</button>
                 <button className={`tab ${scope === 'pilot' ? 'active' : ''}`} style={{ padding: '3px 9px', fontSize: '0.76rem' }} onClick={() => { setScope('pilot'); setPage(1); }}>5-Bot Pilot</button>
@@ -426,21 +458,21 @@ export const PlayComputerPage: React.FC = () => {
               ))}
             </div>
             <div style={{ maxHeight: 270, overflowY: 'auto' }}>
-              {loadingOpps && (
+              {directoryLoading && (
                 <div className="grid" style={{ gap: 6, padding: '4px 0' }}>
                   {[0, 1, 2, 3, 4].map((i) => <div key={i} className="skeleton" style={{ height: 38 }} />)}
                 </div>
               )}
-              {!loadingOpps && loadError && (
+              {!directoryLoading && loadError && (
                 <div className="notice notice-danger small" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                   <span>{loadError}</span>
                   <button className="btn btn-sm" onClick={fetchOpponents}>Retry</button>
                 </div>
               )}
-              {!loadingOpps && !loadError && pageItems.length === 0 && (
+              {!directoryLoading && !loadError && pageItems.length === 0 && (
                 <div className="small muted" style={{ padding: '12px 4px', textAlign: 'center' }}>No AI opponents match your filter.</div>
               )}
-              {!loadingOpps && !loadError && pageItems.map((ai) => (
+              {!directoryLoading && !loadError && pageItems.map((ai) => (
                 <div
                   key={ai.id}
                   onClick={() => { if (!playing) setSelected(ai); }}
@@ -461,7 +493,7 @@ export const PlayComputerPage: React.FC = () => {
                 </div>
               ))}
             </div>
-            {totalPages > 1 && (
+            {!directoryLoading && !loadError && totalPages > 1 && (
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 8 }}>
                 <button className="btn btn-sm" disabled={page <= 1} onClick={() => setPage(page - 1)}>Prev</button>
                 <span className="tiny muted">Page {page} / {totalPages}</span>

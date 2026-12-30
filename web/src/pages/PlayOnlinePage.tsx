@@ -99,7 +99,15 @@ interface QueueRequest {
 }
 
 export const PlayOnlinePage: React.FC = () => {
+  const { user, token } = useAuth();
+  // A verified account refresh keeps its session; an identity or credential
+  // change must never reuse that account's board, clock or pending moves.
+  return <PlayOnlineSession key={JSON.stringify([user?.id ?? null, token ?? null])} />;
+};
+
+const PlayOnlineSession: React.FC = () => {
   const { user, token, loading: authLoading, refreshUser } = useAuth();
+  const waitingForAuth = !user?.id && authLoading;
   const {
     socket,
     connected,
@@ -457,7 +465,7 @@ export const PlayOnlinePage: React.FC = () => {
   }, [status, match]);
 
   // Reset match-scoped guards when switching requestedMatchId
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!requestedMatchId) return;
     currentMatchIdRef.current = requestedMatchId;
     setOpponentDisconnectDeadline(null);
@@ -476,10 +484,11 @@ export const PlayOnlinePage: React.FC = () => {
   const applyMatchRef = useRef(applyAuthoritativeMatch);
   applyMatchRef.current = applyAuthoritativeMatch;
 
-  // Hydrate match via authoritative REST whenever requestedMatchId & user.id are ready (runs ONCE per match)
+  // Hydrate once per route and verified account; same-account background
+  // profile refreshes neither hide the board nor restart this request.
   useEffect(() => {
     if (!requestedMatchId) return;
-    if (authLoading) return;
+    if (waitingForAuth) return;
     if (!user?.id) {
       nav(`/login?next=${encodeURIComponent(`/play?matchId=${requestedMatchId}`)}`);
       return;
@@ -487,10 +496,22 @@ export const PlayOnlinePage: React.FC = () => {
     let cancelled = false;
     apiRequest<any>(`/api/v1/matches/${encodeURIComponent(requestedMatchId)}`)
       .then((res) => {
-        if (!cancelled && res?.id) applyMatchRef.current(res, res.status === 'completed', 'state');
+        if (!cancelled && res?.id === requestedMatchId && currentMatchIdRef.current === requestedMatchId) {
+          applyMatchRef.current(res, res.status === 'completed', 'state');
+        }
       })
       .catch((e: any) => {
-        if (!cancelled) {
+        if (!cancelled && currentMatchIdRef.current === requestedMatchId) {
+          // While the initial GET was pending, the authenticated socket may
+          // already have delivered this match. A transient transport failure
+          // cannot invalidate that authoritative state.
+          const statusCode = Number(e?.status ?? 0);
+          const transient = !statusCode || statusCode === 408 || statusCode === 429 || statusCode >= 500;
+          if (transient && confirmedRef.current?.id === requestedMatchId) return;
+          confirmedRef.current = null;
+          humanClockRef.current = null;
+          resetQueuedMoves(); clearPending();
+          setResultOpen(false); setResignPrompt(false);
           if (e?.status === 404) {
             setStatus('idle');
             setMatch(null);
@@ -502,7 +523,7 @@ export const PlayOnlinePage: React.FC = () => {
         }
       });
     return () => { cancelled = true; };
-  }, [requestedMatchId, authLoading, user?.id, nav]);
+  }, [requestedMatchId, waitingForAuth, user?.id, nav, resetQueuedMoves, clearPending]);
 
   // React to global abort events
   useEffect(() => {
@@ -855,7 +876,7 @@ export const PlayOnlinePage: React.FC = () => {
   }, [match]);
 
   // Explicit loading / error state when opening a specific match URL (NEVER flashes 15:00 idle screen!)
-  if (status === 'fetching_match' || (requestedMatchId && authLoading)) {
+  if (status === 'fetching_match' || (requestedMatchId && waitingForAuth)) {
     return (
       <div className="card match-search-status" role="status" aria-live="polite" style={{ maxWidth: 480, margin: '48px auto', textAlign: 'center', padding: 28 }}>
         <ChessWaitingSkeleton />

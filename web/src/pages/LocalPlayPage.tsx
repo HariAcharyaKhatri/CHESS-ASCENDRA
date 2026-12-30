@@ -233,11 +233,13 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
             chosenUci = res.bestMove;
           }
         }
-        if (cancelled || !chosenUci || chosenUci.length < 4) return;
-        const from = chosenUci.slice(0, 2) as Square;
-        const to = chosenUci.slice(2, 4) as Square;
-        const promotion = chosenUci.length >= 5 ? (chosenUci[4] as 'q' | 'r' | 'b' | 'n') : undefined;
-        if(playLocalMove(game,{from,to,promotion})&&!finishedRef.current)botReplyRef.current=game.fen();
+        if (cancelled || gameRef.current !== game || finishedRef.current) return;
+        // Stockfish may return an empty, (none), or invalid bestmove without
+        // throwing. Pick from this exact position's legal moves, including
+        // the promotion suffix, so a recoverable engine failure never stalls.
+        const pick = legal.find(m => `${m.from}${m.to}${m.promotion ?? ''}` === chosenUci)
+          ?? legal[Math.floor(Math.random() * legal.length)];
+        if(playLocalMove(game,pick)&&!finishedRef.current)botReplyRef.current=game.fen();
       } catch {
         const legal = game.moves({ verbose: true });
         if (!cancelled && legal.length > 0) {

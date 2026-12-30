@@ -150,6 +150,7 @@ class AppState {
   final List<String> notifications;
   final Set<String> solvedPuzzleIds;
   final Set<String> hintedPuzzleIds;
+  final Set<String> failedPuzzleIds;
   final DateTime? accountCreatedAt;
   final String lastOnlineMode; // 'ranked' | 'casual'
   final String lastOnlineTimeControlLabel;
@@ -248,6 +249,7 @@ class AppState {
     required this.notifications,
     required this.solvedPuzzleIds,
     this.hintedPuzzleIds = const {},
+    this.failedPuzzleIds = const {},
     required this.accountCreatedAt,
     this.lastOnlineMode = 'ranked',
     this.lastOnlineTimeControlLabel = '5+0',
@@ -380,6 +382,7 @@ class AppState {
     List<String>? notifications,
     Set<String>? solvedPuzzleIds,
     Set<String>? hintedPuzzleIds,
+    Set<String>? failedPuzzleIds,
     DateTime? accountCreatedAt,
     String? lastOnlineMode,
     String? lastOnlineTimeControlLabel,
@@ -451,6 +454,7 @@ class AppState {
       notifications: notifications ?? this.notifications,
       solvedPuzzleIds: solvedPuzzleIds ?? this.solvedPuzzleIds,
       hintedPuzzleIds: hintedPuzzleIds ?? this.hintedPuzzleIds,
+      failedPuzzleIds: failedPuzzleIds ?? this.failedPuzzleIds,
       accountCreatedAt: accountCreatedAt ?? this.accountCreatedAt,
       lastOnlineMode: lastOnlineMode ?? this.lastOnlineMode,
       lastOnlineTimeControlLabel: lastOnlineTimeControlLabel ?? this.lastOnlineTimeControlLabel,
@@ -483,6 +487,17 @@ class AppStateNotifier extends Notifier<AppState> {
   final Map<String, Map<String,dynamic>> _pendingPreferences = {};
   Future<void> _preferenceTail = Future.value();
   String get localOwnerKey => _ownerKey;
+  Future<({String owner, int revision})?>? _initialLocalHydration;
+  /// Resolves after local preferences are restored, independently of network ping.
+  Future<({String owner, int revision})?> get initialLocalHydration =>
+      _initialLocalHydration ?? Future.value(null);
+
+  /// Recheck after awaiting any automatic update work; a session switch or
+  /// toggling notifications off must invalidate the earlier decision.
+  bool permitsAutomaticUpdate(({String owner, int revision}) scope) =>
+      ref.mounted && _ownerKey == scope.owner &&
+      apiClient.authRevision == scope.revision &&
+      state.appPreferences['notifyAppUpdates'] != false;
   late final OwnerAvatarVersionCache _avatarVersions;
   // Preserve the confirmed version per account across offline relaunches.
   // A confirmed removal records zero rather than reusing an older photo.
@@ -536,14 +551,21 @@ class AppStateNotifier extends Notifier<AppState> {
       initialBotProgress[b.id] = BotProgressState(botId: b.id, unlocked: i == 0);
     }
 
-    Future.microtask(() async {
+    _initialLocalHydration = Future.microtask(() async {
       await apiClient.loadToken();
-      if (!ref.mounted) return;
+      if (!ref.mounted) return null;
       final userId = apiClient.authenticatedUserId;
       if (userId != null) _ownerKey = 'user:$userId';
-      await _hydrateFromLocalDb();
-      if (ref.mounted) await pingBackend();
+      final owner = _ownerKey;
+      final revision = apiClient.authRevision;
+      final restored = await _hydrateFromLocalDb();
+      if (!restored || !ref.mounted || owner != _ownerKey ||
+          revision != apiClient.authRevision) return null;
+      return (owner: owner, revision: revision);
     });
+    unawaited(initialLocalHydration.then((_) async {
+      if (ref.mounted) await pingBackend();
+    }));
 
     return _initialState = AppState(
       darkMode: _boot.darkMode,
@@ -555,7 +577,7 @@ class AppStateNotifier extends Notifier<AppState> {
       playerCode: 'ASC-LOCAL',
       backendUrl: _boot.backendUrl,
       backendOnline: false,
-      backendStatusLabel: 'Offline (local provisional mode)',
+      backendStatusLabel: 'Checking connection…',
       autoRotatePassAndPlay: _boot.autoRotate,
       soundEnabled: _boot.soundEnabled,
       aiDepthCap: _boot.aiDepthCap,
@@ -583,14 +605,14 @@ class AppStateNotifier extends Notifier<AppState> {
     );
   }
 
-  Future<void> _hydrateFromLocalDb() async {
+  Future<bool> _hydrateFromLocalDb() async {
     try {
       final owner = _ownerKey;
       final matches = await _boot.database.loadMatches(ownerKey: owner);
       final saved = await _boot.database.getJson('player_state_v2:$owner');
-      if (!ref.mounted || _ownerKey != owner) return;
+      if (!ref.mounted || _ownerKey != owner) return false;
       await _avatarVersions.restoreForCurrentOwner(owner);
-      if (!ref.mounted || _ownerKey != owner) return;
+      if (!ref.mounted || _ownerKey != owner) return false;
       if (saved != null) {
         if (saved['pendingPreferences'] is Map) _pendingPreferences[owner] = Map<String,dynamic>.from(saved['pendingPreferences'] as Map);
         _reviewCounts.clear();
@@ -696,6 +718,8 @@ class AppStateNotifier extends Notifier<AppState> {
               .toSet(),
           hintedPuzzleIds: ((saved['hintedPuzzleIds'] as List<dynamic>?) ?? [])
               .map((e) => e.toString()).toSet(),
+          failedPuzzleIds: ((saved['failedPuzzleIds'] as List<dynamic>?) ?? [])
+              .map((e) => e.toString()).toSet(),
           solvedPuzzleIds: ((saved['solvedPuzzleIds'] as List<dynamic>?) ?? [])
               .map((e) => e.toString())
               .toSet(),
@@ -726,8 +750,10 @@ class AppStateNotifier extends Notifier<AppState> {
       } else if (matches.isNotEmpty) {
         state = state.copyWith(matchHistory: matches);
       }
+      return true;
     } catch (_) {
       // Safe fallback in unit test environments without SQLite native binary
+      return false;
     }
   }
 
@@ -778,6 +804,7 @@ class AppStateNotifier extends Notifier<AppState> {
         'claimedMatchIds': state.claimedMatchIds.toList(),
         'solvedPuzzleIds': state.solvedPuzzleIds.toList(),
         'hintedPuzzleIds': state.hintedPuzzleIds.toList(),
+        'failedPuzzleIds': state.failedPuzzleIds.toList(),
         'counters': state.counters.toJson(),
         'highContrast': state.highContrast,
         'reducedMotion': state.reducedMotion,
@@ -1001,15 +1028,21 @@ class AppStateNotifier extends Notifier<AppState> {
 
   Future<bool> pingBackend() async {
     if (!ref.mounted) return false;
+    final url = apiClient.baseUrl;
+    final revision = apiClient.authRevision;
+    bool current() => ref.mounted && apiClient.baseUrl == url &&
+        apiClient.authRevision == revision;
     state = state.copyWith(backendStatusLabel: 'Connecting to server...');
     final ok = await apiClient.checkHealth(
       onStatus: (msg) {
-        if (ref.mounted) {
-          state = state.copyWith(backendStatusLabel: msg);
-        }
+        if (current()) state = state.copyWith(backendStatusLabel: msg);
       },
     );
-    if (!ref.mounted) return ok;
+    if (!current()) return false;
+    // A successful authenticated request may have confirmed the connection
+    // while the health probe was waiting for the server.
+    if (!ok && state.backendOnline &&
+        state.backendStatusLabel == 'Authenticated (authoritative server)') return true;
     state = state.copyWith(
       backendOnline: ok,
       backendStatusLabel: ok
@@ -1961,7 +1994,7 @@ class AppStateNotifier extends Notifier<AppState> {
   }
 
   /// Pass & Play awards ZERO XP, AP, conquest victories, or veteran progress.
-  void recordPassAndPlayMatch({
+  StoredMatchSummary recordPassAndPlayMatch({
     required String result,
     required String terminationReason,
     required String pgn,
@@ -1995,6 +2028,7 @@ class AppStateNotifier extends Notifier<AppState> {
     state = state.copyWith(matchHistory: [summary, ...state.matchHistory]);
     _boot.database.saveMatch(summary, ownerKey: _ownerKey).catchError((_) {});
     _persistState();
+    return summary;
   }
 
   Future<String?> unlockArmyAuthoritative(BotEntry bot, {required bool veteran}) async {
@@ -2145,8 +2179,10 @@ class AppStateNotifier extends Notifier<AppState> {
   void recordPuzzleResult({required String puzzleId, required bool solved, bool assisted = false}) {
     // Solved positions can be replayed for learning but cannot farm rating or streak.
     if (state.solvedPuzzleIds.contains(puzzleId)) return;
-    if (assisted || state.hintedPuzzleIds.contains(puzzleId)) {
-      // Hints expose an exact solution; record completion without rating/streak credit.
+    if (assisted || state.hintedPuzzleIds.contains(puzzleId) ||
+        state.failedPuzzleIds.contains(puzzleId)) {
+      // Hints and retries after a failed rated attempt are practice only.
+      // Completion remains visible, but never changes the original rating result.
       if (solved) {
         state = state.copyWith(solvedPuzzleIds: {...state.solvedPuzzleIds, puzzleId});
         _persistState();
@@ -2163,6 +2199,7 @@ class AppStateNotifier extends Notifier<AppState> {
       puzzleStreak: nextStreak,
       puzzleBestStreak: nextBest,
       solvedPuzzleIds: nextSolved,
+      failedPuzzleIds: solved ? state.failedPuzzleIds : {...state.failedPuzzleIds, puzzleId},
     );
     _persistState();
   }

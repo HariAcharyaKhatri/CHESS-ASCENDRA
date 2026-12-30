@@ -65,6 +65,40 @@ describe('Analysis board PGN collection',()=>{
     expect(mock.analyze).toHaveBeenCalledTimes(2);
     expect(within(row(1)).getByText('Analyzed')).toBeTruthy();
   });
+  it('blocks an old batch during deferred file import and analyzes only the replacement game',async()=>{
+    render(<MemoryRouter><AnalysisPage/></MemoryRouter>);
+    await load(game(1,'1.e4 e5 *'));
+    let resolveFile!:(text:string)=>void;
+    const file=new File([''],'replacement.pgn');
+    Object.defineProperty(file,'text',{value:()=>new Promise<string>(r=>{resolveFile=r;})});
+    fireEvent.change(screen.getByLabelText('Upload PGN files'),{target:{files:[file]}});
+    await screen.findByRole('button',{name:'Cancel import'});
+    const analyze=screen.getByRole('button',{name:'Analyze selected (1)'}) as HTMLButtonElement;
+    expect(analyze.disabled).toBe(true);
+    expect((screen.getByRole('button',{name:'Reset'}) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole('button',{name:'Cancel batch'})).toBeNull();
+    fireEvent.click(analyze);
+    expect(mock.analyze).not.toHaveBeenCalled();
+    await act(async()=>resolveFile(game(2,'1.d4 d5 *')));
+    await within(row(1)).findByText(/Round 2/);
+    fireEvent.click(screen.getByRole('button',{name:'Analyze selected (1)'}));
+    await screen.findByText('Batch finished: 1 analyzed, 0 failed of 1 selected.');
+    expect(mock.analyze).toHaveBeenCalledTimes(1);
+    expect(mock.analyze.mock.calls[0][0].uciOrPgnMoves.uciMoves).toEqual(['d2d4','d7d5']);
+  });
+  it('ignores a cancelled file read after another collection is imported',async()=>{
+    render(<MemoryRouter><AnalysisPage/></MemoryRouter>);
+    await load(game(1));
+    let resolveFile!:(text:string)=>void;
+    const file=new File([''],'cancelled.pgn');
+    Object.defineProperty(file,'text',{value:()=>new Promise<string>(r=>{resolveFile=r;})});
+    fireEvent.change(screen.getByLabelText('Upload PGN files'),{target:{files:[file]}});
+    fireEvent.click(await screen.findByRole('button',{name:'Cancel import'}));
+    await load(game(2,'1.d4 d5 *'));
+    await within(row(1)).findByText(/Round 2/);
+    await act(async()=>resolveFile(game(3)));
+    expect(within(row(1)).getByText(/Round 2/)).toBeTruthy();
+  });
   it('keeps FEN and single-PGN flow; custom Black-to-move displays real move number',async()=>{
     render(<MemoryRouter><AnalysisPage/></MemoryRouter>);
     await load('[SetUp "1"]\n[FEN "4k3/8/8/8/8/8/4P3/4K3 b - - 0 42"]\n\n42... Kf7 43.Kf2 *');

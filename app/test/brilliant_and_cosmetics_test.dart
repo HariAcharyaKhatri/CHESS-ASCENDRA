@@ -11,6 +11,7 @@ import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 AppBootstrapData _makeBoot({LocalDriftDatabase? db}) {
@@ -34,10 +35,76 @@ AppBootstrapData _makeBoot({LocalDriftDatabase? db}) {
   );
 }
 
+class _LocalOnlyNotifier extends AppStateNotifier {
+  @override
+  Future<bool> pingBackend() async => false;
+}
+
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
+  });
+
+  test('initial local hydration reads saved notification preference before update check', () async {
+    FlutterSecureStorage.setMockInitialValues({});
+    final boot = _makeBoot();
+    await boot.database.putJson('player_state_v2:guest', {
+      'appPreferences': {'notifyAppUpdates': false},
+    });
+    final container = ProviderContainer(overrides: [
+      bootstrapProvider.overrideWithValue(boot),
+      appStateProvider.overrideWith(_LocalOnlyNotifier.new),
+    ]);
+    addTearDown(() async {
+      container.dispose();
+      await boot.database.close();
+    });
+    final notifier = container.read(appStateProvider.notifier);
+    final scope = await notifier.initialLocalHydration;
+    expect(scope?.owner, 'guest');
+    expect(scope?.revision, notifier.apiClient.authRevision);
+    expect(container.read(appStateProvider).appPreferences['notifyAppUpdates'], isFalse);
+    final hydratedScope = scope!;
+    expect(notifier.permitsAutomaticUpdate(hydratedScope), isFalse);
+    await notifier.updateAppPreferences({'notifyAppUpdates': true});
+    expect(notifier.permitsAutomaticUpdate(hydratedScope), isTrue);
+    expect(notifier.permitsAutomaticUpdate((owner: 'user:other', revision: hydratedScope.revision)), isFalse);
+    expect(notifier.permitsAutomaticUpdate((owner: hydratedScope.owner, revision: hydratedScope.revision + 1)), isFalse);
+    // Represents the second check when a release response arrives after opt-out.
+    await notifier.updateAppPreferences({'notifyAppUpdates': false});
+    expect(notifier.permitsAutomaticUpdate(hydratedScope), isFalse);
+  });
+
+  test('Pass & Play returns the saved summary and each finished replay has a distinct ID', () async {
+    FlutterSecureStorage.setMockInitialValues({});
+    final boot = _makeBoot();
+    final container = ProviderContainer(overrides: [
+      bootstrapProvider.overrideWithValue(boot),
+      appStateProvider.overrideWith(_LocalOnlyNotifier.new),
+    ]);
+    addTearDown(() async {
+      container.dispose();
+      await boot.database.close();
+    });
+    final notifier = container.read(appStateProvider.notifier);
+    await notifier.initialLocalHydration;
+    final first = notifier.recordPassAndPlayMatch(
+      result: 'draw', terminationReason: 'agreement', pgn: '1. e4 1/2-1/2',
+      finalFen: 'fixture', uciMoves: ['e2e4'],
+    );
+    final second = notifier.recordPassAndPlayMatch(
+      result: 'draw', terminationReason: 'agreement', pgn: '1. d4 1/2-1/2',
+      finalFen: 'fixture2', uciMoves: ['d2d4'],
+    );
+    expect(first.id, isNot(second.id));
+    expect(container.read(appStateProvider).matchHistory.map((m) => m.id), [second.id, first.id]);
+    expect(first.isPracticeOnly, isTrue);
+    expect(second.xpDelta, 0);
+    expect(second.apDelta, 0);
+    final persisted = await boot.database.loadMatches(ownerKey: 'guest');
+    expect(persisted.map((m) => m.id), unorderedEquals([first.id, second.id]));
   });
 
   test('puzzle rating and streak award exactly once; hints give no credit', () {
@@ -58,6 +125,33 @@ void main() {
     expect(container.read(appStateProvider).solvedPuzzleIds, contains('qa-puzzle-2'));
     expect(container.read(appStateProvider).puzzleRating, first.puzzleRating);
     expect(container.read(appStateProvider).puzzleStreak, first.puzzleStreak);
+  });
+
+  test('a failed puzzle changes rating once and later completion is practice only', () {
+    final container = ProviderContainer(overrides: [bootstrapProvider.overrideWithValue(_makeBoot())]);
+    addTearDown(container.dispose);
+    final notifier = container.read(appStateProvider.notifier);
+    notifier.recordPuzzleResult(puzzleId: 'first', solved: true);
+    final before = container.read(appStateProvider);
+    notifier.recordPuzzleResult(puzzleId: 'failed', solved: false);
+    final failed = container.read(appStateProvider);
+    expect(failed.puzzleRating, before.puzzleRating - 12);
+    expect(failed.puzzleStreak, 0);
+    expect(failed.failedPuzzleIds, contains('failed'));
+    expect(failed.copyWith().failedPuzzleIds, contains('failed'));
+    for (int i = 0; i < 5; i++) {
+      notifier.recordPuzzleResult(puzzleId: 'failed', solved: false);
+    }
+    notifier.recordPuzzleResult(puzzleId: 'failed', solved: true);
+    final retried = container.read(appStateProvider);
+    expect(retried.puzzleRating, failed.puzzleRating);
+    expect(retried.puzzleStreak, 0);
+    expect(retried.solvedPuzzleIds, contains('failed'));
+    notifier.recordPuzzleResult(puzzleId: 'fresh', solved: true);
+    final fresh = container.read(appStateProvider);
+    expect(fresh.puzzleRating, failed.puzzleRating + 18);
+    expect(fresh.puzzleStreak, 1);
+    expect(fresh.puzzleBestStreak, before.puzzleBestStreak);
   });
 
   group('Phase 1 — Standard Defaults & 9 Independent Cosmetics', () {

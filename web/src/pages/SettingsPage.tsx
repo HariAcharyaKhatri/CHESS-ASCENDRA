@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Chess } from 'chess.js';
 import {
@@ -88,6 +88,15 @@ export const SettingsPage: React.FC = () => {
   const [delPw, setDelPw] = useState('');
   const [delText, setDelText] = useState('');
   const [showDelete, setShowDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const deletionScope = useRef<{ owner: string | undefined; token: string | null; busy: boolean } | null>(null);
+  useLayoutEffect(() => {
+    const scope = { owner: user?.id, token: token ?? null, busy: false };
+    deletionScope.current = scope;
+    setDelPw(''); setDelText(''); setShowDelete(false); setDeleting(false);
+    setCurPw(''); setNewPw(''); setErr(null); setMsg(null);
+    return () => { if (deletionScope.current === scope) deletionScope.current = null; };
+  }, [user?.id, token]);
   const [avatarOpen, setAvatarOpen] = useState(false);
   const [gPrefs, setGPrefs] = useState<GameplayPrefs>(() => loadGameplayPrefs());
   useEffect(()=>{const refresh=()=>setGPrefs(loadGameplayPrefs());window.addEventListener(GAMEPLAY_PREFS_EVENT,refresh);return()=>window.removeEventListener(GAMEPLAY_PREFS_EVENT,refresh)},[]);
@@ -159,12 +168,24 @@ export const SettingsPage: React.FC = () => {
   };
 
   const confirmDelete = async () => {
-    setErr(null);
+    const scope = deletionScope.current;
+    const current = () => Boolean(scope?.owner && scope.token &&
+      deletionScope.current === scope && getStoredToken() === scope.token);
+    if (!scope || scope.busy || !current() || delText !== 'DELETE' || !delPw) return;
+    scope.busy = true;
+    setDeleting(true); setErr(null);
     try {
       await apiRequest('/api/v1/account', { method: 'DELETE', body: { password: delPw, confirmText: delText, reason: 'self_service_web' } });
+      // The request was authorized for the captured account, not a session
+      // that may have replaced it while the server was processing deletion.
+      if (!current()) return;
       logout();
       nav('/');
-    } catch (e: any) { setErr(e.message); }
+    } catch (e: any) {
+      if (current()) setErr(e.message);
+    } finally {
+      if (current()) { scope.busy = false; setDeleting(false); }
+    }
   };
 
   const hasUnsavedPreview = draftPrefs !== null;
@@ -587,11 +608,11 @@ export const SettingsPage: React.FC = () => {
                       <button type="button" className="btn btn-danger btn-sm" onClick={() => setShowDelete(true)}>Delete My Account…</button>
                     ) : (
                       <div className="grid" style={{ gap: 8 }}>
-                        <input className="input" type="password" placeholder="Current password" value={delPw} onChange={(e) => setDelPw(e.target.value)} />
-                        <input className="input" placeholder="Type DELETE to confirm" value={delText} onChange={(e) => setDelText(e.target.value)} />
+                        <input className="input" type="password" placeholder="Current password" value={delPw} disabled={deleting} onChange={(e) => setDelPw(e.target.value)} />
+                        <input className="input" placeholder="Type DELETE to confirm" value={delText} disabled={deleting} onChange={(e) => setDelText(e.target.value)} />
                         <div style={{ display: 'flex', gap: 8 }}>
-                          <button type="button" className="btn btn-danger btn-sm" disabled={delText !== 'DELETE'} onClick={confirmDelete}>Permanently Delete</button>
-                          <button type="button" className="btn btn-sm" onClick={() => setShowDelete(false)}>Cancel</button>
+                          <button type="button" className="btn btn-danger btn-sm" disabled={deleting || !delPw || delText !== 'DELETE'} onClick={confirmDelete}>{deleting ? 'Deleting…' : 'Permanently Delete'}</button>
+                          <button type="button" className="btn btn-sm" disabled={deleting} onClick={() => { setShowDelete(false); setDelPw(''); setDelText(''); }}>Cancel</button>
                         </div>
                       </div>
                     )}

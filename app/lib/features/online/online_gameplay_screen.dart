@@ -758,7 +758,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     _bind(sock, 'connect_error', (err) {
       if (!mounted) return;
       final redacted = AscendraApiClient.redactForLog(err);
-      final isAuth = AscendraApiClient.isAuthRejectionMessage(redacted);
+      final isAuth = AscendraApiClient.isAuthRejectionMessage(err);
       debugPrint('[Realtime][Match] connect_error authRejected=$isAuth err=$redacted');
       setState(() {
         _connected = false;
@@ -1841,13 +1841,17 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
 
   void _startWaitingRoomPoll(String code) {
     _roomPollTimer?.cancel();
-    _roomPollTimer = Timer.periodic(const Duration(seconds: 3), (_) async {
-      if (!mounted || _matchId != null) {
-        _roomPollTimer?.cancel();
+    var inFlight = false;
+    _roomPollTimer = Timer.periodic(const Duration(seconds: 3), (timer) async {
+      if (!mounted || !timer.isActive || _matchId != null) {
+        timer.cancel();
         return;
       }
+      if (inFlight) return;
+      inFlight = true;
       try {
         final res = await ref.read(appStateProvider.notifier).apiClient.getJson('/rooms/$code');
+        if (!mounted || !timer.isActive || _matchId != null) return;
         final match = res['match'];
         if (match is Map && match['id'] != null) {
           _enterMatchedState({
@@ -1858,7 +1862,11 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
             'match': match,
           });
         }
-      } catch (_) {}
+      } catch (_) {
+        // Transient errors can retry on the next tick.
+      } finally {
+        inFlight = false;
+      }
     });
   }
 

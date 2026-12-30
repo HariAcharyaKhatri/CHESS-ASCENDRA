@@ -9,8 +9,50 @@ import 'package:socket_io_client/socket_io_client.dart' as io;
 
 class _RealHttpOverrides extends native.HttpOverrides {}
 
+class _HealthFixtureApi extends AscendraApiClient {
+  final int firstStatus;
+  int calls = 0;
+  _HealthFixtureApi(this.firstStatus) : super(baseUrl: 'https://fixture.invalid');
+  @override
+  Future<Map<String, dynamic>> getJson(String path, {
+    Duration timeout = const Duration(seconds: 25),
+  }) async {
+    calls++;
+    if (calls == 1) throw ApiException(firstStatus, 'Fixture response');
+    return {'status': 'ok'};
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets('cold-start HTTP 503 health retry is shared with concurrent callers', (tester) async {
+    final api = _HealthFixtureApi(503);
+    final notices = <String>[];
+    final first = api.checkHealth(onStatus: notices.add);
+    final second = api.checkHealth();
+    await tester.pump();
+    expect(api.calls, 1);
+    expect(notices.single, contains('Waking up'));
+    await tester.pump(const Duration(seconds: 2));
+    expect(await first, isTrue);
+    expect(await second, isTrue);
+    expect(api.calls, 2);
+  });
+
+  testWidgets('rate-limit retry is bounded and authentication failures do not retry', (tester) async {
+    final busy = _HealthFixtureApi(429);
+    final probe = busy.checkHealth();
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 4));
+    expect(busy.calls, 1);
+    await tester.pump(const Duration(seconds: 1));
+    expect(await probe, isTrue);
+    expect(busy.calls, 2);
+    final unauthorized = _HealthFixtureApi(401);
+    expect(await unauthorized.checkHealth(), isFalse);
+    expect(unauthorized.calls, 1);
+  });
 
   test('native handshake explicitly supplies the default TLS and cleartext ports, preserving custom port and query', () {
     final secure = AscendraApiClient.normalizeWebSocketHandshakeUri(
@@ -49,6 +91,48 @@ void main() {
     );
     expect(friendly, contains('Reconnecting'));
     expect(friendly, isNot(contains('https:')));
+  });
+
+  test('known upgrade status takes precedence over unrelated digits in URL', () {
+    expect(
+      AscendraApiClient.connectionErrorMessage(const native.WebSocketException(
+        'Connection to http://127.0.0.1:42901/socket.io was not upgraded', 503,
+      )),
+      contains('waking up'),
+    );
+    expect(
+      AscendraApiClient.connectionErrorMessage(const native.WebSocketException(
+        'Connection to http://127.0.0.1:50301/socket.io was not upgraded', 429,
+      )),
+      contains('temporarily busy'),
+    );
+    expect(
+      AscendraApiClient.connectionErrorMessage(
+        'WebSocketException: Connection to http://127.0.0.1:429/socket.io was not upgraded',
+      ),
+      contains('Reconnecting'),
+    );
+    expect(
+      AscendraApiClient.connectionErrorMessage('WebSocket upgrade failed: HTTP 503'),
+      contains('waking up'),
+    );
+  });
+
+  test('auth rejection uses native status, not auth-related URL text', () {
+    const expired = native.WebSocketException('HTTP upgrade rejected', 401);
+    expect(AscendraApiClient.isAuthRejectionMessage(expired), isTrue);
+    expect(AscendraApiClient.connectionErrorMessage(expired), contains('Session expired'));
+    const unavailable = native.WebSocketException(
+      'Connection to https://restricted.example.invalid/socket.io was not upgraded', 503,
+    );
+    expect(AscendraApiClient.isAuthRejectionMessage(unavailable), isFalse);
+    expect(AscendraApiClient.connectionErrorMessage(unavailable), contains('waking up'));
+    expect(AscendraApiClient.isAuthRejectionMessage(
+      'Connection to https://restricted.example.invalid/socket.io was not upgraded',
+    ), isFalse);
+    expect(AscendraApiClient.isAuthRejectionMessage('Account unavailable or restricted'), isTrue);
+    expect(AscendraApiClient.isAuthRejectionMessage('Invalid authentication token'), isTrue);
+    expect(AscendraApiClient.isAuthRejectionMessage(const ApiException(401, 'Unauthorized')), isTrue);
   });
 
   test('actual native upgrade rejection exposes HTTP 503 to reconnect UI', () async {

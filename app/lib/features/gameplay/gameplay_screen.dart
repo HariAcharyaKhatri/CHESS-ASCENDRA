@@ -801,6 +801,10 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
         _blackMs = clock.black;
         _clockBeforeMove.removeRange(restoredPly, _clockBeforeMove.length);
       }
+      if (widget.config.isPassAndPlay &&
+          ref.read(appStateProvider).autoRotatePassAndPlay) {
+        _flipped = _game.turn == Side.black;
+      }
       _hintText = null;
       _resultShown = false;
       _lastResultData = null;
@@ -975,6 +979,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     String? unlockedBotBanner;
     bool hasNewJump = false;
     String reviewId = _matchId;
+    StoredMatchSummary? localPassAndPlaySummary;
     final finishedId = _matchId;
     final localUnverifiedCampaign = !app.isGuest && serverCompletion == null && !reconciledServerResult && !widget.config.isOnlineAi;
 
@@ -1103,7 +1108,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
               ? 'white_win'
               : 'black_win';
       final armies = _resolveArmies(app);
-      notifier.recordPassAndPlayMatch(
+      localPassAndPlaySummary = notifier.recordPassAndPlayMatch(
         result: resStr,
         historyMetadata: historyMetadata,
               terminationReason: _game.terminationLabel(),
@@ -1123,7 +1128,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
             : (_game.winner == Side.white ? 'White Wins!' : 'Black Wins!');
 
     final reviewArmies = _resolveArmies(app);
-    final matchForReview = _onlineAiSummary ?? StoredMatchSummary(
+    final matchForReview = _onlineAiSummary ?? localPassAndPlaySummary ?? StoredMatchSummary(
       id: reviewId,
       mode: widget.config.isOnlineAi ? 'Online AI Practice' : widget.config.isPassAndPlay
           ? 'Pass & Play'

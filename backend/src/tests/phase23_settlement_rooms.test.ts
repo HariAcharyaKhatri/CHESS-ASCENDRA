@@ -116,6 +116,28 @@ describe('Phase23 durable result and draw state',()=>{
     expect(res.body.match.readinessDeadlineMs).toBeGreaterThan(Date.now()+14_000);
     expect(emit).toHaveBeenCalledWith(a.id,'room:joined',expect.objectContaining({matchId:pending.id}));
   });
+  it('recovers a lost private-room join response without creating or announcing another match', async () => {
+    const {config,store,a,b,token}=fixture();
+    const c=store.createUser({username:'RoomRetry_C',email:'roomretryc@example.invalid',password:'FixturePass123!'});
+    const room=store.createPrivateRoom(a.id,'5+0',300,0,'ranked');
+    const emit=vi.fn();store.emitToUser=emit;
+    const app=createApp(store,config);
+    const post=(u:typeof b,mode='ranked')=>request(app).post('/api/v1/rooms/'+room.roomCode+'/join').set('Authorization',token(u)).send({mode});
+    const first=await post(b).expect(200);
+    const id=first.body.match.id;
+    const recovered=await post(b).expect(200);
+    expect(recovered.body.match.id).toBe(id);
+    expect(store.matches.size).toBe(1);
+    expect(emit.mock.calls.filter(call=>call[1]==='room:joined')).toHaveLength(1);
+    await post(c).expect(409);
+    await post(b,'casual').expect(409);
+    store.pendingOnlineCreations.add(id);
+    expect((await post(b).expect(409)).body.code).toBe('MATCH_PREPARING');
+    store.pendingOnlineCreations.delete(id);
+    store.matches.get(id)!.status='completed';
+    await post(b).expect(409);
+    expect(store.matches.size).toBe(1);
+  });
   it('does not publish accepted friend challenge before flush; failed acceptance can retry',async()=>{
     const {config,store,a,b,token}=fixture();
     store.friendships.get(a.id)!.add(b.id);store.friendships.get(b.id)!.add(a.id);
