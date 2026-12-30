@@ -258,7 +258,7 @@ Future<void> showPostGameResultModal(
               rematchLabel: rematchLabel, newGameLabel: newGameLabel,
               onOpponent: data.settlementPending || onViewOpponentProfile == null ? null
                 : () => run(onViewOpponentProfile),
-              preview: canReview && summary != null ? VictoryReviewPreview(key: ValueKey('result-preview:${summary.id}'),
+              preview: canReview ? VictoryReviewPreview(key: ValueKey('result-preview:${summary.id}'),
                 match: summary, owner: matchOwner, reducedMotion: reduce, compact: true,
                 playerSide: playerSide) : null,
             )),

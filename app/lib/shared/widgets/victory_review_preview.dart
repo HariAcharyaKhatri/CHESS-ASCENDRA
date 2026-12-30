@@ -156,7 +156,9 @@ class _VictoryReviewPreviewState extends ConsumerState<VictoryReviewPreview> {
     } catch (_) { /* A cache/network failure does not block local analysis. */ }
     if (!_current()) return;
     if (localFallback != null && _accept(localFallback,
-        estimate: localFallback['source'] == GameReviewService.dartFallbackSource)) return;
+        estimate: localFallback['source'] == GameReviewService.dartFallbackSource)) {
+      return;
+    }
     try {
       _subscription = GameReviewService.analyzeGameStream(
         initialFen: fen, uciMoves: match.uciMoves, isActiveRankedGame: false,
