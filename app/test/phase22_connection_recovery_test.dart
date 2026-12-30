@@ -198,6 +198,28 @@ void main() {
     }, _RealHttpOverrides());
   });
 
+  test('missing started event: authoritative AI move clears readiness pause', () {
+    final waiting = {'status': 'waiting_for_players', 'revision': 1, 'plyCount': 0};
+    final firstMove = {'status': 'active', 'revision': 4, 'plyCount': 1};
+    expect(onlineReadinessFromSnapshot(waiting, activeSeen: false, lastRevision: 1, lastPly: 0), isTrue);
+    expect(onlineReadinessFromSnapshot(firstMove, activeSeen: false, lastRevision: 1, lastPly: 0), isFalse);
+    // Delayed match:started predates the AI move; it must not rewind the board.
+    expect(onlineReadinessFromSnapshot({'status': 'active', 'revision': 3, 'plyCount': 0},
+      activeSeen: true, lastRevision: 4, lastPly: 1), isNull);
+    // Even an incomplete waiting snapshot cannot re-lock an observed active match.
+    expect(onlineReadinessFromSnapshot({'status': 'waiting_for_players'},
+      activeSeen: true, lastRevision: 4, lastPly: 1), isNull);
+  });
+
+  test('active REST full snapshot also clears waiting; terminal/unknown are never readiness', () {
+    expect(onlineReadinessFromSnapshot({'status': 'active', 'revision': 3, 'plyCount': 0},
+      activeSeen: false, lastRevision: 1, lastPly: 0), isFalse);
+    for (final status in ['aborted', 'completed', 'settling', 'unknown']) {
+      expect(onlineReadinessFromSnapshot({'status': status, 'revision': 5, 'plyCount': 1},
+        activeSeen: false, lastRevision: 1, lastPly: 0), isNull);
+    }
+  });
+
   test('stale REST and socket snapshots cannot rewind a confirmed move or clocks', () {
     final old = {'status':'active', 'revision': 2, 'plyCount': 0};
     final latest = {'status':'active', 'revision': 3, 'plyCount': 1};

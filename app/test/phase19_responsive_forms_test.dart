@@ -3,6 +3,8 @@ import 'package:chess_ascendra/domain/analysis/game_review_service.dart';
 import 'package:chess_ascendra/domain/models/game_history_entry.dart';
 import 'package:chess_ascendra/domain/updates/app_update_service.dart';
 import 'package:chess_ascendra/features/history/game_history_body.dart';
+import 'package:chess_ascendra/features/profile/human_profile_screen.dart';
+import 'package:chess_ascendra/features/profile/ai_profile_screen.dart';
 import 'package:chess_ascendra/shared/widgets/post_game_actions.dart';
 import 'package:chess_ascendra/shared/widgets/post_game_result_modal.dart';
 import 'package:chess_ascendra/shared/widgets/chess_board_widget.dart';
@@ -647,6 +649,39 @@ void main() {
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
   });
+
+  for (final isAi in [false, true]) {
+    testWidgets('history result opens recorded ${isAi ? 'AI' : 'human'} opponent profile', (tester) async {
+      AppUpdateService.setActiveGame(false);
+      final match = StoredMatchSummary(id: 'profile-result', mode: 'Ranked Online',
+        whiteName: 'Opponent', blackName: 'Player', result: '0-1',
+        terminationReason: 'resignation', pgn: '[Result "0-1"]',
+        finalFen: Chess.initial.fen, uciMoves: const [], playedAt: DateTime.utc(2026));
+      final entry = GameHistoryEntry(match, playerSide: Side.black, metadata: {
+        if (isAi) 'whiteAiIdentityId': 'recorded-ai' else 'whiteUserId': 'recorded-human',
+      });
+      await _show(tester, GameReplayScreen(entry: entry, owner: 'guest', startAtEnd: true),
+        _FixtureApi(), GlobalKey(), width: 390, height: 844);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Options'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Result'));
+      await tester.pumpAndSettle();
+      final panel = find.byKey(const ValueKey('match-result-fullscreen'));
+      expect(panel, findsOneWidget);
+      await tester.tap(find.descendant(of: panel, matching: find.text('Opponent')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      if (isAi) {
+        final screen = tester.widget<AiProfileScreen>(find.byType(AiProfileScreen));
+        expect(screen.aiIdentityId, 'recorded-ai');
+      } else {
+        final screen = tester.widget<HumanProfileScreen>(find.byType(HumanProfileScreen));
+        expect(screen.userId, 'recorded-human');
+      }
+      await tester.pumpWidget(const SizedBox());
+    });
+  }
 
   testWidgets('history replay uses recorded side and steps without analyzing until requested', (tester) async {
     AppUpdateService.setActiveGame(false);

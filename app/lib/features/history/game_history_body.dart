@@ -1143,8 +1143,18 @@ class _GameReplayScreenState extends ConsumerState<GameReplayScreen> {
       openingName: entry.opening, totalMoves: entry.fullMoves, pgn: entry.exportPgn ?? '',
       reducedMotion: app.reducedMotion,
     );
+    final opponentSide = side?.opposite;
+    final opponent = opponentSide == null ? null : entry.profileTarget(opponentSide);
+    final opponentName = opponentSide == null ? null : entry.participantUsername(opponentSide);
     unawaited(showPostGameResultModal(context, data: data, matchOwner: widget.owner,
       completedMatch: own ? () => match : null, playerSide: side,
+      opponentIsWhite: opponentSide == Side.white,
+      onViewOpponentProfile: opponent == null ? null : () {
+        if (!_sameOwner || AppUpdateService.isInActiveGame) return;
+        Navigator.push(context, MaterialPageRoute(builder: (_) => opponent.isAi
+          ? AiProfileScreen(aiIdentityId: opponent.id)
+          : HumanProfileScreen(userId: opponent.id, fallbackUsername: opponentName)));
+      },
       reviewAvailable: widget.isOwn || widget.onReview != null,
       onGameReview: _openReview,
       onRematch: widget.onRematch ?? (_canRematch ? () => unawaited(_rematch()) : null),

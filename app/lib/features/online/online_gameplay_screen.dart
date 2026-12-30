@@ -127,6 +127,17 @@ bool onlineSnapshotIsStale(Map data, int lastRevision, int lastPly) {
       (ply != null && ply < lastPly);
 }
 
+/// A validated active snapshot (including a move) proves readiness completed,
+/// even if match:started arrived late or was lost. Never roll back to waiting.
+bool? onlineReadinessFromSnapshot(Map snapshot, {
+  required bool activeSeen, required int lastRevision, required int lastPly,
+}) {
+  if (onlineSnapshotIsStale(snapshot, lastRevision, lastPly)) return null;
+  if (snapshot['status'] == 'active') return false;
+  if (snapshot['status'] == 'waiting_for_players' && !activeSeen) return true;
+  return null;
+}
+
 /// Reject delayed draw events before they can overwrite current state.
 Map<String, dynamic>? onlineDrawSnapshot(
   Map data, {
@@ -230,6 +241,11 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
   bool _resignInFlight = false;
   bool _waitingForPlayers = false;
   String? _readySentForMatchId;
+  String? _readyAckedMatchId;
+  Timer? _readinessRecoveryTimer;
+  bool _readinessFetchPending = false;
+  bool _activeSeen = false;
+  bool _leavingRoute = false;
   int? _opponentDiscSeconds;
   Timer? _discTimer;
   String? _endedBanner;
@@ -265,12 +281,51 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
 
   void _sendReadyIfConnected(String id) {
     final socket = _socket;
-    if (!_waitingForPlayers || !_identityConfirmed || socket?.connected != true ||
-        _readySentForMatchId == id || _matchId != id) { return; }
+    if (_leavingRoute || !_waitingForPlayers || !_identityConfirmed || socket?.connected != true ||
+        _readySentForMatchId == id || _readyAckedMatchId == id || _matchId != id) { return; }
     _readySentForMatchId = id;
     socket!.emitWithAck('match:ready', {'matchId': id, 'revision': _lastRevision}, ack: (response) {
-      if (!mounted || _matchId != id) return;
-      if (response is Map && response['ok'] == false) _readySentForMatchId = null;
+      if (!mounted || _leavingRoute || _matchId != id || !_waitingForPlayers) return;
+      if (response is Map && response['ok'] == true) {
+        _readyAckedMatchId = id;
+        if (response['status'] == 'active') {
+          // ACK confirms the server began, but a full snapshot must still
+          // supply the exact board and clocks before enabling interaction.
+          _socket?.emit('match:join', {'matchId': id});
+          unawaited(_fetchMatchParticipantsIfNeeded(id));
+        }
+      } else {
+        _readySentForMatchId = null;
+      }
+    });
+  }
+
+  void _stopReadinessRecovery() {
+    _readinessRecoveryTimer?.cancel();
+    _readinessRecoveryTimer = null;
+  }
+
+  void _watchReadiness(String id) {
+    if (_readinessRecoveryTimer?.isActive == true || !_waitingForPlayers) return;
+    _readinessRecoveryTimer = Timer.periodic(const Duration(seconds: 3), (timer) async {
+      if (!mounted || _leavingRoute || _matchId != id || !_waitingForPlayers ||
+          _endedBanner != null || _settlingResult) {
+        _stopReadinessRecovery();
+        return;
+      }
+      if (_socket?.connected != true || _readinessFetchPending) return;
+      // A lost ready ACK must not permanently suppress an idempotent retry.
+      if (_readyAckedMatchId != id) {
+        _readySentForMatchId = null;
+        _sendReadyIfConnected(id);
+      }
+      _socket?.emit('match:join', {'matchId': id});
+      _readinessFetchPending = true;
+      try {
+        await _fetchMatchParticipantsIfNeeded(id);
+      } finally {
+        _readinessFetchPending = false;
+      }
     });
   }
 
@@ -535,37 +590,90 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     }
   }
 
+  void _applyMatchState(Map data) {
+    if (!mounted || _leavingRoute || ref.read(appStateProvider.notifier).localOwnerKey != _historyOwner) return;
+    final stateMatchId = (data['id'] ?? data['matchId'])?.toString();
+    if (stateMatchId == null || _matchId == null || stateMatchId != _matchId) return;
+    if (data['status'] == 'settling') {
+      _handleTerminalPreview(data);
+      return;
+    }
+    if (_settlingResult && data['status'] == 'active') return;
+    try {
+      final rev = (data['revision'] as num?)?.toInt() ?? 0;
+      if (_endedBanner != null ||
+          onlineSnapshotIsStale(data, _lastRevision, _lastProcessedPly)) {
+        return;
+      }
+      // The terminal handler reveals the result before reconstructing history.
+      if (data['status'] == 'completed' || data['status'] == 'aborted') {
+        _syncIdentityAndTimeControl(data);
+        _handleMatchEnded(data);
+        return;
+      }
+      final waiting = onlineReadinessFromSnapshot(data, activeSeen: _activeSeen,
+        lastRevision: _lastRevision, lastPly: _lastProcessedPly);
+      if (waiting == null) return;
+      _applyParticipantsMap(data['participants']);
+      _syncIdentityAndTimeControl(data);
+      final fen = data['currentFen']?.toString();
+      final serverMoves = data['moves'];
+      if (fen != null && fen.isNotEmpty) {
+        final rebuilt = _rebuildGameFromPayload(
+          initialFen: data['initialFen']?.toString(),
+          currentFen: fen,
+          rawMoves: serverMoves,
+        );
+        if (rebuilt.fen != fen) throw const FormatException('Invalid authoritative position');
+        setState(() {
+          // A full state sync is not an opponent turn confirmation.
+          if (_boardSyncing || _pendingMovePly != null || _game.fen != rebuilt.fen) _clearMovePlan();
+          _game = rebuilt;
+          _boardSyncing = false;
+          _lastProcessedPly = (data['plyCount'] as num?)?.toInt() ??
+              (data['ply'] as num?)?.toInt() ?? rebuilt.moves.length;
+          _applyServerClocks(data);
+          _timeoutClaimSent = false;
+          _waitingForPlayers = waiting;
+          if (!waiting) _activeSeen = true;
+          if (rev > _lastRevision) _lastRevision = rev;
+          _applyDrawOfferSnapshot(data);
+          _applyDisconnectSnapshot(data);
+          if (!waiting) {
+            _clockElapsed..reset()..start();
+            _matchStartedAt ??= DateTime.now();
+          }
+          if (waiting) {
+            _status = 'Getting your game ready — clocks paused';
+          } else if (data['status'] == 'active') {
+            _status = 'Match live — ${_mySide == Side.white ? "White" : "Black"}';
+          }
+        });
+        if (waiting) {
+          _watchReadiness(stateMatchId);
+          if (_identityConfirmed) _sendReadyIfConnected(stateMatchId);
+        } else {
+          _stopReadinessRecovery();
+          _startClock();
+          _voice?.onTurnChanged();
+        }
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _status = 'Sync recovered — tapping reconnect refreshes position.');
+    }
+  }
+
   Future<void> _fetchMatchParticipantsIfNeeded(String matchId) async {
     try {
-      final res = await ref.read(appStateProvider.notifier).apiClient.getJson('/matches/$matchId');
-      if (!mounted || _matchId != matchId) return;
-      if (res['status'] == 'settling') {
-        _handleTerminalPreview(res);
+      final res = await ref.read(appStateProvider.notifier).apiClient.getJson('/matches/$matchId',
+        timeout: const Duration(seconds: 5));
+      if (!mounted || _leavingRoute || _matchId != matchId ||
+          ref.read(appStateProvider.notifier).localOwnerKey != _historyOwner) {
         return;
       }
-      if (_settlingResult && res['status'] == 'active') return;
-      final revision=(res['revision'] as num?)?.toInt() ?? 0;
-      if (_endedBanner != null ||
-          onlineSnapshotIsStale(res, _lastRevision, _lastProcessedPly)) {
-        return;
-      }
-      setState(() {
-        if (revision > _lastRevision) _lastRevision = revision;
-        if (res['status'] == 'waiting_for_players') _waitingForPlayers = true;
-        _applyParticipantsMap(res['participants']);
-        _syncIdentityAndTimeControl(res);
-        _applyDrawOfferSnapshot(res);
-        _applyDisconnectSnapshot(res);
-        _clockElapsed..reset()..start();
-        _applyServerClocks(res);
-      });
-      if (_identityConfirmed && res['status'] == 'waiting_for_players' && _readySentForMatchId != matchId) {
-        _sendReadyIfConnected(matchId);
-      }
-      if (res['status'] != 'active' && res['status'] != 'waiting_for_players' && _endedBanner == null && res['outcome'] != null) {
-        _handleMatchEnded(res);
-      }
-    } catch (_) {}
+      _applyMatchState(res);
+    } catch (_) { /* readiness watchdog retries while this match is waiting */ }
   }
 
   Future<void> _ensureVoiceController({bool startListeningAfter = false}) async {
@@ -656,6 +764,8 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     });
     if (_matchId != null) {
       _readySentForMatchId = null;
+      _readyAckedMatchId = null;
+      if (_waitingForPlayers) _watchReadiness(_matchId!);
       sock.emit('match:join', {'matchId': _matchId});
       if (_endedBanner == null) {
         setState(() => _status = 'Syncing match state...');
@@ -842,29 +952,15 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     });
 
     _bind(sock, 'match:started', (data) {
-      if (!mounted || data is! Map) return;
-      final sid = data['id']?.toString();
-      if (_matchId != null && sid != null && sid != _matchId) return;
-      if (_endedBanner != null || _settlingResult ||
-          onlineSnapshotIsStale(data, _lastRevision, _lastProcessedPly)) {
-        return;
+      if (!mounted || _leavingRoute || data is! Map) return;
+      final id = (data['id'] ?? data['matchId'])?.toString();
+      if (id == null || id != _matchId) return;
+      if (data['currentFen']?.toString().isNotEmpty == true) {
+        _applyMatchState(data);
+      } else {
+        sock.emit('match:join', {'matchId': id});
+        unawaited(_fetchMatchParticipantsIfNeeded(id));
       }
-      final rev = (data['revision'] as num?)?.toInt() ?? 0;
-      if (rev > _lastRevision) _lastRevision = rev;
-      setState(() {
-        _applyParticipantsMap(data['participants']);
-        _syncIdentityAndTimeControl(data);
-        _applyDrawOfferSnapshot(data);
-        _waitingForPlayers = false;
-        _boardSyncing = false;
-        _opponentDiscSeconds = null;
-        _applyServerClocks(data);
-        _clockElapsed..reset()..start();
-        _matchStartedAt ??= DateTime.now();
-        _status = 'Match live — ${_mySide == Side.white ? "White" : "Black"}';
-      });
-      _startClock();
-      _voice?.onTurnChanged();
     });
 
     _bind(sock, 'match:aborted', (data) {
@@ -922,82 +1018,19 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     });
 
     _bind(sock, 'match:state', (data) {
-      if (!mounted || data is! Map) return;
-      if (data['status'] == 'settling') {
-        _handleTerminalPreview(data);
-        return;
-      }
-      if (_settlingResult && data['status'] == 'active') return;
-      try {
-        final stateMatchId = data['id']?.toString();
-        if (_matchId != null && stateMatchId != null && stateMatchId != _matchId) return;
-        final rev = (data['revision'] as num?)?.toInt() ?? 0;
-        if (_endedBanner != null ||
-            onlineSnapshotIsStale(data, _lastRevision, _lastProcessedPly)) {
-          return;
-        }
-        if (rev > _lastRevision) _lastRevision = rev;
-        // The terminal handler reveals the result before reconstructing history.
-        if (data['status'] == 'completed' || data['status'] == 'aborted') {
-          _syncIdentityAndTimeControl(data);
-          _handleMatchEnded(data);
-          return;
-        }
-        _applyParticipantsMap(data['participants']);
-        _syncIdentityAndTimeControl(data);
-        final fen = data['currentFen']?.toString();
-        final serverMoves = data['moves'];
-        if (fen != null && fen.isNotEmpty) {
-          final rebuilt = _rebuildGameFromPayload(
-            initialFen: data['initialFen']?.toString(),
-            currentFen: fen,
-            rawMoves: serverMoves,
-          );
-          final waiting = data['status'] == 'waiting_for_players';
-          setState(() {
-            // A full state sync is not an opponent turn confirmation.
-            if (_boardSyncing || _pendingMovePly != null || _game.fen != rebuilt.fen) _clearMovePlan();
-            _game = rebuilt;
-            _boardSyncing = false;
-            _lastProcessedPly = (data['plyCount'] as num?)?.toInt() ??
-                (data['ply'] as num?)?.toInt() ?? rebuilt.moves.length;
-            _applyServerClocks(data);
-            _timeoutClaimSent = false;
-            _waitingForPlayers = waiting;
-            _applyDrawOfferSnapshot(data);
-            _applyDisconnectSnapshot(data);
-            if (!waiting) {
-              _clockElapsed..reset()..start();
-              _matchStartedAt ??= DateTime.now();
-            }
-            if (waiting) {
-              _status = 'Getting your game ready — clocks paused';
-            } else if (data['status'] == 'active') {
-              _status = 'Match live — ${_mySide == Side.white ? "White" : "Black"}';
-            }
-          });
-          if (waiting && _matchId != null && _identityConfirmed && _readySentForMatchId != _matchId) {
-            _sendReadyIfConnected(_matchId!);
-          } else if (data['status'] != null && data['status'] != 'active' && data['outcome'] != null) {
-            _handleMatchEnded(data);
-          } else {
-            _startClock();
-            _voice?.onTurnChanged();
-          }
-        }
-      } catch (e) {
-        if (!mounted) return;
-        setState(() => _status = 'Sync recovered — tapping reconnect refreshes position.');
-      }
+      if (data is Map) _applyMatchState(data);
     });
 
     _bind(sock, 'match:moved', (data) {
-      if (!mounted || data is! Map) return;
+      if (!mounted || _leavingRoute || data is! Map ||
+          ref.read(appStateProvider.notifier).localOwnerKey != _historyOwner) {
+        return;
+      }
       try {
         final match = data['match'];
         if (match is! Map) return;
         final moveMatchId = match['id']?.toString();
-        if (_matchId != null && moveMatchId != null && moveMatchId != _matchId) return;
+        if (_matchId == null || moveMatchId != _matchId) return;
         final fen = match['currentFen']?.toString();
         if (fen == null || fen.isEmpty) return;
 
@@ -1020,6 +1053,10 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
         _applyParticipantsMap(data['participants'] ?? match['participants']);
         final prevBoard = _game.board;
         final prevSide = _game.turn;
+        final readiness = onlineReadinessFromSnapshot(match, activeSeen: _activeSeen,
+          lastRevision: _lastRevision, lastPly: _lastProcessedPly);
+        final activates = readiness == false &&
+            (_waitingForPlayers || !_identityConfirmed || _clockTimer?.isActive != true);
         final uciStr = (data['move'] is Map ? (data['move'] as Map)['uci'] : data['uci'])?.toString();
 
         Role movingRole = Role.pawn;
@@ -1061,8 +1098,15 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
           rawMoves: serverMoves,
         );
 
+        if (candidate.fen != fen) throw const FormatException('Invalid authoritative move position');
         setState(() {
           _game = candidate;
+          if (readiness == false) {
+            _activeSeen = true;
+            _waitingForPlayers = false;
+            if (!_identityConfirmed) _syncIdentityAndTimeControl(match);
+            _status = 'Match live — ${_mySide == Side.white ? "White" : "Black"}';
+          }
           if (serverPly != previousPly + 1 || _boardSyncing) _clearMovePlan();
           _boardSyncing = false;
           if (_pendingMovePly != null && serverPly > _pendingMovePly!) {
@@ -1082,6 +1126,11 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
             _matchOpeningName = match['openingName']?.toString();
           }
         });
+
+        if (activates) {
+          _stopReadinessRecovery();
+          _startClock();
+        }
 
         // Consume at most one queued move on a fresh, contiguous server
         // confirmation that the opponent has moved and our turn is active.
@@ -1198,7 +1247,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
   }
 
   void _presentPendingResult(Map data) {
-    if (!mounted || _lastResultData != null || !_identityConfirmed ||
+    if (!mounted || _leavingRoute || _lastResultData != null || !_identityConfirmed ||
         ref.read(appStateProvider.notifier).localOwnerKey != _historyOwner) {
       return;
     }
@@ -1278,6 +1327,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
         next = ChessGameController(initialFen: fen, allowUndo: false, allowHints: false);
       } catch (_) {}
     }
+    _stopReadinessRecovery();
     _clockTimer?.cancel();
     _clockElapsed.stop();
     _discTimer?.cancel();
@@ -1356,6 +1406,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     }
     if (_endedBanner != null || _processingFinalResult) return; // Idempotent.
     _processingFinalResult = true;
+    _stopReadinessRecovery();
     _presentPendingResult(data);
     _resultRecoveryTimer?.cancel();
 
@@ -1697,7 +1748,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
 
   void _openResultModal() {
     final resData = _lastResultData;
-    if (resData == null || _resultModalVisible) return;
+    if (resData == null || _leavingRoute || _resultModalVisible) return;
     _resultModalVisible = true;
     _resultModalPresented = true;
     final opponent = _mySide == Side.white ? _blackParticipant : _whiteParticipant;
@@ -1750,7 +1801,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
 
   void _startClock() {
     _clockTimer?.cancel();
-    if (_waitingForPlayers || !_identityConfirmed || _activeTc.initialSeconds <= 0 || _endedBanner != null || _settlingResult) return;
+    if (_leavingRoute || _waitingForPlayers || !_identityConfirmed || _activeTc.initialSeconds <= 0 || _endedBanner != null || _settlingResult) return;
     _clockElapsed..reset()..start();
     _clockTimer = Timer.periodic(const Duration(milliseconds: 200), (_) {
       if (!mounted || _waitingForPlayers || !_identityConfirmed || _endedBanner != null || _settlingResult || _matchId == null) return;
@@ -1822,6 +1873,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
   }
 
   void _enterMatchedState(Map data) {
+    if (!mounted || _leavingRoute) return;
     _roomPollTimer?.cancel();
     final match = data['match'] as Map?;
     final id = data['matchId']?.toString() ?? match?['id']?.toString();
@@ -1859,6 +1911,8 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
         _applyDisconnectSnapshot(match);
       }
       _waitingForPlayers = match?['status'] == 'waiting_for_players';
+      _activeSeen = match?['status'] == 'active';
+      _readyAckedMatchId = null;
       if (!_waitingForPlayers) {
         _matchStartedAt = DateTime.now();
         _status = 'Match live — you play ${_mySide == Side.white ? "White" : "Black"}';
@@ -1867,6 +1921,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       }
     });
     _socket?.emit('match:join', {'matchId': id});
+    if (_waitingForPlayers) _watchReadiness(id);
     if (_identityConfirmed && _waitingForPlayers && _readySentForMatchId != id) {
       _sendReadyIfConnected(id);
     }
@@ -2032,6 +2087,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
 
   @override
   void dispose() {
+    _stopReadinessRecovery();
     _resultRecoveryTimer?.cancel();
     _liveResult.dispose();
     _drawRequestTimer?.cancel();
@@ -2195,7 +2251,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     final myRelic = RelicSystem.tierById(app.cosmetics.equippedRelicId, tiers: boot.config.relicTiers);
 
     final completed = _lastCompletedSummary;
-    if (_endedBanner != null && completed != null) {
+    if (!_leavingRoute && _endedBanner != null && completed != null && _lastResultData?.isAbort != true) {
       final opponent = _mySide == Side.white ? _blackParticipant : _whiteParticipant;
       final entry = GameHistoryEntry(completed, metadata: completed.historyMetadata, playerSide: _mySide);
       return GameReplayScreen(key: ValueKey('finished-${completed.id}'),
@@ -2258,7 +2314,12 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     return PopScope(
       canPop: _endedBanner != null || _matchId == null || _waitingForPlayers || _activeTc.initialSeconds >= 600,
       onPopInvokedWithResult: (didPop, _) async {
-        if (didPop || !mounted) return;
+        if (didPop) {
+          _leavingRoute = true;
+          _stopReadinessRecovery();
+          return;
+        }
+        if (!mounted || _leavingRoute) return;
         final nav = Navigator.of(context);
         final leave = await showDialog<bool>(
           context: context,
@@ -2273,7 +2334,11 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
             ],
           ),
         );
-        if (leave == true && mounted) nav.pop();
+        if (leave == true && mounted) {
+          _leavingRoute = true;
+          _stopReadinessRecovery();
+          nav.pop();
+        }
       },
       child: Scaffold(
       appBar: AppBar(
