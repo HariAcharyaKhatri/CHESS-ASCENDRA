@@ -468,7 +468,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(GameReplayScreen), findsOneWidget);
     expect(find.byType(ChessBoardWidget), findsOneWidget);
-    expect(find.text('Starting position'), findsOneWidget);
+    // Assert the actual opening board rather than the removed duplicate caption.
+    final replayBoard = tester.widget<ChessBoardWidget>(find.byType(ChessBoardWidget));
+    expect(replayBoard.board.pieceAt(Square.e2)?.role, Role.pawn);
+    expect(replayBoard.board.pieceAt(Square.d7)?.role, Role.pawn);
+    expect(replayBoard.board.pieceAt(Square.e4), isNull);
+    expect(replayBoard.board.pieceAt(Square.d5), isNull);
+    expect(find.text('Starting position'), findsNothing);
     expect(find.text('Game Details'), findsNothing);
     await tester.pageBack();
     await tester.pumpAndSettle();
