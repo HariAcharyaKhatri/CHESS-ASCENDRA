@@ -4,6 +4,7 @@ import 'package:chess_ascendra/domain/models/game_history_entry.dart';
 import 'package:chess_ascendra/domain/updates/app_update_service.dart';
 import 'package:chess_ascendra/features/history/game_history_body.dart';
 import 'package:chess_ascendra/shared/widgets/post_game_actions.dart';
+import 'package:chess_ascendra/shared/widgets/post_game_result_modal.dart';
 import 'package:chess_ascendra/shared/widgets/chess_board_widget.dart';
 import 'package:dartchess/dartchess.dart';
 import 'package:chess_ascendra/features/profile/edit_profile_screen.dart';
@@ -468,12 +469,22 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(GameReplayScreen), findsOneWidget);
     expect(find.byType(ChessBoardWidget), findsOneWidget);
-    // Assert the actual opening board rather than the removed duplicate caption.
+    // History opens at the recorded final position, with all five controls.
     final replayBoard = tester.widget<ChessBoardWidget>(find.byType(ChessBoardWidget));
-    expect(replayBoard.board.pieceAt(Square.e2)?.role, Role.pawn);
-    expect(replayBoard.board.pieceAt(Square.d7)?.role, Role.pawn);
-    expect(replayBoard.board.pieceAt(Square.e4), isNull);
-    expect(replayBoard.board.pieceAt(Square.d5), isNull);
+    expect(replayBoard.board.pieceAt(Square.e2), isNull);
+    expect(replayBoard.board.pieceAt(Square.d7), isNull);
+    expect(replayBoard.board.pieceAt(Square.e4)?.role, Role.pawn);
+    expect(replayBoard.board.pieceAt(Square.d5)?.role, Role.pawn);
+    expect(find.byType(GameActionButton), findsNWidgets(5));
+    expect(find.byTooltip('Game options'), findsNothing);
+    expect(find.byKey(const ValueKey('terminal-winner-badge')), findsOneWidget);
+    expect(find.byKey(const ValueKey('terminal-loser-badge')), findsOneWidget);
+    await tester.tap(find.byTooltip('Previous move'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('terminal-winner-badge')), findsNothing);
+    await tester.tap(find.byTooltip('Next move'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('terminal-winner-badge')), findsOneWidget);
     expect(find.text('Starting position'), findsNothing);
     expect(find.text('Game Details'), findsNothing);
     await tester.pageBack();
@@ -553,18 +564,88 @@ void main() {
   });
 
 
-  testWidgets('completed-game actions have separate result, review and analysis targets', (tester) async {
-    var result = 0, review = 0, analysis = 0;
+  testWidgets('completed-game actions share exactly five separate targets', (tester) async {
+    var options = 0, review = 0, analysis = 0, back = 0, forward = 0;
     await tester.pumpWidget(MaterialApp(home: Scaffold(body: PostGameActions(
-      onResult: () => result++, onReview: () => review++, onAnalysis: () => analysis++,
+      onOptions: () => options++, onReview: () => review++, onAnalysis: () => analysis++,
+      onBack: () => back++, onForward: () => forward++,
     ))));
-    await tester.tap(find.text('Result'));
+    await tester.tap(find.text('Options'));
     await tester.tap(find.text('Game Review'));
     await tester.tap(find.text('Analysis'));
-    expect([result, review, analysis], [1, 1, 1]);
+    await tester.tap(find.text('Back'));
+    await tester.tap(find.text('Forward'));
+    expect([options, review, analysis, back, forward], [1, 1, 1, 1, 1]);
+    expect(find.byType(GameActionButton), findsNWidgets(5));
     expect(find.text('Draw'), findsNothing);
     expect(find.text('Resign'), findsNothing);
     expect(find.text('View Result'), findsNothing);
+  });
+
+  for (final (title, score, win, draw, expected) in [
+    ('Victory', '1-0', true, false, 'You Won!'),
+    ('Defeat', '0-1', false, false, 'You Lost'),
+    ('Draw', '1/2-1/2', false, true, 'Draw'),
+  ]) {
+    testWidgets('mobile completed $title uses the same reference panel and controls', (tester) async {
+      await _show(tester, Builder(builder: (context) => Scaffold(body: TextButton(
+        onPressed: () => showPostGameResultModal(context,
+          data: PostGameResultData(title: title, score: score,
+            terminationReason: 'Completed', matchClassification: 'Ranked · 1+1',
+            whiteName: 'Player', blackName: 'Opponent', isVictory: win, isDraw: draw,
+            ratingBefore: 1200, ratingAfter: win ? 1208 : 1192,
+            totalMoves: 1, pgn: '1. e4 e5', reducedMotion: true),
+          matchOwner: 'guest', playerSide: Side.white, reviewAvailable: false,
+          onGameReview: () {}, onRematch: () {}, onNewGame: () {}, onReturnHome: () {},
+          newGameLabel: 'New 1+1',
+        ), child: const Text('Open result')))), _FixtureApi(), GlobalKey(),
+        width: 390, height: 844);
+      await tester.tap(find.text('Open result'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('match-result-fullscreen')), findsOneWidget);
+      expect(find.text(expected), findsOneWidget);
+      expect(find.byTooltip('Share game'), findsOneWidget);
+      expect(find.text('Rematch'), findsOneWidget);
+      expect(find.text('New 1+1'), findsOneWidget);
+      expect(find.byKey(const ValueKey('result-pinned-review')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.tap(find.byTooltip('Close result'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('match-result-fullscreen')), findsNothing);
+    });
+  }
+
+  testWidgets('reference result preserves pinned review and animates verified Elo after settlement', (tester) async {
+    PostGameResultData result(bool pending) => PostGameResultData(
+      title: 'Victory', score: '1-0', terminationReason: 'You won by timeout',
+      matchClassification: 'Ranked · 1+1', whiteName: 'Player', blackName: 'Opponent',
+      isVictory: true, totalMoves: 2, pgn: pending ? '' : '1. e4 e5',
+      ratingBefore: 1200, ratingAfter: pending ? null : 1208,
+      xpAwarded: pending ? 0 : 25, settlementPending: pending,
+    );
+    final live = ValueNotifier<PostGameResultData?>(result(true));
+    addTearDown(live.dispose);
+    await _show(tester, Builder(builder: (context) => Scaffold(body: TextButton(
+      onPressed: () => showPostGameResultModal(context, data: live.value!, liveData: live,
+        matchOwner: 'guest', playerSide: Side.white, reviewAvailable: false,
+        onGameReview: () {}, onRematch: () {}, onNewGame: () {}, onReturnHome: () {}),
+      child: const Text('Open live result')))), _FixtureApi(), GlobalKey(), width: 390, height: 844);
+    await tester.tap(find.text('Open live result'));
+    await tester.pumpAndSettle();
+    expect(find.text('You Won!'), findsOneWidget);
+    expect(find.text('1200'), findsOneWidget);
+    expect(find.text('+25 XP'), findsNothing);
+    final footer = tester.getRect(find.byKey(const ValueKey('result-pinned-review')));
+    live.value = result(false);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('1208'), findsNothing);
+    await tester.pumpAndSettle();
+    expect(find.text('1208'), findsOneWidget);
+    expect(find.text('+25 XP'), findsOneWidget);
+    expect(tester.getRect(find.byKey(const ValueKey('result-pinned-review'))), footer);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
   });
 
   testWidgets('history replay uses recorded side and steps without analyzing until requested', (tester) async {

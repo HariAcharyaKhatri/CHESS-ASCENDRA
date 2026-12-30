@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'package:flutter/services.dart';
 import 'package:dartchess/dartchess.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -1314,6 +1313,8 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       onGameReview: _openCompletedReview,
       completedMatch: _completedReviewSummary,
       matchOwner: _matchOwner,
+      playerSide: widget.config.isPassAndPlay ? null : _playerSide,
+      newGameLabel: 'New ${widget.config.timeControl.label}',
       onRematch: () => setState(_initMatch),
       rematchLabel: resultData.isCampaign && resultData.isVictory != true ? 'Retry' : 'Rematch',
       continueLabel: _lastHasNewJump ? 'Next Opponent' : 'Kingdom Map',
@@ -1344,6 +1345,25 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     final app = ref.watch(appStateProvider);
     final boot = ref.watch(bootstrapProvider);
     final resolver = boot.resolver;
+
+    final completed = _game.isGameOver ? _completedReviewSummary() : null;
+    if (completed != null) {
+      final entry = GameHistoryEntry(completed, metadata: completed.historyMetadata,
+        playerSide: widget.config.isPassAndPlay ? null : _playerSide);
+      return GameReplayScreen(key: ValueKey('finished-${completed.id}'),
+        entry: entry, owner: _matchOwner, startAtEnd: true, initialFlipped: _flipped,
+        onReview: (_) => _openCompletedReview(), onResult: _openResultModal,
+        onRematch: () => setState(_initMatch),
+        onUndo: widget.config.allowUndo ? _undo : null,
+        onNewGame: () {
+          final builder = widget.config.onlineNewGameBuilder;
+          if (builder != null) {
+            Navigator.pushReplacement(context, MaterialPageRoute(builder: builder));
+          } else {
+            setState(_initMatch);
+          }
+        });
+    }
 
     final gate = !widget.config.isOnlineAi && widget.config.bot != null
         ? ProgressionEngine.evaluateGate(
@@ -1395,29 +1415,6 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
                 color: _showVoicePanel ? AscendraColors.success : null,
               ),
               onPressed: _toggleVoicePanel,
-            ),
-          if (_game.isGameOver)
-            PopupMenuButton<String>(
-              tooltip: 'Game options',
-              onSelected: (value) {
-                if (value == 'flip') setState(() => _flipped = !_flipped);
-                if (value == 'undo') _undo();
-                if (value == 'pgn') {
-                  final summary = _completedReviewSummary();
-                  final pgn = summary == null ? null : GameHistoryEntry(summary,
-                    metadata: summary.historyMetadata,
-                    playerSide: widget.config.isPassAndPlay ? null : _playerSide).exportPgn;
-                  if (pgn != null) {
-                    unawaited(Clipboard.setData(ClipboardData(text: pgn)));
-                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('PGN copied')));
-                  }
-                }
-              },
-              itemBuilder: (_) => [
-                PopupMenuItem(value: 'pgn', enabled: _lastCompletedSummary != null, child: const Text('Copy PGN')),
-                const PopupMenuItem(value: 'flip', child: Text('Flip board')),
-                if (widget.config.allowUndo) const PopupMenuItem(value: 'undo', child: Text('Undo')),
-              ],
             ),
           if (!widget.config.isPassAndPlay && !widget.config.isOnlineAi && (widget.config.isPractice || (gate != null && gate.isPracticeOnly) ||
               (!app.isGuest && !_serverAuthoritativeActive && !_serverStarting)))
@@ -1670,7 +1667,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
               ),
               child: _game.isGameOver
                   ? PostGameActions(
-                      onResult: _lastResultData == null ? null : _openResultModal,
+                      onOptions: _lastResultData == null ? null : _openResultModal,
                       onReview: _lastCompletedSummary?.uciMoves.isNotEmpty == true ? _openCompletedReview : null,
                       onAnalysis: _lastCompletedSummary?.uciMoves.isNotEmpty == true ? _openCompletedAnalysis : null,
                     )

@@ -50,8 +50,10 @@ class VictoryReviewPreview extends ConsumerStatefulWidget {
   final StoredMatchSummary match;
   final String owner;
   final bool reducedMotion;
+  final bool compact;
+  final Side? playerSide;
   const VictoryReviewPreview({super.key, required this.match, required this.owner,
-    required this.reducedMotion});
+    required this.reducedMotion, this.compact = false, this.playerSide});
   @override
   ConsumerState<VictoryReviewPreview> createState() => _VictoryReviewPreviewState();
 }
@@ -113,15 +115,20 @@ class _VictoryReviewPreviewState extends ConsumerState<VictoryReviewPreview> {
     final cacheKey = 'game-review-v4:${uid ?? 'guest'}:${match.id}';
     final cacheAllowed = widget.owner == 'guest' || uid != null && widget.owner == 'user:$uid';
     final database = ref.read(bootstrapProvider).database;
+    Map<String, dynamic>? localFallback;
+    final online = match.isVerifiedServer && match.mode.toLowerCase().contains('online');
     try {
       if (cacheAllowed) {
         for (final suffix in [':full', '']) {
           final cached = await database.getJson('$cacheKey$suffix');
           if (!_current()) return;
-          if (cached != null && _accept(cached)) return;
+          if (cached != null && victoryReviewCounts(match, cached) != null) {
+            localFallback = cached;
+            break;
+          }
         }
       }
-      if (match.isVerifiedServer && match.mode.toLowerCase().contains('online')) {
+      if (online) {
         final token = await api.loadToken();
         final revision = api.authRevision;
         final base = api.baseUrl;
@@ -148,6 +155,8 @@ class _VictoryReviewPreviewState extends ConsumerState<VictoryReviewPreview> {
       }
     } catch (_) { /* A cache/network failure does not block local analysis. */ }
     if (!_current()) return;
+    if (localFallback != null && _accept(localFallback,
+        estimate: localFallback['source'] == GameReviewService.dartFallbackSource)) return;
     try {
       _subscription = GameReviewService.analyzeGameStream(
         initialFen: fen, uciMoves: match.uciMoves, isActiveRankedGame: false,
@@ -199,6 +208,73 @@ class _VictoryReviewPreviewState extends ConsumerState<VictoryReviewPreview> {
     super.dispose();
   }
 
+  Widget _compactSummary(bool loading) {
+    const muted = Color(0xFFB9CFCA);
+    final counts = _counts;
+    int count(MoveQuality q) {
+      final c = counts?[q];
+      if (c == null) return 0;
+      return widget.playerSide == Side.white ? c.$1 : widget.playerSide == Side.black ? c.$2 : c.$1 + c.$2;
+    }
+    const strong = [MoveQuality.brilliant, MoveQuality.great, MoveQuality.best,
+      MoveQuality.excellent, MoveQuality.good, MoveQuality.book];
+    const errors = [MoveQuality.blunder, MoveQuality.missedOpportunity, MoveQuality.mistake, MoveQuality.inaccuracy];
+    final positive = strong.where((q) => count(q) > 0).toList();
+    final negative = errors.where((q) => count(q) > 0).toList();
+    final featured = <MoveQuality>[...positive.take(2), ...negative.take(1)];
+    for (final q in [...positive, ...negative, MoveQuality.forced, MoveQuality.checkmate, MoveQuality.best, MoveQuality.good, MoveQuality.blunder]) {
+      if (featured.length >= 3) break;
+      if (!featured.contains(q)) featured.add(q);
+    }
+    final subject = widget.playerSide == null ? 'This game' : 'Your moves';
+    final message = _disabled ? 'Open Game Review to analyze your moves.'
+        : _failed ? 'Review unavailable. Open Game Review to retry.'
+        : loading ? 'Reviewing your moves…'
+        : _estimate ? '$subject · local estimate'
+        : positive.isNotEmpty ? '$subject · ${count(positive.first)} ${positive.first.displayLabel.toLowerCase()} move${count(positive.first) == 1 ? '' : 's'}'
+        : '$subject · see the full breakdown in Game Review.';
+    return Column(mainAxisSize: MainAxisSize.min, children: [
+      Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
+        const CircleAvatar(radius: 21, backgroundColor: Color(0xFF25433E),
+          child: Icon(Icons.psychology_outlined, color: Color(0xFFB9CFCA), size: 27)),
+        const SizedBox(width: 8),
+        Expanded(child: Container(
+          constraints: const BoxConstraints(minHeight: 48),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+          decoration: BoxDecoration(color: const Color(0xFFF4F4EE), borderRadius: BorderRadius.circular(12)),
+          child: Text(message, style: const TextStyle(color: Color(0xFF28312E),
+            fontSize: 13, fontWeight: FontWeight.w600)),
+        )),
+      ]),
+      const SizedBox(height: 8),
+      if (loading && _total > 0)
+        LinearProgressIndicator(value: _done / _total, minHeight: 2),
+      Row(children: List.generate(3, (i) {
+        final q = loading ? MoveQuality.values[(_tick + i * 4) % MoveQuality.values.length] : featured[i];
+        final show = counts != null;
+        final color = show || loading ? q.badgeColor : muted;
+        return Expanded(child: Padding(padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 4),
+          child: Container(padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 3),
+            decoration: BoxDecoration(color: const Color(0xFF23322E), borderRadius: BorderRadius.circular(10)),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              SizedBox(height: 27, child: Center(child: AnimatedSwitcher(
+                duration: widget.reducedMotion ? Duration.zero : const Duration(milliseconds: 140),
+                transitionBuilder: (child, anim) => SlideTransition(
+                  position: Tween(begin: const Offset(0,.8), end: Offset.zero).animate(anim),
+                  child: FadeTransition(opacity: anim, child: child)),
+                child: Text(show ? '${q.badgeSymbol} ${count(q)}' : loading ? q.badgeSymbol : '—',
+                  key: ValueKey('${q.name}-$show'), style: TextStyle(color: color, fontSize: 19, fontWeight: FontWeight.w900)),
+              ))),
+              const SizedBox(height: 3),
+              SizedBox(height: 20, child: FittedBox(fit: BoxFit.scaleDown, child: Text(show ? q.displayLabel : ' ',
+                maxLines: 1, style: TextStyle(color: color, fontSize: 12, fontWeight: FontWeight.w700)))),
+            ]),
+          ),
+        ));
+      })),
+    ]);
+  }
+
   @override
   Widget build(BuildContext context) {
     ref.watch(appStateProvider);
@@ -207,6 +283,7 @@ class _VictoryReviewPreviewState extends ConsumerState<VictoryReviewPreview> {
     }
     const text = Color(0xFFB9CFCA);
     final loading = _counts == null && !_failed && !_disabled;
+    if (widget.compact) return _compactSummary(loading);
     Widget countCell(MoveQuality quality, bool white) {
       final count = _counts?[quality];
       final value = count == null ? '—' : '${white ? count.$1 : count.$2}';

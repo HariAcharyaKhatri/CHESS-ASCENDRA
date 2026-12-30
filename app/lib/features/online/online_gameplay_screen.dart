@@ -1708,6 +1708,8 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       onGameReview: _openCompletedReview,
       completedMatch: () => _lastCompletedSummary,
       matchOwner: _historyOwner,
+      playerSide: _mySide,
+      newGameLabel: 'New ${_activeTc.label}',
       // The server derives the previous opponent and requires human consent.
       rematchLabel: 'Rematch',
       onRematch: opponent != null && opponent.id != null && !resData.isAbort
@@ -1718,7 +1720,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
         Navigator.pushReplacement(
           context,
           MaterialPageRoute(
-            builder: (_) => OnlineGameplayScreen(mode: widget.mode, timeControl: widget.timeControl),
+            builder: (_) => OnlineGameplayScreen(mode: widget.mode, timeControl: _activeTc),
           ),
         );
       },
@@ -2192,6 +2194,20 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     final boardTheme = boot.config.themeFor(app.cosmetics.equippedBoardThemeId, highContrast: app.highContrast);
     final myRelic = RelicSystem.tierById(app.cosmetics.equippedRelicId, tiers: boot.config.relicTiers);
 
+    final completed = _lastCompletedSummary;
+    if (_endedBanner != null && completed != null) {
+      final opponent = _mySide == Side.white ? _blackParticipant : _whiteParticipant;
+      final entry = GameHistoryEntry(completed, metadata: completed.historyMetadata, playerSide: _mySide);
+      return GameReplayScreen(key: ValueKey('finished-${completed.id}'),
+        entry: entry, owner: _historyOwner, startAtEnd: true, initialFlipped: _flipped,
+        onReview: (_) => _openCompletedReview(), onResult: _openResultModal,
+        onRematch: opponent != null && opponent.id != null && _lastResultData?.isAbort != true
+            ? () => unawaited(_requestRematch(opponent)) : null,
+        onNewGame: () => Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) =>
+          OnlineGameplayScreen(mode: widget.mode, timeControl: _activeTc))),
+      );
+    }
+
     // Public matchmaking gets a dedicated lobby without game controls or
     // placeholder opponent identity. Keep private room code/copy flow intact.
     if (_matchId == null && widget.waitingRoomCode == null) {
@@ -2282,7 +2298,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
               ),
               onPressed: _toggleVoicePanel,
             ),
-          PopupMenuButton<String>(
+          if (_endedBanner == null && !_settlingResult) PopupMenuButton<String>(
             tooltip: 'Appearance & Voice',
             icon: const Icon(Icons.more_vert, size: 20),
             onSelected: (v) {
@@ -2637,7 +2653,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                 padding: OnlineMatchGeometry.footerPadding,
                 child: _endedBanner != null || _settlingResult
                     ? PostGameActions(
-                        onResult: _lastResultData == null ? null : _openResultModal,
+                        onOptions: _lastResultData == null ? null : _openResultModal,
                         onReview: _lastCompletedSummary?.uciMoves.isNotEmpty == true ? _openCompletedReview : null,
                         onAnalysis: _lastCompletedSummary?.uciMoves.isNotEmpty == true ? _openCompletedAnalysis : null,
                       )

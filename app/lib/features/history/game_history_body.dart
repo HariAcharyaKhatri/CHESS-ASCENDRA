@@ -24,7 +24,9 @@ import '../../shared/widgets/ascendra_logo.dart';
 import '../../shared/widgets/friend_challenge_mode.dart';
 import '../online/online_gameplay_screen.dart';
 import '../gameplay/gameplay_screen.dart';
+import '../review/review_screen.dart';
 import '../../shared/widgets/post_game_actions.dart';
+import '../../shared/widgets/post_game_result_modal.dart';
 
 typedef OpenHistoryReview = void Function(GameHistoryEntry entry);
 
@@ -256,7 +258,7 @@ class _GameHistoryBodyState extends ConsumerState<GameHistoryBody> {
                       refreshRevision: _reviewRefreshRevision,
                       onTap: () async {
                         await Navigator.push(context, MaterialPageRoute(builder: (_) => GameReplayScreen(
-                          entry: entry, owner: owner, isOwn: widget.publicUserId == null,
+                          entry: entry, owner: owner, isOwn: widget.publicUserId == null, startAtEnd: true,
                           onReview: widget.onReview,
                         )));
                         if (mounted) setState(() => _reviewRefreshRevision++);
@@ -724,6 +726,8 @@ class GameReplayScreen extends ConsumerStatefulWidget {
   final bool isOwn;
   final bool startAnalysis;
   final bool startAtEnd;
+  final bool? initialFlipped;
+  final VoidCallback? onResult, onRematch, onNewGame, onUndo;
   final Future<List<MoveAlternative>> Function(String fen)? positionLineLoader;
   const GameReplayScreen({
     super.key,
@@ -733,6 +737,7 @@ class GameReplayScreen extends ConsumerStatefulWidget {
     this.isOwn = true,
     this.startAnalysis = false,
     this.startAtEnd = false,
+    this.initialFlipped, this.onResult, this.onRematch, this.onNewGame, this.onUndo,
     this.positionLineLoader,
   });
 
@@ -765,7 +770,7 @@ class _GameReplayScreenState extends ConsumerState<GameReplayScreen> {
   @override
   void initState() {
     super.initState();
-    _flipped = widget.entry.playerSide == Side.black;
+    _flipped = widget.initialFlipped ?? (widget.entry.playerSide == Side.black);
     _analysis = widget.startAnalysis;
     try {
       final match = widget.entry.match;
@@ -1026,11 +1031,7 @@ class _GameReplayScreenState extends ConsumerState<GameReplayScreen> {
   Future<void> _shareGame() async {
     final pgn = widget.entry.exportPgn;
     if (pgn == null || !_sameOwner) return;
-    try {
-      await const MethodChannel('com.haryx.chessascendra/media').invokeMethod<void>('shareGame', {'pgn': pgn});
-    } catch (_) {
-      if (_sameOwner) await _copyPgn();
-    }
+    await shareCompletedGame(context, pgn, widget.entry.match, widget.owner);
   }
 
   Future<void> _finishVsComputer() async {
@@ -1054,6 +1055,105 @@ class _GameReplayScreenState extends ConsumerState<GameReplayScreen> {
     if (mounted && _analysis) _scheduleAnalysis();
   }
 
+  bool get _canRepeatTimeControl => widget.isOwn && widget.entry.match.isVerifiedServer &&
+      widget.entry.match.mode.toLowerCase().contains('online') &&
+      (widget.entry.number('initialSeconds') ?? 0) > 0;
+
+  Future<void> _newRecordedGame() async {
+    if (!_canAnalyze) return;
+    if (widget.onNewGame != null) {
+      widget.onNewGame!();
+      return;
+    }
+    if (_canRepeatTimeControl) {
+      final entry = widget.entry;
+      final base = entry.number('initialSeconds')!.toInt();
+      final increment = (entry.number('incrementSeconds') ?? 0).toInt();
+      final tc = TimeControlPreset(label: entry.timeControl ?? 'Custom',
+        category: classifyCompetitiveTimeControl(base, increment, serverCategory: entry.timeCategory),
+        initialSeconds: base, incrementSeconds: increment);
+      await Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) =>
+        OnlineGameplayScreen(mode: entry.match.mode.toLowerCase().contains('ranked') ? 'ranked' : 'casual',
+          timeControl: tc)));
+    } else {
+      await Navigator.push(context, MaterialPageRoute(builder: (_) => const PlayModeScreen()));
+      if (mounted && _analysis) _scheduleAnalysis();
+    }
+  }
+
+  void _openReview() {
+    if (!_canAnalyze || !widget.isOwn && widget.onReview == null) return;
+    if (widget.onReview != null) {
+      widget.onReview!(widget.entry);
+      return;
+    }
+    Navigator.push(context, MaterialPageRoute(builder: (_) =>
+      GameReviewScreen(match: widget.entry.match, playerSide: widget.entry.playerSide)));
+  }
+
+  void _openRecordedResult() {
+    if (!_sameOwner || AppUpdateService.isInActiveGame) return;
+    if (widget.onResult != null) {
+      widget.onResult!();
+      return;
+    }
+    final entry = widget.entry;
+    final own = widget.isOwn;
+    final side = own ? entry.playerSide : null;
+    final match = entry.match;
+    final won = side != null && entry.relativeResult == 'win';
+    final lost = side != null && entry.relativeResult == 'loss';
+    final draw = entry.score == '1/2-1/2';
+    final abort = entry.score == '*';
+    final api = ref.read(appStateProvider.notifier).apiClient;
+    final app = ref.read(appStateProvider);
+    String? avatar(Side color) {
+      final a = entry.avatarFor(color);
+      final self = own && side == color && api.authenticatedUserId != null &&
+          (a.id == null || a.id == api.authenticatedUserId);
+      return api.participantAvatarUrl(userId: a.id, avatarUrl: a.url,
+        avatarVersion: a.version, isAi: a.isAi, isCurrentPlayer: self);
+    }
+    final boot = ref.read(bootstrapProvider);
+    Widget? relic(Side color) => own && side == color
+        ? RelicBadgeWidget(tier: RelicSystem.tierById(app.cosmetics.equippedRelicId, tiers: boot.config.relicTiers), size: 15)
+        : null;
+    final prefix = side == Side.white ? 'white' : 'black';
+    final before = side == null ? null : entry.number('${prefix}RatingBefore')?.round();
+    final after = side == null ? null : entry.number('${prefix}RatingAfter')?.round();
+    final data = PostGameResultData(
+      title: abort ? 'Game aborted' : draw ? 'Draw' : won ? 'Victory' : lost ? 'Defeat' : 'Game completed',
+      score: entry.score, terminationReason: formatTerminationReason(match.terminationReason,
+        isDraw: draw, isWin: won, isAbort: abort, neutral: side == null),
+      matchClassification: [match.mode, entry.timeControl].whereType<String>().join(' · '),
+      whiteName: entry.participantUsername(Side.white), blackName: entry.participantUsername(Side.black),
+      whiteCountryCode: own && side == Side.white && api.authenticatedUserId != null
+          ? app.countryCode : entry.value('whiteCountryCode') ?? 'UN',
+      blackCountryCode: own && side == Side.black && api.authenticatedUserId != null
+          ? app.countryCode : entry.value('blackCountryCode') ?? 'UN',
+      whiteAvatarUrl: avatar(Side.white), blackAvatarUrl: avatar(Side.black),
+      whiteRelicBadge: relic(Side.white), blackRelicBadge: relic(Side.black),
+      whiteRatingText: entry.participantRating(Side.white)?.round().toString(),
+      blackRatingText: entry.participantRating(Side.black)?.round().toString(),
+      whiteIsAi: entry.profileTarget(Side.white)?.isAi == true,
+      blackIsAi: entry.profileTarget(Side.black)?.isAi == true,
+      isVictory: won, isDraw: draw, isAbort: abort, neutral: side == null,
+      ratingBefore: before, ratingAfter: after, ratingCategory: entry.timeCategory,
+      xpAwarded: own ? match.xpDelta : 0, apAwarded: own ? match.apDelta : 0,
+      openingName: entry.opening, totalMoves: entry.fullMoves, pgn: entry.exportPgn ?? '',
+      reducedMotion: app.reducedMotion,
+    );
+    unawaited(showPostGameResultModal(context, data: data, matchOwner: widget.owner,
+      completedMatch: own ? () => match : null, playerSide: side,
+      reviewAvailable: widget.isOwn || widget.onReview != null,
+      onGameReview: _openReview,
+      onRematch: widget.onRematch ?? (_canRematch ? () => unawaited(_rematch()) : null),
+      onNewGame: () => unawaited(_newRecordedGame()),
+      onReturnHome: () => Navigator.of(context).popUntil((r) => r.isFirst),
+      newGameLabel: _canRepeatTimeControl && entry.timeControl != null ? 'New ${entry.timeControl}' : 'New Game',
+    ));
+  }
+
   Future<void> _openOptions() async {
     final canExport = widget.entry.exportPgn != null;
     final action = await showDialog<String>(
@@ -1063,8 +1163,10 @@ class _GameReplayScreenState extends ConsumerState<GameReplayScreen> {
           padding: const EdgeInsets.symmetric(vertical: 8),
           child: Column(mainAxisSize: MainAxisSize.min, children: [
             for (final item in [
+              if (_canAnalyze) ('result', 'Result'),
               if (_canAnalyze) ('new', 'New Game'),
-              if (_canRematch) ('rematch', 'Rematch'),
+              if (_canRematch || widget.onRematch != null) ('rematch', 'Rematch'),
+              if (widget.onUndo != null && _canAnalyze) ('undo', 'Undo'),
               if (canExport) ('share', 'Share Game'),
               if (canExport) ('pgn', 'Export PGN'),
               ('flip', 'Flip Board'),
@@ -1082,12 +1184,14 @@ class _GameReplayScreenState extends ConsumerState<GameReplayScreen> {
     if (!mounted || !_sameOwner) return;
     switch (action) {
       case 'new':
-        if (!AppUpdateService.isInActiveGame) {
-          await Navigator.push(context, MaterialPageRoute(builder: (_) => const PlayModeScreen()));
-          if (mounted && _analysis) _scheduleAnalysis();
-        }
+        await _newRecordedGame();
         break;
-      case 'rematch': await _rematch(); break;
+      case 'result': _openRecordedResult(); break;
+      case 'undo': if (_canAnalyze) widget.onUndo?.call(); break;
+      case 'rematch':
+        if (!_canAnalyze) break;
+        if (widget.onRematch != null) { widget.onRematch!(); } else { await _rematch(); }
+        break;
       case 'share': await _shareGame(); break;
       case 'computer': await _finishVsComputer(); break;
       case 'details': _openDetails(); break;
@@ -1123,6 +1227,28 @@ class _GameReplayScreenState extends ConsumerState<GameReplayScreen> {
     final last = index > 0 ? moves[index - 1] : null;
     final positionController = timeline == null ? null : ChessGameController(initialFen: _fen);
     final pos = positionController?.position;
+    final terminalWinner = !_analysis && branch == null && index == timeline?.moves.length
+        ? entry.score == '1-0' ? Side.white : entry.score == '0-1' ? Side.black : null
+        : null;
+    Widget? outcomeBadge(Square sq, double size) {
+      final winner = terminalWinner;
+      if (winner == null || pos == null) return null;
+      final won = sq == pos.board.kingOf(winner);
+      final lost = sq == pos.board.kingOf(winner.opposite);
+      if (!won && !lost) return null;
+      final raw = entry.match.terminationReason.toLowerCase();
+      final reason = raw.contains('timeout') || raw.contains('time') ? 'Timeout'
+          : raw.contains('resign') ? 'Resigned' : raw.contains('mate') ? 'Checkmate' : 'Game ended';
+      final label = won ? 'Winner' : reason;
+      return Tooltip(message: label, child: Semantics(label: label, child: Container(
+        key: ValueKey(won ? 'terminal-winner-badge' : 'terminal-loser-badge'),
+        width: (size * .46).clamp(13.0, 24.0).toDouble(),
+        height: (size * .46).clamp(13.0, 24.0).toDouble(),
+        decoration: BoxDecoration(shape: BoxShape.circle,
+          color: won ? const Color(0xFF248853) : const Color(0xFFCB515B)),
+        child: Icon(won ? Icons.emoji_events_rounded : raw.contains('time') ? Icons.timer_off_outlined : Icons.flag_rounded,
+          color: Colors.white, size: (size * .32).clamp(9.0, 17.0).toDouble()))));
+    }
     final theme = boot.config.themeFor(app.cosmetics.equippedBoardThemeId, highContrast: app.highContrast);
     final bot = entry.match.botId == null ? null : boot.config.botById(entry.match.botId!);
     final fallback = app.cosmetics.equippedPieceSetId;
@@ -1162,14 +1288,16 @@ class _GameReplayScreenState extends ConsumerState<GameReplayScreen> {
     return Scaffold(
       appBar: AppBar(
         title: Text(_analysis ? 'Analysis' : 'Game replay'),
-        actions: [IconButton(tooltip: 'Game options', icon: const Icon(Icons.more_vert),
-          onPressed: _openOptions)],
       ),
       body: SafeArea(child: timeline == null || pos == null
-          ? Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
-              const Text('Full replay unavailable for this game.'),
-              TextButton(onPressed: _openDetails, child: const Text('Game details')),
-            ]))
+          ? Column(children: [
+              Expanded(child: Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
+                const Text('Full replay unavailable for this game.'),
+                TextButton(onPressed: _openDetails, child: const Text('Game details')),
+              ]))),
+              Padding(padding: const EdgeInsets.fromLTRB(6, 4, 6, 8),
+                child: PostGameActions(onOptions: _openOptions)),
+            ])
           : LayoutBuilder(builder: (context, constraints) {
             final controls = positionController!;
             final boardSize = (constraints.maxHeight - (_analysis ? 278.0 : 180.0))
@@ -1177,9 +1305,10 @@ class _GameReplayScreenState extends ConsumerState<GameReplayScreen> {
             return Column(children: [
               Padding(
                 padding: const EdgeInsets.fromLTRB(12, 3, 12, 3),
-                child: Text('${entry.match.mode} · ${entry.timeControl ?? "Unknown time control"} · ${entry.score}',
-                  maxLines: 1, overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
+                child: InkWell(onTap: _canAnalyze ? _openRecordedResult : null,
+                  child: Text('${entry.match.mode} · ${entry.timeControl ?? "Unknown time control"} · ${entry.score}',
+                    maxLines: 1, overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant))),
               ),
               if (_analysis)
                 SizedBox(height: 102, child: Padding(
@@ -1241,6 +1370,7 @@ class _GameReplayScreenState extends ConsumerState<GameReplayScreen> {
                       reducedMotion: app.reducedMotion, showLegalHighlights: _analysis,
                       lastFrom: last?.from, lastTo: last?.to,
                       checkedKingSquare: pos.isCheck ? pos.board.kingOf(pos.turn) : null,
+                       squareBadgeBuilder: terminalWinner == null ? null : outcomeBadge,
                       legalDestinationsFor: controls.legalDestinationsFrom,
                       isPromotionMove: controls.isPromotionMove, onMove: _playVariation,
                     ),
@@ -1260,22 +1390,16 @@ class _GameReplayScreenState extends ConsumerState<GameReplayScreen> {
                   }),
               Padding(
                 padding: const EdgeInsets.fromLTRB(6, 4, 6, 8),
-                child: Row(children: [
-                  GameActionButton(label: 'Options', icon: Icons.list, onPressed: _openOptions),
-                  if (widget.onReview != null && timeline.moves.isNotEmpty)
-                    GameActionButton(label: 'Game Review', icon: Icons.star_rounded, emphasized: true,
-                      onPressed: canReview ? () { if (_canAnalyze) widget.onReview!(entry); } : null),
-                  GameActionButton(label: _analysis ? 'Replay' : 'Analysis',
-                    icon: _analysis ? Icons.grid_on : Icons.analytics_outlined,
-                    onPressed: mayAnalyze || _analysis ? () {
-                      setState(() { _analysis = !_analysis; _branch = null; });
-                      _scheduleAnalysis();
-                    } : null),
-                  GameActionButton(label: 'Back', tooltip: 'Previous move', icon: Icons.chevron_left,
-                    onPressed: index > 0 ? () => _step(-1) : null),
-                  GameActionButton(label: 'Forward', tooltip: 'Next move', icon: Icons.chevron_right,
-                    onPressed: index < moves.length ? () => _step(1) : null),
-                ]),
+                child: PostGameActions(
+                  analyzing: _analysis, onOptions: _openOptions,
+                  onReview: canReview && (widget.isOwn || widget.onReview != null) ? _openReview : null,
+                  onAnalysis: mayAnalyze || _analysis ? () {
+                    setState(() { _analysis = !_analysis; _branch = null; });
+                    _scheduleAnalysis();
+                  } : null,
+                  onBack: index > 0 ? () => _step(-1) : null,
+                  onForward: index < moves.length ? () => _step(1) : null,
+                ),
               ),
             ]);
           })),

@@ -440,7 +440,7 @@ class _HumanProfileScreenState extends ConsumerState<HumanProfileScreen> {
                         onTap: () {
                           if (owner != ref.read(appStateProvider.notifier).localOwnerKey) return;
                           Navigator.push(context, MaterialPageRoute(builder: (_) =>
-                            GameReplayScreen(entry: entry, owner: owner, isOwn: isSelf)));
+                            GameReplayScreen(entry: entry, owner: owner, isOwn: isSelf, startAtEnd: true)));
                         },
                       ),
                       const Divider(height: 1),

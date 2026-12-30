@@ -43,19 +43,25 @@ class GameActionButton extends StatelessWidget {
   }
 }
 
-/// Terminal games have a single Result action and no live-game mutations.
+/// Shared five-action toolbar for terminal gameplay, replay and analysis.
 class PostGameActions extends StatelessWidget {
-  final VoidCallback? onResult;
-  final VoidCallback? onReview;
-  final VoidCallback? onAnalysis;
-  const PostGameActions({super.key, this.onResult, this.onReview, this.onAnalysis});
+  final VoidCallback? onOptions, onReview, onAnalysis, onBack, onForward;
+  final bool analyzing;
+  const PostGameActions({super.key, this.onOptions, this.onReview,
+    this.onAnalysis, this.onBack, this.onForward, this.analyzing = false});
 
   @override
-  Widget build(BuildContext context) => Row(
-    children: [
-      GameActionButton(key: const ValueKey('post-game-result'), label: 'Result', icon: Icons.emoji_events_outlined, onPressed: onResult),
-      GameActionButton(key: const ValueKey('post-game-review'), label: 'Game Review', icon: Icons.star_rounded, onPressed: onReview, emphasized: true),
-      GameActionButton(key: const ValueKey('post-game-analysis'), label: 'Analysis', icon: Icons.analytics_outlined, onPressed: onAnalysis),
-    ],
-  );
+  Widget build(BuildContext context) => Row(children: [
+    GameActionButton(key: const ValueKey('post-game-options'), label: 'Options',
+      icon: Icons.list, onPressed: onOptions),
+    GameActionButton(key: const ValueKey('post-game-review'), label: 'Game Review',
+      icon: Icons.star_rounded, onPressed: onReview, emphasized: true),
+    GameActionButton(key: const ValueKey('post-game-analysis'),
+      label: analyzing ? 'Replay' : 'Analysis',
+      icon: analyzing ? Icons.grid_on : Icons.analytics_outlined, onPressed: onAnalysis),
+    GameActionButton(key: const ValueKey('post-game-back'), label: 'Back',
+      tooltip: 'Previous move', icon: Icons.chevron_left, onPressed: onBack),
+    GameActionButton(key: const ValueKey('post-game-forward'), label: 'Forward',
+      tooltip: 'Next move', icon: Icons.chevron_right, onPressed: onForward),
+  ]);
 }

@@ -522,7 +522,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                 refreshRevision: _recentReviewRevision,
                                 onTap: () async {
                                   await Navigator.push(context, MaterialPageRoute(builder: (_) => GameReplayScreen(
-                                    entry: entry, owner: owner,
+                                    entry: entry, owner: owner, startAtEnd: true,
                                     onReview: (review) => Navigator.push(context, MaterialPageRoute(builder: (_) =>
                                       GameReviewScreen(match: review.match, playerSide: review.playerSide))),
                                   )));
