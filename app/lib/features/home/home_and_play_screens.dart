@@ -1,4 +1,4 @@
-import 'package:dartchess/dartchess.dart';
+import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import '../../core/theme/app_theme.dart';
@@ -52,6 +52,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   List<GameHistoryEntry> _recentServer = const [];
   String? _recentOwner;
   int _recentRequest = 0;
+  int _recentReviewRevision = 0;
   bool _loadingRecent = true;
   bool _recentError = false;
 
@@ -81,7 +82,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         setState(() => _recentError = true);
         return;
       }
-      final response = await api.getJson('/matches?status=completed&limit=4');
+      final response = await api.getJson('/profiles/${Uri.encodeComponent(uid)}/matches?page=1&limit=4&historyOnly=true');
       if (!current() || !api.isCurrentAuth(token, revision)) return;
       final rows = response['matches'];
       if (rows is! List) throw const FormatException('Invalid recent history');
@@ -500,8 +501,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     // Recent games list
                     _SectionHeader(
                       title: 'Recent Games',
-                      actionText: 'View All',
-                      onAction: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const GameHistoryScreen())),
+                      actionText: 'See more',
+                      onAction: () async {
+                        await Navigator.push(context, MaterialPageRoute(builder: (_) => const GameHistoryScreen()));
+                        if (mounted) {
+                          setState(() => _recentReviewRevision++);
+                          unawaited(_loadRecentGames());
+                        }
+                      },
                     ),
                     const SizedBox(height: 8),
                     if (recentGames.isEmpty && _loadingRecent)
@@ -515,7 +522,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                           padding: const EdgeInsets.all(14),
                           child: Text(
                             app.isGuest ? 'No completed games saved on this device yet. Tap Play to start.'
-                                : _recentError ? 'Could not load recent games. Open View All to retry.'
+                                : _recentError ? 'Could not load recent games. Open See more to retry.'
                                 : 'No completed games yet.',
                             style: TextStyle(fontSize: 12.5, color: scheme.onSurfaceVariant),
                           ),
@@ -525,75 +532,28 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       Card(
                         child: Column(
                           children: [
-                            for (int i = 0; i < recentGames.length; i++) ...[
-                              () {
-                                final entry = recentGames[i];
-                                final m = entry.match;
-                                final isWin = entry.relativeResult == 'win';
-                                final isLoss = entry.relativeResult == 'loss';
-                                final badgeColor = isWin
-                                    ? AscendraColors.success
-                                    : (isLoss ? AscendraColors.danger : scheme.onSurfaceVariant);
-                                final badgeText = isWin ? 'W' : (isLoss ? 'L' : entry.relativeResult == 'draw' ? 'D' : '–');
-                                return InkWell(
-                                  key: ValueKey('home-recent-game-${m.id}'),
-                                  onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => GameHistoryDetail(
-                                    entry: entry,
-                                    owner: owner,
-                                    onReview: (review) => Navigator.push(context, MaterialPageRoute(builder: (_) => GameReviewScreen(match: review.match, playerSide: review.playerSide))),
-                                  ))),
-                                  child: Padding(
-                                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        Row(
-                                          children: [
-                                            Container(
-                                              width: 28,
-                                              height: 28,
-                                              alignment: Alignment.center,
-                                              decoration: BoxDecoration(
-                                                color: badgeColor.withValues(alpha: 0.16),
-                                                borderRadius: BorderRadius.circular(6),
-                                              ),
-                                              child: Text(
-                                                badgeText,
-                                                style: TextStyle(fontWeight: FontWeight.w900, fontSize: 12.5, color: badgeColor),
-                                              ),
-                                            ),
-                                            const SizedBox(width: 10),
-                                            Expanded(child: Column(children: [
-                                              for (final side in [Side.white, Side.black])
-                                                HistoryPlayerLabel(
-                                                  entry: entry, side: side, isOwn: true, api: api, compact: true,
-                                                  currentPlayerCountryCode: app.isGuest ? null : app.countryCode,
-                                                ),
-                                            ])),
-                                          ],
-                                        ),
-                                        Row(
-                                          children: [
-                                            Expanded(child: Text(
-                                              [m.mode, entry.timeControl, entry.score, '${entry.fullMoves} moves'].whereType<String>().join(' • '),
-                                              softWrap: true,
-                                              style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),
-                                            )),
-                                            TextButton(
-                                              onPressed: () => Navigator.push(
-                                                context,
-                                                MaterialPageRoute(builder: (_) => GameReviewScreen(match: m, playerSide: entry.playerSide)),
-                                              ),
-                                              child: const Text('Review', style: TextStyle(fontSize: 12)),
-                                            ),
-                                          ],
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                );
-                              }(),
-                              if (i < recentGames.length - 1) const Divider(height: 1),
+                            Align(alignment: Alignment.centerRight, child: Padding(
+                              padding: const EdgeInsets.fromLTRB(10, 7, 14, 2),
+                              child: Text('Your accuracy', style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant)),
+                            )),
+                            for (final entry in recentGames) ...[
+                              CompactGameHistoryRow(
+                                key: ValueKey('home-recent-game-${entry.match.id}'),
+                                entry: entry, owner: owner,
+                                refreshRevision: _recentReviewRevision,
+                                onTap: () async {
+                                  await Navigator.push(context, MaterialPageRoute(builder: (_) => GameReplayScreen(
+                                    entry: entry, owner: owner,
+                                    onReview: (review) => Navigator.push(context, MaterialPageRoute(builder: (_) =>
+                                      GameReviewScreen(match: review.match, playerSide: review.playerSide))),
+                                  )));
+                                  if (mounted) {
+                                    setState(() => _recentReviewRevision++);
+                                    unawaited(_loadRecentGames());
+                                  }
+                                },
+                              ),
+                              if (entry != recentGames.last) const Divider(height: 1),
                             ],
                             if (_recentError)
                               Padding(

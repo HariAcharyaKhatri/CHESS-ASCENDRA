@@ -4198,6 +4198,41 @@ export class AscendraStore {
     return 'none';
   }
 
+  /** Compact list projection: only current, complete, viewer-visible review
+   * accuracy. Group once for the page; never return private review bodies. */
+  public getHistoryReviewMetadata(matches: readonly MatchRecord[], viewerId: string | null) {
+    const ids = new Set(matches.map(m => m.id));
+    const byMatch = new Map<string, StoredGameReviewRecord[]>();
+    for (const review of this.gameReviews.values()) {
+      if (!ids.has(review.matchId) || !this.reviewVisibleTo(review, viewerId)) continue;
+      const rows = byMatch.get(review.matchId) ?? [];
+      rows.push(review);
+      byMatch.set(review.matchId, rows);
+    }
+    const pending = new Set<string>();
+    for (const job of this.analysisJobs.values()) {
+      if (ids.has(job.matchId) && viewerId && job.requestedByUserId === viewerId &&
+          ['PENDING', 'QUEUED', 'PROCESSING'].includes(job.status)) pending.add(job.matchId);
+    }
+    return new Map(matches.map(match => {
+      const candidates = byMatch.get(match.id) ?? [];
+      const status = candidates.some(r => r.completionStatus === 'completed')
+        ? 'completed' as const : pending.has(match.id) ? 'pending' as const : 'none' as const;
+      // Match list visibility does not grant access to participant-only review caches.
+      const participant = viewerId != null && (match.whiteUserId === viewerId || match.blackUserId === viewerId);
+      const review = participant && match.status === 'completed' && candidates.length > 0
+        ? this.selectReviewsForMatch(match.id, viewerId, true, candidates).preferred : null;
+      return [match.id, {
+        reviewStatus: status,
+        ...(review ? {
+          historyAccuracyVersion: ACCURACY_V4,
+          whiteAccuracy: review.whiteAccuracy,
+          blackAccuracy: review.blackAccuracy,
+        } : {}),
+      }] as const;
+    }));
+  }
+
   public getRatingHistoryForUser(userId: string, viewerId: string | null = userId) {
     const ratings = this.ratings.get(userId);
     if (!ratings) throw new DomainError(404, 'Rating not found');
@@ -4407,6 +4442,7 @@ export class AscendraStore {
       timeCategory?: string;
       rated?: boolean;
       result?: 'win' | 'loss' | 'draw';
+      historyOnly?: boolean;
     } = {},
     viewerId: string | null = userId,
   ) {
@@ -4414,6 +4450,7 @@ export class AscendraStore {
     const safeLimit = Number.isFinite(limit) ? Math.max(1, Math.min(50, Math.trunc(limit))) : 20;
     const all = [...this.matches.values()]
       .filter((m) => !this.pendingOnlineCreations.has(m.id) && !this.pendingOnlineSettlements.has(m.id) && (m.whiteUserId === userId || m.blackUserId === userId))
+      .filter((m) => !filters.historyOnly || ['completed', 'aborted', 'invalidated'].includes(m.status))
       .filter((m) => {
         // Match history must enforce the same participant/private-game rules as
         // GET /matches/:matchId, including when browsing someone else's profile.
@@ -4443,14 +4480,18 @@ export class AscendraStore {
         }
         return true;
       })
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      .sort((a, b) => filters.historyOnly
+        ? (b.completedAt ?? b.createdAt).localeCompare(a.completedAt ?? a.createdAt)
+        : b.createdAt.localeCompare(a.createdAt));
     const start = (safePage - 1) * safeLimit;
-    const sliced = all.slice(start, start + safeLimit).map((m) => ({
+    const pageMatches = all.slice(start, start + safeLimit);
+    const reviewMetadata = this.getHistoryReviewMetadata(pageMatches, viewerId);
+    const sliced = pageMatches.map((m) => ({
       ...this.enrichMatchPayload(m),
       timeCategory: this.matchRatingCategory(m),
       ...(m.ratingSystem === 'overall_v1' ? { historicalTimeCategory: m.timeCategory } : {}),
       totalPlies: m.moves.length,
-      reviewStatus: this.getReviewStatusForMatch(m.id, viewerId),
+      ...reviewMetadata.get(m.id),
     }));
     return {
       page: safePage,

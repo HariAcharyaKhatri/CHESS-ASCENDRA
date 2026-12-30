@@ -897,11 +897,12 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       const matches = [...store.matches.values()]
         .filter((m) => !store.pendingOnlineCreations.has(m.id) && !store.pendingOnlineSettlements.has(m.id) && (m.whiteUserId === userId || m.blackUserId === userId) && (!status || m.status === status))
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-      const list = matches.slice((page-1)*limit, page*limit)
-        .map((m) => ({
+      const pageMatches = matches.slice((page-1)*limit, page*limit);
+      const reviewMetadata = store.getHistoryReviewMetadata(pageMatches, userId);
+      const list = pageMatches.map((m) => ({
           ...store.enrichMatchPayload(m),
           totalPlies: m.moves.length,
-          reviewStatus: store.getReviewStatusForMatch(m.id, userId),
+          ...reviewMetadata.get(m.id),
         }));
       res.json({ matches: list, total: matches.length, page, limit });
     }),
@@ -1918,6 +1919,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
           timeCategory,
           rated,
           result,
+          historyOnly: req.query.historyOnly === 'true',
         }, req.auth!.sub),
       );
     }),

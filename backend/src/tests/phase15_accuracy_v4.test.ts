@@ -64,10 +64,28 @@ describe('Ascendra accuracy v4',()=>{
     const pending='/api/v1/reviews/jobs/pending?limit=20';
     expect((await request(app).get(pending).set('Authorization',token)).body.jobs).toHaveLength(0);
     expect((await request(app).get(pending+'&formulaVersion='+SHARED_ACCURACY).set('Authorization',token)).body.jobs).toHaveLength(1);
+    const recent='/api/v1/matches?status=completed&limit=4';
+    const full='/api/v1/profiles/'+a.id+'/matches?historyOnly=true';
+    expect((await request(app).get(recent).set('Authorization',token)).body.matches[0].historyAccuracyVersion).toBeUndefined();
     const approved=await request(app).post(path+'/submit').set('Authorization',token).send(base);
     expect(approved.status).toBe(201);expect(approved.body.review.verificationStatus).toBe('unverified');
     expect(approved.body.review.actualAvgDepth).toBe(12);
+    for (const url of [recent,full]) {
+      const list = await request(app).get(url).set('Authorization',token);
+      expect(list.status).toBe(200);
+      expect(list.body.matches[0]).toMatchObject({historyAccuracyVersion:SHARED_ACCURACY,whiteAccuracy:66.2,blackAccuracy:66.2});
+    }
+    const bToken='Bearer '+signAccessToken({sub:b.id,username:b.username,role:'player',isGuest:false},config.jwtSecret);
+    const other=await request(app).get(recent).set('Authorization',bToken);
+    expect(other.status).toBe(200);
+    expect(other.body.matches[0].historyAccuracyVersion).toBeUndefined();
+    expect(other.body.matches[0].whiteAccuracy).toBeUndefined();
+    expect(store.getHistoryReviewMetadata([match],null).get(match.id)).not.toHaveProperty('whiteAccuracy');
     expect((await request(app).get(path).set('Authorization',token)).body.preferred.accuracyFormulaVersion).toBe(SHARED_ACCURACY);
     expect((await request(app).get(pending+'&formulaVersion='+SHARED_ACCURACY).set('Authorization',token)).body.jobs).toHaveLength(0);
+    const inProgress=store.createOnlineMatch({mode:'casual_online',timeCategory:'rapid',timeControlLabel:'10+0',initialSeconds:600,incrementSeconds:0,whiteUserId:a.id,blackUserId:b.id});
+    const latest=await request(app).get(full+'&limit=4').set('Authorization',token);
+    expect(latest.body.matches.map((m:{id:string})=>m.id)).toEqual([match.id]);
+    expect(latest.body.matches.some((m:{id:string})=>m.id===inProgress.id)).toBe(false);
   });
 });

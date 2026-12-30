@@ -803,6 +803,7 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
           resolver: boot.resolver,
           whiteArmyId: whiteArmyId,
           blackArmyId: blackArmyId,
+          boardTheme: boot.config.themeFor(app.cosmetics.equippedBoardThemeId, highContrast: app.highContrast),
           interactive: false,
           flipped: _flipped,
           lastFrom: summaryBoard ? rawMoves.lastOrNull?.from : lastFrom,

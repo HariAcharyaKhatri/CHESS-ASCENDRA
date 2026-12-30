@@ -31,6 +31,8 @@ import '../../shared/widgets/friend_challenge_mode.dart';
 import '../../shared/widgets/move_strip_widget.dart';
 import '../../shared/widgets/piece_asset_widget.dart';
 import '../../shared/widgets/post_game_result_modal.dart';
+import '../../shared/widgets/post_game_actions.dart';
+import '../history/game_history_body.dart';
 import '../../state/app_state.dart';
 import '../profile/ai_profile_screen.dart';
 import '../profile/human_profile_screen.dart';
@@ -1554,6 +1556,8 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       apDelta: _apAwardedMe,
       isVerifiedServer: data['verificationLevel'] == 'human_online_authoritative' || data['verificationLevel'] == 'server_authoritative' || data['ratingSystem'] == 'overall_v1' || isCategoryRating,
       historyMetadata: {
+        if (_whiteParticipant != null) 'whiteUsername': _whiteParticipant?.username,
+        if (_blackParticipant != null) 'blackUsername': _blackParticipant?.username,
         if (_whiteParticipant?.isAi == true)
           'whiteAiIdentityId': _whiteParticipant?.id
         else
@@ -1572,6 +1576,8 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
         'completedAt': playedAt.toUtc().toIso8601String(),
         'initialSeconds': _activeTc.initialSeconds,
         'incrementSeconds': _activeTc.incrementSeconds,
+        if (data['whiteTimeMs'] is num) 'whiteTimeMs': data['whiteTimeMs'],
+        if (data['blackTimeMs'] is num) 'blackTimeMs': data['blackTimeMs'],
         'playerColor': _mySide == Side.white ? 'white' : 'black',
         'timeControlLabel': _activeTc.label,
         'timeCategory': resultCategory,
@@ -1656,6 +1662,27 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     }
   }
 
+  void _openCompletedReview() {
+    final summary = _lastCompletedSummary;
+    if (!mounted || summary == null || summary.uciMoves.isEmpty ||
+        _historyOwner != ref.read(appStateProvider.notifier).localOwnerKey ||
+        AppUpdateService.isInActiveGame) return;
+    Navigator.push(context, MaterialPageRoute(builder: (_) =>
+        GameReviewScreen(match: summary, playerSide: _mySide)));
+  }
+
+  void _openCompletedAnalysis() {
+    final summary = _lastCompletedSummary;
+    if (!mounted || summary == null || summary.uciMoves.isEmpty ||
+        _historyOwner != ref.read(appStateProvider.notifier).localOwnerKey ||
+        AppUpdateService.isInActiveGame) return;
+    final entry = GameHistoryEntry(summary, metadata: summary.historyMetadata, playerSide: _mySide);
+    Navigator.push(context, MaterialPageRoute(builder: (_) => GameReplayScreen(
+      entry: entry, owner: _historyOwner, startAnalysis: true,
+      onReview: (_) => _openCompletedReview(),
+    )));
+  }
+
   void _openResultModal() {
     final resData = _lastResultData;
     if (resData == null || _resultModalVisible) return;
@@ -1666,12 +1693,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       context,
       data: resData,
       liveData: _liveResult,
-      onGameReview: () {
-        if (!mounted) return;
-        final summary = _lastCompletedSummary;
-        if (summary == null) return;
-        Navigator.push(context, MaterialPageRoute(builder: (_) => GameReviewScreen(match: summary)));
-      },
+      onGameReview: _openCompletedReview,
       // The server derives the previous opponent and requires human consent.
       rematchLabel: 'Rematch',
       onRematch: opponent != null && opponent.id != null && !resData.isAbort
@@ -2250,7 +2272,17 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
             tooltip: 'Appearance & Voice',
             icon: const Icon(Icons.more_vert, size: 20),
             onSelected: (v) {
-              if (v == 'cosmetics') {
+              if (v == 'pgn') {
+                final summary = _lastCompletedSummary;
+                final pgn = summary == null ? null : GameHistoryEntry(summary,
+                    metadata: summary.historyMetadata, playerSide: _mySide).exportPgn;
+                if (pgn != null && _historyOwner == ref.read(appStateProvider.notifier).localOwnerKey) {
+                  unawaited(Clipboard.setData(ClipboardData(text: pgn)));
+                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('PGN copied')));
+                }
+              } else if (v == 'flip') {
+                setState(() => _flipped = !_flipped);
+              } else if (v == 'cosmetics') {
                 Navigator.push(context, MaterialPageRoute(builder: (_) => const ProfileCustomizationScreen()));
               } else if (v == 'voice') {
                 _openVoiceSettings();
@@ -2259,12 +2291,17 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
               }
             },
             itemBuilder: (_) => [
+              if (_endedBanner != null) ...[
+                PopupMenuItem(value: 'pgn', enabled: _lastCompletedSummary != null, child: const Text('Copy PGN')),
+                const PopupMenuItem(value: 'flip', child: Text('Flip board')),
+                const PopupMenuDivider(),
+              ],
               const PopupMenuItem(value: 'cosmetics', child: Text('Cosmetics Studio')),
               const PopupMenuItem(value: 'voice', child: Text('Voice Chess Settings')),
-              const PopupMenuDivider(),
-              CheckedPopupMenuItem(value: 'premove-single',checked: _premoves.limit == 1,
+              if (_endedBanner == null) const PopupMenuDivider(),
+              if (_endedBanner == null) CheckedPopupMenuItem(value: 'premove-single',checked: _premoves.limit == 1,
                 child: const Text('Single premove')),
-              CheckedPopupMenuItem(value: 'premove-multiple',checked: _premoves.limit == 5,
+              if (_endedBanner == null) CheckedPopupMenuItem(value: 'premove-multiple',checked: _premoves.limit == 5,
                 child: const Text('Multiple premoves')),
             ],
           ),
@@ -2326,13 +2363,6 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                     if (_settlingResult) ...[
                       const SizedBox(width: 8),
                       const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
-                    ],
-                    if (_lastResultData != null) ...[
-                      const SizedBox(width: 8),
-                      TextButton(
-                        onPressed: _openResultModal,
-                        child: const Text('View Result'),
-                      ),
                     ],
                   ],
                 ),
@@ -2591,7 +2621,13 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                 height: OnlineMatchGeometry.footerHeight(context),
                 child: Padding(
                 padding: OnlineMatchGeometry.footerPadding,
-                child: Row(
+                child: _endedBanner != null || _settlingResult
+                    ? PostGameActions(
+                        onResult: _lastResultData == null ? null : _openResultModal,
+                        onReview: _lastCompletedSummary?.uciMoves.isNotEmpty == true ? _openCompletedReview : null,
+                        onAnalysis: _lastCompletedSummary?.uciMoves.isNotEmpty == true ? _openCompletedAnalysis : null,
+                      )
+                    : Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     Row(
@@ -2610,12 +2646,6 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                               style: const TextStyle(fontSize: 12, color: Color(0xFFDAA1FF))),
                             onPressed: () => setState(_premoves.clear),
                           ))
-                        else if (_endedBanner != null && _lastResultData != null)
-                          TextButton.icon(
-                            icon: const Icon(Icons.emoji_events_outlined, size: 17),
-                            label: const Text('Result'),
-                            onPressed: _openResultModal,
-                          )
                         else
                           const Text('No Hints / Undo', style: TextStyle(fontSize: 11, color: Colors.grey)),
                       ],

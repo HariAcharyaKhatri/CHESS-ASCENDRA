@@ -1,4 +1,11 @@
 import 'dart:async';
+import 'package:chess_ascendra/domain/analysis/game_review_service.dart';
+import 'package:chess_ascendra/domain/models/game_history_entry.dart';
+import 'package:chess_ascendra/domain/updates/app_update_service.dart';
+import 'package:chess_ascendra/features/history/game_history_body.dart';
+import 'package:chess_ascendra/shared/widgets/post_game_actions.dart';
+import 'package:chess_ascendra/shared/widgets/chess_board_widget.dart';
+import 'package:dartchess/dartchess.dart';
 import 'package:chess_ascendra/features/profile/edit_profile_screen.dart';
 import 'package:chess_ascendra/features/social/social_screens.dart';
 import 'package:chess_ascendra/features/profile/profile_and_settings_screens.dart';
@@ -181,9 +188,12 @@ class _FixtureApi extends AscendraApiClient {
   Future<Map<String, dynamic>> getJson(String path, {
     Duration timeout = const Duration(seconds: 25),
   }) async {
-    if (path == '/matches?status=completed&limit=4') {
+    if (path == '/profiles/self/matches?page=1&limit=4&historyOnly=true') {
       recentCalls++;
       return {'matches': remoteHistory};
+    }
+    if (path == '/profiles/self/matches?page=1&limit=50&historyOnly=true') {
+      return {'matches': remoteHistory, 'total': remoteHistory.length};
     }
     if (path == '/friends') {
       friendCalls++;
@@ -401,7 +411,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('Home enriches Recent Games, displays both photos and flags, no duplicate result card', (tester) async {
+  testWidgets('Home uses compact opponent-only history rows, no duplicate result card', (tester) async {
     final api = _FixtureApi()..fixtureUserId = 'self'..cachedAvatarVersion = 9;
     api.localHistory = [StoredMatchSummary(
       id: 'recent-game', mode: 'Ranked Online',
@@ -417,9 +427,11 @@ void main() {
       'whiteUserId':'self','blackUserId':'opponent','outcome':'white_win',
       'completedAt':'2026-12-28T00:00:00Z','createdAt':'2026-12-28T00:00:00Z',
       'initialSeconds':60,'incrementSeconds':1,'timeControlLabel':'1+1',
+      'historyAccuracyVersion':GameReviewService.accuracyFormulaVersion,
+      'whiteAccuracy':81.8,'blackAccuracy':92.4,'timeCategory':'bullet',
       'participants':{
-        'white':{'id':'self','displayName':'synthetic_player_123456','countryCode':'IN','avatarVersion':4},
-        'black':{'id':'opponent','displayName':'Longopponentname_abcdefghijk','countryCode':'NP','avatarVersion':3},
+        'white':{'id':'self','username':'synthetic_player_123456','displayName':'synthetic_player_123456','countryCode':'IN','avatarVersion':4},
+        'black':{'id':'opponent','username':'Longopponentname_abcdefghijk','displayName':'Long opponent display name','countryCode':'NP','avatarVersion':3},
       }
     }];
     final boundary = GlobalKey();
@@ -438,16 +450,38 @@ void main() {
     expect(api.recentCalls, greaterThanOrEqualTo(1));
     expect(row, findsOneWidget);
     final rowFlags = tester.widgetList<CountryFlagWidget>(find.descendant(of:row,matching:find.byType(CountryFlagWidget)));
-    expect(rowFlags.map((flag)=>flag.countryCode), ['IN','NP']);
+    expect(rowFlags.map((flag)=>flag.countryCode), ['NP']);
     final rowPhotos = tester.widgetList<Image>(find.descendant(of:row,matching:find.byType(Image)));
     expect(rowPhotos.where((im)=>im.image is NetworkImage).map((im)=>(im.image as NetworkImage).url),
-      ['http://127.0.0.1:3000/api/v1/profiles/self/avatar?size=thumb&v=9',
-       'http://127.0.0.1:3000/api/v1/profiles/opponent/avatar?size=thumb&v=3']);
-    expect(find.descendant(of:row,matching:find.text('Review')), findsOneWidget);
-    expect(find.descendant(of:row,matching:find.byKey(const ValueKey('history-profile-white'))), findsOneWidget);
-    expect(find.descendant(of:row,matching:find.byKey(const ValueKey('history-profile-black'))), findsOneWidget);
+      ['http://127.0.0.1:3000/api/v1/profiles/opponent/avatar?size=thumb&v=3']);
+    expect(find.descendant(of:row,matching:find.text('81.8')), findsOneWidget);
+    expect(find.descendant(of:row,matching:find.text('92.4')), findsNothing);
+    expect(find.descendant(of:row,matching:find.byKey(const ValueKey('history-profile-white'))), findsNothing);
+    expect(find.descendant(of:row,matching:find.byKey(const ValueKey('history-profile-black'))), findsNothing);
+    final opponentText = find.descendant(of:row,matching:find.byKey(const ValueKey('history-opponent-name')));
+    expect(tester.widget<Text>(opponentText).textSpan?.toPlainText(), contains('Longopponentname_abcdefghijk'));
+    expect(tester.widget<Text>(opponentText).textSpan?.toPlainText(), isNot(contains('synthetic_player_123456')));
     expect(tester.takeException(), isNull);
     await _capture(tester,boundary,'Phase22-Android-RecentGames-320-large');
+    // Even the opponent's username opens the replay, never a profile.
+    await tester.tap(opponentText);
+    await tester.pumpAndSettle();
+    expect(find.byType(GameReplayScreen), findsOneWidget);
+    expect(find.byType(ChessBoardWidget), findsOneWidget);
+    expect(find.text('Starting position'), findsOneWidget);
+    expect(find.text('Game Details'), findsNothing);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('See more'));
+    await tester.tap(find.text('See more'));
+    await tester.pump();
+    await tester.runAsync(() async { await Future<void>.delayed(const Duration(milliseconds: 150)); });
+    await tester.pumpAndSettle();
+    expect(find.text('Game History'), findsOneWidget);
+    expect(find.byType(CompactGameHistoryRow), findsOneWidget);
+    expect(find.text('81.8'), findsOneWidget);
+    expect(find.text('92.4'), findsNothing);
+
   });
 
   testWidgets('Profile photo keeps a visible fallback before the first network frame and on error', (tester) async {
@@ -510,6 +544,104 @@ void main() {
     expect(tester.widget<Text>(find.text('@synthetic_player_123456')).maxLines,isNull);
     expect(tester.takeException(),isNull);
     await _capture(tester,boundary,'Phase19-Android-Profile-320-large');
+  });
+
+
+  testWidgets('completed-game actions have separate result, review and analysis targets', (tester) async {
+    var result = 0, review = 0, analysis = 0;
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: PostGameActions(
+      onResult: () => result++, onReview: () => review++, onAnalysis: () => analysis++,
+    ))));
+    await tester.tap(find.text('Result'));
+    await tester.tap(find.text('Review'));
+    await tester.tap(find.text('Analysis'));
+    expect([result, review, analysis], [1, 1, 1]);
+    expect(find.text('Draw'), findsNothing);
+    expect(find.text('Resign'), findsNothing);
+    expect(find.text('View Result'), findsNothing);
+  });
+
+  testWidgets('history replay uses recorded side and steps without analyzing until requested', (tester) async {
+    AppUpdateService.setActiveGame(false);
+    addTearDown(() => AppUpdateService.setActiveGame(false));
+    final entry = GameHistoryEntry(StoredMatchSummary(
+      id: 'replay', mode: 'Ranked Online', whiteName: 'White player',
+      blackName: 'Black player', result: '0-1', terminationReason: 'resignation',
+      pgn: '', initialFen: Chess.initial.fen, finalFen: '',
+      playedAt: DateTime.utc(2026), uciMoves: const ['e2e4','e7e5'],
+    ), playerSide: Side.black, metadata: const {'initialSeconds': 60, 'timeControlLabel': '1+1'});
+    var calls = 0;
+    await _show(tester, GameReplayScreen(entry: entry, owner: 'guest',
+      positionLineLoader: (_) async {
+        calls++;
+        return const [MoveAlternative(uci: 'e7e5', san: 'e5', evalWhiteCp: 21, pvUci: ['e7e5'])];
+      }), _FixtureApi(), GlobalKey(), width: 320, height: 568, scale: 1.15);
+    await tester.pumpAndSettle();
+    ChessBoardWidget board() => tester.widget(find.byType(ChessBoardWidget));
+    expect(board().flipped, isTrue);
+    expect(board().board.pieceAt(Square.e2)?.role, Role.pawn);
+    expect(calls, 0);
+    await tester.tap(find.byTooltip('Next move'));
+    await tester.pumpAndSettle();
+    expect(board().board.pieceAt(Square.e4)?.role, Role.pawn);
+    expect(board().board.pieceAt(Square.e2), isNull);
+    final rect = tester.getRect(find.byKey(const ValueKey('history-replay-board')));
+    await tester.tap(find.byTooltip('Previous move'));
+    await tester.pumpAndSettle();
+    expect(board().board.pieceAt(Square.e2)?.role, Role.pawn);
+    expect(tester.getRect(find.byKey(const ValueKey('history-replay-board'))), rect);
+    expect(calls, 0);
+    await tester.tap(find.byTooltip('Next move'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Analysis'));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
+    expect(calls, 1);
+    expect(find.text('+0.21'), findsWidgets);
+    expect(find.textContaining('e5'), findsWidgets);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('analysis cannot start during a real active game', (tester) async {
+    AppUpdateService.setActiveGame(true);
+    addTearDown(() => AppUpdateService.setActiveGame(false));
+    var calls = 0;
+    final entry = GameHistoryEntry(StoredMatchSummary(
+      id: 'blocked', mode: 'Ranked Online', whiteName: 'A', blackName: 'B',
+      result: '1-0', terminationReason: 'resignation', pgn: '', finalFen: '',
+      uciMoves: const ['e2e4'], playedAt: DateTime.utc(2026),
+    ));
+    await _show(tester, GameReplayScreen(entry: entry, owner: 'guest', startAnalysis: true,
+      positionLineLoader: (_) async { calls++; return const []; }), _FixtureApi(), GlobalKey());
+    await tester.pumpAndSettle();
+    expect(calls, 0);
+    expect(find.text('Analysis is disabled during an active game.'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+
+  testWidgets('compact black-side row shows own accuracy and every part opens the game', (tester) async {
+    final entry=GameHistoryEntry(StoredMatchSummary(
+      id: 'black-history', mode: 'Ranked Online', whiteName: 'Opponent display',
+      blackName: 'Self name', result: '0-1', terminationReason: 'resignation',
+      pgn: '', finalFen: '', uciMoves: const ['e2e4','e7e5'], playedAt: DateTime.utc(2026),
+    ), playerSide: Side.black, metadata: const {
+      'historyAccuracyVersion': GameReviewService.accuracyFormulaVersion,
+      'whiteAccuracy': 95.1, 'blackAccuracy': 72.6, 'whiteUsername':'opponent_username',
+      'whiteRatingBefore': 1400, 'timeCategory':'bullet',
+    });
+    var opened=0;
+    await _show(tester, CompactGameHistoryRow(entry: entry, owner:'guest',
+      onTap:()=>opened++), _FixtureApi(), GlobalKey(), width:320, height:568);
+    await tester.pumpAndSettle();
+    expect(find.text('72.6'), findsOneWidget);
+    expect(find.text('95.1'), findsNothing);
+    for(final key in ['history-opponent-name','history-result-badge','history-own-accuracy']) {
+      await tester.tap(find.byKey(ValueKey(key)));
+    }
+    expect(opened,3);
+    expect(tester.takeException(),isNull);
   });
 
 }

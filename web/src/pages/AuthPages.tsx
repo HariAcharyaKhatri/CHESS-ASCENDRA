@@ -1,6 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { ApiError, apiRequest, type AccountRestrictionNotice } from '../services/api';
+import { ApiError, apiRequest, getStoredToken, type AccountRestrictionNotice } from '../services/api';
 import { useAuth } from '../services/authContext';
 import { COUNTRY_NAMES } from '../data/countries';
 import { CountryFlag } from '../components/CountryFlag';
@@ -18,8 +18,31 @@ function buildReturnUrl(params: URLSearchParams): string {
   return qs ? `${next}${next.includes('?') ? '&' : '?'}${qs}` : next;
 }
 
+// A slow auth request may finish after navigation or a sign-in in another
+// tab. Never replace the newer session, even if the original request succeeded.
+function useAuthAttempt() {
+  const mounted = useRef(false);
+  const pending = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  return {
+    begin(expectedToken: string | null) {
+      if (!mounted.current || pending.current || getStoredToken() !== expectedToken) return null;
+      pending.current = true;
+      return {
+        current: () => mounted.current && getStoredToken() === expectedToken,
+        mounted: () => mounted.current,
+        finish: () => { pending.current = false; },
+      };
+    },
+  };
+}
+
 export const LoginPage: React.FC = () => {
-  const { setSession } = useAuth();
+  const { setSession, token } = useAuth();
+  const authAttempt = useAuthAttempt();
   const nav = useNavigate();
   const [params] = useSearchParams();
   const [email, setEmail] = useState('');
@@ -42,12 +65,28 @@ export const LoginPage: React.FC = () => {
   const registerHref = params.toString() ? `/register?${params.toString()}` : '/register';
 
   const submit = async (e: React.FormEvent) => {
-    e.preventDefault(); setErr(null); setRestriction(null); setBusy(true);
+    e.preventDefault();
+    if (busy) return;
+    const attempt = authAttempt.begin(token);
+    if (!attempt) {
+      if (getStoredToken() !== token) setErr('Session changed. Reopen the form to continue.');
+      return;
+    }
+    setErr(null); setRestriction(null); setBusy(true);
     try {
       const data = await apiRequest('/api/v1/auth/login', { method: 'POST', auth: false, body: { email: email.trim(), password } });
+      if (!attempt.current()) return;
       setSession(data.token, data.user);
       nav(buildReturnUrl(params));
-    } catch (e: unknown) { if(e instanceof ApiError && e.code==='ACCOUNT_RESTRICTION')setRestriction(e.restriction??{}); setErr(e instanceof Error?e.message:'Sign in failed.'); } finally { setBusy(false); }
+    } catch (e: unknown) {
+      if (attempt.current()) {
+        if(e instanceof ApiError && e.code==='ACCOUNT_RESTRICTION')setRestriction(e.restriction??{});
+        setErr(e instanceof Error?e.message:'Sign in failed.');
+      }
+    } finally {
+      attempt.finish();
+      if (attempt.mounted()) setBusy(false);
+    }
   };
 
   const handleForgot = async () => {
@@ -107,6 +146,7 @@ export const LoginPage: React.FC = () => {
 
 export const RegisterPage: React.FC = () => {
   const { setSession, user, token } = useAuth();
+  const authAttempt = useAuthAttempt();
   const nav = useNavigate();
   const [params] = useSearchParams();
   const [username, setUsername] = useState('');
@@ -121,10 +161,35 @@ export const RegisterPage: React.FC = () => {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [legalDocs, setLegalDocs] = useState<Array<{ docType: string; version: string; contentHash: string; publicationStatus: string }>>([]);
+  const [legalLoading, setLegalLoading] = useState(true);
+  const [legalError, setLegalError] = useState(false);
+  const [legalRetry, setLegalRetry] = useState(0);
+  const requiredDocs = ['terms_of_service', 'privacy_policy'] as const;
+  const legalAcceptances = requiredDocs.flatMap(docType => {
+    const doc = legalDocs.find(d => d.docType === docType && d.version && /^[a-f0-9]{64}$/i.test(d.contentHash));
+    return doc ? [{docType,version:doc.version,contentHash:doc.contentHash,clientPlatform:'web',appVersion:'1.0.0-web'}] : [];
+  });
+  const legalReady = !legalLoading && !legalError && legalAcceptances.length === requiredDocs.length;
 
   useEffect(() => {
-    apiRequest('/api/v1/legal/documents', { auth: false }).then((d) => setLegalDocs(d.documents ?? [])).catch(() => {});
-  }, []);
+    let cancelled = false;
+    setLegalLoading(true); setLegalError(false); setLegalDocs([]); setAcceptedTerms(false);
+    apiRequest('/api/v1/legal/documents', { auth: false })
+      .then(d => { if (!cancelled) {
+        if (!Array.isArray(d.documents)) throw new Error('Invalid legal documents');
+        const valid = d.documents.filter((doc: any) => doc &&
+          ['terms_of_service','privacy_policy'].includes(doc.docType) &&
+          typeof doc.version === 'string' && doc.version.length > 0 && doc.version.length <= 32 &&
+          typeof doc.contentHash === 'string' && /^[a-f0-9]{64}$/i.test(doc.contentHash));
+        if (!['terms_of_service','privacy_policy'].every(dt => valid.some((doc: any) => doc.docType === dt))) {
+          throw new Error('Invalid legal documents');
+        }
+        setLegalDocs(valid);
+      } })
+      .catch(() => { if (!cancelled) setLegalError(true); })
+      .finally(() => { if (!cancelled) setLegalLoading(false); });
+    return () => { cancelled = true; };
+  }, [legalRetry]);
 
   useEffect(() => {
     const trimmed = username.trim();
@@ -144,23 +209,37 @@ export const RegisterPage: React.FC = () => {
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (busy) return;
+    if (!legalReady) { setErr('Could not verify current terms. Please retry.'); return; }
     if (!acceptedTerms) { setErr('Please check the agreement box first.'); return; }
     if (token && !user) { setErr('Wait for the existing session to be verified before registering, so guest progress is not lost.'); return; }
+    const attempt = authAttempt.begin(token);
+    if (!attempt) {
+      if (getStoredToken() !== token) setErr('Session changed. Reopen the form to continue.');
+      return;
+    }
     setErr(null); setBusy(true);
     try {
-      const data = await apiRequest('/api/v1/auth/register', { method: 'POST', auth: user?.isGuest === true, body: { username: username.trim(), email: email.trim(), password, countryCode: user?.isGuest && countryChoice === null ? undefined : countryCode } });
+      // The backend validates both hashes and records consent with the actual
+      // newly created/upgraded account, before returning a session token.
+      const data = await apiRequest('/api/v1/auth/register', { method: 'POST', auth: user?.isGuest === true, body: {
+        username: username.trim(), email: email.trim(), password,
+        countryCode: user?.isGuest && countryChoice === null ? undefined : countryCode, legalAcceptances,
+      } });
+      if (!attempt.current()) return;
       setSession(data.token, data.user);
-      for (const dt of ['terms_of_service', 'privacy_policy']) {
-        const doc = legalDocs.find((d) => d.docType === dt);
-        if (doc) {
-          await apiRequest('/api/v1/legal/acceptances', {
-            method: 'POST',
-            body: { docType: doc.docType, version: doc.version, contentHash: doc.contentHash, clientPlatform: 'web', appVersion: '1.0.0-web' },
-          }).catch(() => {});
+      nav(buildReturnUrl(params));
+    } catch (e: unknown) {
+      if (attempt.current()) {
+        setErr(e instanceof Error ? e.message : 'Registration failed.');
+        if (e instanceof ApiError && e.code === 'LEGAL_HASH_MISMATCH') {
+          setAcceptedTerms(false); setLegalRetry(v => v + 1);
         }
       }
-      nav(buildReturnUrl(params));
-    } catch (e: any) { setErr(e.message || 'Registration failed.'); } finally { setBusy(false); }
+    } finally {
+      attempt.finish();
+      if (attempt.mounted()) setBusy(false);
+    }
   };
 
   return (
@@ -178,6 +257,8 @@ export const RegisterPage: React.FC = () => {
           </div>
         )}
         {err && <div className="notice notice-error" style={{ marginBottom: 12 }}>{err}</div>}
+        {legalLoading && <p role="status" className="small muted">Loading current terms and privacy policy…</p>}
+        {!legalLoading && !legalReady && <div role="alert" className="notice notice-error">Could not load current terms. <button type="button" className="btn btn-sm" onClick={() => setLegalRetry(v => v + 1)}>Retry</button></div>}
         <form onSubmit={submit} className="grid">
           <div>
             <label className="label" htmlFor="register-username">Username</label>
@@ -205,7 +286,7 @@ export const RegisterPage: React.FC = () => {
           </div>
           <div className="card-elevated small">
             <label style={{ display: 'flex', gap: 10, alignItems: 'flex-start', cursor: 'pointer' }}>
-              <input type="checkbox" checked={acceptedTerms} onChange={(e) => setAcceptedTerms(e.target.checked)} style={{ marginTop: 3 }} />
+              <input type="checkbox" disabled={!legalReady || busy} checked={acceptedTerms} onChange={(e) => setAcceptedTerms(e.target.checked)} style={{ marginTop: 3 }} />
               <span>
                 I agree to the <Link to="/legal/terms_of_service" target="_blank">Terms of Service</Link> and acknowledge the{' '}
                 <Link to="/legal/privacy_policy" target="_blank">Privacy Policy</Link>. See also{' '}
@@ -214,7 +295,7 @@ export const RegisterPage: React.FC = () => {
               </span>
             </label>
           </div>
-          <button className="btn btn-primary btn-lg" type="submit" disabled={busy || !acceptedTerms}>
+          <button className="btn btn-primary btn-lg" type="submit" disabled={busy || !acceptedTerms || !legalReady}>
             {busy ? 'Creating…' : 'Accept & Create Account'}
           </button>
         </form>

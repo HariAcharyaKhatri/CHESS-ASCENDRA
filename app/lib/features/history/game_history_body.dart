@@ -7,6 +7,10 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../domain/models/game_history_entry.dart';
 import '../../shared/widgets/country_flag_widget.dart';
+import '../../shared/widgets/chess_board_widget.dart';
+import '../../shared/widgets/move_strip_widget.dart';
+import '../../domain/chess/chess_game_controller.dart';
+import '../../domain/updates/app_update_service.dart';
 import '../../data/network/api_client.dart';
 import '../../domain/analysis/game_review_service.dart';
 import '../../state/app_state.dart';
@@ -27,6 +31,7 @@ class _GameHistoryBodyState extends ConsumerState<GameHistoryBody> {
   static const _pageSize = 50;
   String? _owner;
   int _generation = 0;
+  int _reviewRefreshRevision = 0;
   int _localOffset = 0;
   int _serverPage = 1;
   bool _moreLocal = true;
@@ -115,7 +120,7 @@ class _GameHistoryBodyState extends ConsumerState<GameHistoryBody> {
         } else {
           final target = widget.publicUserId ?? uid;
           final response = await api.getJson(
-            '/profiles/${Uri.encodeComponent(target)}/matches?page=$_serverPage&limit=$_pageSize',
+            '/profiles/${Uri.encodeComponent(target)}/matches?page=$_serverPage&limit=$_pageSize&historyOnly=true',
           );
           if (!current() || !api.isCurrentAuth(token, revision)) return;
           final rows = response['matches'];
@@ -225,6 +230,11 @@ class _GameHistoryBodyState extends ConsumerState<GameHistoryBody> {
             ],
           ),
         ),
+        Align(alignment: Alignment.centerRight, child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 0, 20, 5),
+          child: Text(widget.publicUserId == null ? 'Your accuracy' : 'Accuracy',
+            style: TextStyle(fontSize: 11, color: Theme.of(context).colorScheme.onSurfaceVariant)),
+        )),
         Expanded(
           child: RefreshIndicator(
             onRefresh: _reset,
@@ -235,23 +245,23 @@ class _GameHistoryBodyState extends ConsumerState<GameHistoryBody> {
               itemBuilder: (context, index) {
                 if (index < entries.length) {
                   final entry = entries[index];
-                  return GameHistoryCard(
-                    api: ref.read(appStateProvider.notifier).apiClient,
-                    entry: entry,
-                    isOwn: widget.publicUserId == null,
-                    currentPlayerCountryCode: app.isGuest ? null : app.countryCode,
-                    onTap: () => Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => GameHistoryDetail(
-                          entry: entry,
-                          owner: owner,
-                          isOwn: widget.publicUserId == null,
+                  return Column(children: [
+                    CompactGameHistoryRow(
+                      key: ValueKey('history-game-${entry.match.id}'),
+                      entry: entry,
+                      owner: owner,
+                      isOwn: widget.publicUserId == null,
+                      refreshRevision: _reviewRefreshRevision,
+                      onTap: () async {
+                        await Navigator.push(context, MaterialPageRoute(builder: (_) => GameReplayScreen(
+                          entry: entry, owner: owner, isOwn: widget.publicUserId == null,
                           onReview: widget.onReview,
-                        ),
-                      ),
+                        )));
+                        if (mounted) setState(() => _reviewRefreshRevision++);
+                      },
                     ),
-                  );
+                    const Divider(height: 1),
+                  ]);
                 }
                 return Padding(
                   padding: const EdgeInsets.all(12),
@@ -286,6 +296,216 @@ class _GameHistoryBodyState extends ConsumerState<GameHistoryBody> {
           ),
         ),
       ],
+    );
+  }
+}
+
+(double?, double?)? validatedHistoryAccuracy(GameHistoryEntry entry, Map raw) {
+    if (raw['source'] == GameReviewService.dartFallbackSource ||
+        raw['accuracyFormulaVersion'] !=
+            GameReviewService.accuracyFormulaVersion ||
+        raw['positions'] is! List) {
+      return null;
+    }
+    final recordedFen = entry.match.initialFen ?? Chess.initial.fen;
+    if (raw['initialFen'] != null && raw['initialFen'] != recordedFen) return null;
+    final rows = raw['positions'] as List;
+    final moves = entry.match.uciMoves;
+    if (moves.isEmpty || rows.length != moves.length) return null;
+    final white = <double>[], black = <double>[];
+    final fenParts =
+        entry.match.initialFen?.split(' ') ?? const <String>[];
+    final initialBlack = fenParts.length > 1 && fenParts[1] == 'b';
+    for (var i = 0; i < rows.length; i++) {
+      final row = rows[i];
+      final side = (i.isEven != initialBlack) ? 'w' : 'b';
+      if (row is! Map ||
+          row['playedUci'] != moves[i] ||
+          row['side'] != side ||
+          row['accuracy'] is! num) {
+        return null;
+      }
+      final accuracy = (row['accuracy'] as num).toDouble();
+      if (!accuracy.isFinite || accuracy < 0 || accuracy > 100) return null;
+      final input = ReviewAccuracyInput.fromJson(row['accuracyInput']);
+      if (input == null || row['depth'] != input.depth ||
+          (input.accuracy - accuracy).abs() > 0.11) { return null; }
+      (side == 'w' ? white : black).add(input.accuracy);
+    }
+    final w = GameReviewService.aggregateStandardAccuracy(white);
+    final b = GameReviewService.aggregateStandardAccuracy(black);
+    bool valid(Object? saved, double? value) => value == null
+        ? saved == null
+        : saved is num && saved.isFinite && (saved - value).abs() <= 0.11;
+    if (!valid(raw['whiteAccuracy'], w) || !valid(raw['blackAccuracy'], b)) {
+      return null;
+    }
+    return (w, b);
+  }
+
+
+/// The same compact row in Home (first four) and the paginated history.
+/// No nested profile or Review buttons: tapping anywhere opens the game.
+class CompactGameHistoryRow extends ConsumerStatefulWidget {
+  final GameHistoryEntry entry;
+  final String owner;
+  final bool isOwn;
+  final VoidCallback onTap;
+  final int refreshRevision;
+  const CompactGameHistoryRow({
+    super.key, required this.entry, required this.owner, required this.onTap,
+    this.isOwn = true, this.refreshRevision = 0,
+  });
+
+  @override
+  ConsumerState<CompactGameHistoryRow> createState() => _CompactGameHistoryRowState();
+}
+
+class _CompactGameHistoryRowState extends ConsumerState<CompactGameHistoryRow> {
+  double? _localAccuracy;
+  int _request = 0;
+  bool _loading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    Future.microtask(_loadLocalAccuracy);
+  }
+
+  @override
+  void didUpdateWidget(covariant CompactGameHistoryRow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.owner != oldWidget.owner || widget.entry.match.id != oldWidget.entry.match.id ||
+        widget.entry.playerSide != oldWidget.entry.playerSide ||
+        widget.refreshRevision != oldWidget.refreshRevision ||
+        widget.entry.playerAccuracy != oldWidget.entry.playerAccuracy ||
+        widget.isOwn != oldWidget.isOwn) {
+      _loadLocalAccuracy();
+    }
+  }
+
+  Future<void> _loadLocalAccuracy() async {
+    if (!mounted) return;
+    final generation = ++_request;
+    final owner = widget.owner;
+    final entry = widget.entry;
+    final notifier = ref.read(appStateProvider.notifier);
+    bool current() => mounted && generation == _request && notifier.localOwnerKey == owner;
+    if (!current()) return;
+    final side = entry.playerSide;
+    if (!widget.isOwn || side == null || entry.playerAccuracy != null) {
+      setState(() { _localAccuracy = null; _loading = false; });
+      return;
+    }
+    final id = owner.startsWith('user:') ? owner.substring(5) : null;
+    final authenticated = notifier.apiClient.authenticatedUserId;
+    if ((id == null && owner != 'guest') || (authenticated != null && authenticated != id)) return;
+    setState(() { _localAccuracy = null; _loading = true; });
+    double? accuracy;
+    try {
+      final db = ref.read(bootstrapProvider).database;
+      final key = 'game-review-v4:${id ?? 'guest'}:${entry.match.id}';
+      for (final suffix in [':full', '']) {
+        final cache = await db.getJson('$key$suffix');
+        if (!current()) return;
+        if (cache == null) continue;
+        final values = validatedHistoryAccuracy(entry, cache);
+        if (values == null) continue;
+        accuracy = side == Side.white ? values.$1 : values.$2;
+        if (accuracy != null) break;
+      }
+    } catch (_) { /* Offline/unavailable cache is not an accuracy score. */ }
+    if (current()) setState(() { _localAccuracy = accuracy; _loading = false; });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final entry = widget.entry;
+    final player = entry.playerSide;
+    final opponent = player?.opposite;
+    final scheme = Theme.of(context).colorScheme;
+    final notifier = ref.read(appStateProvider.notifier);
+    final visible = notifier.localOwnerKey == widget.owner;
+    if (!visible) return const SizedBox.shrink();
+    final category = entry.timeCategory?.toLowerCase();
+    final (icon, categoryColor) = switch (category) {
+      'bullet' => (Icons.rocket_launch_outlined, const Color(0xFFE6B54C)),
+      'blitz' => (Icons.bolt, const Color(0xFFE6B54C)),
+      'rapid' => (Icons.timer_outlined, const Color(0xFF64B985)),
+      'classical' => (Icons.hourglass_bottom, const Color(0xFF81B3DF)),
+      _ => (Icons.sports_esports_outlined, scheme.onSurfaceVariant),
+    };
+    final avatar = opponent == null ? null : entry.avatarFor(opponent);
+    final url = avatar == null ? null : notifier.apiClient.participantAvatarUrl(
+      userId: avatar.id, avatarUrl: avatar.url, avatarVersion: avatar.version, isAi: avatar.isAi,
+    );
+    final name = opponent == null ? '${entry.match.whiteName} vs ${entry.match.blackName}' :
+        entry.participantUsername(opponent);
+    final rating = opponent == null ? null : entry.participantRating(opponent);
+    final country = opponent == null ? null : entry.value(opponent == Side.white ? 'whiteCountryCode' : 'blackCountryCode');
+    final result = entry.relativeResult;
+    final label = switch (result) { 'win' => 'W', 'loss' => 'L', 'draw' => 'D', _ => '–' };
+    final color = switch (result) {
+      'win' => const Color(0xFF65CE93), 'loss' => const Color(0xFFEF7078),
+      _ => scheme.onSurfaceVariant,
+    };
+    final accuracy = entry.playerAccuracy ?? _localAccuracy;
+    final accuracyLabel = accuracy == null ? null : accuracy.toStringAsFixed(1);
+    final isAi = avatar?.isAi == true || (opponent != null && entry.match.botId != null);
+    final avatarFallback = Icon(isAi ? Icons.smart_toy_outlined : Icons.person_outline,
+      size: 20, color: scheme.onSurfaceVariant);
+    return Semantics(
+      button: true,
+      onTap: widget.onTap,
+      excludeSemantics: true,
+      label: 'Open game against $name${rating == null ? "" : " (${rating.round()})"}, ${result ?? entry.score}, ${accuracyLabel == null ? "accuracy not available" : "accuracy $accuracyLabel percent"}',
+      child: InkWell(
+        onTap: widget.onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+          child: Row(children: [
+            Tooltip(message: entry.timeControl ?? entry.timeCategory ?? entry.match.mode,
+              child: Icon(icon, color: categoryColor, size: 23)),
+            const SizedBox(width: 8),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(5),
+              child: SizedBox(width: 34, height: 34,
+                child: ColoredBox(color: scheme.surfaceContainerHighest,
+                  child: url == null ? avatarFallback : Image.network(url,
+                    key: ValueKey(url), fit: BoxFit.cover,
+                    frameBuilder: (_, child, frame, sync) => sync || frame != null ? child : avatarFallback,
+                    errorBuilder: (_, _, _) => avatarFallback))),
+            ),
+            const SizedBox(width: 8),
+            Expanded(child: Text.rich(
+              TextSpan(children: [
+                TextSpan(text: name, style: const TextStyle(fontWeight: FontWeight.w800)),
+                if (rating != null) TextSpan(text: ' (${rating.round()})', style: TextStyle(color: scheme.onSurfaceVariant)),
+                if (country != null) WidgetSpan(alignment: PlaceholderAlignment.middle,
+                  child: Padding(padding: const EdgeInsets.only(left: 4),
+                    child: CountryFlagWidget(countryCode: country, width: 14, height: 10))),
+                if (isAi) TextSpan(text: ' · AI', style: TextStyle(color: scheme.onSurfaceVariant)),
+              ]),
+              key: const ValueKey('history-opponent-name'), maxLines: 2,
+              overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13),
+            )),
+            const SizedBox(width: 5),
+            Container(key: const ValueKey('history-result-badge'), width: 24, height: 24,
+              alignment: Alignment.center, decoration: BoxDecoration(
+                color: color.withValues(alpha: .16), borderRadius: BorderRadius.circular(5)),
+              child: Text(label, style: TextStyle(color: color, fontWeight: FontWeight.w900, fontSize: 12))),
+            const SizedBox(width: 7),
+            SizedBox(width: 54, child: Center(child: accuracyLabel != null
+                ? Text(accuracyLabel, key: const ValueKey('history-own-accuracy'),
+                    maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700))
+                : _loading ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                : Container(key: const ValueKey('history-review-indicator'),
+                    width: 39, height: 36, alignment: Alignment.center,
+                    decoration: BoxDecoration(color: scheme.primaryContainer, borderRadius: BorderRadius.circular(7)),
+                    child: Icon(Icons.star_rounded, size: 21, color: scheme.onPrimaryContainer)))),
+          ]),
+        ),
+      ),
     );
   }
 }
@@ -386,8 +606,8 @@ class GameHistoryCard extends StatelessWidget {
   }
 }
 
-/// Shared identity row for Recent Games and full history. Profile links use
-/// recorded IDs, never a guess from a display name.
+/// Identity row inside replay and game details. Only these detail views link to
+/// profiles; compact history rows always open the game.
 class HistoryPlayerLabel extends StatelessWidget {
   final GameHistoryEntry entry;
   final Side side;
@@ -488,6 +708,410 @@ class HistoryPlayerLabel extends StatelessWidget {
   }
 }
 
+/// Read-only, engine-free replay by default. Analysis evaluates only the
+/// selected recorded position, never changes the original game or its review.
+class GameReplayScreen extends ConsumerStatefulWidget {
+  final GameHistoryEntry entry;
+  final String owner;
+  final OpenHistoryReview? onReview;
+  final bool isOwn;
+  final bool startAnalysis;
+  final bool startAtEnd;
+  final Future<List<MoveAlternative>> Function(String fen)? positionLineLoader;
+  const GameReplayScreen({
+    super.key,
+    required this.entry,
+    required this.owner,
+    this.onReview,
+    this.isOwn = true,
+    this.startAnalysis = false,
+    this.startAtEnd = false,
+    this.positionLineLoader,
+  });
+
+  @override
+  ConsumerState<GameReplayScreen> createState() => _GameReplayScreenState();
+}
+
+class _GameReplayScreenState extends ConsumerState<GameReplayScreen> {
+  ChessGameController? _timeline;
+  ChessGameController? _branch;
+  int _ply = 0, _branchPly = 0;
+  late bool _flipped, _analysis;
+  bool _running = false, _queued = false, _loadingLines = false;
+  int _generation = 0;
+  Timer? _debounce;
+  List<MoveAlternative> _lines = const [];
+  String? _lineError;
+
+  bool get _sameOwner => mounted &&
+      ref.read(appStateProvider.notifier).localOwnerKey == widget.owner;
+  bool get _canAnalyze => _sameOwner && !AppUpdateService.isInActiveGame;
+  String get _fen {
+    final branch = _branch;
+    return branch == null
+        ? _timeline!.fenHistory[_ply]
+        : branch.fenHistory[_branchPly];
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _flipped = widget.entry.playerSide == Side.black;
+    _analysis = widget.startAnalysis;
+    try {
+      final match = widget.entry.match;
+      var initialFen = match.initialFen ?? Chess.initial.fen;
+      var ucis = match.uciMoves;
+      // Some old records retained a PGN but no UCI array. Recover only the
+      // legal recorded mainline, never invent missing moves.
+      if (ucis.isEmpty && match.pgn.trim().isNotEmpty) {
+        final pgn = PgnGame.parsePgn(match.pgn);
+        Position position = match.initialFen?.isNotEmpty == true
+            ? Chess.fromSetup(Setup.parseFen(initialFen)) : PgnGame.startingPosition(pgn.headers);
+        initialFen = position.fen;
+        final recovered = <String>[];
+        for (final node in pgn.moves.mainline()) {
+          final move = position.parseSan(node.san);
+          if (move is! NormalMove || !position.isLegal(move)) {
+            throw const FormatException('Illegal recorded PGN move');
+          }
+          recovered.add(ChessGameController.toStandardUci(position, move));
+          position = position.playUnchecked(move);
+        }
+        ucis = recovered;
+      }
+      final game = ChessGameController(initialFen: initialFen);
+      for (final uci in ucis) {
+        if (!game.playUci(uci)) throw const FormatException('Illegal recorded move');
+      }
+      final recordedPlies = widget.entry.number('totalPlies')?.toInt();
+      if ((recordedPlies != null && game.moves.length != recordedPlies) ||
+          (game.moves.isEmpty && widget.entry.score != '*' && match.pgn.trim().isEmpty)) {
+        throw const FormatException('Incomplete replay');
+      }
+      _timeline = game;
+      _ply = widget.startAtEnd ? game.moves.length : 0;
+    } catch (_) {
+      _timeline = null;
+    }
+    if (_analysis && _timeline != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _scheduleAnalysis();
+      });
+    }
+  }
+
+  void _scheduleAnalysis() {
+    _debounce?.cancel();
+    _queued = false;
+    final generation = ++_generation;
+    if (!_analysis || !_canAnalyze || _timeline == null) {
+      setState(() {
+        _lines = const [];
+        _loadingLines = false;
+        _lineError = _analysis ? 'Analysis is unavailable during an active game.' : null;
+      });
+      return;
+    }
+    final fen = _fen;
+    final position = Chess.fromSetup(Setup.parseFen(fen));
+    setState(() {
+      _lines = const [];
+      _lineError = null;
+      _loadingLines = !position.isGameOver;
+    });
+    if (position.isGameOver) return;
+    _debounce = Timer(const Duration(milliseconds: 250), () {
+      if (!mounted || generation != _generation) return;
+      if (_running) {
+        _queued = true;
+        return;
+      }
+      unawaited(_loadLines(fen, generation));
+    });
+  }
+
+  Future<void> _loadLines(String fen, int generation) async {
+    if (!_canAnalyze || !_analysis || generation != _generation) {
+      if (mounted && generation == _generation) {
+        setState(() => _loadingLines = false);
+      }
+      return;
+    }
+    _running = true;
+    bool current() => _canAnalyze && _analysis && generation == _generation && _fen == fen;
+    try {
+      final load = widget.positionLineLoader;
+      final lines = await (load != null ? load(fen) : GameReviewService.analyzePositionLines(
+        fen: fen, isActiveRankedGame: AppUpdateService.isInActiveGame, lineCount: 2,
+      ));
+      if (current()) setState(() {
+        _lines = lines;
+        _lineError = lines.isEmpty ? 'Engine lines unavailable. Tap Retry.' : null;
+      });
+    } catch (_) {
+      if (current()) setState(() => _lineError = 'Could not analyze this position. Tap Retry.');
+    } finally {
+      _running = false;
+      if (current()) setState(() => _loadingLines = false);
+      if (_queued && mounted) {
+        _queued = false;
+        _scheduleAnalysis();
+      }
+    }
+  }
+
+  void _seek(int ply) {
+    final timeline = _timeline;
+    if (timeline == null) return;
+    setState(() {
+      _branch = null;
+      _ply = ply.clamp(0, timeline.moves.length);
+    });
+    if (_analysis) _scheduleAnalysis();
+  }
+
+  void _step(int delta) {
+    final branch = _branch;
+    if (branch == null) {
+      _seek(_ply + delta);
+      return;
+    }
+    setState(() => _branchPly = (_branchPly + delta).clamp(0, branch.moves.length));
+    _scheduleAnalysis();
+  }
+
+  void _explore(MoveAlternative alternative) {
+    if (!_canAnalyze || _branch != null) return;
+    try {
+      final branch = ChessGameController(initialFen: _fen);
+      for (final uci in alternative.pvUci.isEmpty ? [alternative.uci] : alternative.pvUci) {
+        if (!branch.playUci(uci)) break;
+      }
+      if (branch.moves.isEmpty) return;
+      setState(() {
+        _branch = branch;
+        _branchPly = 1;
+      });
+      _scheduleAnalysis();
+    } catch (_) { /* Keep the recorded position for an invalid engine line. */ }
+  }
+
+  String _lineLabel(MoveAlternative line) {
+    if (line.mateInWhite != null) return 'M${line.mateInWhite}';
+    return '${line.evalWhiteCp >= 0 ? '+' : ''}${(line.evalWhiteCp / 100).toStringAsFixed(2)}';
+  }
+
+  String _lineMoves(MoveAlternative line) {
+    final game = ChessGameController(initialFen: _fen);
+    for (final uci in line.pvUci.isEmpty ? [line.uci] : line.pvUci) {
+      if (!game.playUci(uci)) break;
+    }
+    return List.generate(game.moves.length, game.moveLabelAt).join('  ');
+  }
+
+  Future<void> _copyPgn() async {
+    final pgn = widget.entry.exportPgn;
+    if (pgn == null || !_sameOwner) return;
+    await Clipboard.setData(ClipboardData(text: pgn));
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('PGN copied')));
+    }
+  }
+
+  void _openDetails() {
+    Navigator.push(context, MaterialPageRoute(builder: (_) => GameHistoryDetail(
+      entry: widget.entry, owner: widget.owner, isOwn: widget.isOwn,
+      onReview: widget.onReview,
+    )));
+  }
+
+  @override
+  void dispose() {
+    _generation++;
+    _debounce?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final app = ref.watch(appStateProvider);
+    final boot = ref.watch(bootstrapProvider);
+    if (!_sameOwner) return const Scaffold(body: Center(child: Text('Account changed. Reopen game history.')));
+    final entry = widget.entry;
+    final timeline = _timeline;
+    final scheme = Theme.of(context).colorScheme;
+    final mayAnalyze = _canAnalyze && timeline != null;
+    final canReview = mayAnalyze && entry.match.uciMoves.isNotEmpty;
+    final branch = _branch;
+    final index = branch == null ? _ply : _branchPly;
+    final moves = branch?.moves ?? timeline?.moves ?? const <MoveRecord>[];
+    final last = index > 0 ? moves[index - 1] : null;
+    final pos = timeline == null ? null : Chess.fromSetup(Setup.parseFen(_fen));
+    final theme = boot.config.themeFor(app.cosmetics.equippedBoardThemeId, highContrast: app.highContrast);
+    final bot = entry.match.botId == null ? null : boot.config.botById(entry.match.botId!);
+    final fallback = app.cosmetics.equippedPieceSetId;
+    final bottom = _flipped ? Side.black : Side.white;
+    Widget player(Side side) {
+      final initial = entry.number('initialSeconds');
+      final clockMs = branch != null || initial == null || initial <= 0
+          ? null
+          : index == 0 ? initial * 1000
+          : index == timeline?.moves.length
+              ? entry.number(side == Side.white ? 'whiteTimeMs' : 'blackTimeMs')
+              : null;
+      final seconds = clockMs == null ? null : (clockMs / 1000).ceil().clamp(0, 86400);
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+        child: Row(children: [
+          Expanded(child: HistoryPlayerLabel(entry: entry, side: side, isOwn: widget.isOwn,
+            api: ref.read(appStateProvider.notifier).apiClient, compact: true,
+            currentPlayerCountryCode: app.isGuest ? null : app.countryCode)),
+          if (initial != null && initial > 0) Container(
+            width: 72,
+            alignment: Alignment.center,
+            margin: const EdgeInsets.only(left: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 5),
+            decoration: BoxDecoration(color: scheme.surfaceContainerHighest, borderRadius: BorderRadius.circular(6)),
+            child: Text(seconds == null ? '—' : '${seconds ~/ 60}:${(seconds % 60).toString().padLeft(2, '0')}',
+              maxLines: 1, overflow: TextOverflow.ellipsis,
+              semanticsLabel: seconds == null ? 'Clock not recorded for this move' : null,
+              style: const TextStyle(fontWeight: FontWeight.bold)),
+          ),
+        ]),
+      );
+    }
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(_analysis ? 'Analysis' : 'Game replay'),
+        actions: [
+          PopupMenuButton<String>(
+            tooltip: 'Game options',
+            onSelected: (item) {
+              if (item == 'pgn') unawaited(_copyPgn());
+              if (item == 'flip') setState(() => _flipped = !_flipped);
+              if (item == 'details') _openDetails();
+            },
+            itemBuilder: (_) => [
+              const PopupMenuItem(value: 'details', child: Text('Game details')),
+              PopupMenuItem(value: 'pgn', enabled: entry.exportPgn != null, child: const Text('Copy PGN')),
+              const PopupMenuItem(value: 'flip', child: Text('Flip board')),
+            ],
+          ),
+        ],
+      ),
+      body: SafeArea(child: timeline == null || pos == null
+          ? Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
+              const Text('Full replay unavailable for this game.'),
+              TextButton(onPressed: _openDetails, child: const Text('Game details')),
+            ]))
+          : LayoutBuilder(builder: (context, constraints) {
+            final boardSize = (constraints.maxHeight - (_analysis ? 278.0 : 180.0))
+                .clamp(0.0, constraints.maxWidth).toDouble();
+            return Column(children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 3, 12, 3),
+                child: Text('${entry.match.mode} · ${entry.timeControl ?? "Unknown time control"} · ${entry.score}',
+                  maxLines: 1, overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
+              ),
+              if (_analysis)
+                SizedBox(height: 102, child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  child: !mayAnalyze ? const Center(child: Text('Analysis is disabled during an active game.'))
+                    : _loadingLines ? const Center(child: Text('Analyzing position…'))
+                    : _lineError != null ? Center(child: TextButton(onPressed: _scheduleAnalysis, child: Text(_lineError!)))
+                    : _lines.isEmpty ? Center(child: Text(pos.isCheckmate ? 'Checkmate' : 'No further lines'))
+                    : Column(children: [
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 3),
+                          child: LayoutBuilder(builder: (_, box) {
+                            final best = _lines.first;
+                            final white = best.mateInWhite != null
+                                ? (best.mateInWhite! > 0 ? 1.0 : 0.0)
+                                : (0.5 + best.evalWhiteCp / 2000.0).clamp(.04, .96);
+                            return Semantics(label: 'White evaluation ${_lineLabel(best)}',
+                              child: Container(height: 20, decoration: BoxDecoration(
+                                color: const Color(0xff363a3c), borderRadius: BorderRadius.circular(4)),
+                                clipBehavior: Clip.antiAlias,
+                                child: Stack(children: [
+                                  Align(alignment: _flipped ? Alignment.centerRight : Alignment.centerLeft,
+                                    child: Container(width: box.maxWidth * white, color: Colors.white)),
+                                  Center(child: Container(color: scheme.surface, padding: const EdgeInsets.symmetric(horizontal: 5),
+                                    child: Text(_lineLabel(best), style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)))),
+                                ]),
+                              ),
+                            );
+                          }),
+                        ),
+                        for (final line in _lines.take(2))
+                          Expanded(child: InkWell(
+                            onTap: branch == null ? () => _explore(line) : null,
+                            child: Row(children: [
+                              SizedBox(width: 55, child: Text(_lineLabel(line), style: const TextStyle(fontWeight: FontWeight.bold))),
+                              Expanded(child: Text(_lineMoves(line), maxLines: 1, overflow: TextOverflow.ellipsis)),
+                            ]),
+                          )),
+                      ]),
+                ))
+              else
+                TopMoveStrip(moves: timeline.moves, labelAt: timeline.moveLabelAt,
+                  activeIndex: _ply - 1, onTapMove: (i) => _seek(i + 1)),
+              Expanded(child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  player(bottom.opposite),
+                  Flexible(child: Center(child: SizedBox(
+                    key: const ValueKey('history-replay-board'),
+                    width: boardSize, height: boardSize,
+                    child: ChessBoardWidget(
+                      board: pos.board, sideToMove: pos.turn, resolver: boot.resolver,
+                      whiteArmyId: entry.match.whiteArmyId ?? (bot != null && entry.match.whiteName == bot.kingName ? bot.armyId : fallback),
+                      blackArmyId: entry.match.blackArmyId ?? (bot != null && entry.match.blackName == bot.kingName ? bot.armyId : fallback),
+                      boardTheme: theme, flipped: _flipped, interactive: false,
+                      showCoordinates: app.showCoordinates, externalCoordinates: true,
+                      reducedMotion: app.reducedMotion, showLegalHighlights: false,
+                      lastFrom: last?.from, lastTo: last?.to,
+                      checkedKingSquare: pos.isCheck ? pos.board.kingOf(pos.turn) : null,
+                      legalDestinationsFor: (_) => const {}, isPromotionMove: (_, _) => false,
+                    ),
+                  ))),
+                  player(bottom),
+                ],
+              )),
+              if (branch != null)
+                TextButton(onPressed: () => _seek(_ply), child: const Text('Return to recorded game'))
+              else
+                Text(index == 0 ? 'Starting position' : timeline.moveLabelAt(index - 1),
+                  style: const TextStyle(fontWeight: FontWeight.bold)),
+              if (_analysis)
+                TopMoveStrip(moves: moves, labelAt: branch?.moveLabelAt ?? timeline.moveLabelAt,
+                  activeIndex: index - 1, onTapMove: (i) {
+                    if (branch == null) { _seek(i + 1); }
+                    else { setState(() => _branchPly = i + 1); _scheduleAnalysis(); }
+                  }),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(6, 4, 6, 8),
+                child: Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
+                  IconButton(tooltip: 'Game details', onPressed: _openDetails, icon: const Icon(Icons.info_outline)),
+                  if (widget.onReview != null && timeline.moves.isNotEmpty)
+                    IconButton(tooltip: 'Game Review', onPressed: canReview ? () { if (_canAnalyze) widget.onReview!(entry); } : null,
+                      icon: const Icon(Icons.star_outline)),
+                  IconButton(tooltip: _analysis ? 'Game replay' : 'Analysis', onPressed: mayAnalyze || _analysis ? () {
+                    setState(() { _analysis = !_analysis; _branch = null; });
+                    _scheduleAnalysis();
+                  } : null, icon: Icon(_analysis ? Icons.grid_on : Icons.analytics_outlined)),
+                  IconButton(tooltip: 'Previous move', onPressed: index > 0 ? () => _step(-1) : null, icon: const Icon(Icons.chevron_left)),
+                  IconButton(tooltip: 'Next move', onPressed: index < moves.length ? () => _step(1) : null, icon: const Icon(Icons.chevron_right)),
+                ]),
+              ),
+            ]);
+          })),
+    );
+  }
+}
+
 class GameHistoryDetail extends ConsumerStatefulWidget {
   final GameHistoryEntry entry;
   final String owner;
@@ -513,46 +1137,6 @@ class _GameHistoryDetailState extends ConsumerState<GameHistoryDetail> {
     Future.microtask(_loadAccuracy);
   }
 
-  (double?, double?)? _validatedAccuracy(Map raw) {
-    if (raw['source'] == GameReviewService.dartFallbackSource ||
-        raw['accuracyFormulaVersion'] !=
-            GameReviewService.accuracyFormulaVersion ||
-        raw['positions'] is! List) {
-      return null;
-    }
-    final rows = raw['positions'] as List;
-    final moves = widget.entry.match.uciMoves;
-    if (moves.isEmpty || rows.length != moves.length) return null;
-    final white = <double>[], black = <double>[];
-    final fenParts =
-        widget.entry.match.initialFen?.split(' ') ?? const <String>[];
-    final initialBlack = fenParts.length > 1 && fenParts[1] == 'b';
-    for (var i = 0; i < rows.length; i++) {
-      final row = rows[i];
-      final side = (i.isEven != initialBlack) ? 'w' : 'b';
-      if (row is! Map ||
-          row['playedUci'] != moves[i] ||
-          row['side'] != side ||
-          row['accuracy'] is! num) {
-        return null;
-      }
-      final accuracy = (row['accuracy'] as num).toDouble();
-      if (!accuracy.isFinite || accuracy < 0 || accuracy > 100) return null;
-      final input = ReviewAccuracyInput.fromJson(row['accuracyInput']);
-      if (input == null || row['depth'] != input.depth ||
-          (input.accuracy - accuracy).abs() > 0.11) { return null; }
-      (side == 'w' ? white : black).add(input.accuracy);
-    }
-    final w = GameReviewService.aggregateStandardAccuracy(white);
-    final b = GameReviewService.aggregateStandardAccuracy(black);
-    bool valid(Object? saved, double? value) => value == null
-        ? saved == null
-        : saved is num && saved.isFinite && (saved - value).abs() <= 0.11;
-    if (!valid(raw['whiteAccuracy'], w) || !valid(raw['blackAccuracy'], b)) {
-      return null;
-    }
-    return (w, b);
-  }
 
   Future<void> _loadAccuracy() async {
     final notifier = ref.read(appStateProvider.notifier);
@@ -574,7 +1158,7 @@ class _GameHistoryDetailState extends ConsumerState<GameHistoryDetail> {
               'game-review-v4:${uid ?? 'guest'}:${widget.entry.match.id}',
             );
         if (cached != null) {
-          final valid = _validatedAccuracy(cached);
+          final valid = validatedHistoryAccuracy(widget.entry, cached);
           if (valid != null) {
             w = valid.$1;
             b = valid.$2;
@@ -593,7 +1177,7 @@ class _GameHistoryDetailState extends ConsumerState<GameHistoryDetail> {
           }
           final review = res['preferred'] ?? res['full'] ?? res['normal'];
           if (review is Map) {
-            final valid = _validatedAccuracy(review);
+            final valid = validatedHistoryAccuracy(widget.entry, review);
             if (valid != null) {
               w = valid.$1;
               b = valid.$2;

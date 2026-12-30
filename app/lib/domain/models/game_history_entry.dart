@@ -49,6 +49,20 @@ class GameHistoryEntry {
   int? get durationSeconds => number('durationSeconds')?.toInt();
   String? get status => value('status');
   String? get reviewStatus => value('reviewStatus');
+  /// History always shows the accuracy of the record's player, never the opponent.
+  double? get playerAccuracy {
+    if (playerSide == null || value('historyAccuracyVersion') != GameReviewService.accuracyFormulaVersion) return null;
+    final raw = number(playerSide == Side.white ? 'whiteAccuracy' : 'blackAccuracy');
+    return raw == null || !raw.isFinite || raw < 0 || raw > 100 ? null : raw.toDouble();
+  }
+
+  String participantUsername(Side side) =>
+      value(side == Side.white ? 'whiteUsername' : 'blackUsername') ??
+      (side == Side.white ? match.whiteName : match.blackName);
+  num? participantRating(Side side) =>
+      number(side == Side.white ? 'whiteRatingAfter' : 'blackRatingAfter') ??
+      number(side == Side.white ? 'whiteRatingBefore' : 'blackRatingBefore');
+
   String get score {
     final raw = value('outcome') ?? match.result;
     switch (raw) {
@@ -67,13 +81,10 @@ class GameHistoryEntry {
     if (playerSide != null && (raw == 'win' || raw == 'loss')) {
       return (raw == 'win') == (playerSide == Side.white) ? '1-0' : '0-1';
     }
-    final pgnScore = RegExp(r'\[Result "(1-0|0-1|1/2-1/2|\*)"\]')
+    final pgnScore = RegExp(r'\[Result\s+"(1-0|0-1|1/2-1/2|\*)"\]')
         .firstMatch(match.pgn)
         ?.group(1);
     if (pgnScore != null) return pgnScore;
-    if (playerSide != null && (raw == 'win' || raw == 'loss')) {
-      return (raw == 'win') == (playerSide == Side.white) ? '1-0' : '0-1';
-    }
     return '—';
   }
 
@@ -202,6 +213,7 @@ class GameHistoryEntry {
       // inherit an erroneous local ID during merge. Campaign botIds aren't AI profiles.
       return {
         '${color}UserId': ai ? null : identity(row['${color}UserId']) ?? participantId,
+        if (p is Map && identity(p['username']) != null) '${color}Username': identity(p['username']),
         '${color}AiIdentityId': ai ? participantId : null,
         '${color}CountryCode': p is Map ? p['countryCode'] : null,
         '${color}AvatarVersion': ai || p is! Map ? null : p['avatarVersion'],
@@ -211,12 +223,17 @@ class GameHistoryEntry {
     final metadata = <String, dynamic>{
       ...recordedProfile('white'),
       ...recordedProfile('black'),
+      'historyAccuracyVersion': row['historyAccuracyVersion'],
+      'whiteAccuracy': row['whiteAccuracy'],
+      'blackAccuracy': row['blackAccuracy'],
       for (final key in [
         'status',
         'createdAt',
         'completedAt',
         'initialSeconds',
         'incrementSeconds',
+        'whiteTimeMs',
+        'blackTimeMs',
         'timeControlLabel',
         'timeCategory',
         'openingName',
@@ -224,6 +241,7 @@ class GameHistoryEntry {
         'outcome',
         'totalPlies',
         'reviewStatus',
+        'historyAccuracyVersion',
         'durationSeconds',
         'ratingScope',
         'ratingSystem',

@@ -4,6 +4,7 @@ import 'package:chess_ascendra/data/local/app_database.dart';
 import 'package:chess_ascendra/shared/widgets/country_flag_widget.dart';
 import 'package:chess_ascendra/domain/models/bot_model.dart';
 import 'package:chess_ascendra/domain/models/game_history_entry.dart';
+import 'package:chess_ascendra/domain/analysis/game_review_service.dart';
 import 'package:dartchess/dartchess.dart';
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -29,6 +30,28 @@ StoredMatchSummary sample(
 );
 
 void main() {
+  test('compact history accuracy is always the record player side and current formula', () {
+    final metadata = <String, dynamic>{
+      'historyAccuracyVersion': GameReviewService.accuracyFormulaVersion,
+      'whiteAccuracy': 81.8, 'blackAccuracy': 67.4,
+    };
+    final match = sample('accuracy');
+    expect(GameHistoryEntry(match, metadata: metadata, playerSide: Side.white).playerAccuracy, 81.8);
+    expect(GameHistoryEntry(match, metadata: metadata, playerSide: Side.black).playerAccuracy, 67.4);
+    expect(GameHistoryEntry(match, metadata: metadata).playerAccuracy, isNull);
+    expect(GameHistoryEntry(match, metadata: {...metadata, 'historyAccuracyVersion': 'legacy'}, playerSide: Side.white).playerAccuracy, isNull);
+    expect(GameHistoryEntry(match, metadata: {...metadata, 'blackAccuracy': 101}, playerSide: Side.black).playerAccuracy, isNull);
+  });
+
+  test('legacy record with unknown relative result uses its real PGN result', () {
+    final summary = StoredMatchSummary(
+      id: 'legacy', mode: 'Ranked Online', whiteName: 'A', blackName: 'B',
+      result: 'unknown', terminationReason: 'resignation', pgn: '[Result   "0-1"]',
+      finalFen: '', uciMoves: const ['e2e4'], playedAt: DateTime.utc(2026),
+    );
+    expect(GameHistoryEntry(summary).score, '0-1');
+  });
+
   test('server row preserves game result, exact rating, date, opening, moves and side', () {
     final entry = GameHistoryEntry.fromServer({
       'id': 'x',

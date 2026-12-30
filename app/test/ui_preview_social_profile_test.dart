@@ -136,6 +136,29 @@ class _PreviewNotifier extends AppStateNotifier {
 
   @override
   Future<bool> refreshServerProfile({bool syncAiOutbox = true}) async => true;
+
+  // UI fixture does not initialize the real notifier's persistence internals.
+  // Return the same recorded summary shape without writing to a real account.
+  @override
+  StoredMatchSummary recordPassAndPlayMatch({
+    required String result,
+    required String terminationReason,
+    required String pgn,
+    String? initialFen,
+    required String finalFen,
+    required List<String> uciMoves,
+    String? whiteArmyId,
+    String? blackArmyId,
+    Map<String, dynamic> historyMetadata = const {},
+  }) {
+    final summary = StoredMatchSummary(id: 'fixture-pass-and-play', mode: 'Pass & Play',
+      whiteName: 'White Player', blackName: 'Black Player', result: result,
+      terminationReason: terminationReason, pgn: pgn, initialFen: initialFen,
+      finalFen: finalFen, uciMoves: uciMoves, whiteArmyId: whiteArmyId,
+      blackArmyId: blackArmyId, historyMetadata: historyMetadata, playedAt: DateTime.utc(2026));
+    state = state.copyWith(matchHistory: [summary, ...state.matchHistory]);
+    return summary;
+  }
 }
 
 Future<void> _capture(
@@ -441,6 +464,37 @@ void main() {
       expect(board().flipped, isFalse);
     });
   }
+
+  testWidgets('completed local game replaces live draw/resign with postgame actions', (tester) async {
+    await _show(tester, const GameplayScreen(config: GameplayConfig(mode: GameModeType.passAndPlay)),
+      _FixtureApi(), GlobalKey());
+    await tester.pumpAndSettle();
+    for (final move in [(Square.f2, Square.f3), (Square.e7, Square.e5),
+      (Square.g2, Square.g4), (Square.d8, Square.h4)]) {
+      final board = tester.widget<ChessBoardWidget>(find.byType(ChessBoardWidget));
+      board.onMove!(move.$1, move.$2, null);
+      // The checked king keeps its pulse animation after checkmate.
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 2));
+    }
+    await tester.pump(const Duration(seconds: 2));
+    await tester.tap(find.byTooltip('Close result'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Result'), findsOneWidget);
+    expect(find.text('Review'), findsOneWidget);
+    expect(find.text('Analysis'), findsOneWidget);
+    expect(find.text('Draw'), findsNothing);
+    expect(find.text('Resign'), findsNothing);
+    expect(find.text('View Result'), findsNothing);
+    await tester.tap(find.byTooltip('Game options'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Copy PGN'), findsOneWidget);
+    expect(find.text('Undo'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
 
   testWidgets('Compact 320x568 local gameplay keeps players beside stable board and controls reachable', (tester) async {
     final boundary=GlobalKey(); final api=_FixtureApi();

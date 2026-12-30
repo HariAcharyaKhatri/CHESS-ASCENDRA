@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/services.dart';
 import 'package:dartchess/dartchess.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -11,6 +12,8 @@ import '../../domain/ai/chess_ai_engine.dart';
 import '../../domain/analysis/game_review_service.dart';
 import '../../domain/chess/chess_game_controller.dart';
 import '../../domain/models/bot_model.dart';
+import '../../domain/models/game_history_entry.dart';
+import '../history/game_history_body.dart';
 import '../../domain/models/country_catalog.dart';
 import '../../domain/progression/progression_engine.dart';
 import '../../domain/relics/relic_system.dart';
@@ -24,6 +27,7 @@ import '../../shared/widgets/country_flag_widget.dart';
 import '../../shared/widgets/move_strip_widget.dart';
 import '../../shared/widgets/piece_asset_widget.dart';
 import '../../shared/widgets/post_game_result_modal.dart';
+import '../../shared/widgets/post_game_actions.dart';
 import '../../state/app_state.dart';
 import '../armies/army_screens.dart';
 import '../review/review_screen.dart';
@@ -1002,6 +1006,8 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       'createdAt': _localMatchStartedAt.toIso8601String(),
       'initialSeconds': widget.config.timeControl.initialSeconds,
       'incrementSeconds': widget.config.timeControl.incrementSeconds,
+      if (widget.config.timeControl.initialSeconds > 0) 'whiteTimeMs': _whiteMs,
+      if (widget.config.timeControl.initialSeconds > 0) 'blackTimeMs': _blackMs,
       'timeControlLabel': widget.config.timeControl.label,
       'timeCategory': widget.config.timeControl.category.name,
       if (!widget.config.isPassAndPlay) 'playerColor': _playerSide == Side.white ? 'white' : 'black',
@@ -1263,6 +1269,32 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     return original;
   }
 
+  StoredMatchSummary? _completedReviewSummary() {
+    final summary = _lastCompletedSummary;
+    if (summary == null || !mounted || AppUpdateService.isInActiveGame ||
+        ref.read(appStateProvider.notifier).localOwnerKey != _matchOwner) return null;
+    return widget.config.isOnlineAi ? _currentAiSummary(ref.read(appStateProvider), summary) : summary;
+  }
+
+  void _openCompletedReview() {
+    final summary = _completedReviewSummary();
+    if (summary == null || summary.uciMoves.isEmpty) return;
+    Navigator.push(context, MaterialPageRoute(builder: (_) => GameReviewScreen(
+      match: summary, playerSide: widget.config.isPassAndPlay ? null : _playerSide,
+    )));
+  }
+
+  void _openCompletedAnalysis() {
+    final summary = _completedReviewSummary();
+    if (summary == null || summary.uciMoves.isEmpty) return;
+    final entry = GameHistoryEntry(summary, metadata: summary.historyMetadata,
+      playerSide: widget.config.isPassAndPlay ? null : _playerSide);
+    Navigator.push(context, MaterialPageRoute(builder: (_) => GameReplayScreen(
+      entry: entry, owner: _matchOwner, startAnalysis: true,
+      onReview: (_) => _openCompletedReview(),
+    )));
+  }
+
   void _openResultModal() {
     final resultData = _lastResultData;
     final matchForReview = _lastCompletedSummary;
@@ -1273,15 +1305,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       context,
       data: resultData,
       skipAnimation: skipAnimation,
-      onGameReview: () {
-        if (widget.config.isOnlineAi && ref.read(appStateProvider.notifier).localOwnerKey != _matchOwner) return;
-        final review = widget.config.isOnlineAi
-            ? _currentAiSummary(ref.read(appStateProvider), matchForReview) : matchForReview;
-        Navigator.push(
-          context,
-          MaterialPageRoute(builder: (_) => GameReviewScreen(match: review)),
-        );
-      },
+      onGameReview: _openCompletedReview,
       onRematch: () => setState(_initMatch),
       rematchLabel: resultData.isCampaign && resultData.isVictory != true ? 'Retry' : 'Rematch',
       continueLabel: _lastHasNewJump ? 'Next Opponent' : 'Kingdom Map',
@@ -1363,6 +1387,29 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
                 color: _showVoicePanel ? AscendraColors.success : null,
               ),
               onPressed: _toggleVoicePanel,
+            ),
+          if (_game.isGameOver)
+            PopupMenuButton<String>(
+              tooltip: 'Game options',
+              onSelected: (value) {
+                if (value == 'flip') setState(() => _flipped = !_flipped);
+                if (value == 'undo') _undo();
+                if (value == 'pgn') {
+                  final summary = _completedReviewSummary();
+                  final pgn = summary == null ? null : GameHistoryEntry(summary,
+                    metadata: summary.historyMetadata,
+                    playerSide: widget.config.isPassAndPlay ? null : _playerSide).exportPgn;
+                  if (pgn != null) {
+                    unawaited(Clipboard.setData(ClipboardData(text: pgn)));
+                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('PGN copied')));
+                  }
+                }
+              },
+              itemBuilder: (_) => [
+                PopupMenuItem(value: 'pgn', enabled: _lastCompletedSummary != null, child: const Text('Copy PGN')),
+                const PopupMenuItem(value: 'flip', child: Text('Flip board')),
+                if (widget.config.allowUndo) const PopupMenuItem(value: 'undo', child: Text('Undo')),
+              ],
             ),
           if (!widget.config.isPassAndPlay && !widget.config.isOnlineAi && (widget.config.isPractice || (gate != null && gate.isPracticeOnly) ||
               (!app.isGuest && !_serverAuthoritativeActive && !_serverStarting)))
@@ -1613,7 +1660,13 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
                 color: Theme.of(context).colorScheme.surface,
                 border: Border(top: BorderSide(color: Theme.of(context).dividerColor)),
               ),
-              child: Row(
+              child: _game.isGameOver
+                  ? PostGameActions(
+                      onResult: _lastResultData == null ? null : _openResultModal,
+                      onReview: _lastCompletedSummary?.uciMoves.isNotEmpty == true ? _openCompletedReview : null,
+                      onAnalysis: _lastCompletedSummary?.uciMoves.isNotEmpty == true ? _openCompletedAnalysis : null,
+                    )
+                  : Row(
                 mainAxisAlignment: MainAxisAlignment.spaceAround,
                 children: [
                   _ActionIconButton(icon: Icons.flip, label: 'Flip', onTap: () => setState(() => _flipped = !_flipped)),
@@ -1670,8 +1723,6 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
                     ),
                   if (!widget.config.isOnlineAi && (widget.config.isPractice || widget.config.isPassAndPlay))
                     _ActionIconButton(icon: Icons.refresh, label: 'Restart', onTap: () => setState(_initMatch)),
-                  if (_game.isGameOver && _lastResultData != null)
-                    _ActionIconButton(icon: Icons.emoji_events_outlined, label: 'Result', color: AscendraColors.gold, onTap: _openResultModal),
                   _ActionIconButton(icon: Icons.flag_outlined, label: 'Resign', color: AscendraColors.danger, onTap: _confirmResign),
                 ],
               ),

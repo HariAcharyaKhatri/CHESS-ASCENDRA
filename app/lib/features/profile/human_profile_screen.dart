@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import '../../core/theme/app_theme.dart';
 import '../../domain/models/bot_model.dart';
+import '../../domain/models/game_history_entry.dart';
 import '../../domain/models/country_catalog.dart';
 import '../../shared/widgets/country_flag_widget.dart';
 import '../../shared/widgets/friend_challenge_mode.dart';
@@ -74,7 +75,7 @@ class _HumanProfileScreenState extends ConsumerState<HumanProfileScreen> {
       String? matchesError;
       if (p['canViewRecentGames'] == true) {
         try {
-          final mh = await api.getJson('/profiles/$userId/matches?page=1&limit=15');
+          final mh = await api.getJson('/profiles/${Uri.encodeComponent(userId)}/matches?page=1&limit=4&historyOnly=true');
           matches = (mh['matches'] as List<dynamic>? ?? const []).cast<Map<String, dynamic>>();
         } catch (_) {
           matchesError = 'Could not load recent games.';
@@ -410,7 +411,7 @@ class _HumanProfileScreenState extends ConsumerState<HumanProfileScreen> {
                     TextButton(onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => Scaffold(
                       appBar: AppBar(title: Text('$displayName · Game History')),
                       body: GameHistoryBody(publicUserId: widget.userId),
-                    ))), child: const Text('View all')),
+                    ))), child: const Text('See more')),
                 ]),
                 const SizedBox(height: 6),
                 if (p?['canViewRecentGames'] == false)
@@ -429,27 +430,21 @@ class _HumanProfileScreenState extends ConsumerState<HumanProfileScreen> {
                   Text('No completed public games yet.', style: TextStyle(fontSize: 12.5, color: Theme.of(context).colorScheme.onSurfaceVariant))
                 else
                   ..._matches.map((m) {
-                    final plies = (m['totalPlies'] as num?)?.toInt() ?? 0;
-                    final fullMoves = (plies / 2).ceil();
-                    final rawOutcome = m['outcome']?.toString() ?? '';
-                    final outcomeText = rawOutcome == 'white_win'
-                        ? '1 – 0'
-                        : rawOutcome == 'black_win'
-                            ? '0 – 1'
-                            : rawOutcome == 'draw'
-                                ? '½ – ½'
-                                : rawOutcome;
-                    final rawReason = (m['terminationReason']?.toString() ?? '').replaceAll('_', ' ');
-                    final cleanMode = (m['mode']?.toString() ?? '').replaceAll('_', ' ');
-                    return Card(
-                      margin: const EdgeInsets.only(bottom: 6),
-                      child: ListTile(
-                        dense: true,
-                        title: Text('${m['timeControlLabel'] ?? 'Match'} • $outcomeText'),
-                        subtitle: Text('$rawReason • $fullMoves ${fullMoves == 1 ? "move" : "moves"}'),
-                        trailing: Text(cleanMode, style: const TextStyle(fontSize: 11, color: AscendraColors.slate)),
+                    final entry = GameHistoryEntry.fromServer(m, widget.userId);
+                    final owner = _owner;
+                    if (entry == null || owner == null) return const SizedBox.shrink();
+                    return Column(children: [
+                      CompactGameHistoryRow(
+                        key: ValueKey('public-history-${entry.match.id}'),
+                        entry: entry, owner: owner, isOwn: isSelf,
+                        onTap: () {
+                          if (owner != ref.read(appStateProvider.notifier).localOwnerKey) return;
+                          Navigator.push(context, MaterialPageRoute(builder: (_) =>
+                            GameReplayScreen(entry: entry, owner: owner, isOwn: isSelf)));
+                        },
                       ),
-                    );
+                      const Divider(height: 1),
+                    ]);
                   }),
               ],
             ),
