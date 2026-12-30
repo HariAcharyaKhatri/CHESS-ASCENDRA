@@ -1230,6 +1230,10 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       blackName: _blackParticipant?.displayName ?? (_mySide == Side.black ? app.username : 'Black'),
       whiteCountryCode: _whiteParticipant?.countryCode ?? (_mySide == Side.white ? app.countryCode : 'UN'),
       blackCountryCode: _blackParticipant?.countryCode ?? (_mySide == Side.black ? app.countryCode : 'UN'),
+      whiteRelicBadge: _mySide == Side.white ? RelicBadgeWidget(
+        tier: RelicSystem.tierById(app.cosmetics.equippedRelicId, tiers: ref.read(bootstrapProvider).config.relicTiers), size: 15) : null,
+      blackRelicBadge: _mySide == Side.black ? RelicBadgeWidget(
+        tier: RelicSystem.tierById(app.cosmetics.equippedRelicId, tiers: ref.read(bootstrapProvider).config.relicTiers), size: 15) : null,
       whiteAvatarUrl: avatar(_whiteParticipant, _mySide == Side.white),
       blackAvatarUrl: avatar(_blackParticipant, _mySide == Side.black),
       whiteRatingText: _whiteParticipant?.rating?.toString(),
@@ -1512,6 +1516,10 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       blackFlag: blackFlag,
       whiteCountryCode: whiteCode,
       blackCountryCode: blackCode,
+      whiteRelicBadge: _mySide == Side.white ? RelicBadgeWidget(
+        tier: RelicSystem.tierById(app.cosmetics.equippedRelicId, tiers: ref.read(bootstrapProvider).config.relicTiers), size: 15) : null,
+      blackRelicBadge: _mySide == Side.black ? RelicBadgeWidget(
+        tier: RelicSystem.tierById(app.cosmetics.equippedRelicId, tiers: ref.read(bootstrapProvider).config.relicTiers), size: 15) : null,
       whiteAvatarUrl: whiteAvUrl,
       blackAvatarUrl: blackAvUrl,
       whiteRatingText: wAfter != null
@@ -1698,6 +1706,8 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
       data: resData,
       liveData: _liveResult,
       onGameReview: _openCompletedReview,
+      completedMatch: () => _lastCompletedSummary,
+      matchOwner: _historyOwner,
       // The server derives the previous opponent and requires human consent.
       rematchLabel: 'Rematch',
       onRematch: opponent != null && opponent.id != null && !resData.isAbort
@@ -2091,8 +2101,6 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
               children: [
                 Row(
                   children: [
-                    CountryFlagWidget(countryCode: flagCode, width: 17, height: 12),
-                    const SizedBox(width: 5),
                     Flexible(
                       child: Text(
                         name,
@@ -2101,6 +2109,8 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                         style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
                       ),
                     ),
+                    const SizedBox(width: 5),
+                    CountryFlagWidget(countryCode: flagCode, width: 17, height: 12),
                     if (rating != null) ...[
                       const SizedBox(width: 5),
                       Text('($rating)', style: TextStyle(fontSize: 11.5, color: Colors.grey.shade400)),

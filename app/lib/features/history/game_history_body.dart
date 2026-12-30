@@ -16,6 +16,14 @@ import '../../domain/analysis/game_review_service.dart';
 import '../../state/app_state.dart';
 import '../profile/ai_profile_screen.dart';
 import '../profile/human_profile_screen.dart';
+import '../home/home_and_play_screens.dart';
+import '../settings/settings_screens.dart';
+import '../../domain/relics/relic_system.dart';
+import '../../shared/widgets/ascendra_logo.dart';
+import '../../shared/widgets/friend_challenge_mode.dart';
+import '../online/online_gameplay_screen.dart';
+import '../gameplay/gameplay_screen.dart';
+import '../../shared/widgets/post_game_actions.dart';
 
 typedef OpenHistoryReview = void Function(GameHistoryEntry entry);
 
@@ -193,40 +201,33 @@ class _GameHistoryBodyState extends ConsumerState<GameHistoryBody> {
     ], visible ? _remote : const []).where(_matches).toList();
     return Column(
       children: [
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
+        Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          child: Row(
+          child: Wrap(
+            spacing: 6, runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               for (final item in const [
-                ('all', 'All'),
-                ('win', 'Wins'),
-                ('loss', 'Losses'),
-                ('draw', 'Draws'),
+                ('all', 'All'), ('win', 'Wins'), ('loss', 'Losses'), ('draw', 'Draws'),
               ])
-                Padding(
-                  padding: const EdgeInsets.only(right: 6),
-                  child: ChoiceChip(
-                    label: Text(item.$2),
-                    selected: _result == item.$1,
-                    onSelected: (_) => setState(() => _result = item.$1),
-                  ),
-                ),
-              for (final item in const [
-                ('all', 'Any Mode'),
-                ('online', 'Online'),
-                ('campaign', 'Campaign'),
-                ('practice', 'Practice'),
-                ('local', 'Pass & Play'),
-              ])
-                Padding(
-                  padding: const EdgeInsets.only(right: 6),
-                  child: ChoiceChip(
-                    label: Text(item.$2),
-                    selected: _mode == item.$1,
-                    onSelected: (_) => setState(() => _mode = item.$1),
-                  ),
-                ),
+                ChoiceChip(label: Text(item.$2), selected: _result == item.$1,
+                  onSelected: (_) => setState(() => _result = item.$1)),
+              PopupMenuButton<String>(
+                tooltip: 'Filter game mode',
+                initialValue: _mode,
+                onSelected: (mode) => setState(() => _mode = mode),
+                itemBuilder: (_) => [
+                  for (final mode in const [
+                    ('all', 'Any Mode'), ('online', 'Online'), ('campaign', 'Campaign'),
+                    ('practice', 'Practice'), ('local', 'Pass & Play'),
+                  ])
+                    PopupMenuItem(value: mode.$1, child: Text(mode.$2)),
+                ],
+                child: Chip(label: Text(switch (_mode) {
+                  'online' => 'Online', 'campaign' => 'Campaign',
+                  'practice' => 'Practice', 'local' => 'Pass & Play', _ => 'Any Mode',
+                }), avatar: const Icon(Icons.expand_more, size: 18)),
+              ),
             ],
           ),
         ),
@@ -269,7 +270,7 @@ class _GameHistoryBodyState extends ConsumerState<GameHistoryBody> {
                     children: [
                       if (_error != null)
                         Text(_error!, textAlign: TextAlign.center),
-                      if (entries.isEmpty && !_loading)
+                      if (visible && entries.isEmpty && !_loading && _error == null && !_moreLocal && !_moreServer)
                         const Text(
                           'No completed games match the loaded history.',
                         ),
@@ -619,9 +620,10 @@ class HistoryPlayerLabel extends StatelessWidget {
   final AscendraApiClient? api;
   final String? currentPlayerCountryCode;
   final bool compact;
+  final Widget? trailingBadge;
   const HistoryPlayerLabel({super.key, required this.entry, required this.side,
     required this.isOwn, this.onOpenProfile, this.api, this.currentPlayerCountryCode,
-    this.compact = false});
+    this.compact = false, this.trailingBadge});
 
   @override
   Widget build(BuildContext context) {
@@ -660,13 +662,7 @@ class HistoryPlayerLabel extends StatelessWidget {
         ),
       ),
       const SizedBox(width: 5),
-      CountryFlagWidget(
-        key: ValueKey('history-country-${white ? 'white' : 'black'}'),
-        countryCode: country,
-        width: 18, height: 13,
-      ),
-      const SizedBox(width: 5),
-      Expanded(
+      Flexible(
         child: Text(
           compact ? '${entry.playerLabel(side)}${avatar.isAi ? " · AI" : ""}' : '$label${avatar.isAi ? " · AI" : ""}',
           softWrap: true,
@@ -678,6 +674,13 @@ class HistoryPlayerLabel extends StatelessWidget {
           ),
         ),
       ),
+      const SizedBox(width: 5),
+      CountryFlagWidget(
+        key: ValueKey('history-country-${white ? 'white' : 'black'}'),
+        countryCode: country,
+        width: 18, height: 13,
+      ),
+      if (trailingBadge != null) ...[const SizedBox(width: 4), trailingBadge!],
     ]);
     if (target == null) {
       return Padding(
@@ -711,8 +714,8 @@ class HistoryPlayerLabel extends StatelessWidget {
   }
 }
 
-/// Read-only, engine-free replay by default. Analysis evaluates only the
-/// selected recorded position, never changes the original game or its review.
+/// Engine-free replay by default. Analysis supports independent legal variations
+/// without changing the original record or its saved review.
 class GameReplayScreen extends ConsumerStatefulWidget {
   final GameHistoryEntry entry;
   final String owner;
@@ -742,6 +745,7 @@ class _GameReplayScreenState extends ConsumerState<GameReplayScreen> {
   int _ply = 0, _branchPly = 0;
   late bool _flipped, _analysis;
   bool _running = false, _queued = false, _loadingLines = false;
+  bool _rematchPending = false;
   int _generation = 0;
   Timer? _debounce;
   List<MoveAlternative> _lines = const [];
@@ -888,19 +892,47 @@ class _GameReplayScreenState extends ConsumerState<GameReplayScreen> {
   }
 
   void _explore(MoveAlternative alternative) {
-    if (!_canAnalyze || _branch != null) return;
+    if (!_analysis || !_canAnalyze) return;
+    final prefix = _branchPlyOrZero;
+    final branch = _variationPrefix();
+    if (branch == null) return;
+    for (final uci in alternative.pvUci.isEmpty ? [alternative.uci] : alternative.pvUci) {
+      if (!branch.playUci(uci)) break;
+    }
+    if (branch.moves.length == prefix) return;
+    setState(() {
+      _branch = branch;
+      _branchPly = prefix + 1;
+    });
+    _scheduleAnalysis();
+  }
+
+  int get _branchPlyOrZero => _branch == null ? 0 : _branchPly;
+
+  ChessGameController? _variationPrefix() {
     try {
-      final branch = ChessGameController(initialFen: _fen);
-      for (final uci in alternative.pvUci.isEmpty ? [alternative.uci] : alternative.pvUci) {
-        if (!branch.playUci(uci)) break;
+      final previous = _branch;
+      final branch = ChessGameController(initialFen: previous?.initialFen ?? _fen);
+      if (previous != null) {
+        for (final uci in previous.uciMoves.take(_branchPly)) {
+          if (!branch.playUci(uci)) return null;
+        }
       }
-      if (branch.moves.isEmpty) return;
-      setState(() {
-        _branch = branch;
-        _branchPly = 1;
-      });
-      _scheduleAnalysis();
-    } catch (_) { /* Keep the recorded position for an invalid engine line. */ }
+      return branch;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  void _playVariation(Square from, Square to, Role? promotion) {
+    if (!_analysis || !_canAnalyze || _timeline == null) return;
+    final branch = _variationPrefix();
+    if (branch == null || !branch.playSquares(from, to, promotion: promotion)) return;
+    setState(() {
+      _branch = branch;
+      _branchPly = branch.moves.length;
+    });
+    _scheduleAnalysis();
   }
 
   String _lineLabel(MoveAlternative line) {
@@ -928,8 +960,141 @@ class _GameReplayScreenState extends ConsumerState<GameReplayScreen> {
   void _openDetails() {
     Navigator.push(context, MaterialPageRoute(builder: (_) => GameHistoryDetail(
       entry: widget.entry, owner: widget.owner, isOwn: widget.isOwn,
-      onReview: widget.onReview,
+      onReview: widget.onReview, showReplayActions: false,
     )));
+  }
+
+  bool get _canRematch {
+    final entry = widget.entry;
+    final age = DateTime.now().difference(entry.match.playedAt);
+    return widget.isOwn && entry.playerSide != null && entry.match.isVerifiedServer &&
+        entry.match.mode.toLowerCase().contains('online') &&
+        const {'1-0', '0-1', '1/2-1/2'}.contains(entry.score) && entry.plies >= 2 &&
+        (entry.number('initialSeconds') ?? 0) > 0 &&
+        !age.isNegative && age <= const Duration(minutes: 10) &&
+        !_rematchPending && _canAnalyze;
+  }
+
+  Future<void> _rematch() async {
+    if (!_canRematch) return;
+    setState(() => _rematchPending = true);
+    final api = ref.read(appStateProvider.notifier).apiClient;
+    String? token;
+    var revision = api.authRevision;
+    bool current() => _canAnalyze && token != null && api.isCurrentAuth(token, revision);
+    try {
+      token = await api.loadToken();
+      revision = api.authRevision;
+      if (!mounted || !current()) return;
+      final mode = await chooseFriendChallengeMode(context, title: 'Rematch',
+        initialMode: widget.entry.match.mode.toLowerCase().contains('ranked') ? 'ranked' : 'casual');
+      if (!mounted || mode == null || !current()) return;
+      final result = await api.postJson('/matches/${Uri.encodeComponent(widget.entry.match.id)}/rematch', {'mode': mode});
+      if (!mounted || !current()) return;
+      if (result['kind'] == 'requested') {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Rematch requested. Waiting for opponent consent.')));
+      } else if (result['kind'] == 'matched') {
+        final match = result['match'];
+        final matchId = result['matchId']?.toString();
+        if (match is! Map || matchId == null) throw const FormatException('Incomplete rematch');
+        final base = (match['initialSeconds'] as num).toInt();
+        final increment = (match['incrementSeconds'] as num).toInt();
+        final tc = TimeControlPreset(label: match['timeControlLabel']?.toString() ?? widget.entry.timeControl ?? 'Custom',
+          category: classifyCompetitiveTimeControl(base, increment, serverCategory: match['timeCategory']?.toString()),
+          initialSeconds: base, incrementSeconds: increment);
+        final participants = result['participants'] ?? match['participants'];
+        if (mounted) Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => OnlineGameplayScreen(
+          mode: mode, timeControl: tc, existingMatchId: matchId,
+          assignedColor: result['color']?.toString(), initialFen: match['initialFen']?.toString(),
+          initialParticipants: participants is Map ? Map<String, dynamic>.from(participants) : null,
+        )));
+      } else {
+        throw const FormatException('Invalid rematch response');
+      }
+    } on ApiException catch (error) {
+      if (mounted && current()) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error.message)));
+    } catch (_) {
+      if (mounted && current()) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Rematch could not start. Try again.')));
+    } finally {
+      if (mounted) setState(() => _rematchPending = false);
+    }
+  }
+
+  Future<void> _shareGame() async {
+    final pgn = widget.entry.exportPgn;
+    if (pgn == null || !_sameOwner) return;
+    try {
+      await const MethodChannel('com.haryx.chessascendra/media').invokeMethod<void>('shareGame', {'pgn': pgn});
+    } catch (_) {
+      if (_sameOwner) await _copyPgn();
+    }
+  }
+
+  Future<void> _finishVsComputer() async {
+    if (!_canAnalyze || _timeline == null) return;
+    final fen = _fen;
+    if (Chess.fromSetup(Setup.parseFen(fen)).isGameOver) return;
+    final bots = ref.read(bootstrapProvider).config.bots;
+    final bot = await showDialog<BotEntry>(context: context, builder: (ctx) => Dialog(
+      child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+        const Padding(padding: EdgeInsets.all(16), child: Text('Choose practice opponent', style: TextStyle(fontWeight: FontWeight.bold))),
+        for (final bot in bots) ListTile(title: Text(bot.kingName), subtitle: Text('${bot.targetElo} Elo'),
+          onTap: () => Navigator.pop(ctx, bot)),
+      ])),
+    ));
+    if (!mounted || bot == null || !_canAnalyze) return;
+    await Navigator.push(context, MaterialPageRoute(builder: (_) => GameplayScreen(config: GameplayConfig(
+      mode: GameModeType.botPractice, bot: bot, initialFen: fen,
+      playerSide: widget.entry.playerSide ?? Chess.fromSetup(Setup.parseFen(fen)).turn,
+      forcePracticeOnly: true,
+    ))));
+    if (mounted && _analysis) _scheduleAnalysis();
+  }
+
+  Future<void> _openOptions() async {
+    final canExport = widget.entry.exportPgn != null;
+    final action = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => Dialog(
+        child: SingleChildScrollView(child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            for (final item in [
+              if (_canAnalyze) ('new', 'New Game'),
+              if (_canRematch) ('rematch', 'Rematch'),
+              if (canExport) ('share', 'Share Game'),
+              if (canExport) ('pgn', 'Export PGN'),
+              ('flip', 'Flip Board'),
+              if (_canAnalyze && _timeline != null && !Chess.fromSetup(Setup.parseFen(_fen)).isGameOver)
+                ('computer', 'Finish vs Computer'),
+              ('settings', 'Settings'),
+              ('details', 'Game details'),
+            ])
+              ListTile(title: Text(item.$2, style: const TextStyle(fontWeight: FontWeight.w700)),
+                onTap: () => Navigator.pop(dialogContext, item.$1)),
+          ]),
+        )),
+      ),
+    );
+    if (!mounted || !_sameOwner) return;
+    switch (action) {
+      case 'new':
+        if (!AppUpdateService.isInActiveGame) {
+          await Navigator.push(context, MaterialPageRoute(builder: (_) => const PlayModeScreen()));
+          if (mounted && _analysis) _scheduleAnalysis();
+        }
+        break;
+      case 'rematch': await _rematch(); break;
+      case 'share': await _shareGame(); break;
+      case 'computer': await _finishVsComputer(); break;
+      case 'details': _openDetails(); break;
+      case 'pgn': await _copyPgn(); break;
+      case 'flip': setState(() => _flipped = !_flipped); break;
+      case 'settings':
+        await Navigator.push(context, MaterialPageRoute(builder: (_) => const SettingsHomeScreen()));
+        break;
+      default: break;
+    }
   }
 
   @override
@@ -953,7 +1118,8 @@ class _GameReplayScreenState extends ConsumerState<GameReplayScreen> {
     final index = branch == null ? _ply : _branchPly;
     final moves = branch?.moves ?? timeline?.moves ?? const <MoveRecord>[];
     final last = index > 0 ? moves[index - 1] : null;
-    final pos = timeline == null ? null : Chess.fromSetup(Setup.parseFen(_fen));
+    final positionController = timeline == null ? null : ChessGameController(initialFen: _fen);
+    final pos = positionController?.position;
     final theme = boot.config.themeFor(app.cosmetics.equippedBoardThemeId, highContrast: app.highContrast);
     final bot = entry.match.botId == null ? null : boot.config.botById(entry.match.botId!);
     final fallback = app.cosmetics.equippedPieceSetId;
@@ -972,7 +1138,10 @@ class _GameReplayScreenState extends ConsumerState<GameReplayScreen> {
         child: Row(children: [
           Expanded(child: HistoryPlayerLabel(entry: entry, side: side, isOwn: widget.isOwn,
             api: ref.read(appStateProvider.notifier).apiClient, compact: true,
-            currentPlayerCountryCode: app.isGuest ? null : app.countryCode)),
+            currentPlayerCountryCode: app.isGuest ? null : app.countryCode,
+            trailingBadge: widget.isOwn && entry.playerSide == side
+                ? RelicBadgeWidget(tier: RelicSystem.tierById(app.cosmetics.equippedRelicId, tiers: boot.config.relicTiers), size: 14)
+                : null)),
           if (initial != null && initial > 0) Container(
             width: 72,
             alignment: Alignment.center,
@@ -990,21 +1159,8 @@ class _GameReplayScreenState extends ConsumerState<GameReplayScreen> {
     return Scaffold(
       appBar: AppBar(
         title: Text(_analysis ? 'Analysis' : 'Game replay'),
-        actions: [
-          PopupMenuButton<String>(
-            tooltip: 'Game options',
-            onSelected: (item) {
-              if (item == 'pgn') unawaited(_copyPgn());
-              if (item == 'flip') setState(() => _flipped = !_flipped);
-              if (item == 'details') _openDetails();
-            },
-            itemBuilder: (_) => [
-              const PopupMenuItem(value: 'details', child: Text('Game details')),
-              PopupMenuItem(value: 'pgn', enabled: entry.exportPgn != null, child: const Text('Copy PGN')),
-              const PopupMenuItem(value: 'flip', child: Text('Flip board')),
-            ],
-          ),
-        ],
+        actions: [IconButton(tooltip: 'Game options', icon: const Icon(Icons.more_vert),
+          onPressed: _openOptions)],
       ),
       body: SafeArea(child: timeline == null || pos == null
           ? Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -1012,6 +1168,7 @@ class _GameReplayScreenState extends ConsumerState<GameReplayScreen> {
               TextButton(onPressed: _openDetails, child: const Text('Game details')),
             ]))
           : LayoutBuilder(builder: (context, constraints) {
+            final controls = positionController!;
             final boardSize = (constraints.maxHeight - (_analysis ? 278.0 : 180.0))
                 .clamp(0.0, constraints.maxWidth).toDouble();
             return Column(children: [
@@ -1052,7 +1209,7 @@ class _GameReplayScreenState extends ConsumerState<GameReplayScreen> {
                         ),
                         for (final line in _lines.take(2))
                           Expanded(child: InkWell(
-                            onTap: branch == null ? () => _explore(line) : null,
+                            onTap: mayAnalyze ? () => _explore(line) : null,
                             child: Row(children: [
                               SizedBox(width: 55, child: Text(_lineLabel(line), style: const TextStyle(fontWeight: FontWeight.bold))),
                               Expanded(child: Text(_lineMoves(line), maxLines: 1, overflow: TextOverflow.ellipsis)),
@@ -1065,31 +1222,33 @@ class _GameReplayScreenState extends ConsumerState<GameReplayScreen> {
                   activeIndex: _ply - 1, onTapMove: (i) => _seek(i + 1)),
               Expanded(child: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
+                mainAxisSize: MainAxisSize.min,
                 children: [
                   player(bottom.opposite),
-                  Flexible(child: Center(child: SizedBox(
+                  Flexible(child: Center(heightFactor: 1, child: SizedBox(
                     key: const ValueKey('history-replay-board'),
                     width: boardSize, height: boardSize,
                     child: ChessBoardWidget(
                       board: pos.board, sideToMove: pos.turn, resolver: boot.resolver,
                       whiteArmyId: entry.match.whiteArmyId ?? (bot != null && entry.match.whiteName == bot.kingName ? bot.armyId : fallback),
                       blackArmyId: entry.match.blackArmyId ?? (bot != null && entry.match.blackName == bot.kingName ? bot.armyId : fallback),
-                      boardTheme: theme, flipped: _flipped, interactive: false,
+                      boardTheme: theme, flipped: _flipped,
+                      interactive: _analysis && mayAnalyze && !pos.isGameOver,
                       showCoordinates: app.showCoordinates, externalCoordinates: true,
-                      reducedMotion: app.reducedMotion, showLegalHighlights: false,
+                      reducedMotion: app.reducedMotion, showLegalHighlights: _analysis,
                       lastFrom: last?.from, lastTo: last?.to,
                       checkedKingSquare: pos.isCheck ? pos.board.kingOf(pos.turn) : null,
-                      legalDestinationsFor: (_) => const {}, isPromotionMove: (_, _) => false,
+                      legalDestinationsFor: controls.legalDestinationsFrom,
+                      isPromotionMove: controls.isPromotionMove, onMove: _playVariation,
                     ),
                   ))),
                   player(bottom),
                 ],
               )),
-              if (branch != null)
-                TextButton(onPressed: () => _seek(_ply), child: const Text('Return to recorded game'))
-              else
-                Text(index == 0 ? 'Starting position' : timeline.moveLabelAt(index - 1),
-                  style: const TextStyle(fontWeight: FontWeight.bold)),
+              if (_analysis)
+                SizedBox(height: 34, child: Center(child: branch != null
+                  ? TextButton(onPressed: () => _seek(_ply), child: const Text('Return to recorded game'))
+                  : Text('Try any legal move', style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)))),
               if (_analysis)
                 TopMoveStrip(moves: moves, labelAt: branch?.moveLabelAt ?? timeline.moveLabelAt,
                   activeIndex: index - 1, onTapMove: (i) {
@@ -1098,17 +1257,21 @@ class _GameReplayScreenState extends ConsumerState<GameReplayScreen> {
                   }),
               Padding(
                 padding: const EdgeInsets.fromLTRB(6, 4, 6, 8),
-                child: Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
-                  IconButton(tooltip: 'Game details', onPressed: _openDetails, icon: const Icon(Icons.info_outline)),
+                child: Row(children: [
+                  GameActionButton(label: 'Options', icon: Icons.list, onPressed: _openOptions),
                   if (widget.onReview != null && timeline.moves.isNotEmpty)
-                    IconButton(tooltip: 'Game Review', onPressed: canReview ? () { if (_canAnalyze) widget.onReview!(entry); } : null,
-                      icon: const Icon(Icons.star_outline)),
-                  IconButton(tooltip: _analysis ? 'Game replay' : 'Analysis', onPressed: mayAnalyze || _analysis ? () {
-                    setState(() { _analysis = !_analysis; _branch = null; });
-                    _scheduleAnalysis();
-                  } : null, icon: Icon(_analysis ? Icons.grid_on : Icons.analytics_outlined)),
-                  IconButton(tooltip: 'Previous move', onPressed: index > 0 ? () => _step(-1) : null, icon: const Icon(Icons.chevron_left)),
-                  IconButton(tooltip: 'Next move', onPressed: index < moves.length ? () => _step(1) : null, icon: const Icon(Icons.chevron_right)),
+                    GameActionButton(label: 'Game Review', icon: Icons.star_rounded, emphasized: true,
+                      onPressed: canReview ? () { if (_canAnalyze) widget.onReview!(entry); } : null),
+                  GameActionButton(label: _analysis ? 'Replay' : 'Analysis',
+                    icon: _analysis ? Icons.grid_on : Icons.analytics_outlined,
+                    onPressed: mayAnalyze || _analysis ? () {
+                      setState(() { _analysis = !_analysis; _branch = null; });
+                      _scheduleAnalysis();
+                    } : null),
+                  GameActionButton(label: 'Back', tooltip: 'Previous move', icon: Icons.chevron_left,
+                    onPressed: index > 0 ? () => _step(-1) : null),
+                  GameActionButton(label: 'Forward', tooltip: 'Next move', icon: Icons.chevron_right,
+                    onPressed: index < moves.length ? () => _step(1) : null),
                 ]),
               ),
             ]);
@@ -1122,12 +1285,14 @@ class GameHistoryDetail extends ConsumerStatefulWidget {
   final String owner;
   final OpenHistoryReview? onReview;
   final bool isOwn;
+  final bool showReplayActions;
   const GameHistoryDetail({
     super.key,
     required this.entry,
     required this.owner,
     this.onReview,
     this.isOwn = true,
+    this.showReplayActions = true,
   });
   @override
   ConsumerState<GameHistoryDetail> createState() => _GameHistoryDetailState();
@@ -1237,7 +1402,7 @@ class _GameHistoryDetailState extends ConsumerState<GameHistoryDetail> {
                         ? 'Loading saved analysis…'
                         : 'White: ${_whiteAccuracy == null ? "Not available" : "${_whiteAccuracy!.toStringAsFixed(1)}%"} · Black: ${_blackAccuracy == null ? "Not available" : "${_blackAccuracy!.toStringAsFixed(1)}%"}',
                   ),
-                  if (widget.onReview != null &&
+                  if (widget.showReplayActions && widget.onReview != null &&
                       moves.length == entry.plies &&
                       moves.isNotEmpty)
                     FilledButton.icon(
@@ -1265,7 +1430,7 @@ class _GameHistoryDetailState extends ConsumerState<GameHistoryDetail> {
                     SelectableText(moves.join('  ')),
                   if (moves.length < entry.plies)
                     const Text('Full replay unavailable for this record.'),
-                  if (pgn != null) ...[
+                  if (widget.showReplayActions && pgn != null) ...[
                     const SizedBox(height: 10),
                     OutlinedButton.icon(
                       icon: const Icon(Icons.copy),

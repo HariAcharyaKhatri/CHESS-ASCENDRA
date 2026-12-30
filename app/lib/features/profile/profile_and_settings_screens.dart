@@ -13,7 +13,6 @@ import '../../domain/cosmetics/cosmetics_models.dart';
 import '../../domain/models/username_validator.dart';
 import '../../domain/models/country_catalog.dart';
 import '../../shared/widgets/country_picker_sheet.dart';
-import '../../domain/relics/relic_system.dart';
 import '../../domain/updates/app_update_service.dart';
 import '../../shared/widgets/ascendra_logo.dart';
 import '../../shared/widgets/country_flag_widget.dart';
@@ -69,7 +68,6 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     final boot = ref.watch(bootstrapProvider);
     final api = ref.read(appStateProvider.notifier).apiClient;
     final relicProg = app.relicProgress(boot.config.relicTiers);
-    final equippedRelic = RelicSystem.tierById(app.cosmetics.equippedRelicId, tiers: boot.config.relicTiers);
     final bgTheme = boot.config.themeFor(app.cosmetics.profileBackgroundId, highContrast: app.highContrast);
     final scheme = Theme.of(context).colorScheme;
     final wideTabRows = MediaQuery.textScalerOf(context).scale(11) > 15 ||
@@ -170,10 +168,6 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                                             style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: Colors.white),
                                           ),
                                         ),
-                                        const SizedBox(width: 6),
-                                        CountryFlagWidget(countryCode: app.countryCode, width: 18, height: 13),
-                                        const SizedBox(width: 5),
-                                        RelicBadgeWidget(tier: equippedRelic, size: 20),
                                       ],
                                     ),
                                     Wrap(spacing: 5, runSpacing: 2, children: [

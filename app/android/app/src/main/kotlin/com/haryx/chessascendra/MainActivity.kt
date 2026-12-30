@@ -227,6 +227,23 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, mediaChannelName)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "shareGame" -> {
+                        val pgn = call.argument<String>("pgn")
+                        if (pgn.isNullOrBlank()) {
+                            result.error("EMPTY_GAME", "PGN unavailable", null)
+                        } else {
+                            try {
+                                val intent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, pgn)
+                                }
+                                startActivity(Intent.createChooser(intent, "Share Game"))
+                                result.success(null)
+                            } catch (e: Exception) {
+                                result.error("SHARE_ERROR", e.message, null)
+                            }
+                        }
+                    }
                     "pickImage" -> {
                         if (pendingImageResult != null) {
                             result.error("BUSY", "Image picker already open", null)

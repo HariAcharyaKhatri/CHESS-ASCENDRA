@@ -443,7 +443,7 @@ void main() {
     expect(find.text('Victory'), findsNothing);
     final headerAvatar = tester.widget<PlayerAvatarWidget>(find.byKey(const ValueKey('home-profile-avatar')));
     expect(headerAvatar.avatarUrl, endsWith('/self/avatar?size=thumb&v=9'));
-    expect(tester.widget<CountryFlagWidget>(find.byKey(const ValueKey('home-profile-country'))).countryCode, 'IN');
+    expect(find.byKey(const ValueKey('home-profile-country')), findsNothing);
     final row = find.byKey(const ValueKey('home-recent-game-recent-game'));
     await tester.scrollUntilVisible(row, 140, scrollable:_verticalScroll());
     await tester.pumpAndSettle();
@@ -553,7 +553,7 @@ void main() {
       onResult: () => result++, onReview: () => review++, onAnalysis: () => analysis++,
     ))));
     await tester.tap(find.text('Result'));
-    await tester.tap(find.text('Review'));
+    await tester.tap(find.text('Game Review'));
     await tester.tap(find.text('Analysis'));
     expect([result, review, analysis], [1, 1, 1]);
     expect(find.text('Draw'), findsNothing);
@@ -603,6 +603,67 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  testWidgets('analysis accepts board taps for both sides, branches, and restores original moves', (tester) async {
+    AppUpdateService.setActiveGame(false);
+    addTearDown(() => AppUpdateService.setActiveGame(false));
+    final entry = GameHistoryEntry(StoredMatchSummary(
+      id: 'variation', mode: 'Ranked Online', whiteName: 'A', blackName: 'B',
+      result: '1-0', terminationReason: 'resignation', pgn: '', finalFen: '',
+      uciMoves: const ['e2e4', 'e7e5'], playedAt: DateTime.utc(2026),
+    ), playerSide: Side.white);
+    final fens = <String>[];
+    await _show(tester, GameReplayScreen(entry: entry, owner: 'guest', startAnalysis: true,
+      onReview: (_) {}, positionLineLoader: (fen) async { fens.add(fen); return const []; }),
+      _FixtureApi(), GlobalKey(), width: 390, height: 844);
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+    ChessBoardWidget board() => tester.widget(find.byType(ChessBoardWidget));
+    Future<void> play(Square from, Square to) async {
+      final rect = tester.getRect(find.byKey(const ValueKey('chess-board-grid')));
+      final unit = (rect.width - 4) / 8;
+      Offset at(Square square) => Offset(rect.left + 2 + (square.file.value + .5) * unit,
+        rect.top + 2 + (7 - square.rank.value + .5) * unit);
+      await tester.tapAt(at(from)); await tester.pump();
+      await tester.tapAt(at(to)); await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+    }
+    expect(board().interactive, isTrue);
+    await play(Square.d2, Square.d4);
+    expect(board().board.pieceAt(Square.d4)?.role, Role.pawn);
+    expect(board().board.pieceAt(Square.e2)?.role, Role.pawn);
+    await play(Square.d7, Square.d5);
+    expect(board().board.pieceAt(Square.d5)?.role, Role.pawn);
+    await tester.tap(find.byTooltip('Previous move'));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+    expect(board().board.pieceAt(Square.d7)?.role, Role.pawn);
+    await play(Square.g8, Square.f6);
+    expect(board().board.pieceAt(Square.f6)?.role, Role.knight);
+    expect(board().board.pieceAt(Square.d7)?.role, Role.pawn);
+    expect(find.byTooltip('Next move'), findsOneWidget);
+    expect(fens.length, greaterThanOrEqualTo(3));
+    await tester.tap(find.text('Return to recorded game'));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+    expect(board().board.pieceAt(Square.d2)?.role, Role.pawn);
+    await tester.tap(find.byTooltip('Next move'));
+    await tester.pumpAndSettle();
+    expect(board().board.pieceAt(Square.e4)?.role, Role.pawn);
+    expect(entry.match.uciMoves, ['e2e4', 'e7e5']);
+    await tester.tap(find.byTooltip('Options'));
+    await tester.pumpAndSettle();
+    expect(find.text('New Game'), findsOneWidget);
+    expect(find.text('Share Game'), findsOneWidget);
+    expect(find.text('Export PGN'), findsOneWidget);
+    expect(find.text('Finish vs Computer'), findsOneWidget);
+    await tester.tap(find.text('Flip Board'));
+    await tester.pumpAndSettle();
+    expect(board().flipped, isTrue);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('analysis cannot start during a real active game', (tester) async {
     AppUpdateService.setActiveGame(true);
     addTearDown(() => AppUpdateService.setActiveGame(false));
@@ -616,6 +677,7 @@ void main() {
       positionLineLoader: (_) async { calls++; return const []; }), _FixtureApi(), GlobalKey());
     await tester.pumpAndSettle();
     expect(calls, 0);
+    expect(tester.widget<ChessBoardWidget>(find.byType(ChessBoardWidget)).interactive, isFalse);
     expect(find.text('Analysis is disabled during an active game.'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });

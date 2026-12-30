@@ -2,17 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { apiRequest } from '../services/api';
 
-interface LegalDoc {
-  id: string;
-  docType: string;
-  version: string;
-  title: string;
-  publicationStatus: 'draft' | 'published' | 'archived';
-  effectiveDate: string | null;
-  summary: string;
-  contentMarkdown: string;
-  contentHash: string;
-}
+import bundledLegal from '../../../config/legal_documents.v1.json';
+import { loadLegalCatalog, type LegalDoc } from '../services/legalCatalog';
 
 /**
  * Pure React inline markdown formatter (ZERO `dangerouslySetInnerHTML` XSS surface!).
@@ -58,20 +49,29 @@ export const LegalPage: React.FC = () => {
   const [docs, setDocs] = useState<LegalDoc[]>([]);
   const [pendingFields, setPendingFields] = useState<string[]>([]);
 
-  useEffect(() => {
-    apiRequest('/api/v1/legal/documents', { auth: false })
-      .then((d) => { setDocs(d.documents ?? []); setPendingFields(d.pendingOwnerConfirmations ?? []); })
-      .catch(async () => {
-        const res = await fetch('./config/legal_documents.v1.json');
-        if (res.ok) {
-          const d = await res.json();
-          setDocs(d.documents ?? []);
-          setPendingFields(d.pendingOwnerConfirmations ?? []);
-        }
-      });
-  }, []);
+  const [loading, setLoading] = useState(true);
+  const [source, setSource] = useState<'server' | 'bundled' | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [retry, setRetry] = useState(0);
 
-  const current = docs.find((d) => d.docType === docType) ?? docs[0];
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true); setError(null);
+    loadLegalCatalog(() => apiRequest('/api/v1/legal/documents', { auth: false }), bundledLegal)
+      .then(result => {
+        if (cancelled) return;
+        setDocs(result.documents);
+        setPendingFields(result.pendingOwnerConfirmations);
+        setSource(result.source);
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) setError(error instanceof Error ? error.message : 'Could not load legal documents.');
+      })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [retry]);
+
+  const current = docs.find((d) => d.docType === docType);
 
   return (
     <div>
@@ -82,6 +82,15 @@ export const LegalPage: React.FC = () => {
         </div>
       </div>
 
+      {source === 'bundled' && (
+        <div className="notice" role="status" style={{marginBottom:12}}>
+          Showing the policy snapshot shipped with this version. The latest server version could not be verified.{' '}
+          <button className="btn btn-sm" disabled={loading} onClick={() => setRetry(n=>n+1)}>Retry</button>
+        </div>
+      )}
+      {error && <div className="notice notice-error" role="alert">{error}{' '}
+        <button className="btn btn-sm" disabled={loading} onClick={() => setRetry(n=>n+1)}>Retry</button></div>}
+      {loading && docs.length > 0 && <p role="status">Checking current policy…</p>}
       <div className="chip-row" style={{ marginBottom: 14 }}>
         {docs.map((d) => (
           <Link key={d.docType} to={`/legal/${d.docType}`} className={`chip ${current?.docType === d.docType ? 'active' : ''}`}>
@@ -107,9 +116,11 @@ export const LegalPage: React.FC = () => {
           )}
           {renderMarkdownSafe(current.contentMarkdown)}
         </div>
-      ) : (
-        <div className="card"><div className="skeleton" style={{ width: '60%', marginBottom: 10 }} /><div className="skeleton" style={{ width: '90%' }} /></div>
-      )}
+      ) : loading ? (
+        <div className="card" role="status" aria-label="Loading legal documents"><div className="skeleton" style={{ width: '60%', marginBottom: 10 }} /><div className="skeleton" style={{ width: '90%' }} /></div>
+      ) : !error ? (
+        <div className="card" role="status">This document is not available. Select a policy above.</div>
+      ) : null}
     </div>
   );
 };

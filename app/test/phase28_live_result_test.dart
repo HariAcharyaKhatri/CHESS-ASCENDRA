@@ -52,6 +52,39 @@ void main() {
   });
 
 
+  testWidgets('phone victory keeps header and review footer fixed while settlement arrives', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final live = foundation.ValueNotifier<PostGameResultData?>(_result(pending: true, ai: false));
+    addTearDown(live.dispose);
+    await tester.pumpWidget(MaterialApp(home: Builder(builder: (context) =>
+      Scaffold(body: TextButton(onPressed: () => showPostGameResultModal(
+        context, data: live.value!, liveData: live, onGameReview: () {},
+        onNewGame: () {}, onReturnHome: () {}, onRematch: () {},
+      ), child: const Text('Show result'))),
+    )));
+    await tester.tap(find.text('Show result'));
+    await tester.pumpAndSettle();
+    final title = tester.getRect(find.text('Victory'));
+    final slot = tester.getRect(find.byKey(const ValueKey('victory-review-slot')));
+    expect(find.text('Current rating: 1200'), findsOneWidget);
+    expect(find.text('Game Review'), findsNothing);
+    live.value = _result(pending: false, ai: false);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('1200 → 1224'), findsNothing);
+    expect(tester.getRect(find.text('Victory')), title);
+    expect(tester.getRect(find.byKey(const ValueKey('victory-review-slot'))), slot);
+    await tester.pumpAndSettle();
+    expect(find.text('1200 → 1224'), findsOneWidget);
+    expect(find.text('+75 XP'), findsOneWidget);
+    expect(tester.getRect(find.byKey(const ValueKey('victory-review-slot'))), slot);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   for (final ai in [false, true]) {
     testWidgets('Immediate ${ai ? 'AI' : 'human'} victory updates the same dialog when settled', (tester) async {
       final live = foundation.ValueNotifier<PostGameResultData?>(_result(pending: true, ai: ai));

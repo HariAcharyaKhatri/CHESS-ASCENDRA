@@ -482,7 +482,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('Result'), findsOneWidget);
-    expect(find.text('Review'), findsOneWidget);
+    expect(find.text('Game Review'), findsOneWidget);
     expect(find.text('Analysis'), findsOneWidget);
     expect(find.text('Draw'), findsNothing);
     expect(find.text('Resign'), findsNothing);

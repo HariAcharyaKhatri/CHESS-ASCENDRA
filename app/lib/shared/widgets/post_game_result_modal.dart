@@ -3,6 +3,10 @@ import 'package:flutter/foundation.dart' as foundation;
 import 'package:material_ui/material_ui.dart';
 
 import 'country_flag_widget.dart';
+import 'victory_review_preview.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../domain/models/bot_model.dart';
+import '../../state/app_state.dart';
 
 String formatTerminationReason(
   String rawReason, {
@@ -86,7 +90,7 @@ class PostGameResultData {
       blackAvatarUrl,
       whiteRatingText,
       blackRatingText;
-  final Widget? whiteAvatar, blackAvatar, unlockArtwork;
+  final Widget? whiteAvatar, blackAvatar, unlockArtwork, whiteRelicBadge, blackRelicBadge;
   final bool opponentIsAi,
       whiteIsAi,
       blackIsAi,
@@ -125,6 +129,8 @@ class PostGameResultData {
     this.blackAvatarUrl,
     this.whiteAvatar,
     this.blackAvatar,
+    this.whiteRelicBadge,
+    this.blackRelicBadge,
     this.whiteRatingText,
     this.blackRatingText,
     this.opponentIsAi = false,
@@ -171,6 +177,8 @@ Future<void> showPostGameResultModal(
   VoidCallback? onContinue,
   String continueLabel = 'Continue',
   bool skipAnimation = false,
+  StoredMatchSummary? Function()? completedMatch,
+  String? matchOwner,
 }) {
   final reduce =
       skipAnimation ||
@@ -178,7 +186,7 @@ Future<void> showPostGameResultModal(
       MediaQuery.maybeOf(context)?.disableAnimations == true;
   return showDialog<void>(
     context: context,
-    animationStyle: reduce ? AnimationStyle.noAnimation : null,
+    animationStyle: reduce ? AnimationStyle.noAnimation : const AnimationStyle(duration: Duration(milliseconds: 220), reverseDuration: Duration(milliseconds: 160)),
     barrierColor: Colors.black.withValues(alpha: 0.48),
     builder: (ctx) {
       Widget content(PostGameResultData data) {
@@ -227,50 +235,57 @@ Future<void> showPostGameResultModal(
       // native vector emblem. Other outcomes retain their truthful neutral /
       // negative presentation instead of receiving a victory crown.
       if (victory) {
+        final summary = data.settlementPending ? null : completedMatch?.call();
+        final fullLayout = !data.isCampaign && MediaQuery.sizeOf(ctx).width <= 500;
+        final body = _VictoryResultBody(
+          data: data,
+          reduce: reduce,
+          fullLayout: fullLayout,
+          score: score,
+          onClose: () => Navigator.pop(ctx),
+          onGameReview: () => run(onGameReview),
+          onRematch: onRematch == null ? null : () => run(onRematch),
+          rematchLabel: rematchLabel,
+          onNewGame: () => run(onNewGame),
+          onReturnHome: () => run(onReturnHome),
+          onContinue: onContinue == null ? null : () => run(onContinue),
+          continueLabel: continueLabel,
+          opponentIsWhite: opponentIsWhite,
+          onViewOpponentProfile: data.settlementPending || onViewOpponentProfile == null
+              ? null : () => run(onViewOpponentProfile),
+          onCopyPgn: copyPgn,
+          reviewPreview: fullLayout && summary != null && summary.uciMoves.isNotEmpty && matchOwner != null
+              ? VictoryReviewPreview(key: ValueKey('victory-preview:${summary.id}'),
+                match: summary, owner: matchOwner, reducedMotion: reduce)
+              : null,
+          soundControl: fullLayout && matchOwner != null
+              ? _VictorySoundToggle(owner: matchOwner) : null,
+          onShare: !fullLayout || data.settlementPending || data.pgn.isEmpty || matchOwner == null
+              ? null : () => _shareVictory(ctx, data.pgn, summary, matchOwner),
+        );
         return Dialog(
           key: const ValueKey('victory-result-dialog'),
-          insetPadding: const EdgeInsets.symmetric(
-            horizontal: 14,
-            vertical: 18,
-          ),
+          insetPadding: fullLayout ? EdgeInsets.zero : const EdgeInsets.symmetric(horizontal: 14, vertical: 18),
           backgroundColor: _victorySurface,
           clipBehavior: Clip.antiAlias,
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(22),
+            borderRadius: BorderRadius.circular(fullLayout ? 0 : 22),
           ),
           child: ConstrainedBox(
             constraints: BoxConstraints(
-              maxWidth: 410,
-              maxHeight: MediaQuery.sizeOf(ctx).height * 0.89,
+              maxWidth: fullLayout ? MediaQuery.sizeOf(ctx).width : 410,
+              maxHeight: MediaQuery.sizeOf(ctx).height * (fullLayout ? 1 : .89),
             ),
-            child: SingleChildScrollView(
-              child: TweenAnimationBuilder<double>(
-                tween: Tween(begin: reduce ? 1 : .96, end: 1),
-                duration: reduce
-                    ? Duration.zero
-                    : const Duration(milliseconds: 260),
-                curve: Curves.easeOutCubic,
-                child: _VictoryResultBody(
-                  data: data,
-                  reduce: reduce,
-                  score: score,
-                  onClose: () => Navigator.pop(ctx),
-                  onGameReview: () => run(onGameReview),
-                  onRematch: onRematch == null ? null : () => run(onRematch),
-                  rematchLabel: rematchLabel,
-                  onNewGame: () => run(onNewGame),
-                  onReturnHome: () => run(onReturnHome),
-                  onContinue: onContinue == null ? null : () => run(onContinue),
-                  continueLabel: continueLabel,
-                  opponentIsWhite: opponentIsWhite,
-                  onViewOpponentProfile: data.settlementPending || onViewOpponentProfile == null
-                      ? null
-                      : () => run(onViewOpponentProfile),
-                  onCopyPgn: copyPgn,
-                ),
-                builder: (_, value, child) =>
-                    Transform.scale(scale: value, child: child),
-              ),
+            child: TweenAnimationBuilder<double>(
+              tween: Tween(begin: reduce ? 1 : 0, end: 1),
+              duration: reduce ? Duration.zero : const Duration(milliseconds: 260),
+              curve: Curves.easeOutCubic,
+              child: fullLayout
+                  ? SizedBox(width: MediaQuery.sizeOf(ctx).width, height: MediaQuery.sizeOf(ctx).height, child: body)
+                  : SingleChildScrollView(child: body),
+              builder: (_, value, child) => Opacity(
+                opacity: value, child: Transform.translate(
+                  offset: Offset(0, (1 - value) * 10), child: child)),
             ),
           ),
         );
@@ -328,6 +343,7 @@ Future<void> showPostGameResultModal(
                   onTap: opponentIsWhite && onViewOpponentProfile != null ? () => run(onViewOpponentProfile) : null,
                   countryCode: data.whiteCountryCode,
                   avatar: data.whiteAvatar,
+                  relicBadge: data.whiteRelicBadge,
                   avatarUrl: data.whiteAvatarUrl,
                   ratingText: data.whiteRatingText,
                   isAi: data.whiteIsAi,
@@ -351,6 +367,7 @@ Future<void> showPostGameResultModal(
                   onTap: !opponentIsWhite && onViewOpponentProfile != null ? () => run(onViewOpponentProfile) : null,
                   countryCode: data.blackCountryCode,
                   avatar: data.blackAvatar,
+                  relicBadge: data.blackRelicBadge,
                   avatarUrl: data.blackAvatarUrl,
                   ratingText: data.blackRatingText,
                   isAi:
@@ -631,15 +648,18 @@ const _victoryGold = Color(0xFFFFD581);
 /// All scores, identities, rewards and unlocks come from the result data.
 class _VictoryResultBody extends StatelessWidget {
   final PostGameResultData data;
-  final bool reduce;
+  final bool reduce, fullLayout;
   final String score, rematchLabel, continueLabel;
   final VoidCallback onClose, onGameReview, onNewGame, onReturnHome, onCopyPgn;
   final VoidCallback? onContinue, onRematch, onViewOpponentProfile;
   final bool opponentIsWhite;
+  final Widget? reviewPreview, soundControl;
+  final VoidCallback? onShare;
 
   const _VictoryResultBody({
     required this.data,
     required this.reduce,
+    this.fullLayout = false,
     required this.score,
     required this.onClose,
     required this.onGameReview,
@@ -652,6 +672,7 @@ class _VictoryResultBody extends StatelessWidget {
     this.onRematch,
     this.onViewOpponentProfile,
     required this.opponentIsWhite,
+    this.reviewPreview, this.soundControl, this.onShare,
   });
 
   @override
@@ -663,7 +684,7 @@ class _VictoryResultBody extends StatelessWidget {
         data.unlockedArmyName != null || data.unlockedOpponentName != null;
     final whiteWon = data.score == '1-0';
     final blackWon = data.score == '0-1';
-    return Column(
+    final mainContent = Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -671,6 +692,7 @@ class _VictoryResultBody extends StatelessWidget {
           title: data.title,
           reason: data.terminationReason,
           onClose: onClose,
+          onShare: onShare,
         ),
         Padding(
           padding: const EdgeInsets.fromLTRB(14, 8, 14, 12),
@@ -686,10 +708,12 @@ class _VictoryResultBody extends StatelessWidget {
                       onTap: opponentIsWhite ? onViewOpponentProfile : null,
                       countryCode: data.whiteCountryCode,
                       avatar: data.whiteAvatar,
+                  relicBadge: data.whiteRelicBadge,
                       avatarUrl: data.whiteAvatarUrl,
                       ratingText: data.whiteRatingText,
                       isAi: data.whiteIsAi,
                       won: whiteWon,
+                      large: fullLayout,
                     ),
                   ),
                   Padding(
@@ -734,16 +758,34 @@ class _VictoryResultBody extends StatelessWidget {
                       onTap: !opponentIsWhite ? onViewOpponentProfile : null,
                       countryCode: data.blackCountryCode,
                       avatar: data.blackAvatar,
+                  relicBadge: data.blackRelicBadge,
                       avatarUrl: data.blackAvatarUrl,
                       ratingText: data.blackRatingText,
                       isAi:
                           data.blackIsAi ||
                           (data.opponentIsAi && !data.whiteIsAi),
                       won: blackWon,
+                      large: fullLayout,
                     ),
                   ),
                 ],
               ),
+              if (fullLayout) ...[
+                const SizedBox(height: 18),
+                Row(children: [
+                  if (soundControl != null) ...[soundControl!, const SizedBox(width: 8)],
+                  if (onRematch != null)
+                    Expanded(child: OutlinedButton(
+                      onPressed: data.settlementPending ? null : onRematch,
+                      child: Text(rematchLabel),
+                    )),
+                  if (onRematch != null) const SizedBox(width: 8),
+                  Expanded(child: OutlinedButton(
+                    onPressed: data.settlementPending ? null : onNewGame,
+                    child: const Text('New Game'),
+                  )),
+                ]),
+              ],
               const SizedBox(height: 12),
               Wrap(
                 alignment: WrapAlignment.center,
@@ -875,6 +917,7 @@ class _VictoryResultBody extends StatelessWidget {
                   ),
                 ),
               ],
+              if (!fullLayout) ...[
               if (!data.settlementPending) ...[
               const SizedBox(height: 12),
               DecoratedBox(
@@ -912,7 +955,7 @@ class _VictoryResultBody extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(width: 8),
-                      const Icon(Icons.arrow_forward_rounded, size: 23),
+                      Icon(campaignContinue ? Icons.arrow_forward_rounded : Icons.star_rounded, size: 23),
                     ],
                   ),
                 ),
@@ -963,22 +1006,162 @@ class _VictoryResultBody extends StatelessWidget {
                 ],
               ),
               ],
-
+              ],
+              if (reviewPreview != null) ...[
+                const SizedBox(height: 14),
+                reviewPreview!,
+              ],
             ],
           ),
         ),
       ],
     );
+    if (!fullLayout) return mainContent;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Expanded(child: SingleChildScrollView(child: mainContent)),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 8, 14, 10),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            SizedBox(
+              key: const ValueKey('victory-review-slot'),
+              width: double.infinity,
+              height: 34 + MediaQuery.textScalerOf(context).scale(18),
+              child: data.settlementPending
+              ? Container(
+                height: 46, width: double.infinity, alignment: Alignment.center,
+                decoration: BoxDecoration(color: _victoryPanel, borderRadius: BorderRadius.circular(15)),
+                child: const Text('Preparing result…', style: TextStyle(color: _victoryMuted)),
+              )
+              : DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(15),
+                  boxShadow: const [
+                    BoxShadow(color: Color(0xFF087652), offset: Offset(0, 4)),
+                  ],
+                ),
+                child: FilledButton(
+                  style: FilledButton.styleFrom(
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(15),
+                    ),
+                    backgroundColor: _victoryMint,
+                    foregroundColor: const Color(0xFF04251B),
+                    minimumSize: const Size.fromHeight(46),
+                    padding: const EdgeInsets.symmetric(
+                      vertical: 8,
+                      horizontal: 12,
+                    ),
+                  ),
+                  onPressed: campaignContinue ? onContinue : onGameReview,
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Flexible(
+                        child: Text(
+                          campaignContinue ? continueLabel : 'Game Review',
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Icon(campaignContinue ? Icons.arrow_forward_rounded : Icons.star_rounded, size: 23),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            // Same footer geometry before and after settlement. No invented
+            // rewards, and unfinished PGN/review can't be opened.
+            Row(children: [
+              Expanded(child: TextButton.icon(
+                onPressed: data.settlementPending ? null : onReturnHome,
+                icon: const Icon(Icons.home_outlined, size: 18),
+                label: const Text('Home'),
+              )),
+              if (soundControl == null) Expanded(child: TextButton.icon(
+                onPressed: data.settlementPending || data.pgn.isEmpty ? null : onCopyPgn,
+                icon: const Icon(Icons.copy_rounded, size: 18),
+                label: const Text('Copy PGN'),
+              )),
+            ]),
+          ]),
+        ),
+      ],
+    );
+
+  }
+}
+
+class _VictorySoundToggle extends ConsumerWidget {
+  final String owner;
+  const _VictorySoundToggle({required this.owner});
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final audio = ref.watch(appStateProvider.select((app) => app.audioSettings));
+    final notifier = ref.read(appStateProvider.notifier);
+    return IconButton.outlined(
+      tooltip: audio.gameplaySoundsEnabled ? 'Mute game sound' : 'Enable game sound',
+      icon: Icon(audio.gameplaySoundsEnabled ? Icons.volume_up_outlined : Icons.volume_off_outlined),
+      onPressed: notifier.localOwnerKey != owner ? null : () {
+        final latest = ref.read(appStateProvider).audioSettings;
+        if (notifier.localOwnerKey == owner) {
+          notifier.updateAudioSettings(latest.copyWith(gameplaySoundsEnabled: !latest.gameplaySoundsEnabled));
+        }
+      },
+    );
+  }
+}
+
+Future<void> _shareVictory(BuildContext context, String pgn,
+    StoredMatchSummary? match, String owner) async {
+  final container = ProviderScope.containerOf(context, listen: false);
+  if (container.read(appStateProvider.notifier).localOwnerKey != owner) return;
+  // The existing review route enforces sign-in and the server's match privacy.
+  // Offline games have no server URL, so their portable PGN is the share target.
+  final link = match != null && match.isVerifiedServer &&
+      match.mode.toLowerCase().contains('online')
+      ? 'https://hariacharyakhatri.github.io/CHESS-ASCENDRA/#/review?matchId=${Uri.encodeQueryComponent(match.id)}'
+      : null;
+  final selection = await showDialog<String>(context: context, builder: (ctx) => SimpleDialog(
+    title: const Text('Share game'),
+    children: [
+      if (link != null) SimpleDialogOption(
+        onPressed: () => Navigator.pop(ctx, link),
+        child: const ListTile(contentPadding: EdgeInsets.zero, leading: Icon(Icons.link),
+          title: Text('Share game link'), subtitle: Text('Sign-in and game privacy apply'))),
+      SimpleDialogOption(onPressed: () => Navigator.pop(ctx, pgn),
+        child: const ListTile(contentPadding: EdgeInsets.zero, leading: Icon(Icons.description_outlined),
+          title: Text('Share PGN'), subtitle: Text('Portable chess game notation'))),
+    ],
+  ));
+  if (selection == null || !context.mounted ||
+      container.read(appStateProvider.notifier).localOwnerKey != owner) return;
+  try {
+    await const MethodChannel('com.haryx.chessascendra/media').invokeMethod<void>(
+      'shareGame', {'pgn': selection});
+  } catch (_) {
+    if (!context.mounted || container.read(appStateProvider.notifier).localOwnerKey != owner) return;
+    await Clipboard.setData(ClipboardData(text: selection));
+    if (context.mounted) ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      const SnackBar(content: Text('Copied to clipboard')));
   }
 }
 
 class _VictoryHeader extends StatelessWidget {
   final String title, reason;
   final VoidCallback onClose;
+  final VoidCallback? onShare;
   const _VictoryHeader({
     required this.title,
     required this.reason,
     required this.onClose,
+    this.onShare,
   });
 
   @override
@@ -1023,6 +1206,11 @@ class _VictoryHeader extends StatelessWidget {
             ],
           ),
         ),
+      ),
+      if (onShare != null) Positioned(
+        top: 1, left: 1,
+        child: IconButton(onPressed: onShare, tooltip: 'Share game',
+          color: _victoryMuted, icon: const Icon(Icons.share_outlined, size: 21)),
       ),
       Positioned(
         top: 1,
@@ -1146,17 +1334,19 @@ class _VictoryPlayer extends StatelessWidget {
   final String name, countryCode;
   final VoidCallback? onTap;
   final String? avatarUrl, ratingText;
-  final Widget? avatar;
-  final bool isAi, won;
+  final Widget? avatar, relicBadge;
+  final bool isAi, won, large;
   const _VictoryPlayer({
     required this.name,
     this.onTap,
     required this.countryCode,
     this.avatarUrl,
     this.avatar,
+    this.relicBadge,
     this.ratingText,
     required this.isAi,
     required this.won,
+    this.large = false,
   });
 
   @override
@@ -1169,66 +1359,32 @@ class _VictoryPlayer extends StatelessWidget {
     );
     final content = Column(
       children: [
-        Stack(
-          alignment: Alignment.bottomCenter,
-          clipBehavior: Clip.none,
-          children: [
-            Container(
-              width: 55,
-              height: 55,
-              padding: const EdgeInsets.all(2),
-              decoration: BoxDecoration(
-                color: const Color(0xFF224943),
-                shape: BoxShape.circle,
-                border: Border.all(
-                  color: won ? _victoryMint : _victoryGold,
-                  width: 2,
-                ),
-              ),
-              child: ClipOval(
-                child:
-                    avatar ??
-                    (avatarUrl != null && avatarUrl!.isNotEmpty
-                        ? Image.network(
-                            avatarUrl!,
-                            fit: BoxFit.cover,
-                            errorBuilder: (_, _, _) => Center(child: fallback),
-                          )
-                        : Center(child: fallback)),
-              ),
-            ),
-            if (hasFlag)
-              Positioned(
-                bottom: -3,
-                child: Container(
-                  decoration: BoxDecoration(
-                    color: _victorySurface,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: _victorySurface, width: 1),
-                  ),
-                  clipBehavior: Clip.antiAlias,
-                  child: CountryFlagWidget(
-                    countryCode: countryCode,
-                    width: 22,
-                    height: 14,
-                  ),
-                ),
-              ),
-          ],
+        Container(
+          width: large ? 82 : 55, height: large ? 82 : 55,
+          padding: const EdgeInsets.all(2),
+          decoration: BoxDecoration(
+            color: const Color(0xFF224943),
+            shape: BoxShape.circle,
+            border: Border.all(color: won ? _victoryMint : _victoryGold, width: 2),
+          ),
+          child: ClipOval(child: avatar ??
+              (avatarUrl != null && avatarUrl!.isNotEmpty
+                ? Image.network(avatarUrl!, fit: BoxFit.cover,
+                    frameBuilder: (_, child, frame, sync) => sync || frame != null ? child : Center(child: fallback),
+                    errorBuilder: (_, _, _) => Center(child: fallback))
+                : Center(child: fallback))),
         ),
         const SizedBox(height: 5),
-        Text(
-          name,
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          textAlign: TextAlign.center,
-          style: const TextStyle(
-            fontSize: 11.5,
-            height: 1.1,
-            color: _victoryCream,
-            fontWeight: FontWeight.w800,
-          ),
-        ),
+        Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+          Flexible(child: Text(name,
+            maxLines: 2, overflow: TextOverflow.ellipsis, textAlign: TextAlign.center,
+            style: TextStyle(fontSize: large ? 13.5 : 11.5, height: 1.1, color: _victoryCream, fontWeight: FontWeight.w800))),
+          if (hasFlag) ...[
+            const SizedBox(width: 4),
+            CountryFlagWidget(countryCode: countryCode, width: 18, height: 12),
+          ],
+          if (relicBadge != null) ...[const SizedBox(width: 4), relicBadge!],
+        ]),
         if (ratingText != null || isAi)
           Wrap(
             alignment: WrapAlignment.center,
@@ -1592,7 +1748,7 @@ class _RewardNumber extends StatelessWidget {
 class _ResultPlayerCell extends StatelessWidget {
   final String name, countryCode;
   final VoidCallback? onTap;
-  final Widget? avatar;
+  final Widget? avatar, relicBadge;
   final String? avatarUrl, ratingText;
   final bool isAi;
   const _ResultPlayerCell({
@@ -1600,6 +1756,7 @@ class _ResultPlayerCell extends StatelessWidget {
     this.onTap,
     required this.countryCode,
     this.avatar,
+    this.relicBadge,
     this.avatarUrl,
     this.ratingText,
     required this.isAi,
@@ -1634,19 +1791,18 @@ class _ResultPlayerCell extends StatelessWidget {
                     ),
             ),
         const SizedBox(height: 5),
-        Text(
-          name,
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          textAlign: TextAlign.center,
-          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
-        ),
+        Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+          Flexible(child: Text(name, maxLines: 2, overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800))),
+          const SizedBox(width: 4),
+          CountryFlagWidget(countryCode: countryCode, width: 14, height: 10),
+          if (relicBadge != null) ...[const SizedBox(width: 4), relicBadge!],
+        ]),
         Wrap(
           alignment: WrapAlignment.center,
           spacing: 4,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            CountryFlagWidget(countryCode: countryCode, width: 14, height: 10),
             if (ratingText != null)
               Text(
                 ratingText!,

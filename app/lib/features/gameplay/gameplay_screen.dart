@@ -1214,6 +1214,10 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       blackFlag: blackFlag,
       whiteCountryCode: whiteCode,
       blackCountryCode: blackCode,
+      whiteRelicBadge: !widget.config.isPassAndPlay && _playerSide == Side.white
+          ? RelicBadgeWidget(tier: RelicSystem.tierById(app.cosmetics.equippedRelicId, tiers: boot.config.relicTiers), size: 15) : null,
+      blackRelicBadge: !widget.config.isPassAndPlay && _playerSide == Side.black
+          ? RelicBadgeWidget(tier: RelicSystem.tierById(app.cosmetics.equippedRelicId, tiers: boot.config.relicTiers), size: 15) : null,
       whiteAvatarUrl: _playerSide == Side.white ? myAvatarUrl : null,
       blackAvatarUrl: _playerSide == Side.black ? myAvatarUrl : null,
       whiteRatingText: widget.config.bot != null
@@ -1308,6 +1312,8 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       data: resultData,
       skipAnimation: skipAnimation,
       onGameReview: _openCompletedReview,
+      completedMatch: _completedReviewSummary,
+      matchOwner: _matchOwner,
       onRematch: () => setState(_initMatch),
       rematchLabel: resultData.isCampaign && resultData.isVictory != true ? 'Retry' : 'Rematch',
       continueLabel: _lastHasNewJump ? 'Next Opponent' : 'Kingdom Map',
@@ -1829,10 +1835,6 @@ class _PlayerBar extends StatelessWidget {
               children: [
                 Row(
                   children: [
-                    if (countryCode != null) ...[
-                      CountryFlagWidget(countryCode: countryCode, width: 18, height: 13),
-                      const SizedBox(width: 5),
-                    ],
                     Flexible(
                       child: Text(
                         name,
@@ -1841,6 +1843,10 @@ class _PlayerBar extends StatelessWidget {
                         style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
                       ),
                     ),
+                    if (countryCode != null) ...[
+                      const SizedBox(width: 5),
+                      CountryFlagWidget(countryCode: countryCode, width: 18, height: 13),
+                    ],
                     if (isAiOpponent) ...[
                       const SizedBox(width: 5),
                       const Tooltip(

@@ -188,11 +188,13 @@ class CompetitiveRatingGrid extends StatelessWidget {
   final Map<String, num> ratings;
   final Map<String, num> peaks;
   final void Function(String)? onCategory;
+  final bool showHeading;
   const CompetitiveRatingGrid({
     super.key,
     required this.ratings,
     this.peaks = const {},
     this.onCategory,
+    this.showHeading = true,
   });
 
   @override
@@ -216,7 +218,7 @@ class CompetitiveRatingGrid extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Padding(
+          if (showHeading) Padding(
             padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
             child: Row(
               children: [

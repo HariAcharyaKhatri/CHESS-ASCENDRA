@@ -1138,7 +1138,7 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
       appBar: AppBar(
         backgroundColor: palette.panel,
         foregroundColor: palette.text,
-        title: Text(MediaQuery.sizeOf(context).width <= 360 ? 'Review' : 'Game Review'),
+        title: const FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft, child: Text('Game Review')),
         actions: [
           IconButton(
             tooltip: 'Flip board',

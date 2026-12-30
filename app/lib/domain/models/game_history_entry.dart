@@ -56,9 +56,20 @@ class GameHistoryEntry {
     return raw == null || !raw.isFinite || raw < 0 || raw > 100 ? null : raw.toDouble();
   }
 
-  String participantUsername(Side side) =>
-      value(side == Side.white ? 'whiteUsername' : 'blackUsername') ??
-      (side == Side.white ? match.whiteName : match.blackName);
+  String participantUsername(Side side) {
+    final color = side == Side.white ? 'white' : 'black';
+    final recordedName = side == Side.white ? match.whiteName : match.blackName;
+    final username = value('${color}Username');
+    // Online AI handles are internal identifiers, not the opponent's name.
+    // Keep human usernames and AI identity/profile IDs unchanged.
+    if (profileTarget(side)?.isAi == true ||
+        (username != null && RegExp(r'^ai_\d+$', caseSensitive: false).hasMatch(username))) {
+      final displayName = value('${color}DisplayName') ?? recordedName;
+      if (!RegExp(r'^ai_\d+$', caseSensitive: false).hasMatch(displayName) &&
+          displayName.trim().isNotEmpty) return displayName;
+    }
+    return username ?? recordedName;
+  }
   num? participantRating(Side side) =>
       number(side == Side.white ? 'whiteRatingAfter' : 'blackRatingAfter') ??
       number(side == Side.white ? 'whiteRatingBefore' : 'blackRatingBefore');
@@ -214,6 +225,7 @@ class GameHistoryEntry {
       return {
         '${color}UserId': ai ? null : identity(row['${color}UserId']) ?? participantId,
         if (p is Map && identity(p['username']) != null) '${color}Username': identity(p['username']),
+        if (p is Map && identity(p['displayName']) != null) '${color}DisplayName': identity(p['displayName']),
         '${color}AiIdentityId': ai ? participantId : null,
         '${color}CountryCode': p is Map ? p['countryCode'] : null,
         '${color}AvatarVersion': ai || p is! Map ? null : p['avatarVersion'],

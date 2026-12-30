@@ -6,7 +6,6 @@ import '../../data/network/realtime_coordinator.dart';
 import '../../domain/models/bot_model.dart';
 import '../../domain/models/game_history_entry.dart';
 import '../history/game_history_body.dart';
-import '../../domain/relics/relic_system.dart';
 import '../../shared/widgets/ascendra_backdrop.dart';
 import '../../shared/widgets/ascendra_logo.dart';
 import '../../shared/widgets/country_flag_widget.dart';
@@ -210,7 +209,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final bots = boot.config.bots;
     final currentIdx = app.currentCampaignIndex(bots);
     final nextBot = bots[currentIdx.clamp(0, bots.length - 1)];
-    final relic = RelicSystem.tierById(app.cosmetics.equippedRelicId, tiers: boot.config.relicTiers);
     final cleared = app.clearedCampaignCount(bots);
     final owner = ref.read(appStateProvider.notifier).localOwnerKey;
     final recentGames = mergeGameHistory(
@@ -233,34 +231,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               customBorder: const CircleBorder(),
               onTap: widget.onOpenProfile,
               child: Center(
-                child: Stack(
-                  clipBehavior: Clip.none,
-                  children: [
-                    PlayerAvatarWidget(
-                      key: const ValueKey('home-profile-avatar'),
-                      resolver: boot.resolver,
-                      armyId: app.cosmetics.avatarArmyId,
-                      pieceColor: app.cosmetics.avatarPieceColor,
-                      pieceRole: app.cosmetics.avatarPieceRole,
-                      frameColor: AscendraColors.gold,
-                      size: 34,
-                      avatarUrl: avUrl,
-                    ),
-                    if (!app.isGuest)
-                      Positioned(
-                        left: -4,
-                        bottom: -2,
-                        child: IgnorePointer(child: CountryFlagWidget(
-                          key: const ValueKey('home-profile-country'),
-                          countryCode: app.countryCode, width: 15, height: 11,
-                        )),
-                      ),
-                    Positioned(
-                      right: -4,
-                      bottom: -3,
-                      child: RelicBadgeWidget(tier: relic, size: 15),
-                    ),
-                  ],
+                child: PlayerAvatarWidget(
+                  key: const ValueKey('home-profile-avatar'),
+                  resolver: boot.resolver,
+                  armyId: app.cosmetics.avatarArmyId,
+                  pieceColor: app.cosmetics.avatarPieceColor,
+                  pieceRole: app.cosmetics.avatarPieceRole,
+                  frameColor: AscendraColors.gold,
+                  size: 34,
+                  avatarUrl: avUrl,
                 ),
               ),
             ),
@@ -449,7 +428,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     _SectionHeader(title: 'Competitive ratings', actionText: 'View history',
                       onAction: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const RatingsStatsScreen()))),
                     const SizedBox(height: 8),
-                    CompetitiveRatingGrid(ratings: app.ratings, peaks: app.highestRatings,
+                    CompetitiveRatingGrid(ratings: app.ratings, peaks: app.highestRatings, showHeading: false,
                       onCategory: (category) => Navigator.push(context, MaterialPageRoute(builder: (_) => RatingsStatsScreen(initialCategory: category)))),
                     const SizedBox(height: 18),
                     // Friends row with live presence

@@ -43,6 +43,25 @@ void main() {
     expect(GameHistoryEntry(match, metadata: {...metadata, 'blackAccuracy': 101}, playerSide: Side.black).playerAccuracy, isNull);
   });
 
+  test('AI history uses the actual display name and retains stable profile identity', () {
+    final entry = GameHistoryEntry.fromServer({
+      'id': 'ai-display', 'status': 'completed', 'whiteUserId': 'human',
+      'mode': 'ranked_online', 'createdAt': '2026-12-26T00:00:00Z',
+      'participants': {
+        'white': {'id': 'human', 'username': 'real_handle', 'displayName': 'Human name'},
+        'black': {'id': 'ai-id', 'username': 'ai_0207', 'displayName': 'Sam Choudhary', 'isAi': true},
+      },
+    }, 'human')!;
+    expect(entry.participantUsername(Side.black), 'Sam Choudhary');
+    expect(entry.participantUsername(Side.white), 'real_handle');
+    expect(entry.profileTarget(Side.black)?.id, 'ai-id');
+    expect(entry.profileTarget(Side.black)?.isAi, isTrue);
+    // Previously saved local games have a real name in their summary, not metadata.
+    final old = GameHistoryEntry(sample('old-ai'), playerSide: Side.white,
+      metadata: const {'blackUsername': 'ai_0001', 'blackAiIdentityId': 'ai-id'});
+    expect(old.participantUsername(Side.black), 'Opponent A');
+  });
+
   test('legacy record with unknown relative result uses its real PGN result', () {
     final summary = StoredMatchSummary(
       id: 'legacy', mode: 'Ranked Online', whiteName: 'A', blackName: 'B',
