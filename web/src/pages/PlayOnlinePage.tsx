@@ -1,3 +1,4 @@
+import { MatchChat } from '../components/MatchChat';
 import './matchmaking.css';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
@@ -1104,9 +1105,10 @@ const PlayOnlineSession: React.FC = () => {
               <button className="btn btn-primary btn-block" onClick={() => setResultOpen(true)}>View Result ({scoreLabel})</button>
             )}
             <VoiceChessStatus controls={controls}/>
+            {status === 'active' && match?.id && <MatchChat key={match.id} socket={socket} matchId={match.id} />}
             {premoves.queue.length > 0 && (
               <div className="notice tiny" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap:6 }}>
-                <span>Premoves queued</span>
+                <span>Premove</span>
                 <button className="btn btn-sm btn-ghost" onClick={resetQueuedMoves}>Cancel All</button>
               </div>
             )}

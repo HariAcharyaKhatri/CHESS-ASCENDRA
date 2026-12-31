@@ -1,3 +1,4 @@
+import { PLACEMENT_PUZZLES, placementRating } from './modules/ratings/placement.js';
 import { trackRequestWork } from './runtime/shutdownDrain.js';
 import { terminalPreview, persistOnlineSettlement } from './modules/chess/terminalPreview.js';
 import { ACCURACY_V4 } from './modules/reviews/accuracyV4.js';
@@ -318,6 +319,7 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     email: z.string().email().max(254),
     password: z.string().min(8).max(MAX_PASSWORD_LENGTH),
     countryCode: z.string().trim().toUpperCase().length(2).refine(isValidCountryCode, 'Unsupported country code').optional(),
+    placement: z.object({ level: z.enum(['beginner', 'novice', 'intermediate', 'advanced', 'master']), answers: z.array(z.string().max(5)).max(3).optional() }).optional(),
     // New clients submit the two explicitly accepted versions with registration.
     // Keep this optional for older installed APKs during the rolling upgrade.
     legalAcceptances: z.array(z.object({
@@ -327,12 +329,18 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
     })).length(2).optional(),
   });
 
+  app.get('/api/v1/auth/placement-puzzles', (_req, res) => {
+    res.json({ puzzles: PLACEMENT_PUZZLES.map((fen, i) => ({ id: i + 1, fen })) });
+  });
+
   app.post(
     '/api/v1/auth/register',
     registerLimiter,
     asyncWrap(async (req, res) => {
       assertFeature(store,'registration');
       const body = registerSchema.parse(req.body);
+      const initialRating = body.placement ? placementRating(body.placement.level, body.placement.answers) : 1200;
+      if (initialRating === null) throw new DomainError(400, 'Solve at least two puzzles or choose another level.', 'PLACEMENT_NOT_PASSED');
       const check = validateUsername(body.username);
       if (!check.valid) {
         throw new DomainError(400, check.error ?? 'Invalid username', 'INVALID_USERNAME');
@@ -353,7 +361,15 @@ export function createApp(store: AscendraStore, config: AppConfig, deps: AppDepe
       if (guestAuth && !guestAuth.payload) throw new DomainError(401, guestAuth.error, 'INVALID_GUEST_SESSION');
       const user = guestAuth?.payload
         ? store.upgradeGuest(guestAuth.payload.sub, { username: check.normalized, email: body.email, passwordHash, countryCode: body.countryCode })
-        : store.createUser({ username: check.normalized, email: body.email, passwordHashOverride: passwordHash, countryCode: body.countryCode });
+        : store.createUser({ username: check.normalized, email: body.email, passwordHashOverride: passwordHash, countryCode: body.countryCode, initialRating });
+      // A guest with prior games or rating changes keeps their progress.
+      if (guestAuth?.payload && body.placement) {
+        const ratings = store.ratings.get(user.id);
+        const hasGames = [...store.matches.values()].some(m => m.whiteUserId === user.id || m.blackUserId === user.id);
+        if (ratings && !hasGames && Object.values(ratings).every(r => r.gamesPlayed === 0 && r.rating === 1200)) {
+          for (const rating of Object.values(ratings)) rating.rating = initialRating;
+        }
+      }
       for (const acceptance of body.legalAcceptances ?? []) store.recordLegalAcceptance(user.id, acceptance);
       // Phase 10: guarantee account rows exist durably in PostgreSQL before returning 201
       // so immediate post-registration avatar uploads never hit FK 500 errors.

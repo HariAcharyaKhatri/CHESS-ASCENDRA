@@ -2762,3 +2762,14 @@ table.data-table tbody tr.me-row td { background: var(--primary-soft); }
   .gh-player-line { align-items:flex-start; }
   .gh-player-line > .avatar-circle,.gh-player-line > .flag-wrap,.gh-player-line > .gh-color-sq { margin-top:3px; }
 }
+.skill-placement{min-width:0;border:1px solid var(--border);border-radius:12px;padding:12px;margin:0}
+.skill-placement legend{font-weight:750;padding:0 5px}
+.skill-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(105px,1fr));gap:6px}
+.skill-options button{display:grid;gap:2px;text-align:left;white-space:normal;padding:8px}
+.skill-options button span{font-size:.75rem}
+.placement-board{max-width:340px;margin:12px auto}
+
+.connection-unavailable.btn{background:var(--surface);color:var(--text-secondary);border-color:var(--border);opacity:.65}
+.connection-toast{position:fixed;bottom:24px;left:50%;translate:-50% 0;z-index:150;background:#243639;color:#fff;border-radius:12px;padding:12px 16px;max-width:calc(100vw - 32px);text-align:center;pointer-events:none}
+.match-chat-backdrop{position:fixed;inset:0;z-index:120;background:rgba(0,0,0,.55);display:grid;place-items:center;padding:16px}
+.match-chat-backdrop>.card{width:min(420px,100%)}

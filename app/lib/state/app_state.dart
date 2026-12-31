@@ -743,7 +743,7 @@ class AppStateNotifier extends Notifier<AppState> {
               : const VoicePreferences(),
           matchHistory: matches,
           lastOnlineMode: saved['lastOnlineMode'] as String? ?? 'ranked',
-          lastOnlineTimeControlLabel: saved['lastOnlineTimeControlLabel'] as String? ?? '5+0',
+          lastOnlineTimeControlLabel: '5+0',
           lastPassAndPlayTimeControlLabel:
               saved['lastPassAndPlayTimeControlLabel'] as String? ?? 'Untimed',
           lastBotPickerPage: saved['lastBotPickerPage'] as int?,
@@ -821,7 +821,7 @@ class AppStateNotifier extends Notifier<AppState> {
         'greatMovesCount': state.greatMovesCount,
         'voicePreferences': state.voicePreferences.toJson(),
         'lastOnlineMode': state.lastOnlineMode,
-        'lastOnlineTimeControlLabel': state.lastOnlineTimeControlLabel,
+        // Time selection is transient; the actual match retains its time control.
         'lastPassAndPlayTimeControlLabel': state.lastPassAndPlayTimeControlLabel,
         'lastBotPickerPage': state.lastBotPickerPage,
         'campaignCompletedCelebrated': state.campaignCompletedCelebrated,
@@ -1072,7 +1072,7 @@ class AppStateNotifier extends Notifier<AppState> {
     _persistState();
   }
 
-  Future<String?> registerWithBackend(String username, String email, String password, {String? countryCode}) async {
+  Future<String?> registerWithBackend(String username, String email, String password, {String? countryCode, Map<String, dynamic>? placement}) async {
     try {
       final legal = await apiClient.getJson('/legal/documents');
       final docs = (legal['documents'] as List? ?? []).whereType<Map>().where((d) => ['terms_of_service','privacy_policy'].contains(d['docType'])).toList();
@@ -1082,6 +1082,7 @@ class AppStateNotifier extends Notifier<AppState> {
         email: email.trim(),
         password: password,
         countryCode: countryCode,
+        placement: placement,
         legalAcceptances: [for (final doc in docs) {'docType': doc['docType'], 'version': doc['version'], 'contentHash': doc['contentHash'], 'clientPlatform': 'android'}],
       );
       await _applyServerUser(res['user'] as Map<String, dynamic>);

@@ -1,3 +1,4 @@
+import 'connection_notice.dart';
 import 'package:dartchess/dartchess.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -425,7 +426,7 @@ class _OnlineSetupSheetBodyState extends ConsumerState<_OnlineSetupSheetBody> {
     super.initState();
     final app = ref.read(appStateProvider);
     _mode = app.lastOnlineMode;
-    _selectedLabel = app.lastOnlineTimeControlLabel;
+    _selectedLabel = '5+0';
   }
 
   @override
@@ -487,54 +488,27 @@ class _OnlineSetupSheetBodyState extends ConsumerState<_OnlineSetupSheetBody> {
                 ),
                 const SizedBox(height: 10),
               ],
-            Row(
-              children: [
-                Icon(
-                  app.backendOnline ? Icons.circle : Icons.circle_outlined,
-                  size: 10,
-                  color: app.backendOnline ? AscendraColors.success : AscendraColors.amber,
-                ),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    app.backendOnline
-                        ? 'Online server connected'
-                        : 'Offline right now — you can still save your preference or retry in Settings.',
-                    style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
-                  ),
-                ),
-              ],
-            ),
             const SizedBox(height: 14),
             SizedBox(
               width: double.infinity,
               child: ElevatedButton(
                 onPressed: () {
-                  ref.read(appStateProvider.notifier).setOnlinePreferences(
-                        mode: _mode,
-                        timeControlLabel: chosen.label,
-                      );
+                  if (!app.backendOnline) {
+                    showConnectionNotice(context);
+                    return;
+                  }
                   Navigator.pop(context);
-                  if (app.backendOnline && chosen.initialSeconds > 0) {
+                  if (chosen.initialSeconds > 0) {
                     Navigator.push(
                       context,
                       MaterialPageRoute(
                         builder: (_) => OnlineGameplayScreen(mode: _mode, timeControl: chosen),
                       ),
                     );
-                  } else {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text('Saved $_mode · ${chosen.label}. Connect online under Settings to start a live match.'),
-                      ),
-                    );
                   }
                 },
-                child: Text(
-                  app.backendOnline
-                      ? 'Start ${_mode == 'ranked' ? 'ranked' : 'casual'} · ${chosen.label}'
-                      : 'Save ${_mode == 'ranked' ? 'ranked' : 'casual'} · ${chosen.label}',
-                ),
+                style: ElevatedButton.styleFrom(backgroundColor: app.backendOnline ? null : scheme.surfaceContainerHighest),
+                child: Text('Start ${_mode == 'ranked' ? 'ranked' : 'casual'} · ${chosen.label}'),
               ),
             ),
           ],

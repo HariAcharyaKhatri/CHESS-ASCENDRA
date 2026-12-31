@@ -1,3 +1,4 @@
+import '../auth/skill_placement.dart';
 import '../../shared/widgets/overall_rating_card.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -1261,6 +1262,7 @@ class AuthScreen extends ConsumerStatefulWidget {
 
 class _AuthScreenState extends ConsumerState<AuthScreen> {
   bool _isRegister = false;
+  Map<String, dynamic>? _placement;
   String? _countryChoice;
   final _userCtrl = TextEditingController();
   final _emailCtrl = TextEditingController();
@@ -1490,6 +1492,10 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
           FormFieldCaption(label: 'Email', child: TextField(controller: _emailCtrl, keyboardType: TextInputType.emailAddress, decoration: const InputDecoration())),
           const SizedBox(height: 10),
           FormFieldCaption(label: 'Password (min 8 chars)', child: TextField(controller: _passCtrl, obscureText: true, decoration: const InputDecoration())),
+          if (_isRegister) ...[
+            const SizedBox(height: 14),
+            SkillPlacement(value: _placement, onChanged: (v) => setState(() => _placement = v)),
+          ],
           if (!_isRegister)
             Align(
               alignment: Alignment.centerRight,
@@ -1573,6 +1579,11 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                         return;
                       }
                     }
+                    if (_isRegister && (_placement == null ||
+                        (['advanced', 'master'].contains(_placement!['level']) && (_placement!['answers'] as List? ?? []).length != 3))) {
+                      setState(() => _error = 'Choose a level and complete any required puzzles.');
+                      return;
+                    }
                     if (_passCtrl.text.length < (_isRegister ? 8 : 1)) {
                       setState(() => _error = 'Password must be at least 8 characters.');
                       return;
@@ -1582,7 +1593,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen> {
                       _error = null;
                     });
                     final err = _isRegister
-                        ? await notifier.registerWithBackend(_userCtrl.text, _emailCtrl.text, _passCtrl.text, countryCode: upgradingGuest && _countryChoice == null ? null : country.code)
+                        ? await notifier.registerWithBackend(_userCtrl.text, _emailCtrl.text, _passCtrl.text, countryCode: upgradingGuest && _countryChoice == null ? null : country.code, placement: _placement)
                         : await notifier.loginWithBackend(_emailCtrl.text, _passCtrl.text);
                     if (!mounted) return;
                     setState(() {

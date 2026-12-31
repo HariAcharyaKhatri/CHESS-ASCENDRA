@@ -401,6 +401,7 @@ export class AscendraStore {
     isGuest?: boolean;
     role?: UserRole;
     countryCode?: string;
+    initialRating?: number;
   }): UserRecord {
     const check = validateUsername(params.username);
     if (!check.valid && !params.isGuest) {
@@ -463,10 +464,10 @@ export class AscendraStore {
     });
 
     this.ratings.set(id, {
-      bullet: createInitialRating(),
-      blitz: createInitialRating(),
-      rapid: createInitialRating(),
-      classical: createInitialRating(),
+      bullet: createInitialRating(params.initialRating ?? 1200),
+      blitz: createInitialRating(params.initialRating ?? 1200),
+      rapid: createInitialRating(params.initialRating ?? 1200),
+      classical: createInitialRating(params.initialRating ?? 1200),
     });
 
     this.onlineProgression.set(id, {

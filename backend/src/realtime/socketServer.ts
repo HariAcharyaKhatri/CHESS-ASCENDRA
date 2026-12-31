@@ -8,7 +8,7 @@ import type { AppConfig, TimeCategory } from '../config/index.js';
 import type { RedisCoordinator } from '../database/redisCoordinator.js';
 import { selectClosestAiOpponent, type AiIdentityRecord } from '../modules/ai/aiPopulation.js';
 import { BotEnginePool } from '../modules/chess/botEnginePool.js';
-import { SocketEventLimiter } from '../security/rateLimiter.js';
+import { BoundedRateLimiter, SocketEventLimiter } from '../security/rateLimiter.js';
 import { DomainError, type AscendraStore } from '../store/inMemoryStore.js';
 import type { MatchRecord } from '../store/types.js';
 import { terminalPreview, persistOnlineSettlement } from '../modules/chess/terminalPreview.js';
@@ -175,6 +175,7 @@ export function attachSocketServer(
     pingTimeout: 20_000,
   });
 
+  const chatLimiter = new BoundedRateLimiter(6, 10_000);
   const eventLimiter = new SocketEventLimiter({
     maxPerSocket: 45,
     maxPerUser: 90,
@@ -455,6 +456,7 @@ export function attachSocketServer(
     closed = true;
     clearInterval(timeoutSweep);
     eventLimiter.close();
+    chatLimiter.close();
     for (const controller of aiTurns.values()) controller.abort();
     aiTurns.clear();
     // If the pool belongs to the server, it will be closed by shutdown.
@@ -898,6 +900,31 @@ export function attachSocketServer(
 
     bindSafe(socket, 'matchmaking:leave', emptySchema, ({ userId: uid, ack }) => {
       removeFromAllQueues(uid);
+      ack?.({ ok: true });
+    });
+
+    // Live-only chat: never persist messages or expose them to spectators.
+    bindSafe(socket, 'match:chat', z.object({
+      matchId: z.string().uuid(),
+      text: z.string().trim().min(1).max(240).refine(t => !/[\u0000-\u001f\u007f]/.test(t)),
+    }), ({ userId: uid, payload, ack }) => {
+      const m = requireParticipantMatch(payload.matchId, uid);
+      if (m.status !== 'active' || m.aiIdentityId || !m.whiteUserId || !m.blackUserId) {
+        throw new DomainError(409, 'Chat is only available in active player matches.', 'CHAT_UNAVAILABLE');
+      }
+      assertPlayerAllowed(store, uid, 'chat');
+      const opponent = m.whiteUserId === uid ? m.blackUserId : m.whiteUserId;
+      const scope = store.profiles.get(opponent)?.privacySettings?.gameChatScope ?? 'everyone';
+      if (store.blocks.get(uid)?.has(opponent) || store.blocks.get(opponent)?.has(uid) ||
+          scope === 'nobody' || (scope === 'friends' && !store.friendships.get(opponent)?.has(uid))) {
+        throw new DomainError(403, 'Game chat is unavailable for this opponent.', 'CHAT_UNAVAILABLE');
+      }
+      if (!chatLimiter.consume(uid).allowed) throw new DomainError(429, 'Please wait before sending another message.', 'CHAT_RATE_LIMITED');
+      revokeInvalidSockets(uid);
+      revokeInvalidSockets(opponent);
+      const message = { matchId: m.id, senderId: uid, username: store.users.get(uid)?.username ?? 'Player',
+        text: payload.text, sentAt: new Date().toISOString() };
+      io.to(`user:${uid}`).to(`user:${opponent}`).emit('match:chat', message);
       ack?.({ ok: true });
     });
 

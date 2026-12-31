@@ -17,9 +17,9 @@ const SCALE = 173.7178;
 const TAU = 0.5;
 const EPSILON = 0.000001;
 
-export function createInitialRating(): Glicko2Rating {
+export function createInitialRating(rating = 1200): Glicko2Rating {
   return {
-    rating: 1200,
+    rating,
     rd: 350,
     volatility: 0.06,
     gamesPlayed: 0,

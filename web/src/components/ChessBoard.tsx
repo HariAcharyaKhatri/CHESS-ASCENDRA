@@ -415,6 +415,8 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
             const isLast = lastMove && (lastMove.from === sq || lastMove.to === sq);
             const isPre = queued.some(m => m.from === sq || m.to === sq);
             const isPreDest = queued.some(m => m.to === sq);
+            const preDepth = queued.reduce((depth, m, i) => m.from === sq || m.to === sq ? i : depth, -1);
+            const latestPre = queued.length > 0 && queued[queued.length - 1].to === sq;
             const isSel = selected === sq;
             const isChk = kingInCheckSq === sq;
             const isHover = Boolean(dragState?.startedMoving && dragState.hoverSq === sq);
@@ -437,6 +439,10 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
                   const nextRank=displayRanks[rIdx+d[0]],nextFile=displayFiles[fIdx+d[1]];
                   if(nextRank&&nextFile)wrapRef.current?.querySelector<HTMLElement>(`[data-square="${nextFile}${nextRank}"]`)?.focus();
                 }}
+                style={preDepth >= 0 ? { backgroundImage: latestPre
+                  ? 'linear-gradient(rgba(12,119,119,.58),rgba(12,119,119,.58))'
+                  : `linear-gradient(rgba(72,32,95,${0.28 + Math.min(preDepth, 4)*0.12}),rgba(72,32,95,${0.28 + Math.min(preDepth, 4)*0.12}))`,
+                  boxShadow: latestPre ? 'inset 0 0 0 2px #78e2cd' : undefined } : undefined}
                 className={`sq ${isLight ? 'light' : 'dark'} ${isLast ? 'last' : ''} ${isPre ? 'premove' : ''} ${isPreDest ? 'premove-destination' : ''} ${isSel ? 'selected' : ''} ${isChk ? 'check' : ''} ${isHover ? 'hover-target' : ''}`}
                 onClick={(e) => {
                   if (suppressClickRef.current) { suppressClickRef.current = false; return; }

@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../../shared/widgets/connection_notice.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import '../../core/theme/app_theme.dart';
@@ -290,62 +291,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 child: ListView(
                   padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
                   children: [
-                    // Live presence / error banner (only shown when signed in and disconnected with an error)
-                    if (widget.realtime != null)
-                      ListenableBuilder(
-                        listenable: widget.realtime!,
-                        builder: (context, _) {
-                          final rt = widget.realtime!;
-                          final err = rt.lastError;
-                          if (app.isGuest || rt.connected || err == null) return const SizedBox.shrink();
-                          return Container(
-                            margin: const EdgeInsets.only(bottom: 10),
-                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                            decoration: BoxDecoration(
-                              color: scheme.surface,
-                              borderRadius: BorderRadius.circular(AscendraRadii.md),
-                              border: Border.all(
-                                color: (rt.authRejected ? AscendraColors.danger : AscendraColors.warning)
-                                    .withValues(alpha: 0.7),
-                              ),
-                            ),
-                            child: Row(
-                              children: [
-                                Icon(
-                                  rt.authRejected ? Icons.lock_outline : Icons.wifi_off,
-                                  size: 16,
-                                  color: rt.authRejected ? AscendraColors.danger : AscendraColors.warning,
-                                ),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: Text(
-                                    err,
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
-                                  ),
-                                ),
-                                TextButton(
-                                  onPressed: () async {
-                                    if (rt.authRejected) {
-                                      widget.onOpenProfile();
-                                    } else {
-                                      await rt.retryConnection();
-                                      // REST data may already be available even
-                                      // if the live transport is still recovering.
-                                      if (!mounted || rt.connected) return;
-                                      await ref.read(appStateProvider.notifier).refreshServerProfile();
-                                      if (!mounted) return;
-                                      await Future.wait([_loadFriends(), _loadRecentGames()]);
-                                    }
-                                  },
-                                  child: Text(rt.authRejected ? 'Sign In' : 'Retry', style: const TextStyle(fontSize: 12)),
-                                ),
-                              ],
-                            ),
-                          );
-                        },
-                      ),
                     // Active-game recovery strip (only for eligible >=10 min games)
                     if (widget.realtime != null)
                       ListenableBuilder(
@@ -430,6 +375,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     const SizedBox(height: 8),
                     CompetitiveRatingGrid(ratings: app.ratings, peaks: app.highestRatings, showHeading: false,
                       onCategory: (category) => Navigator.push(context, MaterialPageRoute(builder: (_) => RatingsStatsScreen(initialCategory: category)))),
+                    if (!_loadingFriends && _friendsError == null) ...[
                     const SizedBox(height: 18),
                     // Friends row with live presence
                     _SectionHeader(
@@ -476,6 +422,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         ? _buildFriendsStrip(api)
                         : ListenableBuilder(listenable: widget.realtime!, builder: (_, _) => _buildFriendsStrip(api)),
 
+                    ],
                     const SizedBox(height: 18),
                     // Recent games list
                     _SectionHeader(
@@ -669,8 +616,14 @@ class PlayModeScreen extends ConsumerStatefulWidget {
 }
 
 class _PlayModeScreenState extends ConsumerState<PlayModeScreen> {
+  String? _timeLabel;
+  String _mode = 'ranked';
+
   void _startOnline(BuildContext context, TimeControlPreset tc, String mode) {
-    ref.read(appStateProvider.notifier).setOnlinePreferences(mode: mode, timeControlLabel: tc.label);
+    if (!ref.read(appStateProvider).backendOnline) {
+      showConnectionNotice(context);
+      return;
+    }
     Navigator.push(
       context,
       MaterialPageRoute(
@@ -687,10 +640,10 @@ class _PlayModeScreenState extends ConsumerState<PlayModeScreen> {
     final app = ref.watch(appStateProvider);
     final boot = ref.watch(bootstrapProvider);
     final presets = boot.config.timeControls;
-    final selectedTc = presets.where((t) => t.label == app.lastOnlineTimeControlLabel).firstOrNull ??
+    final selectedTc = presets.where((t) => t.label == (_timeLabel ?? '5+0')).firstOrNull ??
         presets.where((t) => t.label == '5+0').firstOrNull ??
         presets.first;
-    final mode = app.lastOnlineMode == 'casual' ? 'casual' : 'ranked';
+    final mode = _mode;
     final scheme = Theme.of(context).colorScheme;
 
     return Scaffold(
@@ -713,9 +666,7 @@ class _PlayModeScreenState extends ConsumerState<PlayModeScreen> {
                       builder: (_) => TimeControlSelectionScreen(presets: presets, selected: selectedTc),
                     ),
                   );
-                  if (picked != null) {
-                    ref.read(appStateProvider.notifier).setOnlinePreferences(mode: mode, timeControlLabel: picked.label);
-                  }
+                  if (mounted && picked != null) setState(() => _timeLabel = picked.label);
                 },
                 child: Container(
                   height: 48,
@@ -756,9 +707,7 @@ class _PlayModeScreenState extends ConsumerState<PlayModeScreen> {
                   child: ChoiceChip(
                     label: const Center(child: Text('Ranked')),
                     selected: mode == 'ranked',
-                    onSelected: (_) => ref
-                        .read(appStateProvider.notifier)
-                        .setOnlinePreferences(mode: 'ranked', timeControlLabel: selectedTc.label),
+                    onSelected: (_) => setState(() => _mode = 'ranked'),
                   ),
                 ),
                 const SizedBox(width: 8),
@@ -766,9 +715,7 @@ class _PlayModeScreenState extends ConsumerState<PlayModeScreen> {
                   child: ChoiceChip(
                     label: const Center(child: Text('Casual')),
                     selected: mode == 'casual',
-                    onSelected: (_) => ref
-                        .read(appStateProvider.notifier)
-                        .setOnlinePreferences(mode: 'casual', timeControlLabel: selectedTc.label),
+                    onSelected: (_) => setState(() => _mode = 'casual'),
                   ),
                 ),
               ],
@@ -778,6 +725,10 @@ class _PlayModeScreenState extends ConsumerState<PlayModeScreen> {
               height: 48,
               child: ElevatedButton(
                 onPressed: () => _startOnline(context, selectedTc, mode),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: app.backendOnline ? null : scheme.surfaceContainerHighest,
+                  foregroundColor: app.backendOnline ? null : scheme.onSurfaceVariant,
+                ),
                 child: const Text('Start Game', style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w800)),
               ),
             ),
@@ -785,10 +736,10 @@ class _PlayModeScreenState extends ConsumerState<PlayModeScreen> {
             _ModeButton(
               icon: Icons.group_outlined,
               label: 'Play a Friend',
-              onTap: () => Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => PlayFriendScreen(realtime: widget.realtime)),
-              ),
+              available: app.backendOnline,
+              onTap: () => app.backendOnline ? Navigator.push(
+                context, MaterialPageRoute(builder: (_) => PlayFriendScreen(realtime: widget.realtime)),
+              ) : showConnectionNotice(context),
             ),
             const SizedBox(height: 6),
             _ModeButton(
@@ -803,10 +754,10 @@ class _PlayModeScreenState extends ConsumerState<PlayModeScreen> {
             _ModeButton(
               icon: Icons.meeting_room_outlined,
               label: 'Private Room',
-              onTap: () => Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => PrivateRoomScreen(initialTimeControl: selectedTc)),
-              ),
+              available: app.backendOnline,
+              onTap: () => app.backendOnline ? Navigator.push(
+                context, MaterialPageRoute(builder: (_) => PrivateRoomScreen(initialTimeControl: selectedTc)),
+              ) : showConnectionNotice(context),
             ),
             const SizedBox(height: 6),
             _ModeButton(
@@ -925,14 +876,15 @@ class _ModeButton extends StatelessWidget {
   final IconData icon;
   final String label;
   final VoidCallback onTap;
+  final bool available;
 
-  const _ModeButton({required this.icon, required this.label, required this.onTap});
+  const _ModeButton({required this.icon, required this.label, required this.onTap, this.available = true});
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Material(
-      color: scheme.surfaceContainerHighest,
+      color: available ? scheme.surfaceContainerHighest : scheme.surface,
       borderRadius: BorderRadius.circular(AscendraRadii.lg),
       child: InkWell(
         borderRadius: BorderRadius.circular(AscendraRadii.lg),
@@ -946,10 +898,10 @@ class _ModeButton extends StatelessWidget {
           ),
           child: Row(
             children: [
-              Icon(icon, color: scheme.primary, size: 22),
+              Icon(icon, color: available ? scheme.primary : scheme.onSurfaceVariant.withValues(alpha: 0.55), size: 22),
               const SizedBox(width: 14),
               Expanded(
-                child: Text(label, style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700)),
+                child: Text(label, style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700, color: available ? scheme.onSurface : scheme.onSurfaceVariant.withValues(alpha: 0.65))),
               ),
               Icon(Icons.chevron_right_rounded, color: scheme.onSurfaceVariant),
             ],

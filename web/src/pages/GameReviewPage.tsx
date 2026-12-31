@@ -1135,7 +1135,7 @@ export const GameReviewPage: React.FC = () => {
                 {renderWdl()}
                 {renderClassTable()}
 
-                <div className="tiny muted" style={{ textAlign: 'center' }} title="Accuracy is Ascendra's engine-based estimate, not Chess.com CAPS2; engine depth and evaluations may differ.">
+                <div className="tiny muted" style={{ textAlign: 'center' }} title="Accuracy is Ascendra's engine-based estimate; engine depth and evaluations may differ.">
                   Ascendra accuracy · {accuracyModel === 'unknown' ? 'saved model unknown' : accuracyModel}
                 </div>
 

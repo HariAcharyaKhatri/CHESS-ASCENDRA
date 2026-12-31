@@ -209,6 +209,7 @@ class OnlineGameplayScreen extends ConsumerStatefulWidget {
 }
 
 class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> with WidgetsBindingObserver {
+  final _chatMessages = foundation.ValueNotifier<List<String>>([]);
   io.Socket? _socket;
   ChessGameController _game = ChessGameController(allowUndo: false, allowHints: false);
   String? _matchId;
@@ -864,6 +865,12 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     if (_matchId != null) {
       unawaited(_fetchMatchParticipantsIfNeeded(_matchId!));
     }
+
+    _bind(sock, 'match:chat', (data) {
+      if (!mounted || data is! Map || data['matchId'] != _matchId) return;
+      final line = "${data['username'] ?? 'Player'}: ${data['text'] ?? ''}";
+      _chatMessages.value = [..._chatMessages.value.skip(_chatMessages.value.length > 99 ? _chatMessages.value.length - 99 : 0), line];
+    });
 
     _bind(sock, 'connect', (_) => _onSocketConnected(sock));
 
@@ -2085,11 +2092,61 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     return sum;
   }
 
+  void _openGameChat() {
+    final controller = TextEditingController();
+    String? error;
+    bool sending = false;
+    showModalBottomSheet<void>(
+      context: context, isScrollControlled: true,
+      builder: (sheetContext) => StatefulBuilder(builder: (context, refresh) => Padding(
+        padding: EdgeInsets.fromLTRB(16, 16, 16, 16 + MediaQuery.viewInsetsOf(context).bottom),
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('Game chat', style: Theme.of(context).textTheme.titleLarge),
+          const SizedBox(height: 10),
+          SizedBox(height: 180, child: ValueListenableBuilder<List<String>>(
+            valueListenable: _chatMessages,
+            builder: (_, messages, _) => messages.isEmpty ? const Center(child: Text('No messages yet.')) :
+              ListView(children: messages.map((m) => Padding(padding: const EdgeInsets.symmetric(vertical: 3), child: Text(m))).toList()),
+          )),
+          if (error != null) Text(error!, style: const TextStyle(color: AscendraColors.danger)),
+          Row(children: [
+            Expanded(child: TextField(controller: controller, maxLength: 240, decoration: const InputDecoration(hintText: 'Message opponent'))),
+            IconButton(icon: const Icon(Icons.send), onPressed: sending ? null : () {
+              final text = controller.text.trim();
+              if (text.isEmpty) return;
+              if (_socket?.connected != true || _matchId == null) {
+                refresh(() => error = 'Chat is unavailable. Check your connection.');
+                return;
+              }
+              refresh(() { sending = true; error = null; });
+              var pending = true;
+              final timeout = Timer(const Duration(seconds: 8), () {
+                if (!pending || !context.mounted) return;
+                pending = false;
+                refresh(() { sending = false; error = 'Message could not be confirmed.'; });
+              });
+              _socket!.emitWithAck('match:chat', {'matchId': _matchId, 'text': text}, ack: (res) {
+                if (!pending) return;
+                pending = false;
+                timeout.cancel();
+                if (!context.mounted) return;
+                refresh(() { sending = false; error = res is Map && res['ok'] == true ? null :
+                  (res is Map ? res['message']?.toString() : null) ?? 'Message could not be sent.'; });
+                if (res is Map && res['ok'] == true) controller.clear();
+              });
+            }),
+          ]),
+        ]),
+      )),
+    ).whenComplete(controller.dispose);
+  }
+
   @override
   void dispose() {
     _stopReadinessRecovery();
     _resultRecoveryTimer?.cancel();
     _liveResult.dispose();
+    _chatMessages.dispose();
     _drawRequestTimer?.cancel();
     AppUpdateService.setActiveGame(false, owner: this);
     WidgetsBinding.instance.removeObserver(this);
@@ -2624,6 +2681,12 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                           allowPremove: _canInteract && _game.turn != _mySide,
                           premoveBoard: _premoves.isNotEmpty ? _premoves.projected(_game.board, _mySide) : null,
                           premoveSquares: {for (final move in _premoves.moves) ...[move.from,move.to]},
+                          premoveDepths: {
+                            for (int i = 0; i < _premoves.moves.length; i++) ...{
+                              _premoves.moves[i].from: i, _premoves.moves[i].to: i,
+                            },
+                          },
+                          latestPremoveTo: _premoves.isNotEmpty ? _premoves.moves.last.to : null,
                           onPremove: _queuePremove,
                           onCancelPremove: () => setState(_premoves.clear),
                           lastFrom: visualGame.lastMove?.from,
@@ -2732,17 +2795,14 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                           icon: const Icon(Icons.flip, size: 20),
                           onPressed: () => setState(() => _flipped = !_flipped),
                         ),
-                        if (_premoves.isNotEmpty && _endedBanner == null)
-                          Flexible(child: TextButton.icon(
-                            style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
-                            icon: const Icon(Icons.close, size: 15, color: Color(0xFFDAA1FF)),
-                            label: Text('Clear ${_premoves.moves.length} premove${_premoves.moves.length == 1 ? '' : 's'}',
-                              maxLines: 1, overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontSize: 12, color: Color(0xFFDAA1FF))),
-                            onPressed: () => setState(_premoves.clear),
-                          ))
-                        else
-                          const Text('No Hints / Undo', style: TextStyle(fontSize: 11, color: Colors.grey)),
+                        IconButton(
+                          tooltip: 'Game chat',
+                          icon: const Icon(Icons.chat_bubble_outline, size: 20),
+                          onPressed: _openGameChat,
+                        ),
+                        if (_premoves.isNotEmpty)
+                          IconButton(tooltip: 'Clear premoves', icon: const Icon(Icons.close, size: 16),
+                            onPressed: () => setState(_premoves.clear)),
                       ],
                     ),
                     Row(

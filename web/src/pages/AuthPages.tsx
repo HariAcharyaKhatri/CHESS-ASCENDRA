@@ -1,3 +1,4 @@
+import { SkillPlacement, type Placement } from '../components/SkillPlacement';
 import React, { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ApiError, apiRequest, getStoredToken, type AccountRestrictionNotice } from '../services/api';
@@ -156,6 +157,7 @@ export const RegisterPage: React.FC = () => {
   const countryCode = countryChoice ?? (user?.isGuest ? user.profile.countryCode ?? 'UN' : suggestedCountry);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [placement, setPlacement] = useState<Placement | null>(null);
   const [acceptedTerms, setAcceptedTerms] = useState(false); // Strictly unchecked by default!
   const [availMsg, setAvailMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -210,6 +212,7 @@ export const RegisterPage: React.FC = () => {
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (busy) return;
+    if (!placement || (['advanced', 'master'].includes(placement.level) && placement.answers?.length !== 3)) { setErr('Choose a level and complete any required puzzles.'); return; }
     if (!legalReady) { setErr('Could not verify current terms. Please retry.'); return; }
     if (!acceptedTerms) { setErr('Please check the agreement box first.'); return; }
     if (token && !user) { setErr('Wait for the existing session to be verified before registering, so guest progress is not lost.'); return; }
@@ -224,7 +227,7 @@ export const RegisterPage: React.FC = () => {
       // newly created/upgraded account, before returning a session token.
       const data = await apiRequest('/api/v1/auth/register', { method: 'POST', auth: user?.isGuest === true, body: {
         username: username.trim(), email: email.trim(), password,
-        countryCode: user?.isGuest && countryChoice === null ? undefined : countryCode, legalAcceptances,
+        countryCode: user?.isGuest && countryChoice === null ? undefined : countryCode, legalAcceptances, placement,
       } });
       if (!attempt.current()) return;
       setSession(data.token, data.user);
@@ -284,6 +287,7 @@ export const RegisterPage: React.FC = () => {
             </div>
             <div className="tiny muted" style={{ marginTop: 4 }}>Suggested from browser region when available. Change or choose International / Unspecified. You can change or hide your flag in Settings anytime.</div>
           </div>
+          <SkillPlacement value={placement} onChange={setPlacement} />
           <div className="card-elevated small">
             <label style={{ display: 'flex', gap: 10, alignItems: 'flex-start', cursor: 'pointer' }}>
               <input type="checkbox" disabled={!legalReady || busy} checked={acceptedTerms} onChange={(e) => setAcceptedTerms(e.target.checked)} style={{ marginTop: 3 }} />

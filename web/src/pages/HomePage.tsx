@@ -51,6 +51,38 @@ export const HomePage: React.FC = () => {
   const { user, loading: authLoading, sessionError, refreshUser } = useAuth();
   const { connected, incomingChallenges } = useRealtime();
   const nav = useNavigate();
+  const [onlineAvailable, setOnlineAvailable] = useState(false);
+  const [notice, setNotice] = useState('');
+  useEffect(() => {
+    let live = true;
+    let busy = false;
+    const check = async () => {
+      if (!navigator.onLine) { if (live) setOnlineAvailable(false); return; }
+      if (busy) return;
+      busy = true;
+      try {
+        const result = await apiRequest<{ status: string }>('/api/v1/health', { auth: false, timeoutMs: 6000 });
+        if (live) setOnlineAvailable(result.status === 'ok');
+      } catch { if (live) setOnlineAvailable(false); }
+      finally { busy = false; }
+    };
+    const offline = () => setOnlineAvailable(false);
+    void check();
+    window.addEventListener('online', check);
+    window.addEventListener('offline', offline);
+    const timer = window.setInterval(check, 30000);
+    return () => { live = false; clearInterval(timer); window.removeEventListener('online', check); window.removeEventListener('offline', offline); };
+  }, []);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(''), 3000);
+    return () => clearTimeout(timer);
+  }, [notice]);
+  const canPlayOnline = () => {
+    if (onlineAvailable && navigator.onLine) return true;
+    setNotice(navigator.onLine ? 'Server unavailable. Please try again later.' : 'No internet connection.');
+    return false;
+  };
   const [selectedTc, setSelectedTc] = useState('10+0');
   const [matchesStore, setRecentMatches] = useState<HistoryMatchRow[]>([]);
   const [matchesPending, setMatchesLoading] = useState(true);
@@ -158,6 +190,8 @@ export const HomePage: React.FC = () => {
   if (sessionError && !user) return <div className="notice notice-error" role="alert"><span>{sessionError}</span> <button className="btn btn-sm" onClick={() => void refreshUser()}>Retry sign-in</button></div>;
 
   return (
+    <>
+    {notice && <div className="connection-toast" role="status">{notice}</div>}
     <div className="dash-root">
       <div className="home-heading">
         <div className="rating-eyebrow">YOUR ARENA</div>
@@ -242,8 +276,8 @@ export const HomePage: React.FC = () => {
               </div>
               <button
                 type="button"
-                className="btn btn-primary btn-lg btn-block"
-                onClick={() => nav(`/play?tc=${encodeURIComponent(selectedTc)}`)}
+                className={`btn btn-primary btn-lg btn-block ${onlineAvailable ? '' : 'connection-unavailable'}`}
+                onClick={() => { if (canPlayOnline()) nav(`/play?tc=${encodeURIComponent(selectedTc)}`); }}
               >
                 <Swords size={18} /> Play online
               </button>
@@ -251,12 +285,12 @@ export const HomePage: React.FC = () => {
                 <Link to="/bots" className="btn btn-block dash-mode-btn">
                   <Cpu size={16} /> Play Bots
                 </Link>
-                <Link to="/friends" className="btn btn-block dash-mode-btn">
+                <button type="button" className={`btn btn-block dash-mode-btn ${onlineAvailable ? '' : 'connection-unavailable'}`} onClick={() => { if (canPlayOnline()) nav('/friends'); }}>
                   <Users size={16} /> Play a Friend
-                </Link>
-                <Link to="/rooms" className="btn btn-block dash-mode-btn">
+                </button>
+                <button type="button" className={`btn btn-block dash-mode-btn ${onlineAvailable ? '' : 'connection-unavailable'}`} onClick={() => { if (canPlayOnline()) nav('/rooms'); }}>
                   <KeyRound size={16} /> Private Room
-                </Link>
+                </button>
                 <Link to="/local" className="btn btn-block dash-mode-btn">
                   <Swords size={16} /> Pass &amp; Play
                 </Link>
@@ -361,6 +395,7 @@ export const HomePage: React.FC = () => {
             <Link to="/ranks" className="btn btn-sm btn-block" style={{marginTop:8}}>Leaderboards</Link>
           </div>
 
+          {!friendsLoading && !friendsError && <>
           {/* Friends & Pending Challenges */}
           <div className="card card-tight">
             <div className="dash-rail-head">
@@ -398,6 +433,7 @@ export const HomePage: React.FC = () => {
             </Link>
           </div>
 
+          </>}
           {/* Earned Relics & Achievements */}
           <div className="card card-tight">
             <div className="dash-rail-head">
@@ -422,5 +458,6 @@ export const HomePage: React.FC = () => {
         </aside>
       </div>
     </div>
+    </>
   );
 };

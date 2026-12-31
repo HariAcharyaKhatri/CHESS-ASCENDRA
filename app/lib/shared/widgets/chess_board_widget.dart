@@ -50,6 +50,8 @@ class ChessBoardWidget extends StatefulWidget {
   final bool allowPremove;
   final Board? premoveBoard;
   final Set<Square> premoveSquares;
+  final Map<Square, int> premoveDepths;
+  final Square? latestPremoveTo;
   final Square? premoveFrom;
   final Square? premoveTo;
   final void Function(Square from, Square to, Role? promotion)? onPremove;
@@ -87,6 +89,8 @@ class ChessBoardWidget extends StatefulWidget {
     this.allowPremove = false,
     this.premoveBoard,
     this.premoveSquares = const {},
+    this.premoveDepths = const {},
+    this.latestPremoveTo,
     this.premoveFrom,
     this.premoveTo,
     this.onPremove,
@@ -457,7 +461,11 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> with TickerProvider
                       } else if (isConfirmTo) {
                         bg = Color.lerp(bg, const Color(0xFF4CA873), 0.60)!;
                       } else if (isPremoveSq) {
-                        bg = Color.lerp(bg, const Color(0xFF9B43D9), 0.78)!;
+                        final depth = (widget.premoveDepths[sq] ?? 0).clamp(0, 4);
+                        bg = Color.lerp(bg, const Color(0xFF48205F), 0.28 + depth * 0.12)!;
+                        if (sq == widget.latestPremoveTo) {
+                          bg = Color.lerp(bg, const Color(0xFF0C7777), 0.28)!;
+                        }
                       } else if (isSelected) {
                         bg = Color.lerp(bg, widget.boardTheme.selectedSquare, 0.72)!;
                       } else if (isLast) {
@@ -661,7 +669,7 @@ class _ChessBoardWidgetState extends State<ChessBoardWidget> with TickerProvider
                                                 : isConfirmTo
                                                     ? Border.all(color: const Color(0xFF4CA873), width: 3.0)
                                                     : isPremoveSq
-                                                        ? Border.all(color: const Color(0xFFF3BCFF), width: 2.4)
+                                                        ? Border.all(color: sq == widget.latestPremoveTo ? const Color(0xFF78E2CD) : const Color(0xFFB99BCB), width: 2.0)
                                                         : numberLabel != null
                                                         ? Border.all(color: const Color(0xFF1ECAD3), width: 2.5)
                                                         : null,
