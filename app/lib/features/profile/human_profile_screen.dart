@@ -432,7 +432,7 @@ class _HumanProfileScreenState extends ConsumerState<HumanProfileScreen> {
                 else if (p?['canViewRecentGames'] != true)
                   Text('Recent games unavailable.', style: TextStyle(fontSize: 13, color: Theme.of(context).colorScheme.onSurfaceVariant))
                 else if (_matchesLoading)
-                  const Semantics(label: 'Loading recent games', child: LinearProgressIndicator())
+                  Semantics(label: 'Loading recent games', child: const LinearProgressIndicator())
                 else if (_matchesError != null)
                   Card(
                     child: ListTile(
