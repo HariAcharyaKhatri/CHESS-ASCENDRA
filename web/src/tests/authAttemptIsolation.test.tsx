@@ -34,6 +34,7 @@ async function signup(container:HTMLElement){
   fireEvent.change(screen.getByPlaceholderText('e.g. Hari_99'),{target:{value:'fixtureUser'}});
   await waitFor(()=>expect((screen.getByRole('checkbox') as HTMLInputElement).disabled).toBe(false));
   fireEvent.click(screen.getByRole('checkbox'));
+  fireEvent.click(screen.getByRole('button',{name:/Beginner/}));
   fireEvent.submit(container.querySelector('form')!);
 }
 beforeEach(()=>{

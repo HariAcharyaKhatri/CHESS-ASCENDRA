@@ -368,7 +368,7 @@ void main() {
     await _capture(tester,boundary,'Android-Social-Search-320');
   });
 
-  testWidgets('Home preserves all four competitive rating routes and distinguishes a failed friends load', (tester) async {
+  testWidgets('Home preserves all four competitive rating routes and hides a failed friends load', (tester) async {
     final api=_FixtureApi(); final boundary=GlobalKey();
     await _show(tester, HomeScreen(onOpenPlay:(){},onOpenKingdoms:(){},onOpenSocial:(){},onOpenProfile:(){}),api,boundary);
     api.firstFriends.completeError(Exception('offline'));
@@ -376,12 +376,9 @@ void main() {
     expect(find.text('Competitive ratings'),findsOneWidget);
     expect(find.byKey(const ValueKey('rating-blitz')),findsOneWidget);
     await _capture(tester,boundary,'Android-Home-390');
-    await tester.ensureVisible(find.text('Could not load friends.'));
-    await tester.pumpAndSettle();
-    expect(find.text('Could not load friends.'),findsOneWidget);
-    await tester.tap(find.text('Retry'));
-    await tester.pumpAndSettle();
-    expect(find.text('Add friends to play live 1v1'),findsOneWidget);
+    expect(find.text('Could not load friends.'),findsNothing);
+    expect(find.text('Friends'),findsNothing);
+    expect(find.text('Add friends to play live 1v1'),findsNothing);
     expect(tester.takeException(),isNull);
   });
 

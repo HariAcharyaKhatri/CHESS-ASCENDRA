@@ -399,14 +399,15 @@ void main() {
     await tester.pumpAndSettle();
     expect(api.friendCalls, 1);
     final originalRecentCalls = api.recentCalls;
-    await tester.scrollUntilVisible(find.text('Could not load friends.'), 120,
-      scrollable: _verticalScroll());
-    expect(find.text('Could not load friends.'), findsOneWidget);
+    // Home hides unavailable friends; reconnect must still retry the request.
+    expect(find.text('Could not load friends.'), findsNothing);
+    expect(find.text('Friends'), findsNothing);
     rt.setConnected(true);
     await tester.pumpAndSettle();
     expect(api.friendCalls, 2);
     expect(api.recentCalls, greaterThan(originalRecentCalls));
     expect(find.text('Could not load friends.'), findsNothing);
+    await tester.scrollUntilVisible(find.text('Add friends to play live 1v1'), 120, scrollable: _verticalScroll());
     expect(find.text('Add friends to play live 1v1'), findsOneWidget);
     rt.setConnected(true);
     await tester.pumpAndSettle();

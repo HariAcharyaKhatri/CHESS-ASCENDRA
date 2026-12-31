@@ -34,7 +34,8 @@ describe('country region suggestion and signup choice',()=>{
     fireEvent.change(container.querySelector('input[type=password]')!,{target:{value:'fixturePass123'}});
     await waitFor(()=>expect((screen.getByRole('checkbox') as HTMLInputElement).disabled).toBe(false));
     fireEvent.click(screen.getByRole('checkbox'));
-    fireEvent.submit(container.querySelector('form')!);
+    fireEvent.click(screen.getByRole('button',{name:/Beginner/}));
+  fireEvent.submit(container.querySelector('form')!);
     await waitFor(()=>expect(apiRequest).toHaveBeenCalledWith('/api/v1/auth/register',expect.any(Object)));
     return vi.mocked(apiRequest).mock.calls.find(([path])=>path==='/api/v1/auth/register')?.[1]?.body;
   }
