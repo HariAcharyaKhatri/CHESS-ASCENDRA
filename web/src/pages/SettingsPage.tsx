@@ -1,3 +1,4 @@
+import { changedProfileFields } from '../utils/profileChanges';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Chess } from 'chess.js';
@@ -81,6 +82,7 @@ export const SettingsPage: React.FC = () => {
   const [showCountry, setShowCountry] = useState(true);
   const [showRecent, setShowRecent] = useState(true);
   const [allowChallenges, setAllowChallenges] = useState(true);
+  const profileBaseline = useRef<{ owner: string; displayName: string; bio: string; countryCode: string; favoriteOpening: string } | null>(null);
   const privacyBaseline = useRef({ showCountry: true, showRecentGames: true, allowChallenges: true });
   const passwordBusy = useRef(false);
   const [passwordSaving, setPasswordSaving] = useState(false);
@@ -119,11 +121,22 @@ export const SettingsPage: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    if (!user) return;
-    setDisplayName(user.profile.displayName);
-    setBio(user.profile.bio ?? '');
-    setCountryCode(user.profile.countryCode || 'UN');
-    setFavOpening(user.profile.favoriteOpening || '');
+    if (!user) { profileBaseline.current = null; return; }
+    const next = {
+      owner: user.id,
+      displayName: user.profile.displayName,
+      bio: user.profile.bio ?? '',
+      countryCode: user.profile.countryCode || 'UN',
+      favoriteOpening: user.profile.favoriteOpening || '',
+    };
+    const previous = profileBaseline.current;
+    const sameOwner = previous?.owner === next.owner;
+    // Refresh clean fields, but never discard an in-progress edit for this owner.
+    setDisplayName(value => sameOwner && value !== previous?.displayName ? value : next.displayName);
+    setBio(value => sameOwner && value !== previous?.bio ? value : next.bio);
+    setCountryCode(value => sameOwner && value !== previous?.countryCode ? value : next.countryCode);
+    setFavOpening(value => sameOwner && value !== previous?.favoriteOpening ? value : next.favoriteOpening);
+    profileBaseline.current = next;
     privacyBaseline.current = {
       showCountry: user.profile.privacySettings?.showCountry ?? true,
       showRecentGames: user.profile.privacySettings?.showRecentGames ?? true,
@@ -153,10 +166,12 @@ export const SettingsPage: React.FC = () => {
       await apiRequest('/api/v1/profiles/me', {
         method: 'PUT',
         body: {
-          displayName: displayName.trim(),
-          bio: bio.trim(),
-          countryCode,
-          favoriteOpening: favOpening.trim(),
+          ...changedProfileFields({
+            displayName: displayName.trim(), bio: bio.trim(), countryCode,
+            favoriteOpening: favOpening.trim(),
+          }, profileBaseline.current?.owner === user?.id && profileBaseline.current
+            ? profileBaseline.current
+            : { displayName: displayName.trim(), bio: bio.trim(), countryCode, favoriteOpening: favOpening.trim() }),
           privacySettings: Object.fromEntries(Object.entries({
             showCountry, showRecentGames: showRecent, allowChallenges,
           }).filter(([key, value]) => privacyBaseline.current[key as keyof typeof privacyBaseline.current] !== value)),

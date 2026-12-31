@@ -1,3 +1,4 @@
+import 'dart:async';
 import '../../data/network/realtime_coordinator.dart';
 import '../../shared/widgets/overall_rating_card.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -34,6 +35,7 @@ class _HumanProfileScreenState extends ConsumerState<HumanProfileScreen> {
   Map<String, dynamic>? _profile;
   List<Map<String, dynamic>> _matches = [];
   bool _loading = true;
+  bool _matchesLoading = false;
   String? _error;
   String? _matchesError;
   int _request = 0;
@@ -62,6 +64,7 @@ class _HumanProfileScreenState extends ConsumerState<HumanProfileScreen> {
       _loading = true;
       _error = null;
       _matchesError = null;
+      _matchesLoading = false;
       _profile = null;
       _matches = [];
     });
@@ -71,29 +74,39 @@ class _HumanProfileScreenState extends ConsumerState<HumanProfileScreen> {
     try {
       final p = await api.getJson('/profiles/$userId');
       if (!current()) return;
-      List<Map<String, dynamic>> matches = [];
-      String? matchesError;
-      if (p['canViewRecentGames'] == true) {
-        try {
-          final mh = await api.getJson('/profiles/${Uri.encodeComponent(userId)}/matches?page=1&limit=4&historyOnly=true');
-          matches = (mh['matches'] as List<dynamic>? ?? const []).cast<Map<String, dynamic>>();
-        } catch (_) {
-          matchesError = 'Could not load recent games.';
-        }
-      }
-      if (!current()) return;
       setState(() {
         _profile = p;
-        _matches = matches;
-        _matchesError = matchesError;
         _loading = false;
+        _matchesLoading = p['canViewRecentGames'] == true;
       });
+      if (p['canViewRecentGames'] == true) {
+        unawaited(_loadMatches(userId, owner, request));
+      }
     } catch (_) {
       if (!current()) return;
       setState(() {
         _loading = false;
         _error = 'Could not load player profile.';
       });
+    }
+  }
+
+  Future<void> _loadMatches(String userId, String owner, int request) async {
+    final notifier = ref.read(appStateProvider.notifier);
+    bool current() => mounted && request == _request &&
+        notifier.localOwnerKey == owner && widget.userId == userId;
+    if (!current()) return;
+    setState(() { _matchesLoading = true; _matchesError = null; });
+    try {
+      final mh = await notifier.apiClient.getJson('/profiles/${Uri.encodeComponent(userId)}/matches?page=1&limit=4&historyOnly=true');
+      if (!current()) return;
+      setState(() {
+        _matches = (mh['matches'] as List<dynamic>? ?? const []).cast<Map<String, dynamic>>();
+        _matchesLoading = false;
+      });
+    } catch (_) {
+      if (!current()) return;
+      setState(() { _matchesLoading = false; _matchesError = 'Could not load recent games.'; });
     }
   }
 
@@ -418,12 +431,14 @@ class _HumanProfileScreenState extends ConsumerState<HumanProfileScreen> {
                   Text('This player keeps recent games private.', style: TextStyle(fontSize: 12.5, color: Theme.of(context).colorScheme.onSurfaceVariant))
                 else if (p?['canViewRecentGames'] != true)
                   Text('Recent games unavailable.', style: TextStyle(fontSize: 13, color: Theme.of(context).colorScheme.onSurfaceVariant))
+                else if (_matchesLoading)
+                  const Semantics(label: 'Loading recent games', child: LinearProgressIndicator())
                 else if (_matchesError != null)
                   Card(
                     child: ListTile(
                       leading: const Icon(Icons.error_outline, color: AscendraColors.danger),
                       title: Text(_matchesError!, style: const TextStyle(fontSize: 12.5)),
-                      trailing: TextButton(onPressed: _load, child: const Text('Retry')),
+                      trailing: TextButton(onPressed: () => _loadMatches(widget.userId, _owner!, _request), child: const Text('Retry')),
                     ),
                   )
                 else if (_matches.isEmpty)

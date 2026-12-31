@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../shared/widgets/form_field_caption.dart';
 import '../../core/theme/app_theme.dart';
 import '../../domain/models/country_catalog.dart';
+import '../../domain/models/profile_changes.dart';
 import '../../domain/models/username_validator.dart';
 import '../../domain/relics/relic_system.dart';
 import '../../shared/widgets/ascendra_logo.dart';
@@ -32,6 +33,7 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
   late TextEditingController _locationCtrl;
   late TextEditingController _openingCtrl;
   late String _countryCode;
+  late Map<String, String> _initialFields;
   bool _saving = false;
   bool _checkingUsername = false;
   String? _usernameError;
@@ -50,7 +52,19 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
     _locationCtrl = TextEditingController(text: app.location);
     _openingCtrl = TextEditingController(text: app.favoriteOpening);
     _countryCode = app.countryCode;
+    _initialFields = _fieldValues();
   }
+
+  Map<String, String> _fieldValues() => {
+    'username': _usernameCtrl.text.trim(),
+    'displayName': _displayNameCtrl.text.trim(),
+    'firstName': _firstNameCtrl.text.trim(),
+    'lastName': _lastNameCtrl.text.trim(),
+    'bio': _bioCtrl.text.trim(),
+    'location': _locationCtrl.text.trim(),
+    'countryCode': _countryCode,
+    'favoriteOpening': _openingCtrl.text.trim(),
+  };
 
   @override
   void dispose() {
@@ -109,15 +123,17 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
       return;
     }
     setState(() => _saving = true);
+    final values = _fieldValues();
+    final changes = changedProfileFields(values, _initialFields);
     final err = await ref.read(appStateProvider.notifier).updateProfileFull(
-          username: _usernameCtrl.text.trim(),
-          displayName: _displayNameCtrl.text.trim(),
-          firstName: _firstNameCtrl.text.trim(),
-          lastName: _lastNameCtrl.text.trim(),
-          bio: _bioCtrl.text.trim(),
-          location: _locationCtrl.text.trim(),
-          countryCode: _countryCode,
-          favoriteOpening: _openingCtrl.text.trim(),
+          username: changes['username'],
+          displayName: changes['displayName'],
+          firstName: changes['firstName'],
+          lastName: changes['lastName'],
+          bio: changes['bio'],
+          location: changes['location'],
+          countryCode: changes['countryCode'],
+          favoriteOpening: changes['favoriteOpening'],
         );
     if (!mounted) return;
     setState(() => _saving = false);

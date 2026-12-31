@@ -1,3 +1,4 @@
+import { changedProfileFields } from '../utils/profileChanges';
 import '../styles/gameplay-phase12.css';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
@@ -76,8 +77,10 @@ export const HumanProfilePage: React.FC = () => {
 
   const isMe = Boolean(user && user.id === userId);
   const profileGeneration = useRef(0);
+  const loadedMatchPages = useRef(1);
   const editGeneration = useRef(0);
   const savingProfile = useRef(false);
+  const profileBaseline = useRef({ displayName: '', bio: '', countryCode: 'UN' });
   const privacyBaseline = useRef({ showCountry: true, showRecentGames: true, allowChallenges: true });
   const scopeKey = userId + ':' + (user?.id ?? 'guest');
   const currentScope = useRef(scopeKey);
@@ -86,8 +89,10 @@ export const HumanProfilePage: React.FC = () => {
   const [ratingHistoryLoading, setRatingHistoryLoading] = useState(true);
   const [ratingHistoryError, setRatingHistoryError] = useState<string | null>(null);
 
-  const load = async () => {
+  const load = async (preservePages = false) => {
     if (currentScope.current !== scopeKey) return;
+    const pagesToLoad = preservePages ? loadedMatchPages.current : 1;
+    if (!preservePages) loadedMatchPages.current = 1;
     const generation = ++profileGeneration.current;
     const current = () => profileGeneration.current === generation && currentScope.current === scopeKey;
     setLoadedScope(scopeKey);
@@ -108,9 +113,24 @@ export const HumanProfilePage: React.FC = () => {
         .catch((e: any) => { if (current()) setFriendsError(e?.message || 'Could not load friends list.'); })
         .finally(() => { if (current()) setFriendsLoading(false); });
       if (p.canViewRecentGames) {
-        apiRequest<{ matches?: HistoryMatchRow[]; total?: number }>(`/api/v1/profiles/${userId}/matches?page=1&limit=25`)
-          .then(mh => { if (current()) { setMatches(mh.matches ?? []); setMatchTotal(mh.total ?? mh.matches?.length ?? 0); } })
-          .catch((e: any) => { if (current()) setMatchesError(e?.message || 'Could not load recent games.'); })
+        // Refresh all pages already opened, not just the first page.
+        void (async () => {
+          const rows: HistoryMatchRow[] = [];
+          let total = 0;
+          let page = 1;
+          for (; page <= pagesToLoad; page++) {
+            const mh = await apiRequest<{ matches?: HistoryMatchRow[]; total?: number }>(`/api/v1/profiles/${userId}/matches?page=${page}&limit=25`);
+            if (!current()) return;
+            rows.push(...(mh.matches ?? []));
+            total = mh.total ?? rows.length;
+            if (rows.length >= total) break;
+          }
+          if (!current()) return;
+          const lastPage = Math.min(page, pagesToLoad);
+          loadedMatchPages.current = lastPage;
+          setMatches(rows.filter((row, i) => rows.findIndex(other => other.id === row.id) === i));
+          setMatchPage(lastPage); setMatchTotal(total);
+        })().catch((e: any) => { if (current()) setMatchesError(e?.message || 'Could not load recent games.'); })
           .finally(() => { if (current()) setMatchesLoading(false); });
       } else { setMatches([]); setMatchesLoading(false); }
     } catch (e: any) {
@@ -137,6 +157,7 @@ export const HumanProfilePage: React.FC = () => {
       const res = await apiRequest<{matches?: HistoryMatchRow[]; total?: number}>(`/api/v1/profiles/${userId}/matches?page=${next}&limit=25`);
       if (!current()) return;
       setMatches(prev => [...prev,...(res.matches ?? []).filter(m=>!prev.some(p=>p.id===m.id))]);
+      loadedMatchPages.current = next;
       setMatchPage(next); setMatchTotal(res.total ?? matchTotal);
     } catch(e) { if(current()) setMatchesError(e instanceof Error ? e.message : 'Could not load more games.'); }
     finally { if(current())setMoreBusy(false); }
@@ -148,7 +169,7 @@ export const HumanProfilePage: React.FC = () => {
     setData(null); setRatingSeries({}); setMatches([]); setFriends([]); setFriendsPrivate(false);
     void load();
     // Focus refresh retains selected tab and rejects stale responses.
-    const refreshOnFocus = () => { if (document.visibilityState === 'visible') void load(); };
+    const refreshOnFocus = () => { if (document.visibilityState === 'visible') void load(true); };
     window.addEventListener('focus', refreshOnFocus);
     return () => { profileGeneration.current++; editGeneration.current++; window.removeEventListener('focus', refreshOnFocus); };
   }, [userId, user?.id]);
@@ -157,7 +178,7 @@ export const HumanProfilePage: React.FC = () => {
     return (
       <div className="notice notice-error" role="alert" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
         <span>{err}</span>
-        <button type="button" className="btn btn-sm" onClick={() => void load()}>Retry</button>
+        <button type="button" className="btn btn-sm" onClick={() => void load(true)}>Retry</button>
       </div>
     );
   }
@@ -186,9 +207,15 @@ export const HumanProfilePage: React.FC = () => {
   const openProfileEditor = () => {
     if (savingProfile.current) return;
     editGeneration.current++;
-    setDispName(data.displayName ?? data.username ?? '');
-    setBio(data.bio ?? data.profile?.bio ?? '');
-    setCountryCode(data.countryCode ?? data.profile?.countryCode ?? 'UN');
+    const initial = {
+      displayName: data.displayName ?? data.username ?? '',
+      bio: data.bio ?? data.profile?.bio ?? '',
+      countryCode: data.countryCode ?? data.profile?.countryCode ?? 'UN',
+    };
+    profileBaseline.current = initial;
+    setDispName(initial.displayName);
+    setBio(initial.bio);
+    setCountryCode(initial.countryCode);
     privacyBaseline.current = {
       showCountry: user?.profile?.privacySettings?.showCountry ?? true,
       showRecentGames: user?.profile?.privacySettings?.showRecentGames ?? true,
@@ -214,9 +241,7 @@ export const HumanProfilePage: React.FC = () => {
       await apiRequest('/api/v1/profiles/me', {
         method: 'PUT',
         body: {
-          displayName: dispName.trim(),
-          bio: bio.trim(),
-          countryCode,
+          ...changedProfileFields({ displayName: dispName.trim(), bio: bio.trim(), countryCode }, profileBaseline.current),
           privacySettings: Object.fromEntries(Object.entries({
             showCountry, showRecentGames: showRecent, allowChallenges,
           }).filter(([key, value]) => privacyBaseline.current[key as keyof typeof privacyBaseline.current] !== value)),
@@ -385,7 +410,7 @@ export const HumanProfilePage: React.FC = () => {
             ) : matchesError ? (
               <div className="notice notice-error" role="alert" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
                 <span>{matchesError}</span>
-                <button type="button" className="btn btn-sm" onClick={() => void load()}>Retry</button>
+                <button type="button" className="btn btn-sm" onClick={() => void load(true)}>Retry</button>
               </div>
             ) : (
               <GameHistoryTable matches={matches.slice(0, 5)} viewerUserId={userId} compact />
@@ -403,7 +428,7 @@ export const HumanProfilePage: React.FC = () => {
           ) : matchesError ? (
             <div className="notice notice-error" role="alert" style={{ margin: 10, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
               <span>{matchesError}</span>
-              <button type="button" className="btn btn-sm" onClick={() => void load()}>Retry</button>
+              <button type="button" className="btn btn-sm" onClick={() => void load(true)}>Retry</button>
             </div>
           ) : (
             <><GameHistoryTable matches={matches} viewerUserId={userId} />{matches.length < matchTotal && <button className="btn btn-sm" disabled={moreBusy} onClick={()=>void loadMoreMatches()}>{moreBusy ? 'Loading…' : 'Load more games'}</button>}</>
@@ -450,7 +475,7 @@ export const HumanProfilePage: React.FC = () => {
           ) : friendsError ? (
             <div className="notice notice-error" role="alert" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
               <span>{friendsError}</span>
-              <button type="button" className="btn btn-sm" onClick={() => void load()}>Retry</button>
+              <button type="button" className="btn btn-sm" onClick={() => void load(true)}>Retry</button>
             </div>
           ) : friends.length === 0 ? (
             <div className="small muted">{friendsPrivate ? 'This friends list is private.' : 'No friends listed yet.'}</div>
