@@ -55,6 +55,7 @@ vi.mock('../services/reviewSync', async () => {
 
 function v4Cache(cache:any) {
   cache.accuracyFormulaVersion='ascendra_accuracy_v4';
+  cache.classificationFormulaVersion='ascendra-web-v5';
   cache.requestedTargetDepth=cache.analysisLevel==='full'?20:12;
   cache.actualMinDepth=Math.min(...cache.positions.map((p:any)=>p.depth));
   for(const p of cache.positions){
