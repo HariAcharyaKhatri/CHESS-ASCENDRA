@@ -1,3 +1,4 @@
+import { matchOpeningGraph } from './openingGraph.js';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { setPriority } from 'node:os';
@@ -10,7 +11,7 @@ import { computeCanonicalPgnHash, type AnalysisLevel, type StoredGameReviewRecor
 
 export const SHARED_ENGINE = 'stockfish-18-lite-single';
 export const SHARED_ACCURACY = ACCURACY_V4;
-export const SHARED_CLASSIFICATION = 'ascendra-shared-v2';
+export const SHARED_CLASSIFICATION = 'ascendra-shared-v3';
 export const SHARED_WDL = 'stockfish_wdl_or_logistic_v1';
 export const SHARED_ENV = 'server_stockfish_v1';
 export const MAX_SHARED_PLIES = 240;
@@ -69,20 +70,6 @@ function chooseLabel(move:Move, search:Search, legal:number, sac:boolean, book:b
   if(loss>=12||cpl>=130&&b<=75)return 'mistake';
   if(loss>=6||cpl>=60)return 'inaccuracy';
   return cpl<=25||loss<=2.5?'excellent':'good';
-}
-const OPENINGS: Array<[string,string,string]> = [
-  ['e2e4 e7e5 g1f3 b8c6 f1b5','Ruy Lopez (Spanish Opening)','C60'],
-  ['e2e4 e7e5 g1f3 b8c6 f1c4','Italian Game','C50'],
-  ['d2d4 d7d5 c2c4','Queen’s Gambit','D06'],
-  ['d2d4 g8f6 c2c4','Indian Defense','A50'],
-  ['e2e4 c7c5','Sicilian Defense','B20'],['e2e4 e7e6','French Defense','C00'],
-  ['e2e4 c7c6','Caro-Kann Defense','B10'],['e2e4 e7e5','Open Game','C20'],
-  ['d2d4','Queen’s Pawn Game','D00'],['e2e4','King’s Pawn Game','B00'],
-  ['c2c4','English Opening','A10'],['g1f3','Reti Opening','A04'],
-];
-function openingInfo(initialFen:string,ucis:string[]) {
-  if(initialFen!==new Chess().fen())return null;
-  return OPENINGS.find(([prefix])=>ucis.slice(0,prefix.split(' ').length).join(' ')===prefix)??null;
 }
 function vettedPv(fen:string,pv:string[]) {
   const chess=new Chess(fen), ucis:string[]=[], sans:string[]=[];
@@ -233,12 +220,12 @@ export async function analyzeSharedReview(match:MatchRecord,level:AnalysisLevel,
       results.push(paired);onProgress(i+1);
     }
   } finally {engine.close();}
-  const opening=openingInfo(match.initialFen,ucis);
+  const { opening, book }=matchOpeningGraph(fens,ucis);
   const positions:Position[]=played.map((m,i)=>{
     const before=results[i],side=m.color;
     const root=new Chess(fens[i]),next=new Chess(fens[i+1]);
     const legal=root.moves().length, sac=sacrifice(root,next,side);
-    const label=chooseLabel(m,before,legal,sac,opening!==null&&i<opening[0].split(' ').length);
+    const label=chooseLabel(m,before,legal,sac,book[i]);
     const accuracyInput:AccuracyInput={best:score(before.best),played:score(before.played),depth:before.best.depth};
     const accuracy=moveAccuracyV4(accuracyInput);
     const alternatives=[before.best,before.other].filter((v):v is Line=>v!==null).map(l=>{
@@ -258,5 +245,5 @@ export async function analyzeSharedReview(match:MatchRecord,level:AnalysisLevel,
     actualMedianDepth:depths[Math.floor(depths.length/2)],totalNodes:results.reduce((n,r)=>n+r.nodes,0),totalDurationMs:Date.now()-started,threads:1,hashMb:16,multipv:2,
     accuracyFormulaVersion:SHARED_ACCURACY,classificationFormulaVersion:SHARED_CLASSIFICATION,wdlModelVersion:SHARED_WDL,executionEnv:SHARED_ENV,
     provenance:'server_worker',verificationStatus:'verified',completionStatus:'completed',whiteAccuracy:aggregate('w'),blackAccuracy:aggregate('b'),
-    whitePerformanceEstimate:null,blackPerformanceEstimate:null,openingName:opening?.[1]??null,ecoCode:opening?.[2]??null,summaryCounts:positions.reduce<Record<string,number>>((a,p)=>{a[p.classification]=(a[p.classification]??0)+1;return a;},{}),positions};
+    whitePerformanceEstimate:null,blackPerformanceEstimate:null,openingName:opening?.name??null,ecoCode:opening?.eco??null,summaryCounts:positions.reduce<Record<string,number>>((a,p)=>{a[p.classification]=(a[p.classification]??0)+1;return a;},{}),positions};
 }

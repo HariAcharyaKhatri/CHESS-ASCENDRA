@@ -204,7 +204,7 @@ class PreparedGameReview extends ChangeNotifier {
         if (raw['classificationFormulaVersion'] != GameReviewService.classificationFormulaVersion &&
             !(raw['verificationStatus'] == 'verified' &&
               raw['executionEnv'] == 'server_stockfish_v1' &&
-              raw['classificationFormulaVersion'] == 'ascendra-shared-v2')) {
+              raw['classificationFormulaVersion'] == 'ascendra-shared-v3')) {
           return null;
         }
         return decodeStoredGameReview(raw, initialFen: fen, game: timeline,

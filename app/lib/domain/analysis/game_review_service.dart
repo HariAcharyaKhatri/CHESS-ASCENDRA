@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/painting.dart' show Color;
 import '../ai/chess_ai_engine.dart';
 import '../chess/chess_game_controller.dart';
+import 'review_opening_graph.dart';
 
 enum MoveQuality {
   brilliant,
@@ -255,12 +256,14 @@ class _IsolateReviewRequest {
   final String initialFen;
   final List<String> uciMoves;
   final BrilliantMoveConfig config;
+  final ReviewOpeningMatch? openingMatch;
 
   const _IsolateReviewRequest({
     required this.sendPort,
     required this.initialFen,
     required this.uciMoves,
     required this.config,
+    required this.openingMatch,
   });
 }
 
@@ -269,6 +272,7 @@ void _reviewIsolateEntry(_IsolateReviewRequest req) {
     initialFen: req.initialFen,
     uciMoves: req.uciMoves,
     config: req.config,
+    openingMatch: req.openingMatch,
     onProgress: (done, total) {
       req.sendPort.send({'done': done, 'total': total});
     },
@@ -297,7 +301,7 @@ class GameReviewService {
 
   /// Documented version tags for analysis provenance and permanent review caching.
   static const String accuracyFormulaVersion = 'ascendra_accuracy_v4';
-  static const String classificationFormulaVersion = 'ascendra_tactical_v4';
+  static const String classificationFormulaVersion = 'ascendra_tactical_v5';
   static const String wdlModelVersion = 'stockfish_wdl_or_logistic_v1';
   static const int minMovesForPerfEstimate = 10;
 
@@ -549,6 +553,8 @@ class GameReviewService {
   }
 
   static String identifyOpening(List<String> uciMoves) {
+    final name = ReviewOpeningGraph.cached?.match(Chess.initial.fen, uciMoves).name;
+    if (name != null) return name;
     final prefix = uciMoves.take(6).join(' ');
     if (prefix.startsWith('e2e4 e7e5 g1f3 b8c6 f1b5')) return 'Ruy Lopez (Spanish Opening)';
     if (prefix.startsWith('e2e4 e7e5 g1f3 b8c6 f1c4')) return 'Italian Game';
@@ -603,7 +609,11 @@ class GameReviewService {
         }
         controller.add(GameReviewProgress(done: 0, total: total));
 
+        final catalogue = await ReviewOpeningGraph.load();
+        if (cancelled || controller.isClosed) return;
+        final openingMatch = catalogue?.match(initialFen, movesCopy);
         final sfReport = await _tryAnalyzeWithStockfish(
+          openingMatch: openingMatch,
           initialFen: initialFen,
           uciMoves: movesCopy,
           config: config,
@@ -648,6 +658,7 @@ class GameReviewService {
               initialFen: initialFen,
               uciMoves: movesCopy,
               config: config,
+              openingMatch: openingMatch,
             ),
           );
           if (cancelled || controller.isClosed) {
@@ -688,7 +699,10 @@ class GameReviewService {
     }
     final movesCopy = List<String>.from(uciMoves);
     validateReviewReplay(initialFen, movesCopy);
+    final catalogue = await ReviewOpeningGraph.load();
+    final openingMatch = catalogue?.match(initialFen, movesCopy);
     final sfReport = await _tryAnalyzeWithStockfish(
+      openingMatch: openingMatch,
       initialFen: initialFen,
       uciMoves: movesCopy,
       config: config,
@@ -698,7 +712,7 @@ class GameReviewService {
     if (sfReport != null) return sfReport;
     debugPrint('[Review] Stockfish unavailable; falling back to $dartFallbackSource.');
     return Isolate.run(
-      () => _analyzeCore(initialFen: initialFen, uciMoves: movesCopy, config: config),
+      () => _analyzeCore(initialFen: initialFen, uciMoves: movesCopy, config: config, openingMatch: openingMatch),
     );
   }
 
@@ -815,6 +829,7 @@ class GameReviewService {
   }
 
   static Future<GameReviewReport?> _tryAnalyzeWithStockfish({
+    ReviewOpeningMatch? openingMatch,
     required String initialFen,
     required List<String> uciMoves,
     required BrilliantMoveConfig config,
@@ -1017,7 +1032,8 @@ class GameReviewService {
       final nextPos = mv.after;
       final side = posBefore.turn;
       final totalLegal = countReviewLegalMoves(posBefore);
-      final isBook = initialFen == Chess.initial.fen && isOpeningBookMove(playedHistory, mv.stdUci);
+      final bookCandidate = openingMatch?.book[i] ??
+          (initialFen == Chess.initial.fen && isOpeningBookMove(playedHistory, mv.stdUci));
 
       final beforeEval = evals[i];
       final bestForSideCp = beforeEval.bestCp;
@@ -1043,6 +1059,7 @@ class GameReviewService {
 
       final winLoss = math.max(0.0, winBeforeSide - winAfterSide);
       final onlyStrongMoveGap = math.max(0.0, winBeforeSide - winSecondSide);
+      final isBook = bookCandidate && winLoss <= 2.0;
 
       final sacrificeCp = (!isBook && totalLegal >= config.minLegalMoves)
           ? computeMaterialSacrificeCp(posBefore: posBefore, posAfter: nextPos, movingSide: side)
@@ -1143,7 +1160,7 @@ class GameReviewService {
       black: aggregateStandardAccuracy(moveAccList.where((m) => m.playedBy == Side.black).map((m) => m.accuracy)),
     );
     return GameReviewReport(
-      openingName: identifyOpening(uciMoves),
+      openingName: openingMatch?.name ?? (initialFen == Chess.initial.fen ? identifyOpening(uciMoves) : 'Custom position'),
       evalGraphCp: evalGraphCp,
       evalGraphWinPercent: evalGraphWinPct,
       moves: analyzed,
@@ -1163,10 +1180,12 @@ class GameReviewService {
       throw StateError('Game review and evaluation are disabled during active Ranked Online games.');
     }
     validateReviewReplay(initialFen, uciMoves);
-    return _analyzeCore(initialFen: initialFen, uciMoves: uciMoves, config: config);
+    return _analyzeCore(initialFen: initialFen, uciMoves: uciMoves, config: config,
+      openingMatch: ReviewOpeningGraph.cached?.match(initialFen, uciMoves));
   }
 
   static GameReviewReport _analyzeCore({
+    ReviewOpeningMatch? openingMatch,
     required String initialFen,
     required List<String> uciMoves,
     BrilliantMoveConfig config = BrilliantMoveConfig.defaults,
@@ -1200,7 +1219,8 @@ class GameReviewService {
       final stdUci = ChessGameController.toStandardUci(pos, normalized);
       final rootResults = analyzePositionRootDepth3(fenBefore);
       final totalLegal = rootResults.length;
-      final isBook = initialFen == Chess.initial.fen && isOpeningBookMove(playedHistory, stdUci);
+      final bookCandidate = openingMatch?.book[i] ??
+          (initialFen == Chess.initial.fen && isOpeningBookMove(playedHistory, stdUci));
 
       final bestEntry = rootResults.isNotEmpty ? rootResults.first : null;
       final secondEntry = rootResults.length >= 2 ? rootResults[1] : null;
@@ -1237,6 +1257,7 @@ class GameReviewService {
 
       final winLoss = math.max(0.0, winBeforeSide - winAfterSide);
       final onlyStrongMoveGap = math.max(0.0, winBeforeSide - winSecondSide);
+      final isBook = bookCandidate && winLoss <= 2.0;
 
       final alternatives = rootResults
           .take(3)
@@ -1384,7 +1405,7 @@ class GameReviewService {
       black: aggregateStandardAccuracy(moveAccList.where((m) => m.playedBy == Side.black).map((m) => m.accuracy)),
     );
     return GameReviewReport(
-      openingName: identifyOpening(uciMoves),
+      openingName: openingMatch?.name ?? (initialFen == Chess.initial.fen ? identifyOpening(uciMoves) : 'Custom position'),
       evalGraphCp: evalGraphCp,
       evalGraphWinPercent: evalGraphWinPct,
       moves: analyzed,

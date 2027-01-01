@@ -73,7 +73,7 @@ void main() {
       'executionEnv': verified ? 'server_stockfish_v1' : 'android_on_device',
       'completionStatus': 'completed',
       'accuracyFormulaVersion': GameReviewService.accuracyFormulaVersion,
-      'classificationFormulaVersion': verified ? 'ascendra-shared-v2' :
+      'classificationFormulaVersion': verified ? 'ascendra-shared-v3' :
           GameReviewService.classificationFormulaVersion,
       'initialFen': Chess.initial.fen, 'whiteAccuracy': input.accuracy,
       'blackAccuracy': null,
@@ -211,7 +211,7 @@ void main() {
       'provenance': 'server_worker', 'verificationStatus': 'verified',
       'executionEnv': 'server_stockfish_v1', 'completionStatus': 'completed',
       'accuracyFormulaVersion': GameReviewService.accuracyFormulaVersion,
-      'classificationFormulaVersion': 'ascendra-shared-v2',
+      'classificationFormulaVersion': 'ascendra-shared-v3',
       'initialFen': Chess.initial.fen, 'whiteAccuracy': input.accuracy, 'blackAccuracy': null,
       'positions': [{
         'ply': 1, 'playedUci': 'e2e4', 'side': 'w', 'classification': 'best',

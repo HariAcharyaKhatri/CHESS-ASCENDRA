@@ -17,7 +17,7 @@ Map<MoveQuality, (int, int)>? victoryReviewCounts(
   if (raw['accuracyFormulaVersion'] != GameReviewService.accuracyFormulaVersion ||
       (raw['classificationFormulaVersion'] != GameReviewService.classificationFormulaVersion &&
        !(raw['verificationStatus'] == 'verified' && raw['executionEnv'] == 'server_stockfish_v1' &&
-         raw['classificationFormulaVersion'] == 'ascendra-shared-v2')) ||
+         raw['classificationFormulaVersion'] == 'ascendra-shared-v3')) ||
       (raw['initialFen'] != null && raw['initialFen'] != fen)) {
     return null;
   }

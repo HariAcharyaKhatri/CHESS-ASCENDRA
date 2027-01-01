@@ -35,7 +35,7 @@ describe('review scored alternatives',()=>{
     expect(decodeReviewAlternatives(fen,'e2e4',[alternatives[1]])).toEqual([]);
     const match={initialFen:fen,moves:[{uci:'e2e4'}]};
     const position={ply:1,side:'w',playedUci:'e2e4',bestUci:'e2e4',evalBeforeCp:25,evalAfterCp:25,classification:'best',depth:8,accuracy:100,accuracyInput:{best:{type:'cp',value:25},played:{type:'cp',value:25},depth:8},alternatives};
-    const cache={accuracyFormulaVersion:'ascendra_accuracy_v4',whiteAccuracy:100,blackAccuracy:null};
+    const cache={classificationFormulaVersion:'ascendra-web-v5',accuracyFormulaVersion:'ascendra_accuracy_v4',whiteAccuracy:100,blackAccuracy:null};
     expect(reconstructCachedReview(match,{...cache,positions:[position]})?.[0].alternatives).toEqual(alternatives);
     expect(reconstructCachedReview(match,{...cache,positions:[{...position,evalAfterCp:null}]})).toBeNull();
   });

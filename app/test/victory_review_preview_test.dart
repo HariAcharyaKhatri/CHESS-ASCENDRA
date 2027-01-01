@@ -16,7 +16,7 @@ void main() {
   ];
   final shared = <String, dynamic>{
     'accuracyFormulaVersion': GameReviewService.accuracyFormulaVersion,
-    'classificationFormulaVersion': 'ascendra-shared-v2',
+    'classificationFormulaVersion': 'ascendra-shared-v3',
     'verificationStatus': 'verified', 'executionEnv': 'server_stockfish_v1',
     'positions': rows,
   };

@@ -58,7 +58,7 @@ describe('Ascendra v4 root-comparable move accuracy',()=>{
    const accuracy=ascendraMoveAccuracy(input);
    const match={initialFen:fen,moves:[{uci:'d2d4'}]};
    const p={ply:1,side:'w',playedUci:'d2d4',bestUci:'e2e4',evalBeforeCp:100,evalAfterCp:20,classification:'good',accuracyInput:input,depth:12,accuracy};
-   const cache={accuracyFormulaVersion:ASCENDRA_ACCURACY_VERSION,positions:[p],whiteAccuracy:ascendraAggregate([accuracy]),blackAccuracy:null};
+   const cache={classificationFormulaVersion:'ascendra-web-v5',accuracyFormulaVersion:ASCENDRA_ACCURACY_VERSION,positions:[p],whiteAccuracy:ascendraAggregate([accuracy]),blackAccuracy:null};
    expect(reconstructCachedReview(match,cache)?.[0].accuracy).toBe(accuracy);
    expect(reconstructCachedReview(match,{...cache,whiteAccuracy:100})).toBeNull();
    expect(reconstructCachedReview(match,{...cache,accuracyFormulaVersion:'legacy'})).toBeNull();

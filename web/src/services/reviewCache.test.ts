@@ -10,7 +10,7 @@ function cache(positions:any[]){
     p.accuracy=ascendraMoveAccuracy(p.accuracyInput);
     p.classification??='good';
   }
-  return {accuracyFormulaVersion:'ascendra_accuracy_v4',positions,whiteAccuracy:ascendraAggregate(positions.filter(p=>p.side==='w').map(p=>p.accuracy)),blackAccuracy:ascendraAggregate(positions.filter(p=>p.side==='b').map(p=>p.accuracy))};
+  return {classificationFormulaVersion:'ascendra-web-v5',accuracyFormulaVersion:'ascendra_accuracy_v4',positions,whiteAccuracy:ascendraAggregate(positions.filter(p=>p.side==='w').map(p=>p.accuracy)),blackAccuracy:ascendraAggregate(positions.filter(p=>p.side==='b').map(p=>p.accuracy))};
 }
 describe('cached review reconstruction', () => {
   it('replays canonical game and uses compact best move keys', () => {

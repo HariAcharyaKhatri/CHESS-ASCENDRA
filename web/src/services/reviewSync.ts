@@ -1,10 +1,9 @@
+import { loadReviewOpeningGraph, matchReviewOpenings, REVIEW_CLASSIFICATION_VERSION } from '../chess/openingGraph';
 import { Chess } from 'chess.js';
 import { apiRequest, getStoredToken } from './api';
 import { StockfishWorkerClient, type SearchResult, type EngineLine } from '../engine/stockfishWorker';
 import {
   classifyReviewedMove,
-  detectOpeningFromSan,
-  loadOpenings,
   type EngineScore,
   type MoveLabel,
 } from '../chess/classifier';
@@ -147,7 +146,8 @@ export interface FullReviewedPly {
  * evidence reconstruct each row and both aggregates. Never backfill zeros. */
 export function reconstructCachedReview(match: any, pref: any): FullReviewedPly[] | null {
   try {
-    if (pref?.accuracyFormulaVersion !== ASCENDRA_ACCURACY_VERSION) return null;
+    if (pref?.accuracyFormulaVersion !== ASCENDRA_ACCURACY_VERSION ||
+        ![REVIEW_CLASSIFICATION_VERSION, 'ascendra-shared-v3'].includes(pref?.classificationFormulaVersion)) return null;
     const pgn = new Chess();
     if ((!match.initialFen || !(match.moves?.length)) && match.pgn) pgn.loadPgn(match.pgn);
     const history = pgn.history({ verbose: true });
@@ -292,12 +292,9 @@ export async function runPositionByPositionAnalysis(params: {
   const moves = game.history({verbose:true});
   if(!moves.length)throw new Error('This game has no recorded moves to analyze.');
   const uciMoves = moves.map(m=>m.lan);
-  const [openings] = await Promise.all([loadOpenings(),params.worker.init()]);
-  const standardStart=startFen===new Chess().fen();
-  const op = standardStart?detectOpeningFromSan(moves.map(m=>m.san),openings):null;
-  const canonicalPrefixes=['e2e4 e7e5 g1f3 b8c6 f1b5','e2e4 e7e5 g1f3 b8c6 f1c4','d2d4 d7d5 c2c4','d2d4 g8f6 c2c4','e2e4 c7c5','e2e4 e7e6','e2e4 c7c6','e2e4 e7e5','d2d4','e2e4','c2c4','g1f3'];
-  const joined=uciMoves.join(' ');
-  const bookPlies=standardStart?(canonicalPrefixes.find(p=>joined===p||joined.startsWith(p+' '))?.split(' ').length??0):0;
+  const [graph] = await Promise.all([loadReviewOpeningGraph(),params.worker.init()]);
+  const openingMatch = matchReviewOpenings(graph, [moves[0].before, ...moves.map(m => m.after)], uciMoves);
+  const op = openingMatch.opening;
   const replay=new Chess(startFen);
   const rows:FullReviewedPly[]=[];
   const positionKey=(f:string)=>f.split(' ').slice(0,4).join(' ');
@@ -320,7 +317,7 @@ export async function runPositionByPositionAnalysis(params: {
       multipv:params.multipv??2,nodes,terminal,isCancelled:params.isCancelled});
     const accuracyInput:AccuracyInput={best:scoreInMoverPerspective(root.bestScore,mv.color),played:scoreInMoverPerspective(root.playedScore,mv.color),depth:root.depth};
     const cls=classifyReviewedMove({san:mv.san,uci:uciMoves[i],bestMoveUci:root.bestMove,turn:mv.color,evalBefore:root.bestScore,evalAfter:root.playedScore,
-      legalMoveCount,secondBest:root.secondBest,comparableDepth:root.depth,isBook:i<bookPlies,isSacrifice:isTrueMaterialSacrifice(fenBefore,fenAfter,mv),mode:params.mode});
+      legalMoveCount,secondBest:root.secondBest,comparableDepth:root.depth,isBook:openingMatch.book[i],isSacrifice:isTrueMaterialSacrifice(fenBefore,fenAfter,mv),mode:params.mode});
     rows.push({ply:i+1,moveNumber:Number(fenBefore.split(' ')[5]),side:mv.color,san:mv.san,uci:uciMoves[i],fenBefore,fenAfter,
       evalBefore:root.bestScore,evalAfter:root.playedScore,bestMoveUci:root.bestMove,bestMoveSan:root.bestSan,pvSan:root.pvSan,alternatives:root.alternatives,
       label:cls.label,accuracyInput,accuracy:ascendraMoveAccuracy(accuracyInput),cpl:cls.cpl,winProbBefore:cls.winProbBefore,winProbAfter:cls.winProbAfter,
@@ -385,7 +382,7 @@ export async function submitReviewToServer(params: {
       threads: 1,
       multipv: params.multipv,
       accuracyFormulaVersion: ASCENDRA_ACCURACY_VERSION,
-      classificationFormulaVersion: 'ascendra-web-v4',
+      classificationFormulaVersion: REVIEW_CLASSIFICATION_VERSION,
       wdlModelVersion: 'stockfish_wdl_or_logistic_v1',
       executionEnv: 'web_worker_single_thread',
       whiteAccuracy: result.whiteAccuracy,
