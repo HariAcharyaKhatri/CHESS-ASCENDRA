@@ -176,7 +176,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.bySemanticsLabel(RegExp('Aftab, 400 Elo')));
       await tester.pumpAndSettle();
-      expect(find.text('Aftab'), findsOneWidget);
+      expect(find.byWidgetPredicate((w) => w is Text && w.data == 'Aftab'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
