@@ -74,6 +74,7 @@ function v4Cache(cache:any) {
 
 describe('GameReviewPage Summary + Move-by-Move Chess.com flow', () => {
   beforeEach(() => {
+    localStorage.clear();
     apiRequestMock.mockReset();
     engineAnalyzeMock.mockReset();
     runReviewMock.mockReset();

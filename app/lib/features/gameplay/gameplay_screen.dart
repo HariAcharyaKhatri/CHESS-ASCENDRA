@@ -1818,7 +1818,11 @@ class _PlayerBar extends StatelessWidget {
       child: Row(
         children: [
           if (localPortrait != null)
-            LocalBotPortrait(seed: localPortrait!.avatarSeed, size: 40)
+            LocalBotPortrait(
+              seed: localPortrait!.avatarSeed,
+              assetPath: localPortrait!.avatarAsset,
+              size: 40,
+            )
           else if (useKingAvatar)
             KingAvatarWidget(
               resolver: resolver,

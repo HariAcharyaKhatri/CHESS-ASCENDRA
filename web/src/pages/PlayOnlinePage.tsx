@@ -22,6 +22,7 @@ import { GameSettingsMenu, VoiceChessStatus } from '../components/GameSettingsMe
 import { disconnectDeadline, disconnectSeconds, snapshotDisconnectDeadline } from '../chess/disconnectCountdown';
 import { readClock, serverClockSnapshot, type RunningClock } from '../chess/onlineAiGame';
 import { rematchMode, validateRematchResponse } from '../chess/onlineRematch';
+import { formatPlayButtonLabel, loadPlayPref, savePlayPref } from '../utils/playPrefs';
 
 type TimeCat = RatedCategory;
 type PageState =
@@ -145,7 +146,8 @@ const PlayOnlineSession: React.FC = () => {
     if (routeHint && requestedMatchId && (routeHint.id === requestedMatchId || routeHint.matchId === requestedMatchId)) {
       return presetFromMatch(routeHint);
     }
-    return PRESETS[8]; // 15+10 Rapid default strictly for NEW matchmaking queue only
+    const saved = loadPlayPref();
+    return PRESETS.find((p) => p.label === saved.label) ?? saved;
   }, [params, routeHint, requestedMatchId]);
 
   const [status, setStatus] = useState<PageState>(() => (requestedMatchId ? 'fetching_match' : 'idle'));
@@ -154,7 +156,11 @@ const PlayOnlineSession: React.FC = () => {
   const [showCustom, setShowCustom] = useState(false);
   const [customMin, setCustomMin] = useState(10);
   const [customInc, setCustomInc] = useState(5);
-  const [mode, setMode] = useState<'ranked' | 'casual'>(params.get('mode') === 'casual' ? 'casual' : 'ranked');
+  const [mode, setMode] = useState<'ranked' | 'casual'>(() => {
+    const paramMode = params.get('mode');
+    if (paramMode === 'casual' || paramMode === 'ranked') return paramMode;
+    return loadPlayPref().mode;
+  });
   const [acceptingAi, setAcceptingAi] = useState(false);
   const [serverWaking, setServerWaking] = useState(false);
   const queueRef = useRef<QueueRequest | null>(null);
@@ -1046,7 +1052,7 @@ const PlayOnlineSession: React.FC = () => {
                     <div className="tiny muted" style={{ fontWeight: 700, textTransform: 'uppercase', marginBottom: 4 }}>{cat}</div>
                     <div className="chip-row">
                       {PRESETS.filter((p) => p.category === cat).map((p) => (
-                        <button key={p.label} className={`chip ${selectedPreset.label === p.label ? 'active' : ''}`} onClick={() => { setSelectedPreset(p); setShowPicker(false); }}>{p.label}</button>
+                        <button key={p.label} className={`chip ${selectedPreset.label === p.label ? 'active' : ''}`} onClick={() => { setSelectedPreset(p); savePlayPref({ ...p, mode }); setShowPicker(false); }}>{p.label}</button>
                       ))}
                     </div>
                   </div>
@@ -1054,11 +1060,11 @@ const PlayOnlineSession: React.FC = () => {
               </div>
             )}
             <div className="tabs" style={{ width: '100%', display: 'grid', gridTemplateColumns: '1fr 1fr' }}>
-              <button className={`tab ${mode === 'ranked' ? 'active' : ''}`} onClick={() => setMode('ranked')} >Ranked</button>
-              <button className={`tab ${mode === 'casual' ? 'active' : ''}`} onClick={() => setMode('casual')} >Casual</button>
+              <button className={`tab ${mode === 'ranked' ? 'active' : ''}`} onClick={() => { setMode('ranked'); savePlayPref({ ...selectedPreset, mode: 'ranked' }); }} >Ranked</button>
+              <button className={`tab ${mode === 'casual' ? 'active' : ''}`} onClick={() => { setMode('casual'); savePlayPref({ ...selectedPreset, mode: 'casual' }); }} >Casual</button>
             </div>
             <button className="btn btn-primary btn-lg btn-block" onClick={joinQueue}>
-              <Swords size={18} /> {user ? 'Play' : 'Sign In & Play'}
+              <Swords size={18} /> {user ? formatPlayButtonLabel(selectedPreset) : 'Sign In & Play'}
             </button>
             <p className="tiny muted">Ranked games update your selected time category Elo. Casual games are unrated.</p>
             <Link to="/rooms" className="btn btn-block"><Users size={16} /> Play a Friend</Link>
@@ -1076,7 +1082,9 @@ const PlayOnlineSession: React.FC = () => {
                   onClick={() => {
                     const min=Math.max(1,Math.min(120,Math.round(customMin)||1)), inc=Math.max(0,Math.min(120,Math.round(customInc)||0));
                     const sec = min * 60;
-                    setSelectedPreset({ label: `${min}+${inc}`, category: classifyTimeControl(sec, inc), initialSeconds: sec, incrementSeconds: inc });
+                    const customPreset = { label: `${min}+${inc}`, category: classifyTimeControl(sec, inc), initialSeconds: sec, incrementSeconds: inc };
+                    setSelectedPreset(customPreset);
+                    savePlayPref({ ...customPreset, mode });
                     setShowCustom(false);
                   }}
                 >

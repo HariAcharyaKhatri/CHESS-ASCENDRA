@@ -169,7 +169,7 @@ void main() {
         versionName: '1.0.0', versionCode: 2000,
         updatesDir: dir.path, supportedAbis: const [],
       );
-      final file = File('${dir.path}/chess-ascendra-${asset.sha256}.apk');
+      final file = File('${dir.path}${Platform.pathSeparator}chess-ascendra-${asset.sha256}.apk');
       final updater = _CacheUpdater();
       expect(await updater.findVerifiedApk(installed: installed, asset: asset), isNull);
       file.writeAsStringSync('valid');
@@ -226,6 +226,42 @@ void main() {
       expect(recent.existsSync(), isTrue);
       expect(other.existsSync(), isTrue);
       expect(staging.existsSync(), isTrue);
+    } finally {
+      dir.deleteSync(recursive: true);
+    }
+  });
+
+  test('verifyDownloadedApk and pruneObsoleteApks normalize mixed slashes across platforms', () async {
+    final dir = Directory.systemTemp.createTempSync('ascendra-slash-test');
+    try {
+      final now = DateTime.now();
+      final old = now.subtract(const Duration(hours: 3));
+      final updater = _CacheUpdater();
+      final forwardDir = dir.path.replaceAll('\\', '/');
+      final installed = InstalledAppVersion(
+        versionName: '1.0.0', versionCode: 2000,
+        updatesDir: forwardDir, supportedAbis: const [],
+      );
+      ReleaseAssetInfo asset(String hex) => ReleaseAssetInfo(
+        filename: 'CHESS-ASCENDRA.apk',
+        url: AppUpdateService.permanentApkUrl,
+        sizeBytes: 5, sha256: List.filled(64, hex).join(),
+      );
+      final claimed = File('${dir.path}${Platform.pathSeparator}chess-ascendra-${asset('a').sha256}.apk')
+        ..writeAsStringSync('valid')
+        ..setLastModifiedSync(old);
+      final current = File('${dir.path}${Platform.pathSeparator}chess-ascendra-${asset('f').sha256}.apk')
+        ..writeAsStringSync('valid')
+        ..setLastModifiedSync(old);
+      final stale = File('${dir.path}${Platform.pathSeparator}chess-ascendra-${asset('0').sha256}.apk')
+        ..writeAsStringSync('valid')
+        ..setLastModifiedSync(old);
+      // Verify using backslash-normalized path while updatesDir uses forward slashes.
+      expect(await updater.verifyDownloadedApk(installed: installed, asset: asset('a'), filePath: claimed.path), isTrue);
+      await updater.pruneObsoleteApks(installed: installed, asset: asset('f'), now: now);
+      expect(claimed.existsSync(), isTrue);
+      expect(current.existsSync(), isTrue);
+      expect(stale.existsSync(), isFalse);
     } finally {
       dir.deleteSync(recursive: true);
     }

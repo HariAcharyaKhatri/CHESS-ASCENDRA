@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/theme/app_theme.dart';
 import '../../domain/analysis/game_review_service.dart';
+import '../../domain/analysis/review_insights.dart';
 import '../../domain/analysis/review_variation.dart';
 import '../../domain/analysis/shared_review_client.dart';
 import '../../domain/analysis/stored_review_codec.dart';
@@ -137,6 +138,8 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
   bool _completedFull = false;
   PreparedGameReview? _prepared;
   bool _navigatedWhileLoading = false;
+  ReviewBookmark? _resumeBookmark;
+  TurningPoint? _turningPoint;
   ReviewVariation? _variation;
   int _variationPly = 0; // zero = analyzed root, distinct from the main game cursor
   final ScrollController _reviewScroll = ScrollController();
@@ -145,11 +148,38 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
   List<int> _filterIndices = const [];
   bool get _analysisBlocked => AppUpdateService.isInActiveGame;
 
-  void _setMainCursor(int cursor, {bool openReview = true, bool keepFilter = false}) {
+  void _persistBookmarkIfMainline(int cursor) {
+    final report = _report;
+    if (report == null || cursor < 0 || cursor >= report.moves.length) return;
+    if (cursor >= report.moves.length - 1) {
+      _resumeBookmark = null;
+      unawaited(ReviewBookmarkStore.clear(_reviewOwner, widget.match.id));
+      return;
+    }
+    final move = report.moves[cursor];
+    final moveNum = _timeline.initialFullmoveNumber +
+        ((cursor + (_timeline.initialSideToMove == Side.black ? 1 : 0)) ~/ 2);
+    final bm = ReviewBookmark(
+      ownerKey: _reviewOwner,
+      matchId: widget.match.id,
+      cursor: cursor,
+      moveLabel: ReviewBookmark.formatMoveLabel(moveNum, move.playedBy, move.san),
+      flipped: _flipped,
+      totalPlies: report.moves.length,
+      accuracyVersion: report.accuracyVersion,
+      updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+    );
+    _resumeBookmark = bm;
+    unawaited(ReviewBookmarkStore.save(bm));
+  }
+
+  void _setMainCursor(int cursor, {bool openReview = true, bool keepFilter = false, bool restart = false, bool? flipped}) {
     final last = (_report?.moves.length ?? _timeline.moves.length) - 1;
     if (_report == null) _navigatedWhileLoading = true;
+    final clamped = cursor.clamp(-1, last);
     setState(() {
-      _cursor = cursor.clamp(-1, last);
+      _cursor = clamped;
+      if (flipped != null) _flipped = flipped;
       if (openReview) _showSummary = false;
       _variation = null;
       _variationPly = 0;
@@ -158,7 +188,13 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
         _filterQuality = null;
         _filterIndices = const [];
       }
+      if (restart) _resumeBookmark = null;
     });
+    if (restart || (openReview && clamped < 0)) {
+      unawaited(ReviewBookmarkStore.clear(_reviewOwner, widget.match.id));
+    } else if (openReview && clamped >= 0 && _report != null) {
+      _persistBookmarkIfMainline(clamped);
+    }
   }
 
   void _openQuality(Side side, MoveQuality quality) {
@@ -180,7 +216,7 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
     });
   }
 
-  void _showReviewSummary() {
+  void _showReviewSummary({bool clearBookmark = false}) {
     setState(() {
       _showSummary = true;
       _navigatedWhileLoading = false;
@@ -189,7 +225,11 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
       _filterSide = null;
       _filterQuality = null;
       _filterIndices = const [];
+      if (clearBookmark) _resumeBookmark = null;
     });
+    if (clearBookmark) {
+      unawaited(ReviewBookmarkStore.clear(_reviewOwner, widget.match.id));
+    }
   }
 
   void _openVariation(ReviewVariation line) {
@@ -427,8 +467,15 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
 
   void _completeReview(GameReviewReport report) {
     if (!mounted) return;
+    final tp = findTurningPoint(
+      report,
+      playerSide: _playerSide,
+      initialFullmoveNumber: _timeline.initialFullmoveNumber,
+      startsBlack: _timeline.initialSideToMove == Side.black,
+    );
     setState(() {
       _report = report;
+      _turningPoint = tp;
       _progressDone = report.moves.length;
       _progressTotal = report.moves.length;
       if (_navigatedWhileLoading) {
@@ -443,6 +490,17 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
       _variationPly = 0;
       _error = null;
     });
+    unawaited(ReviewBookmarkStore.load(
+      ownerKey: _reviewOwner,
+      matchId: widget.match.id,
+      report: report,
+      initialFullmoveNumber: _timeline.initialFullmoveNumber,
+      startsBlack: _timeline.initialSideToMove == Side.black,
+    ).then((bm) {
+      if (mounted && identical(_report, report) && bm != null) {
+        setState(() => _resumeBookmark = bm);
+      }
+    }));
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && identical(_report, report) &&
           _reviewOwner == ref.read(appStateProvider.notifier).localOwnerKey) {
@@ -938,37 +996,89 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
       );
     }
 
-    Widget buildSummaryFooter() => Container(
-          padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
-          decoration: BoxDecoration(
-            color: palette.panel,
-            border: Border(top: BorderSide(color: palette.border)),
+    Widget buildTurningPointLink() {
+      final tp = _turningPoint;
+      if (report == null || tp == null) return const SizedBox.shrink();
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(12, 0, 12, 3),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: () => _setMainCursor(tp.index, openReview: true),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+            child: Row(children: [
+              Icon(Icons.trending_down_rounded, size: 15, color: palette.accent),
+              const SizedBox(width: 6),
+              Expanded(child: Text(
+                'Turning point · ${tp.moveLabel}',
+                maxLines: 1, overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: palette.accent, fontWeight: FontWeight.w800, fontSize: 12),
+              )),
+              Text(
+                '−${tp.winLossPct} pp',
+                style: TextStyle(color: palette.muted, fontSize: 11, fontWeight: FontWeight.w700),
+              ),
+            ]),
           ),
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            SizedBox(width: double.infinity, child: ElevatedButton.icon(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: palette.action,
-                foregroundColor: palette.onAction,
-                minimumSize: const Size(0, 48),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+        ),
+      );
+    }
+
+    Widget buildSummaryFooter() {
+      final bm = report != null ? _resumeBookmark : null;
+      return Container(
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+        decoration: BoxDecoration(
+          color: palette.panel,
+          border: Border(top: BorderSide(color: palette.border)),
+        ),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Row(children: [
+            Expanded(
+              child: ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: palette.action,
+                  foregroundColor: palette.onAction,
+                  minimumSize: const Size(0, 48),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                ),
+                onPressed: moveCount > 0
+                    ? () => bm != null
+                        ? _setMainCursor(bm.cursor, openReview: true, flipped: bm.flipped)
+                        : _setMainCursor(_firstOwnMove, openReview: true)
+                    : null,
+                icon: const Icon(Icons.chevron_right, size: 20),
+                label: Text(
+                  bm != null ? 'Continue review · ${bm.moveLabel}' : 'Start Review',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 15),
+                ),
               ),
-              onPressed: moveCount > 0 ? () => _setMainCursor(_firstOwnMove, openReview: true) : null,
-              icon: const Icon(Icons.chevron_right, size: 20),
-              label: const Text(
-                'Start Review',
-                style: TextStyle(fontWeight: FontWeight.w900, fontSize: 15.5),
+            ),
+            if (bm != null) ...[
+              const SizedBox(width: 6),
+              TextButton(
+                style: TextButton.styleFrom(
+                  minimumSize: const Size(48, 48),
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                ),
+                onPressed: () => _setMainCursor(_firstOwnMove, openReview: true, restart: true),
+                child: const Text('Restart', style: TextStyle(fontWeight: FontWeight.w700)),
               ),
-            )),
-            if (report != null && !_completedFull && widget.reviewStreamFactory == null)
-              TextButton(onPressed: _analysisBlocked ? null : () {
-                setState(() {
-                  _requestedFull = true; _report = null; _progressDone = 0;
-                  _error = null; _showSummary = true;
-                });
-                unawaited(_loadCachedOrAnalyze());
-              }, child: const Text('Deeper review')),
+            ],
           ]),
-        );
+          if (report != null && !_completedFull && widget.reviewStreamFactory == null)
+            TextButton(onPressed: _analysisBlocked ? null : () {
+              setState(() {
+                _requestedFull = true; _report = null; _progressDone = 0;
+                _error = null; _showSummary = true; _turningPoint = null;
+              });
+              unawaited(_loadCachedOrAnalyze());
+            }, child: const Text('Deeper review')),
+        ]),
+      );
+    }
 
     Widget buildVariationCard() {
       final v = variation;
@@ -1055,7 +1165,7 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
                       padding: const EdgeInsets.symmetric(horizontal: 8),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                     ),
-                    onPressed: canFinish ? _showReviewSummary : canGoNext
+                    onPressed: canFinish ? () => _showReviewSummary(clearBookmark: true) : canGoNext
                         ? (inVariation
                             ? () => setState(() => _variationPly++)
                             : nextMain)
@@ -1094,7 +1204,12 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
           IconButton(
             tooltip: 'Flip board',
             icon: const Icon(Icons.swap_vert),
-            onPressed: () => setState(() => _flipped = !_flipped),
+            onPressed: () {
+              setState(() => _flipped = !_flipped);
+              if (!_showSummary && !inVariation && _report != null && _cursor >= 0) {
+                _persistBookmarkIfMainline(_cursor);
+              }
+            },
           ),
           if (!isSummaryMode)
             TextButton(
@@ -1193,6 +1308,7 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
                                           style: const TextStyle(fontWeight: FontWeight.w800))),
                                       buildEvalGraph(),
                                       buildAccuracyBoxes(),
+                                      buildTurningPointLink(),
                                       Padding(
                                         padding: const EdgeInsets.fromLTRB(10, 6, 10, 0),
                                         child: _QualitySummaryCard(report: report, onTapQuality: _openQuality),
@@ -1255,6 +1371,7 @@ class _GameReviewScreenState extends ConsumerState<GameReviewScreen> {
                           ]),
                         ),
                         buildAccuracyBoxes(),
+                        buildTurningPointLink(),
                         Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 10),
                           child: Container(

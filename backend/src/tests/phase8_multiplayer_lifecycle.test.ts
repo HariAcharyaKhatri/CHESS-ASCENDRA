@@ -254,11 +254,13 @@ describe('Phase 8 Multiplayer Lifecycle, Readiness, Challenges, Disconnect & Abo
       requireReadiness: true,
     });
     expect(m.status).toBe('waiting_for_players');
-    m.readinessDeadlineMs = Date.now() - 500;
     const url = `http://127.0.0.1:${port}`;
     const sockW = ioClient(url, { auth: { token: w.tok }, transports: ['websocket'] });
     await waitForEvent(sockW, 'connect');
     const abEv = waitForEvent<any>(sockW, 'match:aborted', 3000);
+    // Register the socket listener before expiring the deadline so the server
+    // tick cannot abort and emit into an empty listener list during handshake.
+    m.readinessDeadlineMs = Date.now() - 500;
     const ab = await abEv;
     expect(ab.matchId).toBe(m.id);
     expect(ab.terminationReason).toBe('readiness_timeout');

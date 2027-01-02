@@ -258,10 +258,22 @@ class LocalPreferences {
   static const _soundEnabledKey = 'ascendra_sound_enabled';
   static const _depthCapKey = 'ascendra_ai_depth_cap';
   static const _premoveLimitKey = 'ascendra_premove_limit';
+  static const _lastPlayTcKey = 'ascendra_last_play_tc';
+  static const _lastPlayModeKey = 'ascendra_last_play_mode';
   Future<int> getPremoveLimit() async =>
       (await SharedPreferences.getInstance()).getInt(_premoveLimitKey) == 5 ? 5 : 1;
   Future<void> setPremoveLimit(int limit) async {
     await (await SharedPreferences.getInstance()).setInt(_premoveLimitKey,limit == 5 ? 5 : 1);
+  }
+  Future<String?> getLastPlayTc() async =>
+      (await SharedPreferences.getInstance()).getString(_lastPlayTcKey);
+  Future<void> setLastPlayTc(String label) async {
+    await (await SharedPreferences.getInstance()).setString(_lastPlayTcKey, label);
+  }
+  Future<String> getLastPlayMode() async =>
+      (await SharedPreferences.getInstance()).getString(_lastPlayModeKey) == 'casual' ? 'casual' : 'ranked';
+  Future<void> setLastPlayMode(String mode) async {
+    await (await SharedPreferences.getInstance()).setString(_lastPlayModeKey, mode == 'casual' ? 'casual' : 'ranked');
   }
 
   static const _humanOnlyKey = 'ascendra_matchmaking_human_only';

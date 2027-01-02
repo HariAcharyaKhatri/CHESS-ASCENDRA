@@ -18,6 +18,7 @@ class BotPickerScreen extends ConsumerStatefulWidget {
 class _BotPickerScreenState extends ConsumerState<BotPickerScreen> {
   int _selected = 0;
   String _query = '';
+  String _category = 'All';
   bool _search = false;
   bool _white = true;
   TimeControlPreset _time = TimeControlPreset.untimed;
@@ -29,11 +30,16 @@ class _BotPickerScreenState extends ConsumerState<BotPickerScreen> {
     TimeControlPreset(label: '10+0', category: TimeCategory.rapid, initialSeconds: 600, incrementSeconds: 0),
     TimeControlPreset(label: '15+10', category: TimeCategory.rapid, initialSeconds: 900, incrementSeconds: 10),
   ];
-  static const _tiers = ['Beginner', 'Intermediate', 'Advanced', 'Master', 'Final Boss'];
-  int _tier(LocalBotProfile bot) => bot.isInfinityBoss ? 4 : bot.rating < 1000 ? 0
-    : bot.rating < 1600 ? 1 : bot.rating < 2200 ? 2 : 3;
+  static const _tiers = localBotCategories;
+  int _tier(LocalBotProfile bot) {
+    final idx = _tiers.indexOf(bot.category);
+    return idx >= 0 ? idx : 0;
+  }
   String _greeting(LocalBotProfile bot) {
     if (bot.isInfinityBoss) return 'The final challenge. Ready to play?';
+    if (bot.isGrandmaster && bot.peakLabel != null) {
+      return 'Peak classical ${bot.rating} (${bot.peakLabel}). Ready to play?';
+    }
     return switch (bot.style) {
       'Tactical' => 'Watch out for tactics. Your move!',
       'Aggressive' => 'Ready for a sharp game?',
@@ -82,8 +88,15 @@ class _BotPickerScreenState extends ConsumerState<BotPickerScreen> {
     final colors = Theme.of(context).colorScheme;
     final selected = localBotRoster[_selected];
     final query = _query.toLowerCase();
-    final entries = localBotRoster.where((b) => b.name.toLowerCase().contains(query) ||
-      b.style.toLowerCase().contains(query) || b.countryCode.toLowerCase().contains(query)).toList();
+    final entries = localBotRoster.where((b) {
+      if (_category != 'All' && b.category != _category) return false;
+      if (query.isEmpty) return true;
+      return b.name.toLowerCase().contains(query) ||
+          b.style.toLowerCase().contains(query) ||
+          b.category.toLowerCase().contains(query) ||
+          b.countryCode.toLowerCase().contains(query) ||
+          (b.title?.toLowerCase().contains(query) ?? false);
+    }).toList();
     return Scaffold(
       appBar: AppBar(centerTitle: true, title: const Text('Bots'),
         actions: [IconButton(tooltip: _search ? 'Close search' : 'Search bots',
@@ -91,12 +104,12 @@ class _BotPickerScreenState extends ConsumerState<BotPickerScreen> {
           icon: Icon(_search ? Icons.close : Icons.search))]),
       body: SafeArea(child: Column(children: [
         if (_search) Padding(padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-          child: TextField(autofocus: true, decoration: const InputDecoration(hintText: 'Search bots', prefixIcon: Icon(Icons.search)),
+          child: TextField(autofocus: true, decoration: const InputDecoration(hintText: 'Search 250 bots', prefixIcon: Icon(Icons.search)),
             onChanged: (v) => setState(() => _query = v.trim()))),
         Padding(padding: const EdgeInsets.fromLTRB(16, 8, 16, 12), child: Column(
           crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(children: [
-              LocalBotPortrait(seed: selected.avatarSeed, size: 76),
+              LocalBotPortrait(seed: selected.avatarSeed, assetPath: selected.avatarAsset, size: 76),
               const SizedBox(width: 12),
               Expanded(child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -105,13 +118,57 @@ class _BotPickerScreenState extends ConsumerState<BotPickerScreen> {
               )),
             ]),
             const SizedBox(height: 10),
-            Wrap(spacing: 9, crossAxisAlignment: WrapCrossAlignment.center, children: [
+            Wrap(spacing: 9, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
+              if (selected.isGrandmaster)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: const Color(0x30E6B54C),
+                    borderRadius: BorderRadius.circular(5),
+                    border: Border.all(color: const Color(0x99E6B54C)),
+                  ),
+                  child: const Text('GM', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Color(0xFFE6B54C))),
+                ),
               Text(selected.name, style: const TextStyle(fontSize: 23, fontWeight: FontWeight.w800)),
+              if (selected.hasCrown) const Icon(Icons.workspace_premium, size: 20, color: Color(0xFFE6B54C)),
               Text('${selected.ratingLabel} Elo', style: TextStyle(fontSize: 17, color: colors.onSurfaceVariant)),
               CountryFlagWidget(countryCode: selected.countryCode, width: 24, height: 16),
             ]),
+            if (selected.isGrandmaster && selected.peakLabel != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(
+                  'Historical FIDE classical peak: ${selected.peakElo ?? selected.rating} (${selected.peakLabel}) · engine strength varies',
+                  style: TextStyle(fontSize: 11.5, color: colors.onSurfaceVariant),
+                ),
+              ),
           ],
         )),
+        SizedBox(
+          height: 44,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            children: [
+              for (final cat in ['All', ..._tiers])
+                Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: ChoiceChip(
+                    label: Text(cat == 'All' ? 'All (${localBotRoster.length})' : cat),
+                    selected: _category == cat,
+                    onSelected: (_) => setState(() {
+                      _category = cat;
+                      if (cat != 'All' && localBotRoster[_selected].category != cat) {
+                        final firstIdx = localBotRoster.indexWhere((b) => b.category == cat);
+                        if (firstIdx >= 0) _selected = firstIdx;
+                      }
+                    }),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 4),
         Expanded(child: entries.isEmpty ? const Center(child: Text('No bots match your search.')) :
           LayoutBuilder(builder: (context, box) {
             final columns = box.maxWidth >= 700 ? 8 : box.maxWidth >= 440 ? 6 : 5;
@@ -137,14 +194,24 @@ class _BotPickerScreenState extends ConsumerState<BotPickerScreen> {
                               color: colors.surfaceContainerHighest, borderRadius: BorderRadius.circular(10),
                               border: Border.all(color: active ? colors.primary : colors.outlineVariant, width: active ? 2.5 : 1)),
                               child: LayoutBuilder(builder: (_, tile) => Center(child: LocalBotPortrait(
-                                seed: bot.avatarSeed, size: tile.maxWidth < tile.maxHeight ? tile.maxWidth : tile.maxHeight))),
+                                seed: bot.avatarSeed,
+                                assetPath: bot.avatarAsset,
+                                size: tile.maxWidth < tile.maxHeight ? tile.maxWidth : tile.maxHeight))),
                             ),
                           ),
                         );
                       },
                     )),
                 ],
-              const SliverToBoxAdapter(child: SizedBox(height: 16)),
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 18),
+                  child: Text(
+                    'All 250 portraits are AI illustrations. GM peak ratings reflect historical FIDE classical snapshots; no endorsement is implied.',
+                    style: TextStyle(fontSize: 11, color: colors.onSurfaceVariant),
+                  ),
+                ),
+              ),
             ]);
           })),
         Container(padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),

@@ -1,3 +1,4 @@
+import 'package:dartchess/dartchess.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../state/app_state.dart';
@@ -61,10 +62,19 @@ class _SkillPlacementState extends ConsumerState<SkillPlacement> {
           TextButton(onPressed: () => widget.onChanged({'level': level, 'answers': <String>[]}), child: const Text('Reset puzzles')),
         ] else ...[
           Text('Position ${answers.length + 1} of 3 · White to move. Find checkmate in one.'),
-          if (moveError != null) Text(moveError!, style: const TextStyle(color: Colors.red)),
+          if (moveError != null) ...[
+            const SizedBox(height: 4),
+            Text(moveError!, style: TextStyle(fontSize: 12.5, color: scheme.error, fontWeight: FontWeight.w600)),
+          ],
           const SizedBox(height: 8),
           LayoutBuilder(builder: (context, constraints) {
             final fen = puzzles![answers.length]['fen'] as String;
+            Position? parsedPos;
+            try {
+              parsedPos = Chess.fromSetup(Setup.parseFen(fen));
+            } catch (_) {
+              return const Text('Invalid puzzle.');
+            }
             final squares = <String>[];
             for (final c in fen.split(' ').first.split('')) {
               if (c == '/') continue;
@@ -80,14 +90,21 @@ class _SkillPlacementState extends ConsumerState<SkillPlacement> {
                 final piece = squares[r*8+c];
                 return Semantics(label: '$square ${glyphs[piece] ?? 'empty'}', button: true,
                   child: GestureDetector(onTap: () {
-                    if (from == square) { setState(() => from = null); return; }
+                    if (from == square) { setState(() { from = null; moveError = null; }); return; }
                     if (from == null || piece.isNotEmpty && piece == piece.toUpperCase()) {
-                      if (piece.isNotEmpty && piece == piece.toUpperCase()) setState(() => from = square);
+                      if (piece.isNotEmpty && piece == piece.toUpperCase()) setState(() { from = square; moveError = null; });
                       return;
                     }
-                    final move = '$from$square';
+                    final fromSq = Square.parse(from!);
+                    final toSq = Square.parse(square);
+                    if (fromSq == null || toSq == null || parsedPos == null) {
+                      setState(() { from = null; moveError = 'Illegal move — try again.'; });
+                      return;
+                    }
+                    final isPromo = parsedPos.board.pieceAt(fromSq)?.role == Role.pawn && toSq.rank == Rank.eighth;
+                    final move = isPromo ? '$from${square}q' : '$from$square';
                     if (!isLegalPlacementMove(fen, move)) {
-                      setState(() { from = null; moveError = 'That move is not legal. Try again.'; });
+                      setState(() { from = null; moveError = 'Illegal move — try again.'; });
                       return;
                     }
                     widget.onChanged({'level': level, 'answers': [...answers, move]});

@@ -2,6 +2,23 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { loadFullEngineAsset, StockfishWorkerClient } from './stockfishWorker';
 import { Chess } from 'chess.js';
 
+async function readBlobText(blob: Blob): Promise<string> {
+  if (typeof blob.text === 'function') return blob.text();
+  if (typeof blob.arrayBuffer === 'function') {
+    return new TextDecoder().decode(await blob.arrayBuffer());
+  }
+  const reader = new FileReader();
+  const promise = new Promise<string>((resolve, reject) => {
+    reader.onload = () => resolve(String(reader.result ?? ''));
+    reader.onerror = () => reject(reader.error ?? new Error('Failed to read blob'));
+  });
+  reader.readAsText(blob);
+  if (vi.isFakeTimers()) {
+    await vi.advanceTimersByTimeAsync(20);
+  }
+  return promise;
+}
+
 afterEach(()=>{vi.unstubAllGlobals();vi.useRealTimers();});
 describe('engine startup', () => {
   it('coalesces duplicate full asset downloads', async()=>{
@@ -18,7 +35,7 @@ describe('engine startup', () => {
     vi.stubGlobal('caches', { open: vi.fn().mockResolvedValue({ match, put }) });
     vi.stubGlobal('fetch', fetch);
     const blob = await loadFullEngineAsset('https://example.invalid/cache-hit.js');
-    expect(await blob.text()).toBe('cached');
+    expect(await readBlobText(blob)).toBe('cached');
     expect(fetch).not.toHaveBeenCalled();
     expect(put).not.toHaveBeenCalled();
   });
@@ -35,7 +52,7 @@ describe('engine startup', () => {
     const url = `https://example.invalid/stalled-${stage}.js`;
     const first = loadFullEngineAsset(url);
     await vi.advanceTimersByTimeAsync(2_000);
-    expect(await (await first).text()).toBe('engine');
+    expect(await readBlobText(await first)).toBe('engine');
     const again = loadFullEngineAsset(url);
     await vi.advanceTimersByTimeAsync(2_000);
     await again;
@@ -49,8 +66,8 @@ describe('engine startup', () => {
     vi.stubGlobal('caches', { open: vi.fn().mockResolvedValue({ match, put }) });
     vi.stubGlobal('fetch', fetch);
     const url = 'https://example.invalid/stalled-write.js';
-    expect(await (await loadFullEngineAsset(url)).text()).toBe('engine');
-    expect(await (await loadFullEngineAsset(url)).text()).toBe('engine');
+    expect(await readBlobText(await loadFullEngineAsset(url))).toBe('engine');
+    expect(await readBlobText(await loadFullEngineAsset(url))).toBe('engine');
     expect(put).toHaveBeenCalledTimes(1);
     expect(fetch).toHaveBeenCalledTimes(2);
   });
@@ -63,8 +80,8 @@ describe('engine startup', () => {
     vi.stubGlobal('fetch', fetch);
     const url = 'https://example.invalid/retry.js';
     await expect(loadFullEngineAsset(url)).rejects.toThrow('offline');
-    expect(await (await loadFullEngineAsset(url)).text()).toBe('engine');
-    expect(await (await loadFullEngineAsset(url)).text()).toBe('engine');
+    expect(await readBlobText(await loadFullEngineAsset(url))).toBe('engine');
+    expect(await readBlobText(await loadFullEngineAsset(url))).toBe('engine');
     expect(put).toHaveBeenCalledTimes(2);
   });
   it('terminates a silent search and retries startup after initialization failure', async()=>{

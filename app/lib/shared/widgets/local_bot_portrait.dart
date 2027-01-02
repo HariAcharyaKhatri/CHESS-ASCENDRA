@@ -1,27 +1,53 @@
 import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 
-/// Original illustrated avatars, not photographs or portraits of real people.
-/// Stable seeds keep the same avatar in the picker and across rebuilds.
+/// Offline bot portrait: renders bundled 320×320 WebP illustration when
+/// available, with a deterministic vector fallback if an asset is missing.
 class LocalBotPortrait extends StatelessWidget {
   final int seed;
   final double size;
-  const LocalBotPortrait({super.key, required this.seed, required this.size});
+  final String? assetPath;
+  const LocalBotPortrait({
+    super.key,
+    required this.seed,
+    required this.size,
+    this.assetPath,
+  });
 
   static const _backdrops = [
     Color(0xff386d65), Color(0xff8e604b), Color(0xff665c83),
     Color(0xff436984), Color(0xff836344), Color(0xff486b52),
   ];
-  @override
-  Widget build(BuildContext context) => ExcludeSemantics(
-    child: ClipRRect(
-      borderRadius: BorderRadius.circular(size * .19),
-      child: SizedBox.square(
-        dimension: size,
-        child: CustomPaint(painter: _PortraitPainter(seed, _backdrops[seed % _backdrops.length])),
-      ),
-    ),
+
+  Widget _fallback() => CustomPaint(
+    painter: _PortraitPainter(seed, _backdrops[seed % _backdrops.length]),
   );
+
+  @override
+  Widget build(BuildContext context) {
+    final path = assetPath;
+    final decodePx = (size * 2).round().clamp(64, 320);
+    return ExcludeSemantics(
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(size * .19),
+        child: SizedBox.square(
+          dimension: size,
+          child: path == null || path.isEmpty
+              ? _fallback()
+              : Image.asset(
+                  path,
+                  width: size,
+                  height: size,
+                  fit: BoxFit.cover,
+                  cacheWidth: decodePx,
+                  cacheHeight: decodePx,
+                  filterQuality: FilterQuality.medium,
+                  errorBuilder: (_, _, _) => _fallback(),
+                ),
+        ),
+      ),
+    );
+  }
 }
 
 class _PortraitPainter extends CustomPainter {

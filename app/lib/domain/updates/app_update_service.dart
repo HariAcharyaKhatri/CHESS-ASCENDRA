@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
+import 'package:path/path.dart' as p;
 
 const _releaseRoot = 'https://github.com/HariAcharyaKhatri/CHESS-ASCENDRA/releases';
 
@@ -404,13 +405,18 @@ class AppUpdateService {
     return digest.toLowerCase();
   }
 
+  static String _normalizePath(String path) {
+    final normalized = p.normalize(path);
+    return Platform.isWindows ? normalized.toLowerCase() : normalized;
+  }
+
   // The digest-specific cache cannot be mistaken for a different release or ABI.
   File? _cachedApk(InstalledAppVersion installed, ReleaseAssetInfo asset) {
     if (installed.updatesDir.isEmpty || !asset.hasVerifiedChecksum ||
         !isTrustedDownloadUrl(asset.url)) {
       return null;
     }
-    return File('${installed.updatesDir}/chess-ascendra-${asset.sha256.toLowerCase()}.apk');
+    return File(p.join(installed.updatesDir, 'chess-ascendra-${asset.sha256.toLowerCase()}.apk'));
   }
 
   /// Keep the current release and every path claimed by a live dialog or
@@ -424,21 +430,23 @@ class AppUpdateService {
   }) async {
     final keep = _cachedApk(installed, asset);
     if (keep == null) return;
+    final keepKey = _normalizePath(keep.path);
     final cutoff = (now ?? DateTime.now()).subtract(const Duration(hours: 1));
     final pattern = RegExp(r'^chess-ascendra-[a-f0-9]{64}\.apk$');
     try {
       final directory = Directory(installed.updatesDir);
       if (!await directory.exists()) return;
       await for (final entry in directory.list(followLinks: false)) {
+        final entryKey = _normalizePath(entry.path);
         if (entry is! File ||
             !pattern.hasMatch(entry.uri.pathSegments.last) ||
-            entry.path == keep.path ||
-            _claimedApkPaths.contains(entry.path)) {
+            entryKey == keepKey ||
+            _claimedApkPaths.contains(entryKey)) {
           continue;
         }
         try {
           if ((await entry.lastModified()).isBefore(cutoff) &&
-              !_claimedApkPaths.contains(entry.path)) {
+              !_claimedApkPaths.contains(entryKey)) {
             // Check and remove synchronously: no other Dart task can claim
             // this path between our final check and deletion.
             entry.deleteSync();
@@ -456,8 +464,8 @@ class AppUpdateService {
     required String filePath,
   }) async {
     final file = _cachedApk(installed, asset);
-    if (file == null || file.path != filePath) return false;
-    _claimedApkPaths.add(file.path);
+    if (file == null || _normalizePath(file.path) != _normalizePath(filePath)) return false;
+    _claimedApkPaths.add(_normalizePath(file.path));
     try {
       if (!file.existsSync() ||
           (asset.sizeBytes > 0 && file.lengthSync() != asset.sizeBytes)) {
@@ -500,7 +508,7 @@ class AppUpdateService {
     final cached = await findVerifiedApk(installed: installed, asset: asset);
     if (cached != null) return cached;
     final dest = _cachedApk(installed, asset)!;
-    _claimedApkPaths.add(dest.path);
+    _claimedApkPaths.add(_normalizePath(dest.path));
     // Only publish a complete verified file. A cancelled download cannot
     // truncate an APK another dialog has already verified.
     final stagingDir = dir.createTempSync('download-');

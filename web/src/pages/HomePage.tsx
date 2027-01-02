@@ -25,13 +25,16 @@ import { CountryFlag } from '../components/CountryFlag';
 import { PlayerAvatar } from '../components/PlayerAvatar';
 import { GameHistoryTable, type HistoryMatchRow } from '../components/GameHistoryTable';
 import { kingdomAvatar } from '../utils/kingdomArt';
+import { formatPlayButtonLabel, loadPlayPref, savePlayPref } from '../utils/playPrefs';
+import { loadReviewBookmark } from '../chess/reviewInsights';
+import { classifyTimeControl } from '../chess/timeCategory';
 
 const START_FEN = new Chess().fen();
 const QUICK_PRESETS = [
-  { label: '1+0', name: '1+0', cat: 'bullet' },
-  { label: '3+2', name: '3+2', cat: 'blitz' },
-  { label: '10+0', name: '10+0', cat: 'rapid' },
-  { label: '15+10', name: '15+10', cat: 'rapid' },
+  { label: '1+0', name: '1+0', cat: 'bullet', initialSeconds: 60, incrementSeconds: 0 },
+  { label: '3+2', name: '3+2', cat: 'blitz', initialSeconds: 180, incrementSeconds: 2 },
+  { label: '10+0', name: '10+0', cat: 'rapid', initialSeconds: 600, incrementSeconds: 0 },
+  { label: '15+10', name: '15+10', cat: 'rapid', initialSeconds: 900, incrementSeconds: 10 },
 ];
 
 function fmtClock(ms: number): string {
@@ -80,7 +83,26 @@ export const HomePage: React.FC = () => {
     setNotice(navigator.onLine ? 'Server unavailable. Please try again later.' : 'No internet connection.');
     return false;
   };
-  const [selectedTc, setSelectedTc] = useState('10+0');
+  const [playPref, setPlayPref] = useState(() => loadPlayPref());
+  const selectedTc = playPref.label;
+  const updatePreset = (label: string) => {
+    const matchPreset = QUICK_PRESETS.find((p) => p.label === label);
+    if (!matchPreset) return;
+    const next = {
+      label: matchPreset.label,
+      initialSeconds: matchPreset.initialSeconds,
+      incrementSeconds: matchPreset.incrementSeconds,
+      category: classifyTimeControl(matchPreset.initialSeconds, matchPreset.incrementSeconds),
+      mode: playPref.mode,
+    };
+    setPlayPref(next);
+    savePlayPref(next);
+  };
+  const updateMode = (nextMode: 'ranked' | 'casual') => {
+    const next = { ...playPref, mode: nextMode };
+    setPlayPref(next);
+    savePlayPref(next);
+  };
   const [matchesStore, setRecentMatches] = useState<HistoryMatchRow[]>([]);
   const [matchesPending, setMatchesLoading] = useState(true);
   const [matchesLoadError, setMatchesError] = useState<string | null>(null);
@@ -182,6 +204,8 @@ export const HomePage: React.FC = () => {
       ? latestCompleted.participants?.black
       : latestCompleted.participants?.white)
     : null;
+  const latestBookmark = user && latestCompleted ? loadReviewBookmark(user.id, latestCompleted.id) : null;
+  const hasRecoverable = Boolean(recoverableMatch && user);
 
   if (authLoading && !user) return <div className="card" role="status">Loading your profile…</div>;
   if (sessionError && !user) return <div className="notice notice-error" role="alert"><span>{sessionError}</span> <button className="btn btn-sm" onClick={() => void refreshUser()}>Retry sign-in</button></div>;
@@ -265,18 +289,37 @@ export const HomePage: React.FC = () => {
                     key={p.label}
                     type="button"
                     className={`dash-tc-btn ${selectedTc === p.label ? 'active' : ''}`}
-                    onClick={() => setSelectedTc(p.label)}
+                    aria-pressed={selectedTc === p.label}
+                    onClick={() => updatePreset(p.label)}
                   >
                     {p.label}
                   </button>
                 ))}
               </div>
+              <div className="home-mode-toggle" role="group" aria-label="Game mode">
+                <button
+                  type="button"
+                  className={`home-mode-btn ${playPref.mode === 'ranked' ? 'active' : ''}`}
+                  aria-pressed={playPref.mode === 'ranked'}
+                  onClick={() => updateMode('ranked')}
+                >
+                  Ranked
+                </button>
+                <button
+                  type="button"
+                  className={`home-mode-btn ${playPref.mode === 'casual' ? 'active' : ''}`}
+                  aria-pressed={playPref.mode === 'casual'}
+                  onClick={() => updateMode('casual')}
+                >
+                  Casual
+                </button>
+              </div>
               <button
                 type="button"
-                className={`btn btn-primary btn-lg btn-block ${onlineAvailable ? '' : 'connection-unavailable'}`}
-                onClick={() => { if (canPlayOnline()) nav(`/play?tc=${encodeURIComponent(selectedTc)}`); }}
+                className={`btn ${hasRecoverable ? '' : 'btn-primary'} btn-lg btn-block ${onlineAvailable ? '' : 'connection-unavailable'}`}
+                onClick={() => { if (canPlayOnline()) nav(`/play?tc=${encodeURIComponent(selectedTc)}&mode=${playPref.mode}`); }}
               >
-                <Swords size={18} /> Play online
+                <Swords size={18} /> {formatPlayButtonLabel(playPref)}
               </button>
               <div className="dash-quick-links">
                 <Link to="/bots" className="btn btn-block dash-mode-btn">
@@ -342,7 +385,11 @@ export const HomePage: React.FC = () => {
                 to={latestCompleted ? `/review?matchId=${encodeURIComponent(latestCompleted.id)}` : '/review'}
                 className="btn btn-sm btn-block"
               >
-                {latestCompleted ? 'Review Game' : 'Open Review'}
+                {latestBookmark
+                  ? `Continue review · ${latestBookmark.moveLabel}`
+                  : latestCompleted
+                    ? 'Review Game'
+                    : 'Open Review'}
               </Link>
             </div>
           </div>
@@ -392,26 +439,15 @@ export const HomePage: React.FC = () => {
             <Link to="/ranks" className="btn btn-sm btn-block" style={{marginTop:8}}>Leaderboards</Link>
           </div>
 
-          {!friendsLoading && !friendsError && <>
-          {/* Friends & Pending Challenges */}
+          {!friendsLoading && !friendsError && (
           <div className="card card-tight">
             <div className="dash-rail-head">
-              <span>Friends{user && !friendsLoading && !friendsError ? ` (${friends.length})` : ''}</span>
+              <span>Friends{user ? ` (${friends.length})` : ''}</span>
               <Link to="/friends" className="tiny">
                 {incomingChallenges.length > 0 ? `${incomingChallenges.length} pending →` : 'Manage →'}
               </Link>
             </div>
-            {friendsLoading ? (
-              <div role="status" aria-live="polite" style={{ marginBottom: 8 }}>
-                <div className="skeleton" style={{ width: '70%', height: 14, marginBottom: 6 }} />
-                <span className="tiny muted">Loading friends…</span>
-              </div>
-            ) : friendsError ? (
-              <div className="notice notice-error" role="alert" style={{ marginBottom: 8, padding: '8px 10px', fontSize: '0.8rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                <span>Couldn’t load friends.</span>
-                <button type="button" className="btn btn-sm" aria-label="Retry friends" onClick={() => setReloadNonce((n) => n + 1)}>Retry</button>
-              </div>
-            ) : user && friends.length > 0 ? (
+            {user && friends.length > 0 ? (
               <div className="dash-friends-strip">
                 {friends.slice(0, 6).map((f) => (
                   <Link key={f.id} to={`/profile/${f.id}`} className="dash-friend-item" title={f.username}>
@@ -429,8 +465,7 @@ export const HomePage: React.FC = () => {
               <Users size={14} /> Play a Friend
             </Link>
           </div>
-
-          </>}
+          )}
           {/* Earned Relics & Achievements */}
           <div className="card card-tight">
             <div className="dash-rail-head">

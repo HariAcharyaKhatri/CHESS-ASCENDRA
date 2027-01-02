@@ -19,13 +19,23 @@ import { usePremoveQueue } from '../utils/usePremoveQueue';
 import { resolvePremove } from '../chess/premove';
 import { clockAfterMove, readClock, boardTermination, localTimeoutResult, type RunningClock } from '../chess/onlineAiGame';
 
-const botRatingLabel = (b: { id: string; targetElo: number }) => b.id === 'local-narendra-modi' ? '∞' : String(b.targetElo);
+const botRatingLabel = (b: { id: string; targetElo: number; displayElo?: string }) =>
+  b.displayElo || (b.id === 'local-narendra-modi' ? '∞' : String(b.targetElo));
 
-const botTiers = ['Beginner', 'Intermediate', 'Advanced', 'Master', 'Final Boss'];
-const botTier = (b: { id: string; targetElo: number }) => b.id === 'local-narendra-modi' ? 4 :
-  b.targetElo < 1000 ? 0 : b.targetElo < 1600 ? 1 : b.targetElo < 2200 ? 2 : 3;
-const botGreeting = (b: { id: string; personality: string }) => {
+const botTiers = ['Beginner', 'Intermediate', 'Advanced', 'Master', 'Indian GMs', 'Final Boss'];
+const botTier = (b: { id: string; targetElo: number; category?: string }) => {
+  if (b.category) {
+    const idx = botTiers.indexOf(b.category);
+    if (idx >= 0) return idx;
+  }
+  return b.id === 'local-narendra-modi' ? 5 :
+    b.targetElo < 1000 ? 0 : b.targetElo < 1600 ? 1 : b.targetElo < 2200 ? 2 : 3;
+};
+const botGreeting = (b: { id: string; personality: string; title?: string; peakElo?: number; peakLabel?: string }) => {
   if (b.id === 'local-narendra-modi') return 'The final challenge. Ready to play?';
+  if (b.title === 'GM' && b.peakLabel) {
+    return `Peak classical ${b.peakElo ?? ''} (${b.peakLabel}). Ready to play?`;
+  }
   const greetings: Record<string, string> = {
     Tactical: 'Watch out for tactics. Your move!', Aggressive: 'Ready for a sharp game?',
     Defensive: 'Let’s see if you can break through.', Positional: 'A little strategy goes a long way.',
@@ -37,11 +47,20 @@ const botGreeting = (b: { id: string; personality: string }) => {
 interface BotEntry {
   id: string;
   kingName: string;
+  displayName?: string;
   armyName: string;
   targetElo: number;
+  displayElo?: string;
+  category?: string;
   personality: string;
   countryCode?: string;
   avatarSeed?: number;
+  avatar?: string;
+  hasCrown?: boolean;
+  title?: string;
+  peakElo?: number;
+  peakLabel?: string;
+  fideUrl?: string;
 }
 
 const TIME_OPTIONS = [
@@ -65,6 +84,8 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
 
   const bots: BotEntry[] = localBotRoster;
   const [selectedBotId, setSelectedBotId] = useState<string>(localBotRoster[0].id);
+  const [botCategory, setBotCategory] = useState<string>('All');
+  const [botQuery, setBotQuery] = useState('');
   const [tcIdx, setTcIdx] = useState(0);
   const [playerColor, setPlayerColor] = useState<'w' | 'b'>('w');
   const [game, setGame] = useState(() => new Chess());
@@ -217,9 +238,17 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
         if (legal.length === 0) return;
         let chosenUci: string | null = null;
 
-        // Low-rated bots make realistic mistakes; stronger bots query local Stockfish 18 Lite.
-        const blunderChance = elo <= 400 ? 0.65 : elo <= 800 ? 0.40 : elo <= 1200 ? 0.18 : 0.04;
-        if (elo <= 400 || Math.random() < blunderChance) {
+        // Scale blunder rate & search depth smoothly across Beginner -> GMs -> Final Boss.
+        const isBoss = selectedBot?.id === 'local-narendra-modi';
+        const blunderChance = isBoss ? 0
+          : elo <= 400 ? 0.65
+          : elo <= 800 ? 0.40
+          : elo <= 1200 ? 0.18
+          : elo <= 1600 ? 0.08
+          : elo <= 2000 ? 0.03
+          : elo <= 2400 ? 0.01
+          : 0;
+        if (elo <= 400 || (blunderChance > 0 && Math.random() < blunderChance)) {
           // The beginner roster is entirely local: no engine download or API
           // is needed. Favor captures/checks occasionally, with deliberate errors.
           const style = selectedBot?.personality;
@@ -234,7 +263,13 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
           if (!engineRef.current) {
             engineRef.current = new StockfishWorkerClient('lite', { hashMb: 16 });
           }
-          const depth = elo <= 800 ? 3 : elo <= 1200 ? 5 : elo <= 1600 ? 8 : elo <= 2000 ? 11 : 16;
+          const depth = isBoss ? 18
+            : elo <= 800 ? 3
+            : elo <= 1200 ? 5
+            : elo <= 1600 ? 8
+            : elo <= 2000 ? 11
+            : elo <= 2400 ? 14
+            : 16;
           const res = await engineRef.current.analyze({ fen: game.fen(), depth, multipv: 2 });
           if (res.lines.length >= 2 && elo < 1800 && Math.random() < 0.32) {
             chosenUci = res.lines[1].pv[0] ?? res.bestMove;
@@ -341,7 +376,11 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
         </div>
         <div className="player-bar">
           <div className="player-meta">
-            <PlayerAvatar userId={topIsMe ? user?.id : undefined} avatarVersion={topIsMe ? user?.profile.avatarVersion : undefined} displayName={topIsWhite ? whiteName : blackName} isAi={topIsBot} isMe={topIsMe} size={32} />
+            {topIsBot && selectedBot ? (
+              <LocalBotPortrait seed={selectedBot.avatarSeed ?? 0} src={selectedBot.avatar} size={32} />
+            ) : (
+              <PlayerAvatar userId={topIsMe ? user?.id : undefined} avatarVersion={topIsMe ? user?.profile.avatarVersion : undefined} displayName={topIsWhite ? whiteName : blackName} isAi={topIsBot} isMe={topIsMe} size={32} />
+            )}
             <div style={{ minWidth: 0 }}>
               <div className="player-name">
                 {topIsWhite ? whiteName : blackName}
@@ -381,14 +420,18 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
 
         <div className="player-bar">
           <div className="player-meta">
-            <PlayerAvatar
-              userId={bottomIsMe ? user?.id : undefined}
-              avatarVersion={bottomIsMe ? user?.profile.avatarVersion : undefined}
-              displayName={topIsWhite ? blackName : whiteName}
-              isAi={bottomIsBot}
-              size={32}
-              isMe={bottomIsMe}
-            />
+            {bottomIsBot && selectedBot ? (
+              <LocalBotPortrait seed={selectedBot.avatarSeed ?? 0} src={selectedBot.avatar} size={32} />
+            ) : (
+              <PlayerAvatar
+                userId={bottomIsMe ? user?.id : undefined}
+                avatarVersion={bottomIsMe ? user?.profile.avatarVersion : undefined}
+                displayName={topIsWhite ? blackName : whiteName}
+                isAi={bottomIsBot}
+                size={32}
+                isMe={bottomIsMe}
+              />
+            )}
             <div style={{ minWidth: 0 }}>
               <div className="player-name" style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
                 {bottomIsMe && user && <CountryFlag code={user.profile.countryCode} width={15} height={11} />}
@@ -425,17 +468,64 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
             <div className="bot-picker">
               {selectedBot && <>
                 <div className="bot-picker-intro">
-                  <LocalBotPortrait seed={selectedBot.avatarSeed ?? 0} size={76}/>
+                  <LocalBotPortrait seed={selectedBot.avatarSeed ?? 0} src={selectedBot.avatar} size={76}/>
                   <div className="bot-speech">{botGreeting(selectedBot)}</div>
                 </div>
                 <div className="bot-picker-heading">
-                  <strong>{selectedBot.kingName}</strong><span>{botRatingLabel(selectedBot)} Elo</span>
+                  {selectedBot.title === 'GM' && <span className="bot-gm-badge">GM</span>}
+                  <strong>{selectedBot.kingName}{selectedBot.hasCrown ? ' 👑' : ''}</strong>
+                  <span>{botRatingLabel(selectedBot)} Elo</span>
                   <img src={`./flags/${selectedBot.countryCode?.toLowerCase()}.svg`} alt={selectedBot.countryCode} width={22} height={15}/>
                 </div>
+                {selectedBot.title === 'GM' && selectedBot.peakLabel && (
+                  <p className="bot-gm-meta">
+                    <span>Historical FIDE classical peak {selectedBot.peakElo ?? selectedBot.targetElo} ({selectedBot.peakLabel}) · engine strength varies</span>
+                    {selectedBot.fideUrl && (
+                      <a href={selectedBot.fideUrl} target="_blank" rel="noopener noreferrer">FIDE profile ↗</a>
+                    )}
+                  </p>
+                )}
               </>}
+              <div className="bot-category-chips" role="tablist" aria-label="Filter bot category">
+                {['All', ...botTiers].map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    role="tab"
+                    aria-selected={botCategory === cat}
+                    className={`chip ${botCategory === cat ? 'active' : ''}`}
+                    onClick={() => {
+                      setBotCategory(cat);
+                      if (cat !== 'All') {
+                        const first = bots.find((b) => botTiers[botTier(b)] === cat);
+                        if (first && botTiers[botTier(selectedBot ?? first)] !== cat) setSelectedBotId(first.id);
+                      }
+                    }}
+                  >
+                    {cat === 'All' ? `All (${bots.length})` : cat}
+                  </button>
+                ))}
+              </div>
+              <input
+                type="search"
+                className="input bot-picker-search"
+                placeholder="Search 250 bots (name, GM, country)…"
+                aria-label="Search offline bots"
+                value={botQuery}
+                onChange={(e) => setBotQuery(e.target.value)}
+              />
               <div className="bot-tier-scroll" aria-label="Choose an opponent">
                 {botTiers.map((tier, index) => {
-                  const members = bots.filter(b => botTier(b) === index);
+                  if (botCategory !== 'All' && botCategory !== tier) return null;
+                  const q = botQuery.trim().toLowerCase();
+                  const members = bots.filter(b => botTier(b) === index && (
+                    !q ||
+                    b.kingName.toLowerCase().includes(q) ||
+                    b.personality.toLowerCase().includes(q) ||
+                    (b.category?.toLowerCase().includes(q) ?? false) ||
+                    (b.countryCode?.toLowerCase().includes(q) ?? false) ||
+                    (b.title?.toLowerCase().includes(q) ?? false)
+                  ));
                   if (!members.length) return null;
                   return <section className="bot-tier" key={tier}>
                     <h3>{tier} <small>{members.length}</small></h3>
@@ -443,13 +533,17 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
                       {members.map(b => <button key={b.id} type="button"
                         className={`local-bot-card ${selectedBotId === b.id ? 'selected' : ''}`}
                         aria-label={`${b.kingName}, ${botRatingLabel(b)} Elo`}
+                        title={`${b.kingName} (${botRatingLabel(b)} Elo)`}
                         aria-pressed={selectedBotId === b.id} disabled={started && !isGameOver}
                         onClick={() => setSelectedBotId(b.id)}>
-                        <LocalBotPortrait seed={b.avatarSeed ?? 0} size={54}/>
+                        <LocalBotPortrait seed={b.avatarSeed ?? 0} src={b.avatar} size={54}/>
                       </button>)}
                     </div>
                   </section>;
                 })}
+                <p className="bot-disclaimer">
+                  All 250 portraits are AI illustrations. GM peak ratings reflect historical FIDE classical snapshots; no endorsement is implied.
+                </p>
               </div>
             </div>
             <div className="chip-row">

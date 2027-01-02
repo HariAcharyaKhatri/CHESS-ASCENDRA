@@ -208,7 +208,7 @@ void main() {
       expect(find.byTooltip('Match options'), findsNothing);
       expect(find.text('Human only'), findsNothing);
 
-      await tester.tap(find.text('5 min (Blitz)'));
+      await tester.tap(find.text('10 min (Rapid)'));
       await tester.pumpAndSettle();
       for (final p in ['1 min', '1 + 1', '2 + 1', '3 min', '3 + 2', '5 min', '5 + 3', '10 min', '10 + 5', '15 + 10', '30 min', '30 + 20', '60 min']) {
         expect(find.text(p), findsOneWidget, reason: 'Missing online preset $p');

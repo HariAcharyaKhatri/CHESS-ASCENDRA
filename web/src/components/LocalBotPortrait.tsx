@@ -1,11 +1,29 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 
 const backgrounds = ['#386d65','#8e604b','#665c83','#436984','#836344','#486b52'];
 const skins = ['#c58b64','#a96848','#e0ad86','#86543d','#d49a70'];
 const shirts = ['#538db0','#bd7154','#6d8b68','#bba15f','#8677ac'];
 
-/** Original fictional illustrations, not photographs of namesakes. */
-export const LocalBotPortrait: React.FC<{ seed: number; size?: number }> = ({ seed, size = 44 }) => {
+/** Offline bot portrait: renders bundled 320×320 WebP illustration with SVG fallback. */
+export const LocalBotPortrait: React.FC<{ seed: number; size?: number; src?: string }> = ({ seed, size = 44, src }) => {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => { setFailed(false); }, [src]);
+  if (src && !failed) {
+    return (
+      <img
+        aria-hidden="true"
+        className="bot-portrait-img"
+        src={src}
+        alt=""
+        width={size}
+        height={size}
+        loading="lazy"
+        decoding="async"
+        onError={() => setFailed(true)}
+        style={{ width: size, height: size }}
+      />
+    );
+  }
   const skin = skins[seed % skins.length];
   const hair = seed % 4 === 0 ? '#51372d' : '#29252b';
   return <svg aria-hidden="true" width={size} height={size} viewBox="0 0 100 100" style={{borderRadius:'19%', flexShrink:0}}>

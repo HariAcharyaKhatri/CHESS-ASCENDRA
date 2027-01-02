@@ -2093,52 +2093,33 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
   }
 
   void _openGameChat() {
-    final controller = TextEditingController();
-    String? error;
-    bool sending = false;
     showModalBottomSheet<void>(
-      context: context, isScrollControlled: true,
-      builder: (sheetContext) => StatefulBuilder(builder: (context, refresh) => Padding(
-        padding: EdgeInsets.fromLTRB(16, 16, 16, 16 + MediaQuery.viewInsetsOf(context).bottom),
-        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('Game chat', style: Theme.of(context).textTheme.titleLarge),
-          const SizedBox(height: 10),
-          SizedBox(height: 180, child: ValueListenableBuilder<List<String>>(
-            valueListenable: _chatMessages,
-            builder: (_, messages, _) => messages.isEmpty ? const Center(child: Text('No messages yet.')) :
-              ListView(children: messages.map((m) => Padding(padding: const EdgeInsets.symmetric(vertical: 3), child: Text(m))).toList()),
-          )),
-          if (error != null) Text(error!, style: const TextStyle(color: AscendraColors.danger)),
-          Row(children: [
-            Expanded(child: TextField(controller: controller, maxLength: 240, decoration: const InputDecoration(hintText: 'Message opponent'))),
-            IconButton(icon: const Icon(Icons.send), onPressed: sending ? null : () {
-              final text = controller.text.trim();
-              if (text.isEmpty) return;
-              if (_socket?.connected != true || _matchId == null) {
-                refresh(() => error = 'Chat is unavailable. Check your connection.');
-                return;
-              }
-              refresh(() { sending = true; error = null; });
-              var pending = true;
-              final timeout = Timer(const Duration(seconds: 8), () {
-                if (!pending || !context.mounted) return;
-                pending = false;
-                refresh(() { sending = false; error = 'Message could not be confirmed.'; });
-              });
-              _socket!.emitWithAck('match:chat', {'matchId': _matchId, 'text': text}, ack: (res) {
-                if (!pending) return;
-                pending = false;
-                timeout.cancel();
-                if (!context.mounted) return;
-                refresh(() { sending = false; error = res is Map && res['ok'] == true ? null :
-                  (res is Map ? res['message']?.toString() : null) ?? 'Message could not be sent.'; });
-                if (res is Map && res['ok'] == true) controller.clear();
-              });
-            }),
-          ]),
-        ]),
-      )),
-    ).whenComplete(controller.dispose);
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => _MatchChatSheet(
+        messages: _chatMessages,
+        onSend: (text, done) {
+          if (_socket?.connected != true || _matchId == null) {
+            done(false, 'Chat is unavailable. Check your connection.');
+            return;
+          }
+          var pending = true;
+          final timeout = Timer(const Duration(seconds: 8), () {
+            if (!pending) return;
+            pending = false;
+            done(false, 'Message could not be confirmed.');
+          });
+          _socket!.emitWithAck('match:chat', {'matchId': _matchId, 'text': text}, ack: (res) {
+            if (!pending) return;
+            pending = false;
+            timeout.cancel();
+            final ok = res is Map && res['ok'] == true;
+            final message = res is Map ? res['message']?.toString() : null;
+            done(ok, ok ? null : (message ?? 'Message could not be sent.'));
+          });
+        },
+      ),
+    );
   }
 
   @override
@@ -2836,6 +2817,97 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
         ),
       ),
     ),
+    );
+  }
+}
+
+/// Owns its [TextEditingController] so disposal runs strictly after the modal
+/// bottom sheet exit animation completes (avoids mid-animation build crashes).
+class _MatchChatSheet extends StatefulWidget {
+  final foundation.ValueListenable<List<String>> messages;
+  final void Function(String text, void Function(bool ok, String? error) done) onSend;
+
+  const _MatchChatSheet({required this.messages, required this.onSend});
+
+  @override
+  State<_MatchChatSheet> createState() => _MatchChatSheetState();
+}
+
+class _MatchChatSheetState extends State<_MatchChatSheet> {
+  final _controller = TextEditingController();
+  String? _error;
+  bool _sending = false;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final text = _controller.text.trim();
+    if (text.isEmpty || _sending) return;
+    setState(() {
+      _sending = true;
+      _error = null;
+    });
+    widget.onSend(text, (ok, error) {
+      if (!mounted) return;
+      setState(() {
+        _sending = false;
+        _error = error;
+      });
+      if (ok) _controller.clear();
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(16, 16, 16, 16 + MediaQuery.viewInsetsOf(context).bottom),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Game chat', style: Theme.of(context).textTheme.titleLarge),
+            const SizedBox(height: 10),
+            SizedBox(
+              height: 180,
+              child: ValueListenableBuilder<List<String>>(
+                valueListenable: widget.messages,
+                builder: (_, messages, _) => messages.isEmpty
+                    ? const Center(child: Text('No messages yet.'))
+                    : ListView(
+                        children: messages
+                            .map((m) => Padding(padding: const EdgeInsets.symmetric(vertical: 3), child: Text(m)))
+                            .toList(),
+                      ),
+              ),
+            ),
+            if (_error != null) Text(_error!, style: const TextStyle(color: AscendraColors.danger)),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _controller,
+                    maxLength: 240,
+                    textInputAction: TextInputAction.send,
+                    onSubmitted: (_) => _submit(),
+                    decoration: const InputDecoration(hintText: 'Message opponent'),
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Send message',
+                  icon: const Icon(Icons.send),
+                  onPressed: _sending ? null : _submit,
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

@@ -1349,12 +1349,12 @@ class _SocialActionsRow extends StatelessWidget {
   Widget build(BuildContext context) => LayoutBuilder(builder: (context, constraints) {
     final scale = MediaQuery.textScalerOf(context).scale(1);
     final buttons = Wrap(alignment: WrapAlignment.end,spacing: 6,runSpacing: 4,children: actions);
-    if (constraints.maxWidth / scale < 360) {
+    if (constraints.maxWidth / scale < 280) {
       return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        details, const SizedBox(height: 4), buttons,
+        details, const SizedBox(height: 6), buttons,
       ]);
     }
-    return Row(children: [
+    return Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
       Expanded(child: details), const SizedBox(width: 8), buttons,
     ]);
   });

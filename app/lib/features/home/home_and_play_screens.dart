@@ -55,6 +55,41 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   int _recentReviewRevision = 0;
   bool _loadingRecent = true;
   bool _recentError = false;
+  String _quickTcLabel = '10+0';
+  String _quickMode = 'ranked';
+
+  Future<void> _loadPlayPref() async {
+    final prefs = ref.read(bootstrapProvider).prefs;
+    final tc = await prefs.getLastPlayTc();
+    final mode = await prefs.getLastPlayMode();
+    if (!mounted) return;
+    setState(() {
+      if (tc != null && tc.isNotEmpty) _quickTcLabel = tc;
+      _quickMode = mode;
+    });
+  }
+
+  Future<void> _savePlayPref(String tc, String mode) async {
+    final prefs = ref.read(bootstrapProvider).prefs;
+    await prefs.setLastPlayTc(tc);
+    await prefs.setLastPlayMode(mode);
+  }
+
+  void _startQuickMatch(BuildContext context, TimeControlPreset preset) {
+    if (!ref.read(appStateProvider).backendOnline) {
+      showConnectionNotice(context);
+      return;
+    }
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => OnlineGameplayScreen(
+          mode: _quickMode,
+          timeControl: preset,
+        ),
+      ),
+    );
+  }
 
   /// Enrich old local records and include games from other signed-in devices.
   /// One bounded request per refresh; cached records remain usable offline.
@@ -109,7 +144,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     _lastRealtimeConnected = widget.realtime?.connected ?? false;
     widget.realtime?.addListener(_onRealtimeChanged);
     Future.microtask(() async {
-      await Future.wait([_loadFriends(), _loadRecentGames()]);
+      await Future.wait([_loadPlayPref(), _loadFriends(), _loadRecentGames()]);
     });
   }
 
@@ -212,6 +247,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final nextBot = bots[currentIdx.clamp(0, bots.length - 1)];
     final cleared = app.clearedCampaignCount(bots);
     final owner = ref.read(appStateProvider.notifier).localOwnerKey;
+    final presets = boot.config.timeControls;
+    final quickPreset = presets.where((t) => t.label == _quickTcLabel).firstOrNull ??
+        presets.where((t) => t.label == '10+0').firstOrNull ??
+        presets.first;
+    final quickCat = quickPreset.category.name[0].toUpperCase() + quickPreset.category.name.substring(1);
+    final quickLabel = 'Play ${quickPreset.label} $quickCat';
+    final recoverableRaw = widget.realtime?.recoverableMatch;
+    final hasRecoverable = recoverableRaw != null && ((recoverableRaw['initialSeconds'] as num?)?.toInt() ?? 0) >= 600;
     final recentGames = mergeGameHistory(
       app.matchHistory.map((m) => GameHistoryEntry.local(m, username: app.username, displayName: app.displayName)),
       _recentOwner == owner && !app.isGuest ? _recentServer : const [],
@@ -326,9 +369,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                   ),
                                 ),
                                 ElevatedButton(
-                                  style: ElevatedButton.styleFrom(minimumSize: const Size(74, 38), padding: const EdgeInsets.symmetric(horizontal: 12)),
+                                  style: ElevatedButton.styleFrom(minimumSize: const Size(74, 44), padding: const EdgeInsets.symmetric(horizontal: 14)),
                                   onPressed: widget.realtime!.openRecoverableMatch,
-                                  child: const Text('Resume', style: TextStyle(fontSize: 13)),
+                                  child: const Text('Enter Game', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800)),
                                 ),
                               ],
                             ),
@@ -385,31 +428,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       onAction: widget.onOpenSocial,
                     ),
                     const SizedBox(height: 8),
-                    if (_loadingFriends && _friends.isEmpty)
-                      Card(
-                        child: ListTile(
-                          dense: true,
-                          leading: const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          ),
-                          title: Text(
-                            'Loading friends…',
-                            style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
-                          ),
-                        ),
-                      )
-                    else if (_friendsError != null)
-                      Card(
-                        child: ListTile(
-                          dense: true,
-                          leading: const Icon(Icons.error_outline, color: AscendraColors.danger),
-                          title: Text(_friendsError!, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
-                          trailing: TextButton(onPressed: _loadFriends, child: const Text('Retry')),
-                        ),
-                      )
-                    else if (_friends.isEmpty)
+                    if (_friends.isEmpty)
                       Card(
                         child: ListTile(
                           dense: true,
@@ -422,7 +441,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       widget.realtime == null
                         ? _buildFriendsStrip(api)
                         : ListenableBuilder(listenable: widget.realtime!, builder: (_, _) => _buildFriendsStrip(api)),
-
                     ],
                     const SizedBox(height: 18),
                     // Recent games list
@@ -494,17 +512,82 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 ),
               ),
             ),
-            // Large, clearly visible primary Play button anchored above bottom nav
-            Padding(
-              padding: const EdgeInsets.fromLTRB(14, 6, 14, 10),
-              child: SizedBox(
-                width: double.infinity,
-                height: 52,
-                child: ElevatedButton.icon(
-                  icon: const Icon(Icons.sports_esports_rounded, size: 22),
-                  label: const Text('Play', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
-                  onPressed: widget.onOpenPlay,
-                ),
+            // Compact quick-play dock anchored above bottom nav (visible without scrolling on POCO X6 5G).
+            Container(
+              padding: const EdgeInsets.fromLTRB(14, 8, 14, 10),
+              decoration: BoxDecoration(
+                color: scheme.surface.withValues(alpha: 0.94),
+                border: Border(top: BorderSide(color: scheme.outline.withValues(alpha: 0.6))),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      for (final label in const ['1+0', '3+2', '10+0', '15+10']) ...[
+                        Expanded(
+                          child: Padding(
+                            padding: const EdgeInsets.only(right: 4),
+                            child: ChoiceChip(
+                              label: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(label, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                              ),
+                              selected: quickPreset.label == label,
+                              visualDensity: VisualDensity.compact,
+                              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              padding: const EdgeInsets.symmetric(horizontal: 4),
+                              onSelected: (_) {
+                                setState(() => _quickTcLabel = label);
+                                unawaited(_savePlayPref(label, _quickMode));
+                              },
+                            ),
+                          ),
+                        ),
+                      ],
+                      TextButton(
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size(64, 34),
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        onPressed: () {
+                          final next = _quickMode == 'ranked' ? 'casual' : 'ranked';
+                          setState(() => _quickMode = next);
+                          unawaited(_savePlayPref(quickPreset.label, next));
+                        },
+                        child: Text(
+                          _quickMode == 'ranked' ? 'Ranked' : 'Casual',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w800,
+                            color: _quickMode == 'ranked' ? AscendraColors.gold : scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  SizedBox(
+                    width: double.infinity,
+                    height: 48,
+                    child: hasRecoverable
+                        ? OutlinedButton.icon(
+                            icon: const Icon(Icons.sports_esports_rounded, size: 20),
+                            label: Text(quickLabel, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
+                            onPressed: () => _startQuickMatch(context, quickPreset),
+                          )
+                        : ElevatedButton.icon(
+                            icon: const Icon(Icons.sports_esports_rounded, size: 20),
+                            label: Text(quickLabel, style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w800)),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: app.backendOnline ? null : scheme.surfaceContainerHighest,
+                              foregroundColor: app.backendOnline ? null : scheme.onSurfaceVariant,
+                            ),
+                            onPressed: () => _startQuickMatch(context, quickPreset),
+                          ),
+                  ),
+                ],
               ),
             ),
           ],
@@ -620,6 +703,21 @@ class _PlayModeScreenState extends ConsumerState<PlayModeScreen> {
   String? _timeLabel;
   String _mode = 'ranked';
 
+  @override
+  void initState() {
+    super.initState();
+    Future.microtask(() async {
+      final prefs = ref.read(bootstrapProvider).prefs;
+      final tc = await prefs.getLastPlayTc();
+      final mode = await prefs.getLastPlayMode();
+      if (!mounted) return;
+      setState(() {
+        if (tc != null && tc.isNotEmpty) _timeLabel = tc;
+        _mode = mode;
+      });
+    });
+  }
+
   void _startOnline(BuildContext context, TimeControlPreset tc, String mode) {
     if (!ref.read(appStateProvider).backendOnline) {
       showConnectionNotice(context);
@@ -641,8 +739,8 @@ class _PlayModeScreenState extends ConsumerState<PlayModeScreen> {
     final app = ref.watch(appStateProvider);
     final boot = ref.watch(bootstrapProvider);
     final presets = boot.config.timeControls;
-    final selectedTc = presets.where((t) => t.label == (_timeLabel ?? '5+0')).firstOrNull ??
-        presets.where((t) => t.label == '5+0').firstOrNull ??
+    final selectedTc = presets.where((t) => t.label == (_timeLabel ?? '10+0')).firstOrNull ??
+        presets.where((t) => t.label == '10+0').firstOrNull ??
         presets.first;
     final mode = _mode;
     final scheme = Theme.of(context).colorScheme;
@@ -667,7 +765,10 @@ class _PlayModeScreenState extends ConsumerState<PlayModeScreen> {
                       builder: (_) => TimeControlSelectionScreen(presets: presets, selected: selectedTc),
                     ),
                   );
-                  if (mounted && picked != null) setState(() => _timeLabel = picked.label);
+                  if (mounted && picked != null) {
+                    setState(() => _timeLabel = picked.label);
+                    unawaited(ref.read(bootstrapProvider).prefs.setLastPlayTc(picked.label));
+                  }
                 },
                 child: Container(
                   height: 48,
@@ -708,7 +809,10 @@ class _PlayModeScreenState extends ConsumerState<PlayModeScreen> {
                   child: ChoiceChip(
                     label: const Center(child: Text('Ranked')),
                     selected: mode == 'ranked',
-                    onSelected: (_) => setState(() => _mode = 'ranked'),
+                    onSelected: (_) {
+                      setState(() => _mode = 'ranked');
+                      unawaited(ref.read(bootstrapProvider).prefs.setLastPlayMode('ranked'));
+                    },
                   ),
                 ),
                 const SizedBox(width: 8),
@@ -716,7 +820,10 @@ class _PlayModeScreenState extends ConsumerState<PlayModeScreen> {
                   child: ChoiceChip(
                     label: const Center(child: Text('Casual')),
                     selected: mode == 'casual',
-                    onSelected: (_) => setState(() => _mode = 'casual'),
+                    onSelected: (_) {
+                      setState(() => _mode = 'casual');
+                      unawaited(ref.read(bootstrapProvider).prefs.setLastPlayMode('casual'));
+                    },
                   ),
                 ),
               ],

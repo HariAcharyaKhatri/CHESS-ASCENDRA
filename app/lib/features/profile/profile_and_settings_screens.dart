@@ -65,6 +65,9 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<String>(appStateProvider.select((s) => s.username), (prev, next) {
+      if (prev != next) unawaited(_loadFriends());
+    });
     final app = ref.watch(appStateProvider);
     final boot = ref.watch(bootstrapProvider);
     final api = ref.read(appStateProvider.notifier).apiClient;
@@ -178,7 +181,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                                     ]),
                                     const SizedBox(height: 3),
                                     Text(
-                                      'Joined ${formatAccountJoinDate(app.accountCreatedAt)} · ${_friends.length} friends · Lv ${app.playerLevel}',
+                                      'Joined ${formatAccountJoinDate(app.accountCreatedAt)} · ${_friends.length} ${_friends.length == 1 ? 'friend' : 'friends'} · Lv ${app.playerLevel}',
                                       style: TextStyle(fontSize: 10.5, color: bgTheme.accentColor, fontWeight: FontWeight.w700),
                                     ),
                                   ],

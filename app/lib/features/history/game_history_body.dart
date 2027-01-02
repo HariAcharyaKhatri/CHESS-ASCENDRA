@@ -277,7 +277,22 @@ class _GameHistoryBodyState extends ConsumerState<GameHistoryBody> {
                         const Text(
                           'No completed games match the loaded history.',
                         ),
-                      if (_loading) const CircularProgressIndicator(),
+                      if (_loading)
+                        const Padding(
+                          padding: EdgeInsets.symmetric(vertical: 14),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(strokeWidth: 2.2),
+                              ),
+                              SizedBox(width: 10),
+                              Text('Loading games…'),
+                            ],
+                          ),
+                        ),
                       if (!_loading && (_moreLocal || _moreServer))
                         OutlinedButton(
                           onPressed: _loadMore,

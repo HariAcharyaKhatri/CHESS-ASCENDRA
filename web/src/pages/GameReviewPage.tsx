@@ -29,6 +29,14 @@ import { useThemePrefs } from '../services/themeContext';
 import { apiRequest } from '../services/api';
 import { useAuth } from '../services/authContext';
 import {
+  clearReviewBookmark,
+  findTurningPoint,
+  formatMoveNotation,
+  loadReviewBookmark,
+  saveReviewBookmark,
+  type ReviewBookmark,
+} from '../chess/reviewInsights';
+import {
   runPositionByPositionAnalysis,
   submitReviewToServer,
   type FullReviewedPly,
@@ -188,6 +196,7 @@ export const GameReviewPage: React.FC = () => {
   const [selPly, setSelPly] = useState(0);
   const [variation, setVariation] = useState<ExploredVariation | null>(null);
   const [classFilter, setClassFilter] = useState<{ side: 'w' | 'b'; label: MoveLabel } | null>(null);
+  const [resumeBookmark, setResumeBookmark] = useState<ReviewBookmark | null>(null);
   const boardRef = useRef<HTMLDivElement | null>(null);
   const scrollOnOpen = useRef(false);
   const [showBest, setShowBest] = useState(false);
@@ -559,18 +568,72 @@ export const GameReviewPage: React.FC = () => {
     setClassFilter({side,label});
   };
 
-  const returnToSummary = () => {
+  const returnToSummary = (finished = false) => {
+    if (finished && user?.id && matchId) {
+      clearReviewBookmark(user.id, matchId);
+      setResumeBookmark(null);
+    }
     setViewMode('summary'); setSelPly(rows.length); setPanelTab('coach');
     setVariation(null); setShowBest(false); setClassFilter(null);
   };
 
   const preferredSide = user && (match?.blackUserId ?? match?.participants?.black?.id) === user.id ? 'b' : 'w';
+  const turningPoint = useMemo(() => findTurningPoint(rows, preferredSide), [rows, preferredSide]);
+
+  // Load any compatible saved main-line bookmark when a report becomes ready.
+  useEffect(() => {
+    if (stage !== 'ready' || !user?.id || !matchId || !rows.length) {
+      setResumeBookmark(null);
+      return;
+    }
+    const bm = loadReviewBookmark(user.id, matchId, {
+      totalPlies: rows.length,
+      accuracyVersion: accuracyModel,
+      reportLevel: completedLevel,
+      rows,
+    });
+    setResumeBookmark(bm);
+  }, [stage, user?.id, matchId, rows, accuracyModel, completedLevel]);
+
+  // Persist last main-line ply & orientation when stepping mid-way in review mode (never variations, live jobs, or final ply).
+  useEffect(() => {
+    if (stage !== 'ready' || viewMode !== 'review' || variation || !user?.id || !matchId || !rows.length) return;
+    if (selPly <= 0) return;
+    if (selPly >= rows.length) {
+      clearReviewBookmark(user.id, matchId);
+      setResumeBookmark(null);
+      return;
+    }
+    const row = rows[selPly - 1];
+    if (!row) return;
+    const bm: ReviewBookmark = {
+      userId: user.id,
+      matchId,
+      ply: selPly,
+      moveLabel: formatMoveNotation(row.moveNumber, row.side, row.san),
+      flipped,
+      totalPlies: rows.length,
+      accuracyVersion: accuracyModel,
+      reportLevel: completedLevel,
+      updatedAt: Date.now(),
+    };
+    saveReviewBookmark(bm);
+    setResumeBookmark(bm);
+  }, [stage, viewMode, variation, user?.id, matchId, rows, selPly, flipped, accuracyModel, completedLevel]);
+
   const firstOwnPly = rows.find(row=>row.side===preferredSide)?.ply ?? rows[0]?.ply ?? 0;
-  const startGuidedReview = (tab: 'coach' | 'moves' = 'coach', ply = firstOwnPly) => {
+  const startGuidedReview = (tab: 'coach' | 'moves' = 'coach', ply = firstOwnPly, opts?: { restart?: boolean; orientationFlipped?: boolean; showBest?: boolean }) => {
     setViewMode('review');
     setPanelTab(tab);
     if (viewMode === 'summary') scrollOnOpen.current = true;
-    setVariation(null); setShowBest(false); setClassFilter(null);
+    setVariation(null);
+    setShowBest(Boolean(opts?.showBest));
+    setClassFilter(null);
+    if (opts?.orientationFlipped !== undefined) setFlipped(opts.orientationFlipped);
+    if (opts?.restart && user?.id && matchId) {
+      clearReviewBookmark(user.id, matchId);
+      setResumeBookmark(null);
+    }
     setSelPly(rows.length ? Math.max(0, Math.min(rows.length, ply)) : 0);
   };
 
@@ -736,7 +799,7 @@ export const GameReviewPage: React.FC = () => {
       });
       return;
     }
-    if (selPly < rows.length) setSelPly((p) => p + 1); else returnToSummary();
+    if (selPly < rows.length) setSelPly((p) => p + 1); else returnToSummary(true);
   };
 
   const handlePrev = () => {
@@ -921,7 +984,7 @@ export const GameReviewPage: React.FC = () => {
       </div>}
       <div className="gr-nav-tools">
         <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-          <button type="button" className="btn btn-sm" onClick={returnToSummary}>
+          <button type="button" className="btn btn-sm" onClick={() => returnToSummary(false)}>
             Summary
           </button>
           <button type="button" className="btn btn-sm btn-icon" title="Previous critical moment" aria-label="Previous critical moment" onClick={() => jumpCritical(-1)}>
@@ -952,9 +1015,23 @@ export const GameReviewPage: React.FC = () => {
         </div>
       </div>
       <div className="gr-nav-primary">
-        <button type="button" className="btn btn-sm btn-icon" style={{ minHeight: 44 }} title="First move" aria-label="First move" onClick={() => setSelPly(0)} disabled={Boolean(variation) || selPly === 0}>
-          <ChevronFirst size={18} />
-        </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-icon"
+                    style={{ minHeight: 44 }}
+                    title="First move"
+                    aria-label="First move"
+                    onClick={() => {
+                      setSelPly(0);
+                      if (user?.id && matchId) {
+                        clearReviewBookmark(user.id, matchId);
+                        setResumeBookmark(null);
+                      }
+                    }}
+                    disabled={Boolean(variation) || selPly === 0}
+                  >
+                    <ChevronFirst size={18} />
+                  </button>
         <button type="button" className="btn btn-sm btn-icon" style={{ minHeight: 44 }} title="Previous move" aria-label="Previous move" onClick={handlePrev} disabled={variation ? variation.index <= -1 : selPly === 0}>
           <ChevronLeft size={18} />
         </button>
@@ -1131,6 +1208,17 @@ export const GameReviewPage: React.FC = () => {
                   </div>
                 </div>
 
+                {turningPoint && (
+                  <button
+                    type="button"
+                    className="gr-turning-point"
+                    onClick={() => startGuidedReview('coach', turningPoint.ply, { showBest: true })}
+                  >
+                    <span>Turning point · {turningPoint.moveLabel}</span>
+                    <span className="tiny muted">−{turningPoint.winLossPct} pp</span>
+                  </button>
+                )}
+
                 {renderEvalGraph()}
                 {renderWdl()}
                 {renderClassTable()}
@@ -1140,14 +1228,36 @@ export const GameReviewPage: React.FC = () => {
                 </div>
 
                 <div className="gr-mobile-summary-cta">
-                  <button
-                    type="button"
-                    className="gr-next-btn gr-start-btn"
-                    onClick={() => startGuidedReview('coach')}
-                  >
-                    <span>Start Review</span>
-                    <ChevronRight size={20} />
-                  </button>
+                  <div className="gr-resume-row">
+                    {resumeBookmark ? (
+                      <>
+                        <button
+                          type="button"
+                          className="gr-next-btn gr-start-btn"
+                          onClick={() => startGuidedReview('coach', resumeBookmark.ply, { orientationFlipped: resumeBookmark.flipped })}
+                        >
+                          <span>Continue review · {resumeBookmark.moveLabel}</span>
+                          <ChevronRight size={20} />
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => startGuidedReview('coach', firstOwnPly, { restart: true })}
+                        >
+                          Start from beginning
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        className="gr-next-btn gr-start-btn"
+                        onClick={() => startGuidedReview('coach')}
+                      >
+                        <span>Start Review</span>
+                        <ChevronRight size={20} />
+                      </button>
+                    )}
+                  </div>
                   <div className="gr-summary-links">
                     <button type="button" className="gr-summary-link" onClick={() => startGuidedReview('moves')}>
                       Moves ({Math.ceil(rows.length / 2)})
@@ -1157,14 +1267,36 @@ export const GameReviewPage: React.FC = () => {
               </div>
 
               <div className="gr-summary-footer gr-summary-footer-desktop">
-                <button
-                  type="button"
-                  className="gr-next-btn gr-start-btn"
-                  onClick={() => startGuidedReview('coach')}
-                >
-                  <span>Start Review</span>
-                  <ChevronRight size={20} />
-                </button>
+                <div className="gr-resume-row">
+                  {resumeBookmark ? (
+                    <>
+                      <button
+                        type="button"
+                        className="gr-next-btn gr-start-btn"
+                        onClick={() => startGuidedReview('coach', resumeBookmark.ply, { orientationFlipped: resumeBookmark.flipped })}
+                      >
+                        <span>Continue review · {resumeBookmark.moveLabel}</span>
+                        <ChevronRight size={20} />
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => startGuidedReview('coach', firstOwnPly, { restart: true })}
+                      >
+                        Start from beginning
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      className="gr-next-btn gr-start-btn"
+                      onClick={() => startGuidedReview('coach')}
+                    >
+                      <span>Start Review</span>
+                      <ChevronRight size={20} />
+                    </button>
+                  )}
+                </div>
                 <div className="gr-summary-links">
                   <button type="button" className="gr-summary-link" onClick={() => startGuidedReview('moves')}>
                     Moves ({Math.ceil(rows.length / 2)})
