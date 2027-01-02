@@ -197,7 +197,9 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
         (_playerSide == Side.white ? _whiteMs : _blackMs);
     if (!canPonderGm(grandmaster: localBotForId(bot.id)?.isGrandmaster == true,
         initialSeconds: tc.initialSeconds, incrementSeconds: tc.incrementSeconds,
-        remainingMs: remaining)) return;
+        remainingMs: remaining)) {
+      return;
+    }
     final generation = _ponderGeneration;
     final fen = _game.fen;
     _ponderTimer = Timer(const Duration(milliseconds: 1200), () {
