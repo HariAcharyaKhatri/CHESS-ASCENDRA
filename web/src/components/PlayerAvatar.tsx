@@ -11,8 +11,7 @@ interface Props {
 }
 
 /**
- * Circular avatar synchronized across Web & Android.
- * Falls back cleanly to the classic pawn mark when no custom photo is uploaded.
+ * Square avatar with an uppercase initial when a person has no photo.
  */
 export const PlayerAvatar: React.FC<Props> = ({
   userId,
@@ -50,6 +49,8 @@ export const PlayerAvatar: React.FC<Props> = ({
     >
       {showImg ? (
         <img src={thumbUrl} alt={displayName} onError={() => setFailed(true)} />
+      ) : !isAi ? (
+        <span aria-label={displayName} style={{fontSize: size * .48, fontWeight: 800}}>{displayName.match(/[a-zA-Z]/)?.[0].toUpperCase() ?? '?'}</span>
       ) : (
         <img
           src={isAi ? './pieces/cburnett/bK.svg' : './pieces/cburnett/wP.svg'}

@@ -12,7 +12,7 @@ export interface AuthTokenPayload {
 export const USERNAME_RULES = {
   minLength: 3,
   maxLength: 24,
-  pattern: /^[a-zA-Z0-9_]+$/,
+  pattern: /^[a-zA-Z][a-zA-Z0-9_]*$/,
   caseSensitive: false,
   reserved: new Set([
     'admin',
@@ -37,6 +37,9 @@ export function validateUsername(raw: string): { valid: boolean; normalized: str
   }
   if (/\s/.test(normalized)) {
     return { valid: false, normalized, error: 'Spaces are not allowed in usernames.' };
+  }
+  if (!/^[a-zA-Z]/.test(normalized)) {
+    return { valid: false, normalized, error: 'Username must start with a letter (A–Z or a–z).' };
   }
   if (!USERNAME_RULES.pattern.test(normalized)) {
     return { valid: false, normalized, error: 'Use only letters (A-Z, a-z), numbers (0-9), and underscores (_).' };

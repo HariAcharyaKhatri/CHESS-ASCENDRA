@@ -241,6 +241,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   frameColor: AscendraColors.gold,
                   size: 34,
                   avatarUrl: avUrl,
+                  displayName: app.username,
                 ),
               ),
             ),
@@ -540,10 +541,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                 width: 44,
                                 height: 44,
                                 fit: BoxFit.cover,
-                                errorBuilder: (_, _, _) => const Icon(Icons.person, size: 20),
+                                frameBuilder: (_, child, frame, sync) => sync || frame != null ? child : InitialAvatar(name: uname, size: 44),
+                                errorBuilder: (_, _, _) => InitialAvatar(name: uname, size: 44),
                               ),
                             )
-                          : const Icon(Icons.person, size: 20),
+                          : InitialAvatar(name: uname, size: 44),
                     ),
                     Positioned(
                       right: -1,

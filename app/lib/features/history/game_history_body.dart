@@ -8,6 +8,8 @@ import '../../shared/widgets/square_avatar.dart';
 
 import '../../domain/models/game_history_entry.dart';
 import '../../domain/models/bot_model.dart';
+import '../../domain/models/local_bot_roster.dart';
+import '../../shared/widgets/local_bot_portrait.dart';
 import '../../shared/widgets/country_flag_widget.dart';
 import '../../shared/widgets/chess_board_widget.dart';
 import '../../shared/widgets/move_strip_widget.dart';
@@ -461,8 +463,9 @@ class _CompactGameHistoryRowState extends ConsumerState<CompactGameHistoryRow> {
     final url = avatar == null ? null : notifier.apiClient.participantAvatarUrl(
       userId: avatar.id, avatarUrl: avatar.url, avatarVersion: avatar.version, isAi: avatar.isAi,
     );
-    final name = opponent == null ? '${entry.match.whiteName} vs ${entry.match.blackName}' :
-        entry.participantUsername(opponent);
+    final localBot = opponent == null ? null : localBotForId(entry.match.botId);
+    final name = localBot?.name ?? (opponent == null ? '${entry.match.whiteName} vs ${entry.match.blackName}' :
+        entry.participantUsername(opponent));
     final rating = opponent == null ? null : entry.participantRating(opponent);
     final country = opponent == null ? null : entry.value(opponent == Side.white ? 'whiteCountryCode' : 'blackCountryCode');
     final result = entry.relativeResult;
@@ -495,10 +498,11 @@ class _CompactGameHistoryRowState extends ConsumerState<CompactGameHistoryRow> {
                 borderRadius: BorderRadius.circular(5),
                 child: SizedBox(width: 34, height: 34,
                   child: ColoredBox(color: scheme.surfaceContainerHighest,
-                    child: url == null ? avatarFallback : Image.network(url,
+                    child: localBot != null ? LocalBotPortrait(seed: localBot.avatarSeed, assetPath: localBot.avatarAsset, size: 34) :
+                      url == null ? (isAi ? avatarFallback : InitialAvatar(name: name, size: 34)) : Image.network(url,
                       key: ValueKey(url), fit: BoxFit.cover,
-                      frameBuilder: (_, child, frame, sync) => sync || frame != null ? child : avatarFallback,
-                      errorBuilder: (_, _, _) => avatarFallback))),
+                      frameBuilder: (_, child, frame, sync) => sync || frame != null ? child : (isAi ? avatarFallback : InitialAvatar(name: name, size: 34)),
+                      errorBuilder: (_, _, _) => isAi ? avatarFallback : InitialAvatar(name: name, size: 34)))),
               ),
               const SizedBox(width: 8),
               Expanded(child: Text.rich(

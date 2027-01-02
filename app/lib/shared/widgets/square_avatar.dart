@@ -16,3 +16,20 @@ class SquareAvatar extends StatelessWidget {
       child: Center(child: child)),
   );
 }
+
+
+/// A consistent, uppercase fallback for people without a photo.
+String avatarInitial(String name) {
+  final match = RegExp(r'[A-Za-z]').firstMatch(name);
+  return match?.group(0)?.toUpperCase() ?? '?';
+}
+
+class InitialAvatar extends StatelessWidget {
+  final String name;
+  final double size;
+  const InitialAvatar({super.key, required this.name, required this.size});
+  @override
+  Widget build(BuildContext context) => Center(child: Text(avatarInitial(name),
+    style: TextStyle(fontSize: size * .48, fontWeight: FontWeight.w800,
+      color: Theme.of(context).colorScheme.onPrimaryContainer)));
+}

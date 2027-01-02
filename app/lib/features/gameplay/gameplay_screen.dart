@@ -2222,6 +2222,7 @@ class _PlayerBar extends StatelessWidget {
               pieceColor: avatarColor,
               pieceRole: avatarRole,
               avatarUrl: avatarUrl,
+              displayName: name,
               frameColor: isTurn ? AscendraColors.gold : frameColor.withValues(alpha: 0.45),
               size: 40,
             ),

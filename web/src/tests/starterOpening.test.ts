@@ -23,7 +23,7 @@ describe('starter opening policy', () => {
   });
   it('keeps GM peaks, named exception and stable renamed IDs', () => {
     expect(roster.find(b => b.id === 'local-viswanathan-anand')).toMatchObject({targetElo:2817, displayElo:'2817'});
-    expect(roster.find(b => b.id === 'local-ishani-rajput')).toMatchObject({targetElo:3000});
+    expect(roster.find(b => b.id === 'local-ishani-rajput')).toMatchObject({targetElo:2500});
     expect(roster.find(b => b.id === 'local-kajal-khatri')?.kingName).toBe('Kajal');
     expect(roster.find(b => b.id === 'local-manish-rana')?.kingName).toBe('Manish');
     expect(roster.filter(b => 'title' in b && b.title === 'GM').every(b => b.targetElo === b.peakElo)).toBe(true);

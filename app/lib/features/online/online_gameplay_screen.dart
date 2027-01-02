@@ -2301,6 +2301,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
             frameColor: isTurn ? AscendraColors.gold : boardTheme.accentColor.withValues(alpha: 0.45),
             size: 36,
             avatarUrl: avatarUrl,
+            displayName: name,
           ),
           const SizedBox(width: 10),
           Expanded(
@@ -2441,6 +2442,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
           frameColor: AscendraColors.gold,
           size: 36,
           avatarUrl: api.participantAvatarUrl(userId: api.authenticatedUserId, isCurrentPlayer: true),
+          displayName: app.username,
         ),
         relic: RelicBadgeWidget(tier: myRelic, size: 16),
         onCancel: () {

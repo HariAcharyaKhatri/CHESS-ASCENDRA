@@ -343,7 +343,7 @@ const localBotRoster = <LocalBotProfile>[
   LocalBotProfile('Alejandro Vidal', 'ES', 'Aggressive', 147, rating: 2550, category: 'Master', avatarAsset: 'assets/bots/147-alejandro-vidal.webp', packId: 147, displayOrder: 246),
   LocalBotProfile('Ingrid Holm', 'SE', 'Defensive', 148, rating: 2550, category: 'Master', avatarAsset: 'assets/bots/148-ingrid-holm.webp', packId: 148, displayOrder: 247),
   LocalBotProfile('Wei Liang', 'CN', 'Gambit-oriented', 149, rating: 2550, category: 'Master', avatarAsset: 'assets/bots/149-wei-liang.webp', packId: 149, displayOrder: 248),
-  LocalBotProfile('Ishani Rajput', 'IN', 'Balanced', 150, rating: 3000, category: 'Master', avatarAsset: 'assets/bots/150-ishani-rajput.webp', packId: 150, displayOrder: 249),
+  LocalBotProfile('Ishani Rajput', 'IN', 'Balanced', 150, rating: 2500, category: 'Master', avatarAsset: 'assets/bots/150-ishani-rajput.webp', packId: 150, displayOrder: 249),
   LocalBotProfile('Narendra Modi', 'IN', 'Defensive', 50, rating: 3200, category: 'Final Boss', avatarAsset: 'assets/bots/050-narendra-modi.webp', packId: 50, displayOrder: 250, isFinalBoss: true),
 ];
 

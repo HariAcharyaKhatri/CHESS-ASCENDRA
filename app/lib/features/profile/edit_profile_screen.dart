@@ -185,6 +185,7 @@ class _EditProfileScreenState extends ConsumerState<EditProfileScreen> {
                       frameColor: AscendraColors.gold,
                       size: 62,
                       avatarUrl: avUrl,
+                      displayName: app.username,
                     ),
                     const SizedBox(width: 14),
                     Expanded(

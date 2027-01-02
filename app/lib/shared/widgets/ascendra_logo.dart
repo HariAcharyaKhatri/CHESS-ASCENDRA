@@ -4,6 +4,7 @@ import '../../core/theme/design_tokens.dart';
 import '../../domain/relics/relic_system.dart';
 import '../../domain/services/asset_resolver.dart';
 import 'piece_asset_widget.dart';
+import 'square_avatar.dart';
 
 /// Official Chess Ascendra symbol-only brand mark (zero text inside logo).
 /// Falls back cleanly to the procedural vector crest if the bitmap is missing.
@@ -329,6 +330,7 @@ class PlayerAvatarWidget extends StatelessWidget {
   final Color backdropColor;
   final double size;
   final String? avatarUrl;
+  final String? displayName;
 
   const PlayerAvatarWidget({
     super.key,
@@ -340,13 +342,14 @@ class PlayerAvatarWidget extends StatelessWidget {
     this.backdropColor = AscendraColors.cardElevatedDark,
     this.size = 44,
     this.avatarUrl,
+    this.displayName,
   });
 
   @override
   Widget build(BuildContext context) {
     final borderW = (size * 0.045).clamp(1.2, 2.5);
     final url = avatarUrl?.trim();
-    final fallback = Padding(
+    final fallback = displayName != null ? InitialAvatar(name: displayName!, size: size) : Padding(
       padding: EdgeInsets.all(size * 0.10),
       child: PieceAssetWidget(
         resolver: resolver,

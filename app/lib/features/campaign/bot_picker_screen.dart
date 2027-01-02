@@ -3,6 +3,7 @@ import '../../domain/models/local_bot_draft.dart';
 import 'package:dartchess/dartchess.dart' show Side;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import '../../domain/models/local_bot_roster.dart';
 import '../../state/app_state.dart';
 import '../../domain/models/bot_model.dart';
@@ -81,17 +82,40 @@ class _BotPickerScreenState extends ConsumerState<BotPickerScreen> {
   }
   String _greeting(LocalBotProfile bot) {
     if (bot.isInfinityBoss) return 'The final challenge. Ready to play?';
-    if (bot.isGrandmaster && bot.peakLabel != null) {
-      return 'Peak classical ${bot.peakElo ?? bot.rating} (${bot.peakLabel}). Ready to play?';
+    if (bot.isGrandmaster) {
+      return const ['Let’s find the best move.', 'Ready for a thoughtful game?',
+        'Every position has a story.', 'Let’s play a precise game.'][bot.avatarSeed % 4];
     }
-    return switch (bot.style) {
-      'Tactical' => 'Watch out for tactics. Your move!',
-      'Aggressive' => 'Ready for a sharp game?',
-      'Defensive' => 'Let’s see if you can break through.',
-      'Positional' => 'A little strategy goes a long way.',
-      'Gambit-oriented' => 'How about a bold opening?',
-      _ => 'Hi! Ready for a game?',
+    final lines = switch (bot.style) {
+      'Tactical' => const ['Watch out for tactics. Your move!', 'Ready for a sharp position?', 'Look for the forcing moves.'],
+      'Aggressive' => const ['Ready for a sharp game?', 'Let’s open up the position.', 'I’m ready to attack!'],
+      'Defensive' => const ['Can you break through?', 'I’ll keep my position solid.', 'Let’s see your attacking plan.'],
+      'Positional' => const ['A little strategy goes a long way.', 'Let’s play a strategic game.', 'I’ll look for good squares.'],
+      'Gambit-oriented' => const ['How about a bold opening?', 'Ready for a gambit?', 'Let’s make it interesting.'],
+      _ => const ['Hi! Ready for a game?', 'Let’s play chess.', 'Good luck, have fun!'],
     };
+    return lines[bot.avatarSeed % lines.length];
+  }
+
+  Widget _sideButton(String side, ColorScheme colors) {
+    final selected = _colorChoice == side;
+    final label = '${side[0].toUpperCase()}${side.substring(1)}';
+    Widget king(String color, double size) => SvgPicture.asset(
+      'assets/chess/standard/$color/king.svg', width: size, height: size);
+    return Expanded(child: Semantics(button: true, selected: selected, label: label,
+      child: Material(color: selected ? colors.primaryContainer : colors.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(8), child: InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: () => setState(() => _colorChoice = side),
+          child: Padding(padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 2),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              if (side == 'random') SizedBox(width: 28, height: 25,
+                child: Stack(children: [Positioned(left: 0, top: 0, child: king('white', 19)),
+                  Positioned(right: 0, bottom: 0, child: king('black', 19))]))
+              else king(side, 25),
+              Text(label, style: TextStyle(fontSize: 11, fontWeight: selected ? FontWeight.w800 : FontWeight.w500,
+                color: selected ? colors.onPrimaryContainer : colors.onSurfaceVariant)),
+            ]))))));
   }
 
   Future<void> _play() async {
@@ -269,16 +293,12 @@ class _BotPickerScreenState extends ConsumerState<BotPickerScreen> {
           decoration: BoxDecoration(color: colors.surface, border: Border(top: BorderSide(color: colors.outlineVariant))),
           child: Column(children: [
             Row(children: [
-              Expanded(child: OutlinedButton.icon(onPressed: _options, icon: const Icon(Icons.tune), label: const Text('Options'))),
+              IconButton.outlined(tooltip: 'Game options', onPressed: _options, icon: const Icon(Icons.tune)),
               const SizedBox(width: 8),
-              PopupMenuButton<String>(
-                tooltip: 'Choose colour', initialValue: _colorChoice,
-                onSelected: (v) => setState(() => _colorChoice = v),
-                itemBuilder: (_) => [for (final c in const ['white', 'black', 'random'])
-                  PopupMenuItem(value: c, child: Text('${c[0].toUpperCase()}${c.substring(1)}'))],
-                child: Padding(padding: const EdgeInsets.all(12), child: Text(
-                  '${_colorChoice[0].toUpperCase()}${_colorChoice.substring(1)} ▾')),
-              ),
+              for (final side in const ['white', 'random', 'black']) ...[
+                _sideButton(side, colors),
+                if (side != 'black') const SizedBox(width: 5),
+              ],
             ]),
             const SizedBox(height: 8),
             SizedBox(width: double.infinity, height: 48,

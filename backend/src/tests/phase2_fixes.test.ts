@@ -198,6 +198,10 @@ describe('Phase 2 Production Fixes: Online Stability, Names, Resignation, Rooms,
     const app = createApp(store, cfg);
 
     // Username validation rules
+    for (const username of ['9Hero', '_Hero']) {
+      const result = await request(app).get('/api/v1/auth/username-availability').query({ username });
+      expect(result.body.valid).toBe(false);
+    }
     const badSpace = await request(app).get('/api/v1/auth/username-availability?username=bad%20name');
     expect(badSpace.body.valid).toBe(false);
     const badReserved = await request(app).get('/api/v1/auth/username-availability?username=Admin');

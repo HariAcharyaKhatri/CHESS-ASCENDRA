@@ -253,7 +253,7 @@ export const RegisterPage: React.FC = () => {
           <div style={{ fontSize: '0.7rem', fontWeight: 800, letterSpacing: '0.14em', color: 'var(--accent)', marginBottom: 2 }}>CHESS ASCENDRA</div>
           <h1 style={{ margin: 0, fontSize: '1.35rem' }}>{user?.isGuest ? 'Keep your guest progress' : 'Create Account'}</h1>
         </div>
-        <p className="secondary small" style={{ textAlign: 'center', marginTop: 0 }}>3–24 characters: letters (A–Z, a–z), numbers (0–9), and underscores (_). No spaces.</p>
+        <p className="secondary small" style={{ textAlign: 'center', marginTop: 0 }}>Start with a letter. 3–24 letters, numbers or underscores; no spaces.</p>
         {hasDraft && (
           <div className="notice" style={{ marginBottom: 12 }}>
             <strong>Draft Notice:</strong> Terms &amp; Privacy v1.0 are draft pending operator contacts. Offline chess welcomes players of all ages.
@@ -265,7 +265,7 @@ export const RegisterPage: React.FC = () => {
         <form onSubmit={submit} className="grid">
           <div>
             <label className="label" htmlFor="register-username">Username</label>
-            <input id="register-username" className="input" value={username} onChange={(e) => setUsername(e.target.value)} required minLength={3} maxLength={24} placeholder="e.g. Hari_99" />
+            <input id="register-username" className="input" value={username} onChange={(e) => setUsername(e.target.value)} required minLength={3} maxLength={24} pattern="[A-Za-z][A-Za-z0-9_]*" placeholder="e.g. Hari_99" />
             {availMsg && <div className="tiny" style={{ marginTop: 4, color: availMsg.ok ? 'var(--success)' : 'var(--danger)' }}>{availMsg.text}</div>}
           </div>
           <div>

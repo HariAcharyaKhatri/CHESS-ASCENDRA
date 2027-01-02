@@ -142,6 +142,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                                     backdropColor: bgTheme.primaryColor,
                                     size: 50,
                                     avatarUrl: avUrl,
+                                    displayName: app.username,
                                   ),
                                   Positioned(
                                     right: 0,

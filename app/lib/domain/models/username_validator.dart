@@ -19,7 +19,7 @@ class UsernameValidator {
   static const bool caseSensitive = false;
   static const String allowedCharactersLabel = 'Letters (A–Z, a–z), numbers (0–9), and underscores (_)';
 
-  static final RegExp _pattern = RegExp(r'^[a-zA-Z0-9_]+$');
+  static final RegExp _pattern = RegExp(r'^[a-zA-Z][a-zA-Z0-9_]*$');
 
   static const Set<String> reserved = {
     'admin',
@@ -55,6 +55,10 @@ class UsernameValidator {
         normalized: normalized,
         error: 'Spaces are not allowed in usernames.',
       );
+    }
+    if (!RegExp(r'^[a-zA-Z]').hasMatch(normalized)) {
+      return UsernameValidationResult(valid: false, normalized: normalized,
+        error: 'Username must start with a letter (A–Z or a–z).');
     }
     if (!_pattern.hasMatch(normalized)) {
       return UsernameValidationResult(

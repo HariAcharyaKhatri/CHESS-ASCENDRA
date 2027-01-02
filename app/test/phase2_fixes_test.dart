@@ -12,6 +12,8 @@ void main() {
     expect(UsernameValidator.validate('Admin').valid, false);
     expect(UsernameValidator.validate('ascendra').valid, false);
     expect(UsernameValidator.validate('Hari_99').valid, true);
+    expect(UsernameValidator.validate('9Hari').valid, false);
+    expect(UsernameValidator.validate('_Hari').valid, false);
     expect(UsernameValidator.validate('  Player_1  ').normalized, 'Player_1');
   });
 
