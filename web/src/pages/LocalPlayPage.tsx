@@ -9,6 +9,7 @@ import { PlayerAvatar } from '../components/PlayerAvatar';
 import { CountryFlag } from '../components/CountryFlag';
 import localBotRoster from '../data/localBotRoster.json';
 import { LocalBotPortrait } from '../components/LocalBotPortrait';
+import { BotCategoryPicker } from '../components/BotCategoryPicker';
 import { useAuth } from '../services/authContext';
 import { soundService } from '../services/soundService';
 import { StockfishWorkerClient } from '../engine/stockfishWorker';
@@ -23,15 +24,6 @@ import { clockAfterMove, readClock, boardTermination, localTimeoutResult, type R
 const botRatingLabel = (b: { id: string; targetElo: number; displayElo?: string }) =>
   b.displayElo || (b.id === 'local-narendra-modi' ? '∞' : String(b.targetElo));
 
-const botTiers = ['Beginner', 'Intermediate', 'Advanced', 'Master', 'Indian GMs', 'Final Boss'];
-const botTier = (b: { id: string; targetElo: number; category?: string }) => {
-  if (b.category) {
-    const idx = botTiers.indexOf(b.category);
-    if (idx >= 0) return idx;
-  }
-  return b.id === 'local-narendra-modi' ? 5 :
-    b.targetElo < 1000 ? 0 : b.targetElo < 1600 ? 1 : b.targetElo < 2200 ? 2 : 3;
-};
 const botGreeting = (b: { id: string; personality: string; title?: string; peakElo?: number; peakLabel?: string }) => {
   if (b.id === 'local-narendra-modi') return 'The final challenge. Ready to play?';
   if (b.title === 'GM' && b.peakLabel) {
@@ -494,12 +486,12 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
         </div>
       </div>
 
-      <div className="side-panel">
+      <div className={`side-panel ${isBotMode ? 'web-bot-panel' : ''}`}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <div style={{ fontWeight: 800, fontSize: '1.05rem', display: 'flex', alignItems: 'center', gap: 7 }}>
             {isBotMode ? <><Cpu size={18} /> Play Bots</> : <><Users size={18} /> Pass &amp; Play</>}
           </div>
-          <span className="badge">{isBotMode ? 'Practice · Fixed' : 'Local'}</span>
+          {!isBotMode && <span className="badge">Local</span>}
         </div>
 
         {isBotMode && (
@@ -526,33 +518,11 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
                 )}
               </>}
               <p className="tiny muted">Win without hints or takebacks for 3 stars. Your best result is saved.</p>
-              <div className="bot-tier-scroll" aria-label="Choose an opponent">
-                {botTiers.map((tier, index) => {
-                  const members = bots.filter(b => botTier(b) === index);
-                  if (!members.length) return null;
-                  return <section className="bot-tier" key={tier}>
-                    <h3>{tier} <small>{members.length}</small></h3>
-                    <div className="local-bot-grid">
-                      {members.map(b => <button key={b.id} type="button"
-                        className={`local-bot-card ${selectedBotId === b.id ? 'selected' : ''}`}
-                        aria-label={`${b.kingName}, ${botRatingLabel(b)} Elo, ${stars[b.id] || 0} stars`}
-                        title={`${b.kingName} (${botRatingLabel(b)} Elo)`}
-                        aria-pressed={selectedBotId === b.id} disabled={started && !isGameOver}
-                        onClick={() => setSelectedBotId(b.id)}>
-                        <span className="bot-card-portrait">
-                          <LocalBotPortrait seed={b.avatarSeed ?? 0} src={b.avatar} size={72}/>
-                          {(stars[b.id] || 0) > 0 && <span className="bot-stars-overlay" aria-hidden="true">
-                            {'★'.repeat(stars[b.id])}
-                          </span>}
-                        </span>
-                      </button>)}
-                    </div>
-                  </section>;
-                })}
-                <p className="bot-disclaimer">
-                  All 250 portraits are AI illustrations. GM peak ratings reflect historical FIDE classical snapshots; no endorsement is implied.
-                </p>
-              </div>
+              <BotCategoryPicker bots={bots} selectedId={selectedBotId}
+                onSelect={setSelectedBotId} stars={stars} disabled={started && !isGameOver} />
+              <p className="bot-disclaimer">
+                Portraits are illustrations. GM peak ratings reflect historical FIDE classical snapshots; no endorsement is implied.
+              </p>
             </div>
             <div className="chip-row">
               {(['w', 'b'] as const).map((c) => (
@@ -583,7 +553,7 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
         </details>
 
         <button className="btn btn-primary btn-block" onClick={startFreshGame} disabled={isBotMode&&!selectedBot}>
-          {started && game.history().length > 0 ? 'Restart Game' : 'Start Game'}
+          {started && game.history().length > 0 ? 'Restart Game' : isBotMode ? 'Play' : 'Start Game'}
         </button>
 
         <VoiceChessStatus controls={controls}/>

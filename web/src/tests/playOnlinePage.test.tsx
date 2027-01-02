@@ -377,8 +377,9 @@ describe('PlayOnlinePage regressions', () => {
   it('starts a bundled beginner bot without a registry request or engine download', async () => {
     vi.useFakeTimers();
     render(<MemoryRouter><LocalPlayPage initialMode="bots" /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: /Beginner/ }));
     fireEvent.click(screen.getByRole('button', { name: /Krishna Kunal V/ }));
-    fireEvent.click(screen.getByRole('button', { name: 'Start Game' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Play', exact: true }));
     fireEvent.click(screen.getByText('e2e4'));
     await act(async () => { vi.advanceTimersByTime(320); });
     expect(screen.getByTestId('fen').textContent?.split(' ')[1]).toBe('w');
@@ -393,7 +394,7 @@ describe('PlayOnlinePage regressions', () => {
     mocks.analyze.mockResolvedValue({bestMove, lines:[]});
     render(<MemoryRouter><LocalPlayPage initialMode="bots" /></MemoryRouter>);
     await act(async () => {});
-    fireEvent.click(screen.getByRole('button', {name:'Start Game'}));
+    fireEvent.click(screen.getByRole('button', {name:'Play', exact: true}));
     fireEvent.click(screen.getByText('e2e4'));
     await act(async () => {vi.advanceTimersByTime(320);});
     const fen = screen.getByTestId('fen').textContent!;
