@@ -2954,3 +2954,22 @@ table.data-table tbody tr.me-row td { background: var(--primary-soft); }
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
+
+/* Earned stars sit over the portrait; unplayed bots have no badge. */
+.bot-card-portrait { position:relative; display:block; width:100%; aspect-ratio:1; }
+.bot-tier .local-bot-card { padding:2px; }
+.bot-card-portrait .bot-portrait-img, .bot-card-portrait > svg {
+  width:100% !important; height:100% !important; border-radius:8px;
+}
+.bot-stars-overlay {
+  position:absolute; bottom:2px; left:50%; transform:translateX(-50%);
+  color:#ffcd61; font-size:clamp(10px, 1vw, 15px); line-height:1;
+  white-space:nowrap; text-shadow:0 1px 2px #16100a, 0 0 3px #16100a;
+  pointer-events:none;
+}
+.bot-clock-options { border:1px solid var(--border); border-radius:10px; padding:10px; }
+.bot-clock-options summary { cursor:pointer; font-weight:700; }
+.bot-clock-options summary span { color:var(--muted); font-weight:500; }
+.bot-clock-options h4 { margin:10px 0 5px; font-size:.85rem; }
+.bot-clock-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; }
+.bot-clock-grid .chip { white-space:normal; min-width:0; }

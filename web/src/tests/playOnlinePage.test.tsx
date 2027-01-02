@@ -59,7 +59,7 @@ describe('PlayOnlinePage regressions', () => {
   afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
   it('uses only server-authoritative AI moves and one persisted category result', async () => {
     setup();
-    fireEvent.click(screen.getByRole('button', { name: /^Play / }));
+    fireEvent.click(screen.getByRole('button', { name: /^Play$/ }));
     expect(mocks.emitter).toHaveBeenCalledWith('matchmaking:join', expect.objectContaining({ serverAi: true }));
     const aiData = { offerId: 'test-offer', aiOpponent: { id: 'ai-1', displayName: 'Test AI', rating: 1200 }, color: 'white', timeCategory: 'bullet', timeControlLabel: '1+1', initialSeconds: 60, incrementSeconds: 1 };
     emit('matchmaking:ai_matched', aiData);
@@ -177,7 +177,7 @@ describe('PlayOnlinePage regressions', () => {
 
   it('never starts local fallback even when an old server acknowledges a legacy offer', () => {
     setup();
-    fireEvent.click(screen.getByRole('button', { name: /^Play / }));
+    fireEvent.click(screen.getByRole('button', { name: /^Play$/ }));
     const offer = { offerId: 'legacy', aiOpponent: { id: 'ai-1', displayName: 'Legacy AI', rating: 1200 } };
     emit('matchmaking:fallback_ready', offer);
     emit('matchmaking:ai_matched', offer);
@@ -431,7 +431,7 @@ describe('PlayOnlinePage regressions', () => {
   it('auto-accepts only once, ignores cancelled offers, and ignores stale human-only preferences', () => {
     setup();
     const offer = { offerId: 'offer-test', aiOpponent: { id: 'ai-1', displayName: 'Test AI', rating: 1200 }, color: 'black', timeCategory: 'bullet', timeControlLabel: '1+1', initialSeconds: 60, incrementSeconds: 1 };
-    fireEvent.click(screen.getByRole('button', { name: /^Play / }));
+    fireEvent.click(screen.getByRole('button', { name: /^Play$/ }));
     emit('matchmaking:fallback_ready', offer);
     emit('matchmaking:fallback_ready', offer);
     const acceptCalls = () => mocks.emitter.mock.calls.filter(c => c[0] === 'matchmaking:accept_ai');
@@ -443,7 +443,7 @@ describe('PlayOnlinePage regressions', () => {
     localStorage.setItem('ascendra.matchmaking.humanOnly','1');
     cleanup(); setup();
     expect(screen.queryByLabelText('Human only')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: /^Play / }));
+    fireEvent.click(screen.getByRole('button', { name: /^Play$/ }));
     emit('matchmaking:fallback_ready', offer);
     expect(acceptCalls()).toHaveLength(2);
     expect(screen.getByText('Opponent found')).toBeTruthy();

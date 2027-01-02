@@ -34,13 +34,29 @@ class _BotPickerScreenState extends ConsumerState<BotPickerScreen> {
   bool _white = true;
   TimeControlPreset _time = TimeControlPreset.untimed;
 
-  static const _times = [
-    TimeControlPreset.untimed,
-    TimeControlPreset(label: '3+0', category: TimeCategory.blitz, initialSeconds: 180, incrementSeconds: 0),
-    TimeControlPreset(label: '5+0', category: TimeCategory.blitz, initialSeconds: 300, incrementSeconds: 0),
-    TimeControlPreset(label: '10+0', category: TimeCategory.rapid, initialSeconds: 600, incrementSeconds: 0),
-    TimeControlPreset(label: '15+10', category: TimeCategory.rapid, initialSeconds: 900, incrementSeconds: 10),
-  ];
+  static const _timeGroups = <String, List<TimeControlPreset>>{
+    'Bullet': [
+      TimeControlPreset(label: '1 min', category: TimeCategory.bullet, initialSeconds: 60, incrementSeconds: 0),
+      TimeControlPreset(label: '1 + 1', category: TimeCategory.bullet, initialSeconds: 60, incrementSeconds: 1),
+      TimeControlPreset(label: '2 + 1', category: TimeCategory.bullet, initialSeconds: 120, incrementSeconds: 1),
+    ],
+    'Blitz': [
+      TimeControlPreset(label: '3 min', category: TimeCategory.blitz, initialSeconds: 180, incrementSeconds: 0),
+      TimeControlPreset(label: '3 + 2', category: TimeCategory.blitz, initialSeconds: 180, incrementSeconds: 2),
+      TimeControlPreset(label: '5 min', category: TimeCategory.blitz, initialSeconds: 300, incrementSeconds: 0),
+      TimeControlPreset(label: '5 + 5', category: TimeCategory.blitz, initialSeconds: 300, incrementSeconds: 5),
+    ],
+    'Rapid': [
+      TimeControlPreset(label: '10 min', category: TimeCategory.rapid, initialSeconds: 600, incrementSeconds: 0),
+      TimeControlPreset(label: '15 + 10', category: TimeCategory.rapid, initialSeconds: 900, incrementSeconds: 10),
+      TimeControlPreset(label: '30 min', category: TimeCategory.rapid, initialSeconds: 1800, incrementSeconds: 0),
+      TimeControlPreset(label: '10 + 5', category: TimeCategory.rapid, initialSeconds: 600, incrementSeconds: 5),
+      TimeControlPreset(label: '20 min', category: TimeCategory.rapid, initialSeconds: 1200, incrementSeconds: 0),
+    ],
+    'Classical': [
+      TimeControlPreset(label: '60 min', category: TimeCategory.classical, initialSeconds: 3600, incrementSeconds: 0),
+    ],
+  };
   static const _tiers = localBotCategories;
   int _tier(LocalBotProfile bot) {
     final idx = _tiers.indexOf(bot.category);
@@ -73,15 +89,24 @@ class _BotPickerScreenState extends ConsumerState<BotPickerScreen> {
   }
 
   void _options() {
-    showModalBottomSheet<void>(context: context, showDragHandle: true, builder: (context) =>
+    showModalBottomSheet<void>(context: context, isScrollControlled: true, showDragHandle: true, builder: (context) =>
       StatefulBuilder(builder: (context, refresh) => SafeArea(
-        child: Padding(padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
+        child: SingleChildScrollView(child: Padding(padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
           child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
             const Text('Game options', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
             const SizedBox(height: 12),
-            const Text('Time control'),
-            Wrap(spacing: 8, children: _times.map((t) => ChoiceChip(label: Text(t.label),
-              selected: _time == t, onSelected: (_) { setState(() => _time = t); refresh(() {}); })).toList()),
+            Text('Time control', style: Theme.of(context).textTheme.titleMedium),
+            _timeTile(TimeControlPreset.untimed, refresh),
+            for (final group in _timeGroups.entries) ...[
+              Padding(padding: const EdgeInsets.only(top: 12, bottom: 6),
+                child: Align(alignment: Alignment.centerLeft,
+                  child: Text(group.key, style: const TextStyle(fontWeight: FontWeight.w700)))),
+              LayoutBuilder(builder: (context, box) => Wrap(
+                spacing: 8, runSpacing: 8,
+                children: [for (final t in group.value)
+                  SizedBox(width: (box.maxWidth - 16) / 3, child: _timeTile(t, refresh))],
+              )),
+            ],
             const SizedBox(height: 12),
             Wrap(spacing: 8, children: [
               ChoiceChip(label: const Text('White'), selected: _white, onSelected: (_) { setState(() => _white = true); refresh(() {}); }),
@@ -90,10 +115,14 @@ class _BotPickerScreenState extends ConsumerState<BotPickerScreen> {
             const SizedBox(height: 12),
             Align(alignment: Alignment.centerRight, child: TextButton(onPressed: () => Navigator.pop(context), child: const Text('Done'))),
           ]),
-        ),
+        )),
       )),
     );
   }
+
+  Widget _timeTile(TimeControlPreset t, void Function(VoidCallback) refresh) =>
+    ChoiceChip(label: Center(child: Text(t.label == 'Untimed' ? 'No Timer' : t.label)),
+      selected: _time == t, onSelected: (_) { setState(() => _time = t); refresh(() {}); });
 
   @override
   Widget build(BuildContext context) {
@@ -146,7 +175,7 @@ class _BotPickerScreenState extends ConsumerState<BotPickerScreen> {
             style: TextStyle(color: colors.onSurfaceVariant, fontSize: 13))),
         Expanded(child: entries.isEmpty ? const Center(child: Text('No bots match your search.')) :
           LayoutBuilder(builder: (context, box) {
-            final columns = box.maxWidth >= 700 ? 8 : box.maxWidth >= 440 ? 6 : 5;
+            final columns = box.maxWidth >= 700 ? 8 : box.maxWidth >= 440 ? 6 : 4;
             return CustomScrollView(slivers: [
               for (int tier = 0; tier < _tiers.length; tier++)
                 if (entries.any((b) => _tier(b) == tier)) ...[
@@ -168,13 +197,23 @@ class _BotPickerScreenState extends ConsumerState<BotPickerScreen> {
                             child: Container(padding: const EdgeInsets.all(3), decoration: BoxDecoration(
                               color: colors.surfaceContainerHighest, borderRadius: BorderRadius.circular(10),
                               border: Border.all(color: active ? colors.primary : colors.outlineVariant, width: active ? 2.5 : 1)),
-                              child: Column(children: [
-                                Expanded(child: LayoutBuilder(builder: (_, tile) => Center(child: LocalBotPortrait(
-                                  seed: bot.avatarSeed, assetPath: bot.avatarAsset,
-                                  size: tile.maxWidth < tile.maxHeight ? tile.maxWidth : tile.maxHeight)))),
-                                Text('${'★' * (_stars[bot.toBot().id] ?? 0)}${'☆' * (3 - (_stars[bot.toBot().id] ?? 0))}',
-                                  style: const TextStyle(color: Color(0xFFE6B54C), fontSize: 10, height: 1.1)),
-                              ]),
+                              child: LayoutBuilder(builder: (_, tile) {
+                                final size = tile.maxWidth < tile.maxHeight ? tile.maxWidth : tile.maxHeight;
+                                final earned = _stars[bot.toBot().id] ?? 0;
+                                return Center(child: SizedBox.square(dimension: size,
+                                  child: Stack(fit: StackFit.expand, children: [
+                                    LocalBotPortrait(seed: bot.avatarSeed, assetPath: bot.avatarAsset, size: size),
+                                    if (earned > 0) Positioned(
+                                      left: 2, right: 2, bottom: 2,
+                                      child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                                        for (int i = 0; i < earned; i++)
+                                          Icon(Icons.star_rounded, size: size * .23,
+                                            color: const Color(0xFFFFC857),
+                                            shadows: const [Shadow(color: Colors.black, blurRadius: 3)]),
+                                      ]),
+                                    ),
+                                  ])));
+                              }),
                             ),
                           ),
                         );

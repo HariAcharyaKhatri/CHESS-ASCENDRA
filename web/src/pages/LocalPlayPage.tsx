@@ -64,12 +64,22 @@ interface BotEntry {
   fideUrl?: string;
 }
 
+// Keep the original indices stable for clock restoration during undo.
 const TIME_OPTIONS = [
-  { label: 'Untimed', seconds: 0, inc: 0 },
-  { label: '3+0', seconds: 180, inc: 0 },
-  { label: '5+0', seconds: 300, inc: 0 },
-  { label: '10+0', seconds: 600, inc: 0 },
-  { label: '15+10', seconds: 900, inc: 10 },
+  { label: 'No Timer', seconds: 0, inc: 0, group: 'Untimed' },
+  { label: '3 + 2', seconds: 180, inc: 2, group: 'Blitz' },
+  { label: '5 min', seconds: 300, inc: 0, group: 'Blitz' },
+  { label: '10 min', seconds: 600, inc: 0, group: 'Rapid' },
+  { label: '15 + 10', seconds: 900, inc: 10, group: 'Rapid' },
+  { label: '1 min', seconds: 60, inc: 0, group: 'Bullet' },
+  { label: '1 + 1', seconds: 60, inc: 1, group: 'Bullet' },
+  { label: '2 + 1', seconds: 120, inc: 1, group: 'Bullet' },
+  { label: '5 + 5', seconds: 300, inc: 5, group: 'Blitz' },
+  { label: '30 min', seconds: 1800, inc: 0, group: 'Rapid' },
+  { label: '10 + 5', seconds: 600, inc: 5, group: 'Rapid' },
+  { label: '20 min', seconds: 1200, inc: 0, group: 'Rapid' },
+  { label: '60 min', seconds: 3600, inc: 0, group: 'Classical' },
+  { label: '3 min', seconds: 180, inc: 0, group: 'Blitz' },
 ];
 
 function fmtClock(ms: number): string {
@@ -529,8 +539,12 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
                         title={`${b.kingName} (${botRatingLabel(b)} Elo)`}
                         aria-pressed={selectedBotId === b.id} disabled={started && !isGameOver}
                         onClick={() => setSelectedBotId(b.id)}>
-                        <LocalBotPortrait seed={b.avatarSeed ?? 0} src={b.avatar} size={54}/>
-                        <span className="bot-stars" aria-hidden="true">{'★'.repeat(stars[b.id] || 0)}{'☆'.repeat(3 - (stars[b.id] || 0))}</span>
+                        <span className="bot-card-portrait">
+                          <LocalBotPortrait seed={b.avatarSeed ?? 0} src={b.avatar} size={72}/>
+                          {(stars[b.id] || 0) > 0 && <span className="bot-stars-overlay" aria-hidden="true">
+                            {'★'.repeat(stars[b.id])}
+                          </span>}
+                        </span>
                       </button>)}
                     </div>
                   </section>;
@@ -550,16 +564,23 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
           </>
         )}
 
-        <div>
-          <label className="label">Time Control</label>
-          <div className="chip-row">
-            {TIME_OPTIONS.map((opt, idx) => (
-              <button key={opt.label} type="button" className={`chip ${tcIdx === idx ? 'active' : ''}`} onClick={() => { setTcIdx(idx); if (!game.history().length) { setWhiteMs(opt.seconds * 1000); setBlackMs(opt.seconds * 1000); } }} disabled={thinking || (started && !isGameOver && (isBotMode || game.history().length > 0))}>
-                {opt.label}
-              </button>
-            ))}
-          </div>
-        </div>
+        <details className="bot-clock-options">
+          <summary>Options <span>· {tc.label}</span></summary>
+          {['Untimed', 'Bullet', 'Blitz', 'Rapid', 'Classical'].map(group => <section key={group}>
+            {group !== 'Untimed' && <h4>{group}</h4>}
+            <div className="bot-clock-grid">
+              {TIME_OPTIONS.map((opt, idx) => opt.group === group && (
+                <button key={opt.label} type="button" aria-pressed={tcIdx === idx}
+                  aria-label={opt.seconds > 0 ? `${opt.seconds / 60}+${opt.inc}` : 'No Timer'}
+                  className={`chip ${tcIdx === idx ? 'active' : ''}`}
+                  onClick={() => { setTcIdx(idx); if (!game.history().length) { setWhiteMs(opt.seconds * 1000); setBlackMs(opt.seconds * 1000); } }}
+                  disabled={thinking || (started && !isGameOver && (isBotMode || game.history().length > 0))}>
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </section>)}
+        </details>
 
         <button className="btn btn-primary btn-block" onClick={startFreshGame} disabled={isBotMode&&!selectedBot}>
           {started && game.history().length > 0 ? 'Restart Game' : 'Start Game'}

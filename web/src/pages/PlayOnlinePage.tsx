@@ -22,7 +22,7 @@ import { GameSettingsMenu, VoiceChessStatus } from '../components/GameSettingsMe
 import { disconnectDeadline, disconnectSeconds, snapshotDisconnectDeadline } from '../chess/disconnectCountdown';
 import { readClock, serverClockSnapshot, type RunningClock } from '../chess/onlineAiGame';
 import { rematchMode, validateRematchResponse } from '../chess/onlineRematch';
-import { formatPlayButtonLabel, loadPlayPref, savePlayPref } from '../utils/playPrefs';
+import { loadPlayPref, savePlayPref } from '../utils/playPrefs';
 
 type TimeCat = RatedCategory;
 type PageState =
@@ -156,11 +156,7 @@ const PlayOnlineSession: React.FC = () => {
   const [showCustom, setShowCustom] = useState(false);
   const [customMin, setCustomMin] = useState(10);
   const [customInc, setCustomInc] = useState(5);
-  const [mode, setMode] = useState<'ranked' | 'casual'>(() => {
-    const paramMode = params.get('mode');
-    if (paramMode === 'casual' || paramMode === 'ranked') return paramMode;
-    return loadPlayPref().mode;
-  });
+  const mode = 'ranked' as const;
   const [acceptingAi, setAcceptingAi] = useState(false);
   const [serverWaking, setServerWaking] = useState(false);
   const queueRef = useRef<QueueRequest | null>(null);
@@ -1059,17 +1055,11 @@ const PlayOnlineSession: React.FC = () => {
                 ))}
               </div>
             )}
-            <div className="tabs" style={{ width: '100%', display: 'grid', gridTemplateColumns: '1fr 1fr' }}>
-              <button className={`tab ${mode === 'ranked' ? 'active' : ''}`} onClick={() => { setMode('ranked'); savePlayPref({ ...selectedPreset, mode: 'ranked' }); }} >Ranked</button>
-              <button className={`tab ${mode === 'casual' ? 'active' : ''}`} onClick={() => { setMode('casual'); savePlayPref({ ...selectedPreset, mode: 'casual' }); }} >Casual</button>
-            </div>
             <button className="btn btn-primary btn-lg btn-block" onClick={joinQueue}>
-              <Swords size={18} /> {user ? formatPlayButtonLabel(selectedPreset) : 'Sign In & Play'}
+              <Swords size={18} /> {user ? 'Play' : 'Sign In & Play'}
             </button>
-            <p className="tiny muted">Ranked games update your selected time category Elo. Casual games are unrated.</p>
+            <p className="tiny muted">Choose a time control above before starting.</p>
             <Link to="/rooms" className="btn btn-block"><Users size={16} /> Play a Friend</Link>
-            <Link to="/bots" className="btn btn-block">Play Bots</Link>
-            <Link to="/local" className="btn btn-block">Pass &amp; Play</Link>
             <Link to="/bots" className="btn btn-block">Play Bots</Link>
             <Link to="/local" className="btn btn-block">Pass &amp; Play</Link>
             <button className="btn btn-block"  onClick={() => setShowCustom(!showCustom)}>

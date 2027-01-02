@@ -150,50 +150,27 @@ describe('Phase 41 helpers', () => {
   });
 });
 
-describe('Phase 41 Home behavior', () => {
-  it('rejects a stale health response resolving after going offline', async () => {
-    const health = deferred<{ status: string }>();
-    mocks.apiRequest.mockImplementation((url: string) => {
-      if (url === '/api/v1/health') return health.promise;
-      return Promise.resolve({ matches: [], friends: [], bots: [] });
-    });
-    render(<MemoryRouter><HomePage /></MemoryRouter>);
-    const playBtn = await screen.findByRole('button', { name: /Play 10\+0 Rapid/i });
-    expect(playBtn.className).toContain('connection-unavailable');
-
+describe('Home play entry', () => {
+  it('opens setup rather than starting a match, even while offline', () => {
+    mocks.apiRequest.mockResolvedValue({ bots: [], matches: [], friends: [] });
     Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
-    await act(async () => { window.dispatchEvent(new Event('offline')); });
-    await act(async () => { health.resolve({ status: 'ok' }); });
-
-    expect(screen.getByRole('button', { name: /Play 10\+0 Rapid/i }).className).toContain('connection-unavailable');
+    render(<MemoryRouter><HomePage /></MemoryRouter>);
+    expect(screen.getByRole('link', { name: 'Play' }).getAttribute('href')).toBe('/play');
+    expect(screen.queryByRole('button', { name: 'Ranked' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Casual' })).toBeNull();
   });
 
-  it('persists quick preset and mode toggles and demotes Play when Enter Game is active', async () => {
+  it('keeps active game recovery separate from the new play entry', async () => {
     mocks.apiRequest.mockImplementation((url: string) => {
-      if (url === '/api/v1/health') return Promise.resolve({ status: 'ok' });
-      if (url === '/api/v1/matches') {
-        return Promise.resolve({
-          matches: [{
-            id: 'live-1',
-            status: 'active',
-            initialSeconds: 600,
-            timeControlLabel: '10+0',
-            whiteUserId: 'u1',
-            whiteTimeMs: 590000,
-            blackTimeMs: 590000,
-            participants: { black: { id: 'opp', displayName: 'Rival', countryCode: 'US', avatarVersion: 0 } },
-          }],
-        });
-      }
+      if (url === '/api/v1/matches') return Promise.resolve({ matches: [{
+        id: 'live-1', status: 'active', initialSeconds: 600, timeControlLabel: '10+0',
+        whiteUserId: 'u1', whiteTimeMs: 590000, blackTimeMs: 590000,
+        participants: { black: { id: 'opp', displayName: 'Rival', countryCode: 'US', avatarVersion: 0 } },
+      }] });
       return Promise.resolve({ friends: [], bots: [] });
     });
     render(<MemoryRouter><HomePage /></MemoryRouter>);
     await screen.findByRole('link', { name: /Enter Game/i });
-    fireEvent.click(screen.getByRole('button', { name: '3+2' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Casual' }));
-    const playBtn = screen.getByRole('button', { name: 'Play 3+2 Blitz' });
-    expect(playBtn.className).not.toContain('btn-primary');
-    expect(loadPlayPref().label).toBe('3+2');
-    expect(loadPlayPref().mode).toBe('casual');
+    expect(screen.getByRole('link', { name: 'Play' }).getAttribute('href')).toBe('/play');
   });
 });

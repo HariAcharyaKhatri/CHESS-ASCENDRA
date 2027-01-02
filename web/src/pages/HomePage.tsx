@@ -1,16 +1,13 @@
-import { createHomeConnectionMonitor } from '../services/homeConnectionMonitor';
 import '../styles/gameplay-phase12.css';
 import React, { useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import {
   Award,
   BarChart3,
   Clock,
-  Cpu,
   Crown,
   Flame,
   Hourglass,
-  KeyRound,
   Swords,
   Users,
   Zap,
@@ -25,17 +22,9 @@ import { CountryFlag } from '../components/CountryFlag';
 import { PlayerAvatar } from '../components/PlayerAvatar';
 import { GameHistoryTable, type HistoryMatchRow } from '../components/GameHistoryTable';
 import { kingdomAvatar } from '../utils/kingdomArt';
-import { formatPlayButtonLabel, loadPlayPref, savePlayPref } from '../utils/playPrefs';
 import { loadReviewBookmark } from '../chess/reviewInsights';
-import { classifyTimeControl } from '../chess/timeCategory';
 
 const START_FEN = new Chess().fen();
-const QUICK_PRESETS = [
-  { label: '1+0', name: '1+0', cat: 'bullet', initialSeconds: 60, incrementSeconds: 0 },
-  { label: '3+2', name: '3+2', cat: 'blitz', initialSeconds: 180, incrementSeconds: 2 },
-  { label: '10+0', name: '10+0', cat: 'rapid', initialSeconds: 600, incrementSeconds: 0 },
-  { label: '15+10', name: '15+10', cat: 'rapid', initialSeconds: 900, incrementSeconds: 10 },
-];
 
 function fmtClock(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000));
@@ -54,55 +43,6 @@ function relicInfo(wins: number) {
 export const HomePage: React.FC = () => {
   const { user, loading: authLoading, sessionError, refreshUser } = useAuth();
   const { connected, incomingChallenges } = useRealtime();
-  const nav = useNavigate();
-  const [onlineAvailable, setOnlineAvailable] = useState(false);
-  const [notice, setNotice] = useState('');
-  useEffect(() => {
-    const monitor = createHomeConnectionMonitor(
-      () => apiRequest<{ status: string }>('/api/v1/health', { auth: false, timeoutMs: 6000 }),
-      () => navigator.onLine,
-      setOnlineAvailable,
-    );
-    const online = () => { void monitor.check(); };
-    void monitor.check();
-    window.addEventListener('online', online);
-    window.addEventListener('offline', monitor.offline);
-    const timer = window.setInterval(online, 30000);
-    return () => {
-      monitor.dispose(); clearInterval(timer);
-      window.removeEventListener('online', online); window.removeEventListener('offline', monitor.offline);
-    };
-  }, []);
-  useEffect(() => {
-    if (!notice) return;
-    const timer = window.setTimeout(() => setNotice(''), 3000);
-    return () => clearTimeout(timer);
-  }, [notice]);
-  const canPlayOnline = () => {
-    if (onlineAvailable && navigator.onLine) return true;
-    setNotice(navigator.onLine ? 'Server unavailable. Please try again later.' : 'No internet connection.');
-    return false;
-  };
-  const [playPref, setPlayPref] = useState(() => loadPlayPref());
-  const selectedTc = playPref.label;
-  const updatePreset = (label: string) => {
-    const matchPreset = QUICK_PRESETS.find((p) => p.label === label);
-    if (!matchPreset) return;
-    const next = {
-      label: matchPreset.label,
-      initialSeconds: matchPreset.initialSeconds,
-      incrementSeconds: matchPreset.incrementSeconds,
-      category: classifyTimeControl(matchPreset.initialSeconds, matchPreset.incrementSeconds),
-      mode: playPref.mode,
-    };
-    setPlayPref(next);
-    savePlayPref(next);
-  };
-  const updateMode = (nextMode: 'ranked' | 'casual') => {
-    const next = { ...playPref, mode: nextMode };
-    setPlayPref(next);
-    savePlayPref(next);
-  };
   const [matchesStore, setRecentMatches] = useState<HistoryMatchRow[]>([]);
   const [matchesPending, setMatchesLoading] = useState(true);
   const [matchesLoadError, setMatchesError] = useState<string | null>(null);
@@ -205,14 +145,12 @@ export const HomePage: React.FC = () => {
       : latestCompleted.participants?.white)
     : null;
   const latestBookmark = user && latestCompleted ? loadReviewBookmark(user.id, latestCompleted.id) : null;
-  const hasRecoverable = Boolean(recoverableMatch && user);
 
   if (authLoading && !user) return <div className="card" role="status">Loading your profile…</div>;
   if (sessionError && !user) return <div className="notice notice-error" role="alert"><span>{sessionError}</span> <button className="btn btn-sm" onClick={() => void refreshUser()}>Retry sign-in</button></div>;
 
   return (
     <>
-    {notice && <div className="connection-toast" role="status">{notice}</div>}
     <div className="dash-root">
       <div className="home-heading">
         <div className="rating-eyebrow">YOUR ARENA</div>
@@ -280,61 +218,9 @@ export const HomePage: React.FC = () => {
           <div className="dash-top-panel">
             {/* Quick Online Matchmaking Launcher */}
             <div className="dash-launcher">
-              <div className="tiny muted" style={{ fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.06em' }}>
-                Quick Match
-              </div>
-              <div className="dash-tc-row">
-                {QUICK_PRESETS.map((p) => (
-                  <button
-                    key={p.label}
-                    type="button"
-                    className={`dash-tc-btn ${selectedTc === p.label ? 'active' : ''}`}
-                    aria-pressed={selectedTc === p.label}
-                    onClick={() => updatePreset(p.label)}
-                  >
-                    {p.label}
-                  </button>
-                ))}
-              </div>
-              <div className="home-mode-toggle" role="group" aria-label="Game mode">
-                <button
-                  type="button"
-                  className={`home-mode-btn ${playPref.mode === 'ranked' ? 'active' : ''}`}
-                  aria-pressed={playPref.mode === 'ranked'}
-                  onClick={() => updateMode('ranked')}
-                >
-                  Ranked
-                </button>
-                <button
-                  type="button"
-                  className={`home-mode-btn ${playPref.mode === 'casual' ? 'active' : ''}`}
-                  aria-pressed={playPref.mode === 'casual'}
-                  onClick={() => updateMode('casual')}
-                >
-                  Casual
-                </button>
-              </div>
-              <button
-                type="button"
-                className={`btn ${hasRecoverable ? '' : 'btn-primary'} btn-lg btn-block ${onlineAvailable ? '' : 'connection-unavailable'}`}
-                onClick={() => { if (canPlayOnline()) nav(`/play?tc=${encodeURIComponent(selectedTc)}&mode=${playPref.mode}`); }}
-              >
-                <Swords size={18} /> {formatPlayButtonLabel(playPref)}
-              </button>
-              <div className="dash-quick-links">
-                <Link to="/bots" className="btn btn-block dash-mode-btn">
-                  <Cpu size={16} /> Play Bots
-                </Link>
-                <button type="button" className={`btn btn-block dash-mode-btn ${onlineAvailable ? '' : 'connection-unavailable'}`} onClick={() => { if (canPlayOnline()) nav('/friends'); }}>
-                  <Users size={16} /> Play a Friend
-                </button>
-                <button type="button" className={`btn btn-block dash-mode-btn ${onlineAvailable ? '' : 'connection-unavailable'}`} onClick={() => { if (canPlayOnline()) nav('/rooms'); }}>
-                  <KeyRound size={16} /> Private Room
-                </button>
-                <Link to="/local" className="btn btn-block dash-mode-btn">
-                  <Swords size={16} /> Pass &amp; Play
-                </Link>
-              </div>
+              <Link to="/play" className="btn btn-primary btn-lg btn-block">
+                <Swords size={18} /> Play
+              </Link>
             </div>
 
             {/* Featured Card 1: Kingdom Conquest Progress */}
