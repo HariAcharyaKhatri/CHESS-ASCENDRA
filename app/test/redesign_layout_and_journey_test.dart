@@ -10,7 +10,6 @@ import 'package:chess_ascendra/features/armies/army_screens.dart';
 import 'package:chess_ascendra/features/campaign/bot_picker_screen.dart';
 import 'package:chess_ascendra/features/home/home_and_play_screens.dart';
 import 'package:chess_ascendra/main.dart';
-import 'package:chess_ascendra/shared/widgets/king_picker_widgets.dart';
 import 'package:chess_ascendra/state/app_state.dart';
 import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:drift/native.dart';

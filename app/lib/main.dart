@@ -169,7 +169,9 @@ class _MainShellState extends MainShellControllerMixin<MainShell> with WidgetsBi
     // Keep retries bounded and avoid interrupting active games or background work.
     _offlineRecovery = Timer.periodic(const Duration(seconds: 20), (_) async {
       if (!mounted || _recoveryPending || AppUpdateService.isInActiveGame ||
-          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
+          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+        return;
+      }
       final container = ProviderScope.containerOf(context, listen: false);
       if (container.read(appStateProvider).backendOnline) return;
       _recoveryPending = true;
