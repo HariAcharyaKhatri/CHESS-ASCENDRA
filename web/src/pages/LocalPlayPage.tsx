@@ -356,7 +356,11 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
         const bookMove = bookSan ? legal.find(m => m.san === bookSan) : undefined;
         const preferredUci = bookMove ? bookMove.from + bookMove.to + (bookMove.promotion ?? '') : undefined;
         if (cancelled || gameRef.current !== game || finishedRef.current) return;
-        if (!isGm && (elo <= 400 || (blunderChance > 0 && Math.random() < blunderChance))) {
+        if (preferredUci) {
+          // Preserve the observed repertoire exactly while in book. Search
+          // strength and multi-PV pacing apply once the book has no move.
+          chosenUci = preferredUci;
+        } else if (!isGm && (elo <= 400 || (blunderChance > 0 && Math.random() < blunderChance))) {
           // The beginner roster is entirely local: no engine download or API
           // is needed. Favor captures/checks occasionally, with deliberate errors.
           const style = boardBot?.personality;

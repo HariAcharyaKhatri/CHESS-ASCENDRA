@@ -688,21 +688,22 @@ class HybridChessAiOrchestrator {
             remainingMs: remainingClockMs, humanThinkMs: humanThinkMs, grandmaster: isGm,
             roll: math.Random(fen.hashCode ^ uciHistory.length ^ bot.targetElo).nextDouble())
         : null;
-    String? preferredUci;
     if (isGm && sanHistory != null && initialFen != null) {
       final book = await GmRepertoire.choose(profile: local!, fen: fen,
           initialFen: initialFen, sanHistory: sanHistory);
-      preferredUci = book?.uci;
+      if (book != null) {
+        suggestion = EngineMoveSuggestion(uci: book.uci, san: book.san,
+            evalCentipawns: 0, simulatedThinkMs: 600, source: 'gm_opening_book');
+      }
     }
 
-    if (isGm || bot.targetElo >= StockfishUciAdapter.minStockfishElo) {
+    if (suggestion == null && (isGm || bot.targetElo >= StockfishUciAdapter.minStockfishElo)) {
       suggestion = await stockfishAdapter.chooseMove(
         fen: fen,
         uciHistory: uciHistory,
         bot: bot,
         initialFen: initialFen,
         depthCapOverride: depthCapOverride,
-        preferredUci: preferredUci,
         gmMoveTimeMs: remainingClockMs == null ? 3000 : (remainingClockMs - 150).clamp(50, 3000).toInt(),
         moveTimeMs: plan?.searchMs,
         gmMultiPv: plan?.multiPv ?? 2,
