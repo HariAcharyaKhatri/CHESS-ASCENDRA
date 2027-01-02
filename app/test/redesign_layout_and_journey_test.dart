@@ -154,7 +154,7 @@ void main() {
       tester.view.resetDevicePixelRatio();
     });
 
-    testWidgets('Bot picker shows local opponents and search without campaign controls', (tester) async {
+    testWidgets('Bot picker shows local opponents without search or campaign controls', (tester) async {
       final pack = _loadPack();
       final boot = _makeBoot(_loadConfig(pack), pack);
       tester.view.physicalSize = const Size(412, 915) * 2;
@@ -170,11 +170,11 @@ void main() {
       expect(find.text('1600 Elo'), findsOneWidget);
       expect(find.text('Campaign'), findsNothing);
       expect(find.text('Practice'), findsNothing);
-      await tester.tap(find.byTooltip('Search bots'));
-      await tester.pumpAndSettle();
-      await tester.enterText(find.byType(TextField), 'Aftab');
-      await tester.pumpAndSettle();
-      await tester.tap(find.bySemanticsLabel(RegExp('Aftab, 400 Elo')));
+      expect(find.byTooltip('Search bots'), findsNothing);
+      final aftab = find.bySemanticsLabel('Aftab, 400 Elo');
+      await tester.scrollUntilVisible(aftab, 300,
+        scrollable: find.byType(Scrollable).first, maxScrolls: 100);
+      await tester.tap(aftab);
       await tester.pumpAndSettle();
       expect(find.byWidgetPredicate((w) => w is Text && w.data == 'Aftab'), findsOneWidget);
       expect(tester.takeException(), isNull);

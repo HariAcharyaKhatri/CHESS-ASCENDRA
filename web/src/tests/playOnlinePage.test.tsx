@@ -379,7 +379,7 @@ describe('PlayOnlinePage regressions', () => {
     render(<MemoryRouter><LocalPlayPage initialMode="bots" /></MemoryRouter>);
     fireEvent.click(screen.getByRole('button', { name: /Beginner/ }));
     fireEvent.click(screen.getByRole('button', { name: /Krishna Kunal V/ }));
-    fireEvent.click(screen.getByRole('button', { name: 'Play', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }));
     fireEvent.click(screen.getByText('e2e4'));
     await act(async () => { vi.advanceTimersByTime(320); });
     expect(screen.getByTestId('fen').textContent?.split(' ')[1]).toBe('w');
