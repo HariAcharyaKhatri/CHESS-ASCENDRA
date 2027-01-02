@@ -8,6 +8,7 @@ import '../../core/theme/app_theme.dart';
 import '../../data/network/api_client.dart';
 import '../../data/network/campaign_match_client.dart';
 import '../../domain/ai/chess_ai_engine.dart';
+import '../../domain/ai/bot_think_policy.dart';
 import '../../domain/analysis/game_review_service.dart';
 import '../../domain/chess/chess_game_controller.dart';
 import '../../domain/models/bot_model.dart';
@@ -118,6 +119,11 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
   StoredMatchSummary? _onlineAiSummary;
   bool _flipped = false;
   bool _aiThinking = false;
+  bool _botEngineFailed = false;
+  int _lastHumanThinkMs = 0;
+  Timer? _ponderTimer;
+  int _ponderGeneration = 0;
+  final Stopwatch _humanTurnElapsed = Stopwatch();
   bool _resultShown = false;
   PostGameResultData? _lastResultData;
   StoredMatchSummary? _lastCompletedSummary;
@@ -176,14 +182,54 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     // Every new game starts with mic OFF, recognition OFF, and voice TTS silent.
   }
 
+  void _cancelGmPonder() {
+    _ponderGeneration++;
+    _ponderTimer?.cancel();
+    _ponderTimer = null;
+  }
+
+  void _scheduleGmPonder() {
+    _cancelGmPonder();
+    final bot = widget.config.bot;
+    if (!_isLocalBot || bot == null || _game.isGameOver || _game.turn != _playerSide) return;
+    final tc = widget.config.timeControl;
+    final remaining = tc.initialSeconds <= 0 ? null :
+        (_playerSide == Side.white ? _whiteMs : _blackMs);
+    if (!canPonderGm(grandmaster: localBotForId(bot.id)?.isGrandmaster == true,
+        initialSeconds: tc.initialSeconds, incrementSeconds: tc.incrementSeconds,
+        remainingMs: remaining)) return;
+    final generation = _ponderGeneration;
+    final fen = _game.fen;
+    _ponderTimer = Timer(const Duration(milliseconds: 1200), () {
+      if (!mounted || generation != _ponderGeneration || _game.fen != fen) return;
+      final commands = StockfishUciAdapter.buildUciCommands(fen: fen,
+        uciHistory: _game.uciMoves, initialFen: _game.initialFen, bot: bot,
+        moveTimeMs: 1800, gmMultiPv: 3);
+      unawaited(SharedStockfishService.instance.searchUci(
+        setOptions: commands.takeWhile((c) => !c.startsWith('position ')).toList(),
+        positionCommand: commands[commands.length - 2], goCommand: commands.last,
+        preserveHashOnCancel: true, timeout: const Duration(seconds: 6),
+        isCancelled: () => !mounted || generation != _ponderGeneration ||
+          _game.fen != fen || _game.turn != _playerSide,
+      ).then<void>((_) {}, onError: (Object _) {}));
+    });
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused || state == AppLifecycleState.inactive) {
       // Phase 3: Entering background stops recording AND revokes active mic session consent.
       _voice?.deactivateSession();
+      _cancelGmPonder();
+      _humanTurnElapsed.stop();
       if (_showVoicePanel && mounted) {
         setState(() => _showVoicePanel = false);
       }
+    }
+    if (state == AppLifecycleState.resumed && mounted && !_game.isGameOver &&
+        _game.turn == _playerSide && !_aiThinking) {
+      _humanTurnElapsed.start();
+      _scheduleGmPonder();
     }
     // Returning from background NEVER automatically reactivates the microphone.
   }
@@ -292,6 +338,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
   }
 
   void _initMatch({LocalBotDraft? resume}) {
+    _cancelGmPonder();
     AppUpdateService.setActiveGame(true, owner: this);
     _voice?.deactivateSession();
     _showVoicePanel = false;
@@ -312,6 +359,9 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     _botHints = 0;
     _botTakebacks = 0;
     _aiThinking = false;
+    _botEngineFailed = false;
+    _lastHumanThinkMs = 0;
+    _humanTurnElapsed..stop()..reset();
     _game = ChessGameController(
       initialFen: widget.config.initialFen,
       allowUndo: widget.config.allowUndo,
@@ -333,6 +383,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       }
     }
     _flipped = _playerSide == Side.black;
+    if (_game.turn == _playerSide) _humanTurnElapsed.start();
     _whiteMs = widget.config.timeControl.initialSeconds * 1000;
     _blackMs = widget.config.timeControl.initialSeconds * 1000;
     _clockElapsed..reset()..start();
@@ -361,6 +412,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       Future.microtask(_triggerBotMove);
     } else {
       _voice?.onTurnChanged();
+      _scheduleGmPonder();
     }
   }
 
@@ -496,6 +548,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
 
   Future<void> _leaveLocalGame() async {
     if (_savingDraft || !mounted) return;
+    _cancelGmPonder();
     if (!_canResumeLocal || _game.isGameOver) {
       Navigator.of(context).pop();
       return;
@@ -540,6 +593,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     AppUpdateService.setActiveGame(false, owner: this);
     WidgetsBinding.instance.removeObserver(this);
     _clockTimer?.cancel();
+    _cancelGmPonder();
     _voice?.dispose();
     super.dispose();
   }
@@ -609,6 +663,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     if (_aiThinking || _serverStarting || _checkingDrawOffer || _pendingRetryMove != null || _game.isGameOver) return;
     if (widget.config.bot != null && _game.turn != _playerSide) return;
 
+    final humanThinkMs = _humanTurnElapsed.elapsedMilliseconds;
     _settleClock();
     if (_game.isGameOver) { setState(() {}); _handleGameFinished(); return; }
     final expectedPly = _game.moves.length;
@@ -620,6 +675,9 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       return;
     }
 
+    _cancelGmPonder();
+    _lastHumanThinkMs = humanThinkMs;
+    _humanTurnElapsed.stop();
     if (widget.config.allowUndo) _clockBeforeMove.add(clockBefore);
     if (widget.config.timeControl.incrementSeconds > 0) {
       final incMs = widget.config.timeControl.incrementSeconds * 1000;
@@ -819,7 +877,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
   Future<void> _triggerBotMove() async {
     final bot = widget.config.bot;
     if (bot == null || _game.isGameOver) return;
-    setState(() => _aiThinking = true);
+    setState(() { _aiThinking = true; _botEngineFailed = false; });
     final generation = _matchId;
     final startingFen = _game.fen;
     final depthCap = ref.read(appStateProvider).aiDepthCap;
@@ -830,7 +888,9 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       bot: bot,
       initialFen: _game.initialFen,
       depthCapOverride: bot.targetElo >= 2200 ? depthCap.clamp(2, 3) : null,
-      simulateHumanDelay: localBotForId(bot.id) == null,
+      simulateHumanDelay: true,
+      timeControl: localBotForId(bot.id) != null ? widget.config.timeControl : null,
+      humanThinkMs: _lastHumanThinkMs,
       remainingClockMs: widget.config.timeControl.initialSeconds > 0
           ? (_game.turn == Side.white ? _whiteMs : _blackMs) : null,
     );
@@ -838,6 +898,14 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     if (_savingDraft) { _aiThinking = false; return; }
     _settleClock();
     if (_game.isGameOver) { setState(() => _aiThinking = false); _handleGameFinished(); return; }
+    if (move == null && localBotForId(bot.id)?.isGrandmaster == true) {
+      setState(() {
+        _aiThinking = false;
+        _botEngineFailed = true;
+        _serverStatusNote = 'Stockfish could not start. Retry the GM move.';
+      });
+      return;
+    }
     if (move != null) {
       final botSide = _game.turn;
       final clockBefore = (white: _whiteMs, black: _blackMs);
@@ -850,6 +918,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
         }
       }
       _clockElapsed.reset();
+      _humanTurnElapsed..reset()..start();
       _playMoveFeedback();
       final botRec = _game.lastMove;
       if (botRec != null) {
@@ -866,11 +935,22 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       _handleGameFinished();
     } else {
       _voice?.onTurnChanged();
+      _scheduleGmPonder();
     }
+  }
+
+  Future<void> _retryGmMove() async {
+    if (!_botEngineFailed || _aiThinking) return;
+    final id = _matchId;
+    setState(() { _botEngineFailed = false; _aiThinking = true; _serverStatusNote = null; });
+    await SharedStockfishService.instance.dispose();
+    if (!mounted || _matchId != id || _game.isGameOver) return;
+    await _triggerBotMove();
   }
 
   Future<void> _showHint() async {
     if (!widget.config.allowHints || _game.isGameOver) return;
+    _cancelGmPonder();
     final hintFen = _game.fen;
     final helperBot = widget.config.bot ?? ref.read(bootstrapProvider).config.bots[10];
     final move = await _ai.pickMove(
@@ -890,6 +970,9 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     if (!widget.config.allowUndo || _aiThinking) return;
     final plies = widget.config.bot != null && _game.moves.length >= 2 ? 2 : 1;
     if (!_game.undoLastMove(plies: plies)) return;
+    _cancelGmPonder();
+    _lastHumanThinkMs = 0;
+    _humanTurnElapsed..reset()..start();
     if (widget.config.bot != null) _botTakebacks++;
     AppUpdateService.setActiveGame(true, owner: this);
     setState(() {
@@ -917,6 +1000,8 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     if (shouldContinueBotTurn(hasBot: widget.config.bot != null, gameOver: _game.isGameOver,
         turn: _game.turn, playerSide: _playerSide)) {
       unawaited(_triggerBotMove());
+    } else {
+      _scheduleGmPonder();
     }
   }
 
@@ -1586,6 +1671,8 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
                         style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
                       ),
                     ),
+                    if (_botEngineFailed)
+                      TextButton(onPressed: () => unawaited(_retryGmMove()), child: const Text('Retry')),
                     if (_pendingRetryMove != null)
                       TextButton(
                         style: TextButton.styleFrom(

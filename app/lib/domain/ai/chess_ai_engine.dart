@@ -8,6 +8,7 @@ import '../chess/chess_game_controller.dart';
 import '../models/bot_model.dart';
 import '../models/local_bot_roster.dart';
 import 'gm_repertoire.dart';
+import 'bot_think_policy.dart';
 
 class EngineMoveSuggestion {
   final String uci;
@@ -236,6 +237,7 @@ class SharedStockfishService {
     required String goCommand,
     Duration timeout = const Duration(seconds: 15),
     bool Function()? isCancelled,
+    bool preserveHashOnCancel = false,
   }) {
     if (isCancelled?.call() == true) return Future.value(null);
     return runExclusive<StockfishSearchResult>((engine) async {
@@ -280,6 +282,12 @@ class SharedStockfishService {
             if (!isCancelled()) return;
             timer.cancel();
             try { engine.send('stop'); } catch (_) {}
+            if (preserveHashOnCancel) {
+              // Wait for the UCI bestmove after stop before releasing the queue.
+              // If the engine does not acknowledge stop, the search timeout
+              // invalidates it rather than letting stale output leak.
+              return;
+            }
             if (!bestCompleter.isCompleted) bestCompleter.complete(null);
           });
         }
@@ -287,8 +295,9 @@ class SharedStockfishService {
         engine.send(goCommand);
         final best = await bestCompleter.future.timeout(timeout);
         if (isCancelled?.call() == true) {
-          // Never allow a late bestmove from a cancelled review into a live game.
-          await _disposeEngine();
+          // Acknowledged stop has drained bestmove. Other cancelled searches
+          // are disposed so late output cannot complete a new request.
+          if (!preserveHashOnCancel) await _disposeEngine();
           return null;
         }
         if (best == null || best.isEmpty) return null;
@@ -387,11 +396,11 @@ class SharedStockfishService {
 }
 
 /// Real Stockfish Light UCI adapter powered by `SharedStockfishService` (GPL-3.0).
-/// Uses `UCI_LimitStrength` + `UCI_Elo` (no `Skill Level`) for bots >= 1320 Elo,
-/// and unlimited `go movetime 1000` for the top bot (Aetherion 3200).
+/// Local GM bots use a modest 50-point boost over their displayed band.
+/// Other bots retain their handicap; only the final boss is unrestricted.
 /// Style is a tie-breaker among near-best legal engine lines, never a substitute
 /// for tactical evaluation. Mate and uncertain/bounded lines retain engine best.
-String selectGmStyleMove(Position pos, StockfishSearchResult result, String style) {
+String selectGmStyleMove(Position pos, StockfishSearchResult result, String style, {String? preferredUci}) {
   final lines = result.lines.where((l) => !l.isBound && !l.isMate && l.pvUci.isNotEmpty).toList();
   if (lines.isEmpty || result.lines.any((l) => l.isMate)) return result.bestMoveUci;
   final best = lines.where((l) => l.multipv == 1 && l.pvUci.first == result.bestMoveUci).firstOrNull;
@@ -403,14 +412,15 @@ String selectGmStyleMove(Position pos, StockfishSearchResult result, String styl
     return p != null && p.role != Role.pawn && p.role != Role.king;
   }).length;
   for (final line in lines) {
-    if (line.depth != best.depth || best.scoreCp - line.scoreCp > 25) continue;
+    // Never trade a meaningful evaluation loss for personality or a book move.
+    if (line.depth != best.depth || best.scoreCp - line.scoreCp > 5) continue;
     try {
       final raw = NormalMove.fromUci(line.pvUci.first);
       final move = pos.normalizeMove(raw);
       if (move is! NormalMove || !pos.isLegal(move)) continue;
       final (next, san) = pos.makeSan(move);
       final piece = pos.board.pieceAt(move.from);
-      double bonus = 0;
+      double bonus = line.pvUci.first == preferredUci ? 6 : 0;
       if (style == 'Tactical' || style == 'Aggressive' || style == 'Gambit-oriented') {
         if (san.contains('+') || san.contains('#')) bonus += 5;
         if (san.contains('x')) bonus += 4;
@@ -454,25 +464,36 @@ class StockfishUciAdapter implements ChessAiEngine {
   bool get isAvailable => true;
 
   /// Generates exact UCI configuration commands for a bot's official target ELO.
-  /// Never sends `Skill Level` and always uses `position fen <starting fen> moves ...`.
+  /// GM bots explicitly reset the shared engine's skill and strength limits.
   static List<String> buildUciCommands({
     required String fen,
     required List<String> uciHistory,
     required BotEntry bot,
     String? initialFen,
+    int? gmMoveTimeMs,
+    int? moveTimeMs,
+    int gmMultiPv = 2,
   }) {
     final profile = bot.engineProfile;
+    final isGm = localBotForId(bot.id)?.isGrandmaster == true;
     final isTopBot = bot.targetElo >= topBotElo;
     final cmds = <String>[
       'uci',
-      'setoption name Threads value 1',
-      'setoption name Hash value 32',
-      'setoption name MultiPV value ${localBotForId(bot.id)?.isGrandmaster == true ? 3 : 1}',
+      'setoption name Threads value ${isGm ? 2 : 1}',
+      'setoption name Hash value ${isGm ? 64 : 32}',
+      'setoption name MultiPV value ${isGm ? gmMultiPv.clamp(1, 3) : 1}',
     ];
-    if (isTopBot) {
+    if (isGm) {
+      cmds.add('setoption name Skill Level value 20');
+      cmds.add('setoption name UCI_LimitStrength value true');
+      final target = (((bot.targetElo ~/ 50) * 50) + 50).clamp(1320, 3190);
+      cmds.add('setoption name UCI_Elo value $target');
+    } else if (isTopBot) {
       cmds.add('setoption name UCI_LimitStrength value false');
     } else {
-      final clampedElo = bot.targetElo.clamp(1320, 3190);
+      final local = localBotForId(bot.id);
+      final target = local == null ? bot.targetElo : (bot.targetElo ~/ 50) * 50;
+      final clampedElo = target.clamp(1320, 3190);
       cmds.add('setoption name UCI_LimitStrength value true');
       cmds.add('setoption name UCI_Elo value $clampedElo');
     }
@@ -486,10 +507,12 @@ class StockfishUciAdapter implements ChessAiEngine {
       cmds.add('position fen $startFen moves ${uciHistory.join(' ')}');
     }
 
-    if (isTopBot) {
-      cmds.add('go movetime 1000');
+    if (isGm) {
+      cmds.add('go movetime ${(moveTimeMs ?? gmMoveTimeMs ?? 3000).clamp(1, 5000)}');
+    } else if (isTopBot) {
+      cmds.add('go movetime ${moveTimeMs ?? 1000}');
     } else {
-      cmds.add('go movetime ${profile.movetimeMs.clamp(100, 5000)}');
+      cmds.add('go movetime ${(moveTimeMs ?? profile.movetimeMs).clamp(1, 5000)}');
     }
     return cmds;
   }
@@ -507,12 +530,19 @@ class StockfishUciAdapter implements ChessAiEngine {
     required BotEntry bot,
     String? initialFen,
     int? depthCapOverride,
+    int? gmMoveTimeMs,
+    int? moveTimeMs,
+    int gmMultiPv = 2,
+    String? preferredUci,
   }) async {
     final cmds = buildUciCommands(
       fen: fen,
       uciHistory: uciHistory,
       bot: bot,
       initialFen: initialFen,
+      gmMoveTimeMs: gmMoveTimeMs,
+      moveTimeMs: moveTimeMs,
+      gmMultiPv: gmMultiPv,
     );
     final positionCmd = cmds.firstWhere((c) => c.startsWith('position '));
     final goCmd = cmds.firstWhere((c) => c.startsWith('go '));
@@ -528,7 +558,7 @@ class StockfishUciAdapter implements ChessAiEngine {
     final pos = Chess.fromSetup(Setup.parseFen(fen));
     final local = localBotForId(bot.id);
     final chosen = local?.isGrandmaster == true
-        ? selectGmStyleMove(pos, res, local!.style)
+        ? selectGmStyleMove(pos, res, local!.style, preferredUci: preferredUci)
         : res.bestMoveUci;
     final raw = NormalMove.fromUci(chosen);
     final normalized = pos.normalizeMove(raw);
@@ -590,14 +620,18 @@ class HybridLocalChessEngine implements ChessAiEngine {
             : 3;
     final effectiveDepth = (depthCapOverride ?? derivedDepth).clamp(1, 3);
 
+    final local = localBotForId(bot.id);
+    final policy = local == null ? null : offlineBotThinkPlan(
+      rating: bot.targetElo, initialSeconds: 0, incrementSeconds: 0,
+      grandmaster: local.isGrandmaster);
     final payload = _SearchRequest(
       fen: fen,
       uciHistory: uciHistory,
-      targetElo: bot.targetElo,
+      targetElo: policy?.ratingBand ?? bot.targetElo,
       personality: bot.personality,
       searchDepth: effectiveDepth,
-      blunderRate: profile.blunderRate,
-      inaccuracyRate: profile.inaccuracyRate,
+      blunderRate: policy == null ? profile.blunderRate : policy.mistakeChance * .6,
+      inaccuracyRate: policy == null ? profile.inaccuracyRate : policy.mistakeChance * .4,
       temperature: profile.topMoveTemperature,
       thinkMinMs: profile.thinkTimeMinMs,
       thinkMaxMs: profile.thinkTimeMaxMs,
@@ -640,28 +674,41 @@ class HybridChessAiOrchestrator {
     int? depthCapOverride,
     List<String>? sanHistory,
     bool simulateHumanDelay = true,
+    TimeControlPreset? timeControl,
+    int humanThinkMs = 0,
     int? remainingClockMs,
   }) async {
     final thinking = Stopwatch()..start();
     EngineMoveSuggestion? suggestion;
     final local = localBotForId(bot.id);
-    if (local?.isGrandmaster == true && sanHistory != null && initialFen != null) {
+    final isGm = local?.isGrandmaster == true;
+    final plan = local != null && timeControl != null
+        ? offlineBotThinkPlan(rating: bot.targetElo,
+            initialSeconds: timeControl.initialSeconds, incrementSeconds: timeControl.incrementSeconds,
+            remainingMs: remainingClockMs, humanThinkMs: humanThinkMs, grandmaster: isGm,
+            roll: math.Random(fen.hashCode ^ uciHistory.length ^ bot.targetElo).nextDouble())
+        : null;
+    String? preferredUci;
+    if (isGm && sanHistory != null && initialFen != null) {
       final book = await GmRepertoire.choose(profile: local!, fen: fen,
           initialFen: initialFen, sanHistory: sanHistory);
-      if (book != null) {
-        suggestion = EngineMoveSuggestion(uci: book.uci, san: book.san,
-            evalCentipawns: 0, simulatedThinkMs: 600, source: 'gm_observed_book');
-      }
+      preferredUci = book?.uci;
     }
 
-    if (suggestion == null && bot.targetElo >= StockfishUciAdapter.minStockfishElo) {
+    if (isGm || bot.targetElo >= StockfishUciAdapter.minStockfishElo) {
       suggestion = await stockfishAdapter.chooseMove(
         fen: fen,
         uciHistory: uciHistory,
         bot: bot,
         initialFen: initialFen,
         depthCapOverride: depthCapOverride,
+        preferredUci: preferredUci,
+        gmMoveTimeMs: remainingClockMs == null ? 3000 : (remainingClockMs - 150).clamp(50, 3000).toInt(),
+        moveTimeMs: plan?.searchMs,
+        gmMultiPv: plan?.multiPv ?? 2,
       );
+      // Never silently substitute a shallow, deliberately weak fallback for a GM.
+      if (isGm && suggestion == null) return null;
       if (suggestion == null) {
         debugPrint(
           '[AI] Stockfish unavailable for ${bot.kingName} (${bot.targetElo}); falling back to HybridLocalChessEngine.',
@@ -688,7 +735,7 @@ class HybridChessAiOrchestrator {
     );
 
     if (suggestion != null && simulateHumanDelay) {
-      final desiredTotal = suggestion.simulatedThinkMs.clamp(650, 3500);
+      final desiredTotal = plan?.thinkMs ?? suggestion.simulatedThinkMs.clamp(650, 3500);
       final elapsed = thinking.elapsedMilliseconds;
       final clockBudget = remainingClockMs == null ? desiredTotal :
           math.max(0, math.min(desiredTotal, remainingClockMs - 150));

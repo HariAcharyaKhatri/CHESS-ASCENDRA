@@ -29,6 +29,7 @@ import { useThemePrefs } from '../services/themeContext';
 import { apiRequest } from '../services/api';
 import { useAuth } from '../services/authContext';
 import { localBotHistoryMatch } from '../utils/localBotGames';
+import { reviewPlayerSide } from '../chess/reviewSide';
 import {
   clearReviewBookmark,
   findTurningPoint,
@@ -583,7 +584,7 @@ export const GameReviewPage: React.FC = () => {
     setVariation(null); setShowBest(false); setClassFilter(null);
   };
 
-  const preferredSide = user && (match?.blackUserId ?? match?.participants?.black?.id) === user.id ? 'b' : 'w';
+  const preferredSide = reviewPlayerSide(match, user);
   const turningPoint = useMemo(() => findTurningPoint(rows, preferredSide), [rows, preferredSide]);
 
   // Load any compatible saved main-line bookmark when a report becomes ready.

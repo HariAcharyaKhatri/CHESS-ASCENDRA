@@ -12,6 +12,7 @@ import { LocalBotPortrait } from '../components/LocalBotPortrait';
 import { BotCategoryPicker } from '../components/BotCategoryPicker';
 import { useMoveInspection } from '../chess/useMoveInspection';
 import { chooseGmBookMove, chooseGmStyleMove } from '../chess/gmRepertoire';
+import { offlineBotThinkPlan, canPonderGm } from '../chess/botThinkPolicy';
 import { readBotDraft, saveBotDraft, replayBotDraft, saveLocalBotHistory, type BotDraft } from '../utils/localBotGames';
 import { useAuth } from '../services/authContext';
 import { soundService } from '../services/soundService';
@@ -116,6 +117,10 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
   const [lastMove, setLastMove] = useState<{ from: string; to: string } | null>(null);
   const [flipped, setFlipped] = useState(false);
   const [thinking, setThinking] = useState(false);
+  const [engineError, setEngineError] = useState(false);
+  const [engineRetry, setEngineRetry] = useState(0);
+  const humanTurnStarted = useRef(performance.now());
+  const lastHumanThinkMs = useRef(0);
   const [started, setStarted] = useState(!isBotMode);
   const [resultOpen, setResultOpen] = useState(false);
   const [resignedBy, setResignedBy] = useState<'w' | 'b' | null>(null);
@@ -124,6 +129,7 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
   const lowTimeWarningRef=useRef<Set<string>>(new Set());
   const [timeoutLoser, setTimeoutLoser] = useState<'w' | 'b' | null>(null);
   const engineRef = useRef<StockfishWorkerClient | null>(null);
+  const ponderRef = useRef<object | null>(null);
   const hintRequestRef = useRef(0);
   const gameRef = useRef(game);
   const finishedRef = useRef(false);
@@ -217,12 +223,14 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
     }
     let mv;
     try { mv = target.move(move); } catch { return false; }
+    if (ponderRef.current) { ponderRef.current = null; engineRef.current?.stop(); }
     // Undo returns to the saved clock at the start of the undone ply,
     // including any pre-existing increment, not the time after thinking.
     if (target.history().length === 1) gameTimeControlRef.current = tcIdx;
     clockHistoryRef.current.push(before ? { ...before } : null);
     clockRef.current = advanced;
     if (advanced) setVisibleClocks(advanced);
+    if (isBotMode && target.turn() === boardColor) humanTurnStarted.current = now;
     setHintText('');
     setFen(target.fen()); vibrateMove(gPrefs.vibration); setLastMove({ from: mv.from, to: mv.to });
     if (target.isCheck()) soundService.playCheck();
@@ -263,6 +271,8 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
     setTcIdx(TIME_OPTIONS[actualTime] ? actualTime : 0);
     if (restored && candidate) { setAllowHints(candidate.hints); setAllowTakebacks(candidate.takebacks); }
     gameRef.current = next;
+    humanTurnStarted.current = performance.now();
+    lastHumanThinkMs.current = 0;
     finishedRef.current = false;
     clockRef.current = null;
     clockHistoryRef.current = [];
@@ -277,6 +287,7 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
     setTimeoutLoser(null);
     setResultOpen(false);
     setThinking(false);
+    setEngineError(false);
     setWhiteMs(restored && candidate ? candidate.whiteMs : actualTc.seconds * 1000);
     setBlackMs(restored && candidate ? candidate.blackMs : actualTc.seconds * 1000);
     setFlipped(isBotMode && actualColor === 'b');
@@ -288,6 +299,37 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
   };
 
   // Trigger local Stockfish 18 Lite bot reply when playing bots
+  // Search only while the human thinks in a long offline GM game. A new
+  // position, hidden tab, hint or exit cancels the search; no PV is played.
+  useEffect(() => {
+    if (!isBotMode || !started || isGameOver || game.turn() !== boardColor) return;
+    const clock = clockRef.current ? readClock(clockRef.current, performance.now()) : null;
+    const remaining = clock ? (boardColor === 'w' ? clock.white : clock.black) : null;
+    if (!canPonderGm({ grandmaster: boardBot?.title === 'GM', initialSeconds: boardTime.seconds,
+      incrementSeconds: boardTime.inc, remainingMs: remaining })) return;
+    const token = {};
+    const stop = () => {
+      if (ponderRef.current === token) {
+        ponderRef.current = null;
+        engineRef.current?.stop();
+      }
+    };
+    const timer = window.setTimeout(() => {
+      if (document.visibilityState !== 'visible' || gameRef.current !== game || finishedRef.current) return;
+      const liveClock = clockRef.current ? readClock(clockRef.current, performance.now()) : null;
+      if (liveClock && (boardColor === 'w' ? liveClock.white : liveClock.black) < 15000) return;
+      const client = engineRef.current ??= new StockfishWorkerClient('lite', { hashMb: 16 });
+      ponderRef.current = token;
+      void client.analyze({ fen: game.fen(), movetimeMs: 1800, multipv: 3, skillLevel: 20,
+        limitElo: Math.max(1320, Math.min(2650, Math.floor((boardBot?.targetElo ?? 2500) / 50) * 50 + 50))
+      }).catch(() => {}).finally(() => { if (ponderRef.current === token) ponderRef.current = null; });
+    }, 1200);
+    const visibility = () => { if (document.visibilityState !== 'visible') stop(); };
+    document.addEventListener('visibilitychange', visibility);
+    return () => { window.clearTimeout(timer); document.removeEventListener('visibilitychange', visibility); stop(); };
+  }, [isBotMode, started, isGameOver, game, fen, boardColor, boardBot?.id, boardBot?.title,
+      boardBot?.targetElo, boardTime.seconds, boardTime.inc]);
+
   useEffect(() => {
     if (!isBotMode || !started || isGameOver) return;
     if (game.turn() === boardColor) return;
@@ -295,29 +337,26 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
     setThinking(true);
     const elo = boardBot?.targetElo ?? 400;
 
+    const clock = clockRef.current ? readClock(clockRef.current, performance.now()) : null;
+    const remaining = clock ? (game.turn() === 'w' ? clock.white : clock.black)
+      : boardTime.seconds > 0 ? boardTime.seconds * 1000 : null;
+    const isGm = boardBot?.title === 'GM';
+    const plan = offlineBotThinkPlan({ rating: elo, initialSeconds: boardTime.seconds,
+      incrementSeconds: boardTime.inc, remainingMs: remaining, grandmaster: isGm,
+      humanThinkMs: lastHumanThinkMs.current, roll: Math.random() });
+    const startedAt = performance.now();
     const runBot = async () => {
       try {
         const legal = game.moves({ verbose: true });
         if (legal.length === 0) return;
         let chosenUci: string | null = null;
-
-        // Scale blunder rate & search depth smoothly across Beginner -> GMs -> Final Boss.
         const isBoss = boardBot?.id === 'local-narendra-modi';
-        const blunderChance = isBoss ? 0
-          : elo <= 400 ? 0.65
-          : elo <= 800 ? 0.40
-          : elo <= 1200 ? 0.18
-          : elo <= 1600 ? 0.08
-          : elo <= 2000 ? 0.03
-          : elo <= 2400 ? 0.01
-          : 0;
-        const bookSan = boardBot?.title === 'GM'
-          ? await chooseGmBookMove(boardBot.fideUrl?.split('/').pop(), game) : null;
+        const blunderChance = isBoss ? 0 : plan.mistakeChance;
+        const bookSan = isGm ? await chooseGmBookMove(boardBot.fideUrl?.split('/').pop(), game) : null;
+        const bookMove = bookSan ? legal.find(m => m.san === bookSan) : undefined;
+        const preferredUci = bookMove ? bookMove.from + bookMove.to + (bookMove.promotion ?? '') : undefined;
         if (cancelled || gameRef.current !== game || finishedRef.current) return;
-        if (bookSan) {
-          const bookMove = legal.find(m => m.san === bookSan);
-          if (bookMove) chosenUci = bookMove.from + bookMove.to + (bookMove.promotion ?? '');
-        } else if (elo <= 400 || (blunderChance > 0 && Math.random() < blunderChance)) {
+        if (!isGm && (elo <= 400 || (blunderChance > 0 && Math.random() < blunderChance))) {
           // The beginner roster is entirely local: no engine download or API
           // is needed. Favor captures/checks occasionally, with deliberate errors.
           const style = boardBot?.personality;
@@ -339,9 +378,14 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
             : elo <= 2000 ? 11
             : elo <= 2400 ? 14
             : 16;
-          const res = await engineRef.current.analyze({ fen: game.fen(), depth, multipv: boardBot?.title === 'GM' ? 3 : 2 });
-          if (boardBot?.title === 'GM') {
-            chosenUci = chooseGmStyleMove(game, boardBot.personality, res.lines, res.bestMove);
+          const res = await engineRef.current.analyze(isGm
+            ? { fen: game.fen(), movetimeMs: plan.searchMs, multipv: plan.multiPv, skillLevel: 20,
+                limitElo: Math.max(1320, Math.min(2650, plan.ratingBand + 50)) }
+            : { fen: game.fen(), depth, movetimeMs: plan.searchMs, multipv: 2,
+                ...(elo >= 1320 && !isBoss ? { limitElo: Math.max(1320, plan.ratingBand) }
+                  : !isBoss ? { skillLevel: Math.max(0, Math.min(19, Math.floor((plan.ratingBand - 400) / 75))) } : {}) });
+          if (isGm) {
+            chosenUci = chooseGmStyleMove(game, boardBot.personality, res.lines, res.bestMove, preferredUci);
           } else if (res.lines.length >= 2 && elo < 1800 && Math.random() < 0.32) {
             chosenUci = res.lines[1].pv[0] ?? res.bestMove;
           } else {
@@ -352,12 +396,19 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
         // Stockfish may return an empty, (none), or invalid bestmove without
         // throwing. Pick from this exact position's legal moves, including
         // the promotion suffix, so a recoverable engine failure never stalls.
-        const pick = legal.find(m => `${m.from}${m.to}${m.promotion ?? ''}` === chosenUci)
-          ?? legal[Math.floor(Math.random() * legal.length)];
+        const enginePick = legal.find(m => `${m.from}${m.to}${m.promotion ?? ''}` === chosenUci);
+        if (!enginePick && isGm) { setEngineError(true); return; }
+        const pick = enginePick ?? legal[Math.floor(Math.random() * legal.length)];
+        const wait = Math.max(0, plan.thinkMs - (performance.now() - startedAt));
+        if (wait > 0) await new Promise<void>(resolve => window.setTimeout(resolve, wait));
+        if (cancelled || gameRef.current !== game || finishedRef.current) return;
         if(playLocalMove(game,pick)&&!finishedRef.current)botReplyRef.current=game.fen();
       } catch {
         const legal = game.moves({ verbose: true });
-        if (!cancelled && legal.length > 0) {
+        if (!cancelled && gameRef.current === game && boardBot?.title === 'GM') {
+          engineRef.current?.dispose(); engineRef.current = null;
+          setEngineError(true);
+        } else if (!cancelled && legal.length > 0) {
           const pick = legal[Math.floor(Math.random() * legal.length)];
           if(playLocalMove(game,pick)&&!finishedRef.current)botReplyRef.current=game.fen();
         }
@@ -366,14 +417,16 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
       }
     };
 
-    const t = window.setTimeout(() => { void runBot(); }, 320);
+    const t = window.setTimeout(() => { void runBot(); }, 0);
     return () => { cancelled = true; window.clearTimeout(t); };
-  }, [isBotMode, started, fen, game, boardColor, isGameOver, boardBot?.targetElo, boardBot?.personality]);
+  }, [isBotMode, started, fen, game, boardColor, isGameOver, boardBot?.targetElo, boardBot?.personality, boardTime.seconds, boardTime.inc, engineRetry]);
 
   const handleMove = (from: string, to: string, promotion?: string, queued=false) => {
     if (inspection.position) return false;
     if (isGameOver || (isBotMode && (thinking || hintBusy || game.turn() !== boardColor))) return false;
+    const humanElapsed = queued ? 0 : Math.max(0, performance.now() - humanTurnStarted.current);
     const accepted=playLocalMove(game, { from: from as Square, to: to as Square, promotion });
+    if (accepted && isBotMode) lastHumanThinkMs.current = humanElapsed;
     if(accepted&&!queued)premoves.clear();
     return accepted;
   };
@@ -393,6 +446,7 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
 
   const requestHint = async () => {
     if (!isBotMode || thinking || isGameOver || hintBusy || game.turn() !== boardColor) return;
+    if (ponderRef.current) { ponderRef.current = null; engineRef.current?.stop(); }
     const target = game, position = game.fen(), request = ++hintRequestRef.current;
     setHintBusy(true);
     try {
@@ -658,6 +712,10 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
         <MoveList moves={moveItems} height={240} emptyText="Make a move on the board"
           selectedPly={inspection.ply ?? moveItems.length} onSelectPly={inspection.select} />
         {inspection.position && <button className="btn btn-sm" onClick={inspection.live}>Return to live game</button>}
+        {engineError && !isGameOver && <div role="alert">Stockfish could not start. <button className="btn btn-sm" onClick={() => {
+          engineRef.current?.dispose(); engineRef.current = null;
+          setEngineError(false); setEngineRetry(n => n + 1);
+        }}>Retry GM move</button></div>}
 
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6 }}>
           <button className="btn btn-sm" onClick={() => setFlipped((f) => !f)}><RotateCcw size={14} /> Flip</button>

@@ -8,14 +8,43 @@ function loadTables(): Promise<Table> {
     .catch(() => { tablesPromise = null; return {}; });
 }
 
+// Common openings are a fallback, not a claim about a GM's personal repertoire.
+const commonLines = [
+  ['e4','e5','Nf3','Nc6','Bb5','a6','Ba4','Nf6','O-O','Be7'],
+  ['e4','c5','Nf3','d6','d4','cxd4','Nxd4','Nf6','Nc3','a6'],
+  ['d4','d5','c4','e6','Nc3','Nf6','Bg5','Be7','e3','O-O'],
+  ['e4','e6','d4','d5','Nc3','Nf6','e5','Nfd7'],
+  ['d4','Nf6','c4','g6','Nc3','Bg7','e4','d6'],
+  ['Nf3','d5','c4','e6','g3','Nf6','Bg2','Be7'],
+];
+let commonPositions: Map<string, string[]> | null = null;
+function commonMove(game: Chess, random: () => number): string | null {
+  if (!commonPositions) {
+    commonPositions = new Map();
+    for (const line of commonLines) {
+      const board = new Chess();
+      for (const san of line) {
+        const key = board.fen().split(' ').slice(0, 3).join(' ');
+        const choices = commonPositions.get(key) ?? [];
+        board.move(san);
+        if (!choices.includes(san)) choices.push(san);
+        commonPositions.set(key, choices);
+      }
+    }
+  }
+  const choices = commonPositions.get(game.fen().split(' ').slice(0, 3).join(' ')) ?? [];
+  const legal = choices.filter(san => game.moves().includes(san));
+  return legal[Math.floor(random() * legal.length)] ?? null;
+}
+
 /** Weighted observed opening continuations; never returns an illegal move. */
 export async function chooseGmBookMove(fideId: string | undefined, game: Chess, random = Math.random): Promise<string | null> {
   const history = game.history();
-  if (!fideId || history.length >= 12) return null;
+  if (history.length >= 12) return null;
   const positionKey = game.fen().split(' ').slice(0, 3).join(' ');
   const tables = await loadTables();
-  const lines = tables[fideId + game.turn()]?.lines[positionKey];
-  if (!lines) return null;
+  const lines = fideId ? tables[fideId + game.turn()]?.lines[positionKey] : undefined;
+  if (!lines?.length) return commonMove(game, random);
   const legal = new Set(game.moves());
   const candidates = lines.filter(([san, count]) => count > 0 && legal.has(san));
   let pick = random() * candidates.reduce((sum, [, n]) => sum + n, 0);
@@ -31,6 +60,7 @@ export function chooseGmStyleMove(
   game: Chess, style: string,
   lines: Array<{ depth: number; bound?: string; score: { type: string; value: number }; pv: string[] }>,
   bestMove: string,
+  preferredUci?: string,
 ): string {
   if (!lines.length || lines.some(l => l.score.type === 'mate')) return bestMove;
   const best = lines.find(l => l.pv[0] === bestMove);
@@ -39,11 +69,11 @@ export function chooseGmStyleMove(
   let chosen = bestMove, top = sign * best.score.value;
   const material = game.board().flat().filter(p => p && p.type !== 'p' && p.type !== 'k').length;
   for (const l of lines) {
-    if (l.bound || l.depth !== best.depth || l.score.type !== 'cp' || sign * (best.score.value - l.score.value) > 25 || !l.pv[0]) continue;
+    if (l.bound || l.depth !== best.depth || l.score.type !== 'cp' || sign * (best.score.value - l.score.value) > 5 || !l.pv[0]) continue;
     try {
       const copy = new Chess(game.fen()), u = l.pv[0];
       const m = copy.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] });
-      let bonus = 0;
+      let bonus = l.pv[0] === preferredUci ? 6 : 0;
       if (['Tactical', 'Aggressive', 'Gambit-oriented'].includes(style)) {
         if (m.san.includes('+') || m.san.includes('#')) bonus += 5;
         if (m.captured) bonus += 4;

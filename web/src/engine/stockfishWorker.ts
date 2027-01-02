@@ -342,6 +342,7 @@ export class StockfishWorkerClient {
     movetimeMs?: number;
     multipv?: number;
     skillLevel?: number;
+    limitElo?: number;
     nodes?: number;
     searchmoves?: string[];
     resetHash?: boolean;
@@ -366,6 +367,8 @@ export class StockfishWorkerClient {
       if (params.resetHash) w.postMessage('ucinewgame');
       w.postMessage(`setoption name MultiPV value ${params.multipv ?? 1}`);
       w.postMessage(`setoption name Skill Level value ${Math.max(0, Math.min(20,params.skillLevel ?? 20))}`);
+      w.postMessage(`setoption name UCI_LimitStrength value ${params.limitElo == null ? 'false' : 'true'}`);
+      if (params.limitElo != null) w.postMessage(`setoption name UCI_Elo value ${Math.max(1320, Math.min(3190, params.limitElo))}`);
     } catch (err) { this.invalidateWorker(new Error(String(err))); throw err; }
     if (params.resetHash) {
       await new Promise<void>((resolve, reject) => {
@@ -384,7 +387,7 @@ export class StockfishWorkerClient {
         params.movetimeMs ? Math.max(15_000, params.movetimeMs + 10_000) : 120_000);
       try {
       w.postMessage(`position fen ${params.initialFen ?? params.fen}${params.history?.length ? ` moves ${params.history.join(' ')}` : ''}`);
-      if (params.movetimeMs) w.postMessage(`go movetime ${params.movetimeMs}`);
+      if (params.movetimeMs) w.postMessage(`go movetime ${params.movetimeMs}${params.depth ? ` depth ${params.depth}` : ''}`);
       else w.postMessage(`go depth ${params.depth ?? 10}${params.nodes ? ` nodes ${Math.floor(params.nodes)}` : ''}${params.searchmoves?.length ? ` searchmoves ${params.searchmoves.join(' ')}` : ''}`);
       } catch (err) { this.invalidateWorker(new Error(String(err))); }
     });

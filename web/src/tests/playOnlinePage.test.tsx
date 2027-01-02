@@ -381,7 +381,7 @@ describe('PlayOnlinePage regressions', () => {
     fireEvent.click(screen.getByRole('button', { name: /Krishna Kunal V/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Play' }));
     fireEvent.click(screen.getByText('e2e4'));
-    await act(async () => { vi.advanceTimersByTime(320); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
     expect(screen.getByTestId('fen').textContent?.split(' ')[1]).toBe('w');
     expect(mocks.apiRequest).not.toHaveBeenCalled();
     expect(mocks.analyze).not.toHaveBeenCalled();
@@ -421,6 +421,20 @@ describe('PlayOnlinePage regressions', () => {
     expect(screen.getByText('Hint: e4')).toBeTruthy();
   });
 
+  it('uses a modest GM strength boost and timed Stockfish even when a book move exists', async () => {
+    mocks.analyze.mockResolvedValueOnce({ bestMove: 'e2e4', lines: [
+      { depth: 18, multipv: 1, score: { type: 'cp', value: 20 }, pv: ['e2e4'] },
+    ] });
+    render(<MemoryRouter><LocalPlayPage initialMode="bots" /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: /Indian GMs/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Pentala Harikrishna/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Play Black' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+    await waitFor(() => expect(mocks.analyze).toHaveBeenCalledWith(expect.objectContaining({
+      movetimeMs: expect.any(Number), skillLevel: 20, multipv: 2, limitElo: 2650,
+    })), { timeout: 6000 });
+  });
+
   it('keeps the finished bot game identity while configuring the next game', () => {
     const { container } = render(<MemoryRouter><LocalPlayPage initialMode="bots" /></MemoryRouter>);
     fireEvent.click(screen.getByRole('button', { name: /Beginner/ }));
@@ -449,7 +463,7 @@ describe('PlayOnlinePage regressions', () => {
     await act(async () => {});
     fireEvent.click(screen.getByRole('button', {name:'Play'}));
     fireEvent.click(screen.getByText('e2e4'));
-    await act(async () => {vi.advanceTimersByTime(320);});
+    await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
     const fen = screen.getByTestId('fen').textContent!;
     expect(fen.split(' ')[1]).toBe('w');
     expect(fen.split(' ')[5]).toBe('2');
