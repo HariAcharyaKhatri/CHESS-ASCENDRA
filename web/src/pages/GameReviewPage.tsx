@@ -28,6 +28,7 @@ import { estimatePerformanceRatingDetails, scoreToCentipawns, formatAccuracy } f
 import { useThemePrefs } from '../services/themeContext';
 import { apiRequest } from '../services/api';
 import { useAuth } from '../services/authContext';
+import { localBotHistoryMatch } from '../utils/localBotGames';
 import {
   clearReviewBookmark,
   findTurningPoint,
@@ -236,7 +237,9 @@ export const GameReviewPage: React.FC = () => {
 
   useEffect(() => {
     if (!matchId) return;
-    if (!user) {
+    const localRecord = matchId.startsWith('local-game-')
+      ? localBotHistoryMatch(user?.id ?? 'guest', matchId) : undefined;
+    if (!user && !localRecord) {
       setStage('error');
       setErr('Sign in to view your game review.');
       return;
@@ -263,13 +266,16 @@ export const GameReviewPage: React.FC = () => {
 
     const hydrateAndAnalyze = async () => {
       try {
-        const m = await apiRequest<any>(`/api/v1/matches/${encodeURIComponent(matchId)}`);
+        const m = matchId.startsWith('local-game-')
+          ? localRecord ?? (() => { throw new Error('Local game not found on this device.'); })()
+          : await apiRequest<any>(`/api/v1/matches/${encodeURIComponent(matchId)}`);
         if (cancelled) return;
         if(m.status!=='completed')throw new Error('Game Review is unavailable until the match is complete.');
         setMatch(m);
-        setFlipped((m.blackUserId ?? m.participants?.black?.id) === user.id);
+        setFlipped(localRecord ? !localRecord.participants?.black?.isAi
+          : Boolean(user && (m.blackUserId ?? m.participants?.black?.id) === user.id));
 
-        const revData = await apiRequest<any>(`/api/v1/matches/${encodeURIComponent(matchId)}/review`).catch((e:any) => {if(e?.code==='MATCH_ACTIVE'||e?.status===409)throw e;return null;});
+        const revData = localRecord ? null : await apiRequest<any>(`/api/v1/matches/${encodeURIComponent(matchId)}/review`).catch((e:any) => {if(e?.code==='MATCH_ACTIVE'||e?.status===409)throw e;return null;});
         if (cancelled) return;
         // Disable automatic computation, not access to already completed reviews.
         const mayAnalyze = prefs.reviewAutoStart || manualReviewId.current === matchId;
@@ -277,7 +283,7 @@ export const GameReviewPage: React.FC = () => {
         let pref = requestedReview === 'full' ? revData?.full : (revData?.preferred ?? revData?.normal);
         // Real shared normal analysis avoids downloading/starting a second engine.
         // Website's explicit Full NNUE still remains available client-side.
-        if(mayAnalyze && requestedReview==='normal'&&(pref?.executionEnv!=='server_stockfish_v1'||pref?.accuracyFormulaVersion!==ASCENDRA_ACCURACY_VERSION||pref?.verificationStatus!=='verified'||pref?.provenance!=='server_worker')) {
+        if(!localRecord && mayAnalyze && requestedReview==='normal'&&(pref?.executionEnv!=='server_stockfish_v1'||pref?.accuracyFormulaVersion!==ASCENDRA_ACCURACY_VERSION||pref?.verificationStatus!=='verified'||pref?.provenance!=='server_worker')) {
           setStageMsg('Preparing shared server review…');
           const shared=await requestSharedReview(matchId,'normal',()=>cancelled,(done,total)=>{
             if(!cancelled){setDoneCount(done);setTotalCount(total);setStageMsg('Analyzing game…');}
@@ -409,7 +415,7 @@ export const GameReviewPage: React.FC = () => {
         setActualDepthLabel(`avg depth ${result.avgDepth} · d${result.minDepth}–${result.maxDepth}`);
         setStage('ready');
 
-        await submitReviewToServer({
+        if (!localRecord) await submitReviewToServer({
           matchId,
           analysisLevel: client.engineVariant === 'full' ? 'full' : 'normal',
           targetDepth,

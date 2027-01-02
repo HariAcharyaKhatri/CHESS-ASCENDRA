@@ -387,6 +387,40 @@ describe('PlayOnlinePage regressions', () => {
     expect(mocks.analyze).not.toHaveBeenCalled();
   });
 
+  it('resumes the same offline bot and replaces the draft only when another game starts', () => {
+    vi.useFakeTimers();
+    const first = render(<MemoryRouter><LocalPlayPage initialMode="bots" /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: /Beginner/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Krishna Kunal V/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+    fireEvent.click(screen.getByText('e2e4'));
+    const fen = screen.getByTestId('fen').textContent;
+    first.unmount();
+    render(<MemoryRouter><LocalPlayPage initialMode="bots" /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: /Beginner/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Krishna Kunal V/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Resume Game' }));
+    expect(screen.getByTestId('fen').textContent).toBe(fen);
+  });
+
+  it('does not clear a newer hint when an old game’s hint settles', async () => {
+    let rejectOld!: (e: Error) => void;
+    let resolveNew!: (v: any) => void;
+    mocks.analyze.mockImplementationOnce(() => new Promise((_, reject) => { rejectOld = reject; }))
+      .mockImplementationOnce(() => new Promise(resolve => { resolveNew = resolve; }));
+    render(<MemoryRouter><LocalPlayPage initialMode="bots" /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: /Beginner/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Krishna Kunal V/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Hint' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Restart Game' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Hint' }));
+    await act(async () => { rejectOld(new Error('CANCELLED')); });
+    expect((screen.getByRole('button', { name: 'Finding hint…' }) as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => { resolveNew({ bestMove: 'e2e4' }); });
+    expect(screen.getByText('Hint: e4')).toBeTruthy();
+  });
+
   it('keeps the finished bot game identity while configuring the next game', () => {
     const { container } = render(<MemoryRouter><LocalPlayPage initialMode="bots" /></MemoryRouter>);
     fireEvent.click(screen.getByRole('button', { name: /Beginner/ }));

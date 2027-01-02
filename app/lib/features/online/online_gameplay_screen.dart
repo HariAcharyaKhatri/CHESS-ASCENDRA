@@ -243,6 +243,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
   Timer? _drawRequestTimer;
   bool _drawOfferedByOpponent = false;
   bool _resignInFlight = false;
+  bool _resignDialogOpen = false;
   bool _waitingForPlayers = false;
   String? _readySentForMatchId;
   String? _readyAckedMatchId;
@@ -2032,7 +2033,8 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
   }
 
   Future<void> _confirmResign() async {
-    if (_matchId == null || _endedBanner != null || _resignInFlight || _settlingResult) return;
+    if (_matchId == null || _endedBanner != null || _resignInFlight || _settlingResult || _resignDialogOpen) return;
+    _resignDialogOpen = true;
     final isAbort = _game.moves.length < 2;
     final confirmed = await showDialog<bool>(
       context: context,
@@ -2053,7 +2055,8 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
         ],
       ),
     );
-    if (confirmed != true || !mounted || _endedBanner != null) return;
+    _resignDialogOpen = false;
+    if (confirmed != true || !mounted || _endedBanner != null || _matchId == null) return;
     final id = _matchId!;
     setState(() { _resignInFlight = true; _clearMovePlan(); });
     _socket?.emit('match:resign', {'matchId': id});
@@ -2354,7 +2357,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     final bottomParticipant = bottomSide == Side.white ? _whiteParticipant : _blackParticipant;
 
     return PopScope(
-      canPop: _endedBanner != null || _matchId == null || _waitingForPlayers || _activeTc.initialSeconds >= 600,
+      canPop: _endedBanner != null || _matchId == null || _waitingForPlayers,
       onPopInvokedWithResult: (didPop, _) async {
         if (didPop) {
           _leavingRoute = true;
@@ -2362,25 +2365,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
           return;
         }
         if (!mounted || _leavingRoute) return;
-        final nav = Navigator.of(context);
-        final leave = await showDialog<bool>(
-          context: context,
-          builder: (ctx) => AlertDialog(
-            title: const Text('Leave Active Match?'),
-            content: const Text(
-              'Games under 10 minutes cannot be resumed from Home after leaving. Your clock keeps running.',
-            ),
-            actions: [
-              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Stay')),
-              ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Leave')),
-            ],
-          ),
-        );
-        if (leave == true && mounted) {
-          _leavingRoute = true;
-          _stopReadinessRecovery();
-          nav.pop();
-        }
+        await _confirmResign();
       },
       child: Scaffold(
       appBar: AppBar(

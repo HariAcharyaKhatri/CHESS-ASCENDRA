@@ -13,6 +13,7 @@ import { ChessWaitingSkeleton } from '../components/ChessWaitingSkeleton';
 import { CountryFlag } from '../components/CountryFlag';
 import { MoveList } from '../components/MoveList';
 import { useMoveInspection } from '../chess/useMoveInspection';
+import { moveStartFromFen } from '../chess/moveStart';
 import { PlayerAvatar } from '../components/PlayerAvatar';
 import { PostGameResultModal, formatTerminationReason } from '../components/PostGameResultModal';
 import { CATEGORY_LABEL, classifyTimeControl, validCategory, type RatedCategory } from '../chess/timeCategory';
@@ -1146,7 +1147,7 @@ const PlayOnlineSession: React.FC = () => {
                 <Handshake size={15} /> Claim draw ({match.drawClaimReason === 'threefold_repetition' ? 'repetition' : '50 moves'})
               </button>
             )}
-            <MoveList moves={moveItems} height={240} selectedPly={inspection.ply ?? moveItems.length}
+            <MoveList moves={moveItems} {...moveStartFromFen(match?.initialFen || START_FEN)} height={240} selectedPly={inspection.ply ?? moveItems.length}
               onSelectPly={inspection.select} emptyText={status === 'waiting_opponent' ? 'Game starts momentarily…' : 'Make a move to begin'} />
             {inspection.position && <button className="btn btn-sm" onClick={inspection.live}>Return to live game</button>}
 

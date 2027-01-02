@@ -694,6 +694,7 @@ export const SettingsPage: React.FC = () => {
               <div className="card-elevated small">
                 <div><strong>Chess Ascendra</strong> — Defeat. Unlock. Ascend.</div>
                 <div className="tiny muted">Ad-free · Zero paid subscriptions · Cross-platform Android &amp; Web</div>
+                <div className="tiny muted">Opening frequencies adapted from the <a href="https://database.lichess.org/broadcast/" target="_blank" rel="noreferrer">Lichess broadcast database</a> · <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noreferrer">CC BY-SA 4.0</a>.</div>
               </div>
             </div>
           )}

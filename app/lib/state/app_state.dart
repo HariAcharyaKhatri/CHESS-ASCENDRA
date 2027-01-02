@@ -1,3 +1,4 @@
+import '../domain/models/local_bot_draft.dart';
 import 'dart:async';
 import 'package:dartchess/dartchess.dart';
 import 'package:flutter/foundation.dart';
@@ -487,6 +488,27 @@ class AppStateNotifier extends Notifier<AppState> {
   final Map<String, Map<String,dynamic>> _pendingPreferences = {};
   Future<void> _preferenceTail = Future.value();
   String get localOwnerKey => _ownerKey;
+
+  Future<LocalBotDraft?> loadLocalBotDraft() async {
+    final owner = _ownerKey;
+    final data = await _boot.database.getJson('local-bot-draft:$owner');
+    return _ownerKey == owner ? LocalBotDraft.fromJson(data) : null;
+  }
+
+  Future<void> saveLocalBotDraft(String owner, LocalBotDraft draft) async {
+    if (_ownerKey != owner) throw StateError('Account changed');
+    await _boot.database.putJson('local-bot-draft:$owner', draft.toJson());
+  }
+
+  Future<void> clearLocalBotDraft(String owner, {String? matchId}) async {
+    if (_ownerKey != owner) return;
+    final key = 'local-bot-draft:$owner';
+    final current = await _boot.database.getJson(key);
+    if (_ownerKey != owner || (matchId != null && current?['id'] != matchId)) return;
+    // Empty object is an invalid draft and acts as a tombstone.
+    await _boot.database.putJson(key, const {});
+  }
+
   Future<Map<String, int>> loadLocalBotStars() async {
     final owner = _ownerKey;
     try {

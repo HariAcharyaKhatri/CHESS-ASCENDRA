@@ -11,6 +11,8 @@ import localBotRoster from '../data/localBotRoster.json';
 import { LocalBotPortrait } from '../components/LocalBotPortrait';
 import { BotCategoryPicker } from '../components/BotCategoryPicker';
 import { useMoveInspection } from '../chess/useMoveInspection';
+import { chooseGmBookMove, chooseGmStyleMove } from '../chess/gmRepertoire';
+import { readBotDraft, saveBotDraft, replayBotDraft, saveLocalBotHistory, type BotDraft } from '../utils/localBotGames';
 import { useAuth } from '../services/authContext';
 import { soundService } from '../services/soundService';
 import { StockfishWorkerClient } from '../engine/stockfishWorker';
@@ -91,9 +93,23 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
   const owner = user?.id ?? 'guest';
   const [stars, setStars] = useState<Record<string, number>>(() => readBotStars(owner));
   const assistance = useRef({ hints: 0, takebacks: 0 });
-  useEffect(() => { setStars(readBotStars(owner)); }, [owner]);
+  useEffect(() => {
+    setStars(readBotStars(owner));
+    if (draftOwner.current !== owner) {
+      draftOwner.current = owner;
+      hintRequestRef.current++; engineRef.current?.stop?.(); setHintBusy(false); setHintText('');
+      setDraft(readBotDraft(owner));
+      // Never carry a previous account's local board into the next account.
+      setStarted(!isBotMode); setGame(new Chess()); setGameIdentity(null);
+      gameRef.current = new Chess(); setFen(gameRef.current.fen());
+      finishedRef.current = false; localId.current = '';
+    }
+  }, [owner, isBotMode]);
   const [tcIdx, setTcIdx] = useState(0);
-  const [playerColor, setPlayerColor] = useState<'w' | 'b'>('w');
+  const [playerColor, setPlayerColor] = useState<'w' | 'b' | 'random'>('w');
+  const [draft, setDraft] = useState<BotDraft | null>(() => readBotDraft(owner));
+  const draftOwner = useRef(owner);
+  const localId = useRef('');
   const [gameIdentity, setGameIdentity] = useState<{ botId: string; color: 'w' | 'b' } | null>(null);
   const [game, setGame] = useState(() => new Chess());
   const [fen, setFen] = useState(() => new Chess().fen());
@@ -108,6 +124,7 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
   const lowTimeWarningRef=useRef<Set<string>>(new Set());
   const [timeoutLoser, setTimeoutLoser] = useState<'w' | 'b' | null>(null);
   const engineRef = useRef<StockfishWorkerClient | null>(null);
+  const hintRequestRef = useRef(0);
   const gameRef = useRef(game);
   const finishedRef = useRef(false);
   const clockRef = useRef<RunningClock | null>(null);
@@ -128,6 +145,7 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
 
   useEffect(() => {
     return () => {
+      hintRequestRef.current++;
       engineRef.current?.dispose();
       engineRef.current = null;
     };
@@ -137,7 +155,7 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
   const tc = TIME_OPTIONS[tcIdx];
   // The picker configures the next game; the board and result belong to the
   // immutable identity captured when this game started.
-  const boardColor = isBotMode && started && gameIdentity ? gameIdentity.color : playerColor;
+  const boardColor: 'w' | 'b' = isBotMode && started && gameIdentity ? gameIdentity.color : playerColor === 'b' ? 'b' : 'w';
   const boardBot = isBotMode && started && gameIdentity
     ? bots.find(b => b.id === gameIdentity.botId) ?? null : selectedBot;
   const boardTime = isBotMode && started && gameIdentity ? TIME_OPTIONS[gameTimeControlRef.current] : tc;
@@ -223,21 +241,35 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
     return true;
   };
 
-  const startFreshGame = () => {
+  const startFreshGame = (forceNew = false) => {
     if(isBotMode&&!selectedBot)return;
-    assistance.current = { hints: 0, takebacks: 0 };
+    const candidate = !forceNew && isBotMode && draft?.botId === selectedBotId ? draft : null;
+    const restored = candidate ? replayBotDraft(candidate) : null;
+    // Starting another opponent replaces the single offline draft.
+    if (isBotMode && draft && !restored) { saveBotDraft(owner, null); setDraft(null); }
+    localId.current = restored && candidate ? candidate.id : 'local-game-' + crypto.randomUUID();
+    assistance.current = restored && candidate
+      ? { hints: candidate.hintsUsed, takebacks: candidate.takebacksUsed } : { hints: 0, takebacks: 0 };
+    hintRequestRef.current++;
+    engineRef.current?.stop?.();
     setHintText(''); setHintBusy(false);
     inspection.live();
     setGameSerial(s=>s+1);botReplyRef.current=null;premoves.clear();lowTimeWarningRef.current.clear();
-    const next = new Chess();
+    const next = restored ?? new Chess();
+    const actualColor = restored && candidate ? candidate.color
+      : playerColor === 'random' ? (Math.random() < .5 ? 'w' : 'b') : playerColor;
+    const actualTime = restored && candidate ? candidate.timeIndex : tcIdx;
+    const actualTc = TIME_OPTIONS[actualTime] ?? tc;
+    setTcIdx(TIME_OPTIONS[actualTime] ? actualTime : 0);
+    if (restored && candidate) { setAllowHints(candidate.hints); setAllowTakebacks(candidate.takebacks); }
     gameRef.current = next;
     finishedRef.current = false;
     clockRef.current = null;
     clockHistoryRef.current = [];
-    gameTimeControlRef.current = tcIdx;
-    gameBotRef.current=selectedBot?.id??'';gameColorRef.current=playerColor;
-    if (isBotMode && selectedBot) setGameIdentity({ botId: selectedBot.id, color: playerColor });
-    gameStartedAtRef.current = new Date().toISOString();
+    gameTimeControlRef.current = actualTime;
+    gameBotRef.current=selectedBot?.id??'';gameColorRef.current=actualColor;
+    if (isBotMode && selectedBot) setGameIdentity({ botId: selectedBot.id, color: actualColor });
+    gameStartedAtRef.current = restored && candidate ? candidate.startedAt : new Date().toISOString();
     setGame(next);
     setFen(next.fen());
     setLastMove(null);
@@ -245,9 +277,13 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
     setTimeoutLoser(null);
     setResultOpen(false);
     setThinking(false);
-    setWhiteMs(tc.seconds * 1000);
-    setBlackMs(tc.seconds * 1000);
-    setFlipped(isBotMode && playerColor === 'b');
+    setWhiteMs(restored && candidate ? candidate.whiteMs : actualTc.seconds * 1000);
+    setBlackMs(restored && candidate ? candidate.blackMs : actualTc.seconds * 1000);
+    setFlipped(isBotMode && actualColor === 'b');
+    if (restored && candidate && actualTc.seconds > 0) {
+      clockRef.current = { white: candidate.whiteMs, black: candidate.blackMs,
+        turn: next.turn() === 'w' ? 'white' : 'black', startedAt: performance.now() };
+    }
     setStarted(true);
   };
 
@@ -275,7 +311,13 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
           : elo <= 2000 ? 0.03
           : elo <= 2400 ? 0.01
           : 0;
-        if (elo <= 400 || (blunderChance > 0 && Math.random() < blunderChance)) {
+        const bookSan = boardBot?.title === 'GM'
+          ? await chooseGmBookMove(boardBot.fideUrl?.split('/').pop(), game) : null;
+        if (cancelled || gameRef.current !== game || finishedRef.current) return;
+        if (bookSan) {
+          const bookMove = legal.find(m => m.san === bookSan);
+          if (bookMove) chosenUci = bookMove.from + bookMove.to + (bookMove.promotion ?? '');
+        } else if (elo <= 400 || (blunderChance > 0 && Math.random() < blunderChance)) {
           // The beginner roster is entirely local: no engine download or API
           // is needed. Favor captures/checks occasionally, with deliberate errors.
           const style = boardBot?.personality;
@@ -297,8 +339,10 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
             : elo <= 2000 ? 11
             : elo <= 2400 ? 14
             : 16;
-          const res = await engineRef.current.analyze({ fen: game.fen(), depth, multipv: 2 });
-          if (res.lines.length >= 2 && elo < 1800 && Math.random() < 0.32) {
+          const res = await engineRef.current.analyze({ fen: game.fen(), depth, multipv: boardBot?.title === 'GM' ? 3 : 2 });
+          if (boardBot?.title === 'GM') {
+            chosenUci = chooseGmStyleMove(game, boardBot.personality, res.lines, res.bestMove);
+          } else if (res.lines.length >= 2 && elo < 1800 && Math.random() < 0.32) {
             chosenUci = res.lines[1].pv[0] ?? res.bestMove;
           } else {
             chosenUci = res.bestMove;
@@ -349,16 +393,16 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
 
   const requestHint = async () => {
     if (!isBotMode || thinking || isGameOver || hintBusy || game.turn() !== boardColor) return;
-    const target = game, position = game.fen();
+    const target = game, position = game.fen(), request = ++hintRequestRef.current;
     setHintBusy(true);
     try {
       if (!engineRef.current) engineRef.current = new StockfishWorkerClient('lite', { hashMb: 16 });
       const result = await engineRef.current.analyze({ fen: position, depth: 4, multipv: 1 });
-      if (gameRef.current !== target || target.fen() !== position || finishedRef.current) return;
+      if (request !== hintRequestRef.current || gameRef.current !== target || target.fen() !== position || finishedRef.current) return;
       const legal = target.moves({ verbose: true }).find(m => `${m.from}${m.to}${m.promotion ?? ''}` === result.bestMove);
       if (legal) { assistance.current.hints++; setHintText(legal.san); }
     } catch { /* Engine unavailable; no assistance was shown. */ }
-    finally { setHintBusy(false); }
+    finally { if (request === hintRequestRef.current) setHintBusy(false); }
   };
 
   const handleUndo = () => {
@@ -403,6 +447,36 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
     return null;
   }, [resignedBy, timeoutLoser, fen, game]);
 
+  useEffect(() => {
+    if (!isBotMode || !started || !localId.current || draftOwner.current !== owner) return;
+    const id = localId.current;
+    const ucis = game.history({ verbose: true }).map(m => m.from + m.to + (m.promotion ?? ''));
+    if (outcome !== null) {
+      if (ucis.length) {
+        const row = {
+          id, status: 'completed', mode: 'bot_practice', ratingScope: 'none',
+          outcome, createdAt: gameStartedAtRef.current, completedAt: new Date().toISOString(),
+          whiteUserId: boardColor === 'w' && owner !== 'guest' ? owner : null,
+          blackUserId: boardColor === 'b' && owner !== 'guest' ? owner : null,
+          timeCategory: boardTime.group.toLowerCase(), totalPlies: ucis.length, initialFen: new Chess().fen(), moves: ucis.map(uci => ({ uci })),
+          pgn: game.pgn(), timeControlLabel: boardTime.label,
+          participants: {
+            white: { displayName: whiteName, isAi: boardColor === 'b' },
+            black: { displayName: blackName, isAi: boardColor === 'w' },
+          },
+        };
+        saveLocalBotHistory(owner, row);
+      }
+      const saved = readBotDraft(owner);
+      if (saved?.id === id) { saveBotDraft(owner, null); setDraft(null); }
+      return;
+    }
+    const next: BotDraft = { id, botId: gameBotRef.current, color: boardColor, moves: ucis,
+      timeIndex: gameTimeControlRef.current, hints: allowHints, takebacks: allowTakebacks,
+      hintsUsed: assistance.current.hints, takebacksUsed: assistance.current.takebacks,
+      whiteMs, blackMs, startedAt: gameStartedAtRef.current };
+    if (saveBotDraft(owner, next)) setDraft(next);
+  }, [isBotMode, started, owner, game, fen, outcome, boardColor, whiteMs, blackMs, allowHints, allowTakebacks, hintText, gameSerial]);
   const termReason = resignedBy ? 'resignation' : timeoutLoser ? localTimeoutResult(game, timeoutLoser).reason : (boardTermination(game)?.reason ?? 'draw');
 
   const topIsWhite = flipped;
@@ -538,9 +612,9 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
                 onSelect={setSelectedBotId} stars={stars} disabled={started && !isGameOver} />
             </div>
             <div className="chip-row">
-              {(['w', 'b'] as const).map((c) => (
+              {(['w', 'b', 'random'] as const).map((c) => (
                 <button key={c} type="button" className={`chip ${playerColor === c ? 'active' : ''}`} onClick={() => setPlayerColor(c)} disabled={thinking || (started && !isGameOver)}>
-                  {c === 'w' ? 'Play White' : 'Play Black'}
+                  {c === 'w' ? 'Play White' : c === 'b' ? 'Play Black' : 'Play Random'}
                 </button>
               ))}
             </div>
@@ -569,8 +643,8 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
           </div>}
         </details>
 
-        <button className="btn btn-primary btn-block" onClick={startFreshGame} disabled={isBotMode&&!selectedBot}>
-          {started && game.history().length > 0 ? 'Restart Game' : isBotMode ? 'Play' : 'Start Game'}
+        <button className="btn btn-primary btn-block" onClick={() => startFreshGame(started)} disabled={isBotMode&&!selectedBot}>
+          {started && !isGameOver && (isBotMode || game.history().length > 0) ? 'Restart Game' : isBotMode ? draft?.botId === selectedBotId ? 'Resume Game' : 'Play' : 'Start Game'}
         </button>
 
         <VoiceChessStatus controls={controls}/>
@@ -642,7 +716,7 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
         pgnTimeControl={TIME_OPTIONS[gameTimeControlRef.current].seconds > 0 ? `${TIME_OPTIONS[gameTimeControlRef.current].seconds}+${TIME_OPTIONS[gameTimeControlRef.current].inc}` : '-'}
         analysisHref="/analysis"
         onClose={() => setResultOpen(false)}
-        onNewGame={startFreshGame}
+        onNewGame={() => startFreshGame(true)}
       />
     </div>
   );

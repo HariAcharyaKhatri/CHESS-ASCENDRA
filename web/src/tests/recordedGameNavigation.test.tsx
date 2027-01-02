@@ -4,6 +4,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { useMoveInspection } from '../chess/useMoveInspection';
 import { recordedTimeline } from '../pages/RecordedGamePage';
+import { moveStartFromFen } from '../chess/moveStart';
 
 function InspectionHarness() {
   const sans = useMemo(() => ['e4', 'e5', 'Nf3'], []);
@@ -26,6 +27,11 @@ describe('recorded game navigation', () => {
     fireEvent.click(screen.getByText('First move'));
     fireEvent.click(screen.getByText('Return'));
     expect(screen.getByText('live')).toBeTruthy();
+  });
+  it('preserves the starting move number and side for custom positions', () => {
+    expect(moveStartFromFen('7k/5Q2/6K1/8/8/8/8/8 b - - 0 42'))
+      .toEqual({ initialMoveNumber: 42, initialTurn: 'b' });
+    expect(moveStartFromFen(new Chess().fen())).toEqual({ initialMoveNumber: 1, initialTurn: 'w' });
   });
   it('replays recorded moves without requesting analysis', () => {
     const result = recordedTimeline({ moves: [{ uci: 'e2e4' }, { uci: 'e7e5' }], totalPlies: 2 });

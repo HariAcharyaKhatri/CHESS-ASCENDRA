@@ -1,3 +1,5 @@
+import 'dart:math';
+import '../../domain/models/local_bot_draft.dart';
 import 'package:dartchess/dartchess.dart' show Side;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -21,7 +23,17 @@ class _BotPickerScreenState extends ConsumerState<BotPickerScreen> {
   Map<String, int> _stars = {};
   int _loadGeneration = 0;
   @override
-  void initState() { super.initState(); _loadStars(); }
+  void initState() { super.initState(); _loadStars(); _loadDraft(); }
+  Future<void> _loadDraft() async {
+    final notifier = ref.read(appStateProvider.notifier);
+    final owner = notifier.localOwnerKey;
+    try {
+      final draft = await notifier.loadLocalBotDraft();
+      if (mounted && owner == notifier.localOwnerKey) setState(() { _draft = draft; _draftLoaded = true; });
+    } catch (_) {
+      if (mounted) setState(() { _draftLoaded = true; });
+    }
+  }
   Future<void> _loadStars() async {
     final generation = ++_loadGeneration;
     final notifier = ref.read(appStateProvider.notifier);
@@ -31,7 +43,10 @@ class _BotPickerScreenState extends ConsumerState<BotPickerScreen> {
       setState(() => _stars = stars);
     }
   }
-  bool _white = true;
+  String _colorChoice = 'white';
+  LocalBotDraft? _draft;
+  bool _draftLoaded = false;
+  bool _launching = false;
   bool _allowHints = true;
   bool _allowTakebacks = true;
   TimeControlPreset _time = TimeControlPreset.untimed;
@@ -67,7 +82,7 @@ class _BotPickerScreenState extends ConsumerState<BotPickerScreen> {
   String _greeting(LocalBotProfile bot) {
     if (bot.isInfinityBoss) return 'The final challenge. Ready to play?';
     if (bot.isGrandmaster && bot.peakLabel != null) {
-      return 'Peak classical ${bot.rating} (${bot.peakLabel}). Ready to play?';
+      return 'Peak classical ${bot.peakElo ?? bot.rating} (${bot.peakLabel}). Ready to play?';
     }
     return switch (bot.style) {
       'Tactical' => 'Watch out for tactics. Your move!',
@@ -80,15 +95,36 @@ class _BotPickerScreenState extends ConsumerState<BotPickerScreen> {
   }
 
   Future<void> _play() async {
+    if (_launching || !_draftLoaded) return;
+    setState(() => _launching = true);
+    final notifier = ref.read(appStateProvider.notifier);
+    final owner = notifier.localOwnerKey;
     final bot = localBotRoster[_selected].toBot();
-    await Navigator.of(context).push(MaterialPageRoute(
-      builder: (_) => GameplayScreen(config: GameplayConfig(
-        mode: GameModeType.botPractice, bot: bot, forcePracticeOnly: true,
-        timeControl: _time, playerSide: _white ? Side.white : Side.black,
-        practiceHints: _allowHints, practiceTakebacks: _allowTakebacks,
-      )),
-    ));
-    if (mounted) await _loadStars();
+    final resume = _draft?.botId == bot.id ? _draft : null;
+    try {
+      // Selecting a different bot does not discard anything until Play is pressed.
+      if (_draft != null && resume == null) await notifier.clearLocalBotDraft(owner, matchId: _draft!.id);
+      if (!mounted || owner != notifier.localOwnerKey) return;
+      final side = resume != null ? (resume.side == 'black' ? Side.black : Side.white)
+          : _colorChoice == 'random' ? (Random().nextBool() ? Side.white : Side.black)
+          : _colorChoice == 'black' ? Side.black : Side.white;
+      await Navigator.of(context).push(MaterialPageRoute(
+        builder: (_) => GameplayScreen(config: GameplayConfig(
+          mode: GameModeType.botPractice, bot: bot, forcePracticeOnly: true,
+          timeControl: resume?.time ?? _time, playerSide: side, resumeDraft: resume,
+          practiceHints: resume?.hints ?? _allowHints, practiceTakebacks: resume?.takebacks ?? _allowTakebacks,
+        )),
+      ));
+    } catch (_) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not prepare the game. Please try again.')));
+    } finally {
+      if (mounted) {
+        setState(() => _launching = false);
+        await _loadDraft();
+        await _loadStars();
+      }
+    }
   }
 
   void _options() {
@@ -112,8 +148,9 @@ class _BotPickerScreenState extends ConsumerState<BotPickerScreen> {
             ],
             const SizedBox(height: 12),
             Wrap(spacing: 8, children: [
-              ChoiceChip(label: const Text('White'), selected: _white, onSelected: (_) { setState(() => _white = true); refresh(() {}); }),
-              ChoiceChip(label: const Text('Black'), selected: !_white, onSelected: (_) { setState(() => _white = false); refresh(() {}); }),
+              for (final color in const ['white', 'black', 'random'])
+                ChoiceChip(label: Text('${color[0].toUpperCase()}${color.substring(1)}'),
+                  selected: _colorChoice == color, onSelected: (_) { setState(() => _colorChoice = color); refresh(() {}); }),
             ]),
             SwitchListTile(contentPadding: EdgeInsets.zero, title: const Text('Hints'),
               value: _allowHints, onChanged: (v) { setState(() => _allowHints = v); refresh(() {}); }),
@@ -232,13 +269,20 @@ class _BotPickerScreenState extends ConsumerState<BotPickerScreen> {
             Row(children: [
               Expanded(child: OutlinedButton.icon(onPressed: _options, icon: const Icon(Icons.tune), label: const Text('Options'))),
               const SizedBox(width: 8),
-              ChoiceChip(label: const Text('White'), selected: _white, onSelected: (_) => setState(() => _white = true)),
-              const SizedBox(width: 4),
-              ChoiceChip(label: const Text('Black'), selected: !_white, onSelected: (_) => setState(() => _white = false)),
+              PopupMenuButton<String>(
+                tooltip: 'Choose colour', initialValue: _colorChoice,
+                onSelected: (v) => setState(() => _colorChoice = v),
+                itemBuilder: (_) => [for (final c in const ['white', 'black', 'random'])
+                  PopupMenuItem(value: c, child: Text('${c[0].toUpperCase()}${c.substring(1)}'))],
+                child: Padding(padding: const EdgeInsets.all(12), child: Text(
+                  '${_colorChoice[0].toUpperCase()}${_colorChoice.substring(1)} ▾')),
+              ),
             ]),
             const SizedBox(height: 8),
             SizedBox(width: double.infinity, height: 48,
-              child: FilledButton(onPressed: _play, child: const Text('Play', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)))),
+              child: FilledButton(onPressed: _draftLoaded && !_launching ? _play : null,
+                child: Text(_draft?.botId == selected.toBot().id ? 'Resume Game' : 'Play',
+                  style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)))),
           ]),
         ),
       ])),

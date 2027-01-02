@@ -12,6 +12,7 @@ import '../../domain/analysis/game_review_service.dart';
 import '../../domain/chess/chess_game_controller.dart';
 import '../../domain/models/bot_model.dart';
 import '../../domain/models/local_bot_roster.dart';
+import '../../domain/models/local_bot_draft.dart';
 import '../../domain/models/bot_stars.dart';
 import '../../shared/widgets/local_bot_portrait.dart';
 import '../../domain/models/game_history_entry.dart';
@@ -71,6 +72,7 @@ class GameplayConfig {
   final bool forcePracticeOnly;
   final bool practiceHints;
   final bool practiceTakebacks;
+  final LocalBotDraft? resumeDraft;
   final Map<String, dynamic>? onlineAiOpponent;
   final WidgetBuilder? onlineNewGameBuilder;
   bool get isOnlineAi => onlineAiOpponent != null;
@@ -84,6 +86,7 @@ class GameplayConfig {
     this.forcePracticeOnly = false,
     this.practiceHints = true,
     this.practiceTakebacks = true,
+    this.resumeDraft,
     this.onlineAiOpponent,
     this.onlineNewGameBuilder,
   });
@@ -127,6 +130,10 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
   final Stopwatch _clockElapsed = Stopwatch();
   final List<({int white, int black})> _clockBeforeMove = [];
   bool _resigning = false;
+  bool _allowLeave = false;
+  bool _savingDraft = false;
+  bool get _isLocalBot => widget.config.isPractice && !widget.config.isOnlineAi && localBotForId(widget.config.bot?.id) != null;
+  bool get _canResumeLocal => _isLocalBot && widget.config.initialFen == null;
   int _whiteMs = 0;
   int _blackMs = 0;
   bool _checkingDrawOffer = false;
@@ -164,7 +171,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _initMatch();
+    _initMatch(resume: widget.config.resumeDraft);
     // Phase 3: NEVER auto-initialize or activate Voice Chess on game start!
     // Every new game starts with mic OFF, recognition OFF, and voice TTS silent.
   }
@@ -236,7 +243,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
           },
           onResign: () => unawaited(_resignCurrentGame()),
           onUndo: _undo,
-          onRestart: () => setState(_initMatch),
+          onRestart: () => _restartMatch(),
         ),
       ).whenComplete(() => _creatingVoice = false);
       if (!mounted) {
@@ -284,7 +291,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     await _toggleVoicePanel();
   }
 
-  void _initMatch() {
+  void _initMatch({LocalBotDraft? resume}) {
     AppUpdateService.setActiveGame(true, owner: this);
     _voice?.deactivateSession();
     _showVoicePanel = false;
@@ -310,11 +317,31 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       allowUndo: widget.config.allowUndo,
       allowHints: widget.config.allowHints,
     );
+    if (resume != null && _isLocalBot && resume.botId == widget.config.bot?.id) {
+      final replay = ChessGameController(allowUndo: widget.config.allowUndo, allowHints: widget.config.allowHints);
+      var valid = true;
+      for (final uci in resume.moves) {
+        if (!replay.playUci(uci)) { valid = false; break; }
+      }
+      if (valid && !replay.isGameOver) {
+        _game = replay;
+        _matchId = resume.id;
+        _resumedSide = resume.side == 'black' ? Side.black : Side.white;
+        _localMatchStartedAt = DateTime.parse(resume.startedAt).toUtc();
+        _botHints = resume.hintsUsed;
+        _botTakebacks = resume.takebacksUsed;
+      }
+    }
     _flipped = _playerSide == Side.black;
     _whiteMs = widget.config.timeControl.initialSeconds * 1000;
     _blackMs = widget.config.timeControl.initialSeconds * 1000;
     _clockElapsed..reset()..start();
     _clockBeforeMove.clear();
+    if (resume != null && _matchId == resume.id && _isLocalBot) {
+      _whiteMs = resume.whiteMs;
+      _blackMs = resume.blackMs;
+      _clockBeforeMove.addAll(resume.clockHistory);
+    }
     _checkingDrawOffer = false;
     _lowTimeWarnedWhite = false;
     _lowTimeWarnedBlack = false;
@@ -455,6 +482,53 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
         unawaited(_triggerBotMove());
       } else {
         _voice?.onTurnChanged();
+      }
+    }
+  }
+
+  void _restartMatch() {
+    if (_canResumeLocal) {
+      final owner = _matchOwner, id = _matchId;
+      unawaited(ref.read(appStateProvider.notifier).clearLocalBotDraft(owner, matchId: id));
+    }
+    setState(_initMatch);
+  }
+
+  Future<void> _leaveLocalGame() async {
+    if (_savingDraft || !mounted) return;
+    if (!_canResumeLocal || _game.isGameOver) {
+      Navigator.of(context).pop();
+      return;
+    }
+    setState(() => _savingDraft = true);
+    final notifier = ref.read(appStateProvider.notifier);
+    final owner = _matchOwner;
+    try {
+      _settleClock();
+      if (_game.isGameOver) {
+        setState(() {});
+        unawaited(_handleGameFinished());
+        return;
+      }
+      final draft = LocalBotDraft(id: _matchId, botId: widget.config.bot!.id,
+        side: _playerSide == Side.white ? 'white' : 'black',
+        startedAt: _localMatchStartedAt.toIso8601String(), moves: _game.uciMoves,
+        time: widget.config.timeControl, hints: widget.config.practiceHints,
+        takebacks: widget.config.practiceTakebacks, whiteMs: _whiteMs, blackMs: _blackMs,
+        hintsUsed: _botHints, takebacksUsed: _botTakebacks, clockHistory: List.of(_clockBeforeMove));
+      await notifier.saveLocalBotDraft(owner, draft);
+      if (!mounted) return;
+      setState(() => _allowLeave = true);
+      Navigator.of(context).pop();
+    } catch (_) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not save this game. Please try again.')));
+    } finally {
+      if (mounted) {
+        setState(() => _savingDraft = false);
+        if (!_allowLeave && !_aiThinking && !_game.isGameOver && _game.turn != _playerSide) {
+          unawaited(_triggerBotMove());
+        }
       }
     }
   }
@@ -750,6 +824,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     final move = await _ai.pickMove(
       fen: _game.fen,
       uciHistory: _game.uciMoves,
+      sanHistory: _game.moves.map((m) => m.san).toList(),
       bot: bot,
       initialFen: _game.initialFen,
       depthCapOverride: bot.targetElo >= 2200 ? depthCap.clamp(2, 3) : null,
@@ -758,6 +833,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
           ? (_game.turn == Side.white ? _whiteMs : _blackMs) : null,
     );
     if (!mounted || _matchId != generation || _game.isGameOver || _game.fen != startingFen) return;
+    if (_savingDraft) { _aiThinking = false; return; }
     _settleClock();
     if (_game.isGameOver) { setState(() => _aiThinking = false); _handleGameFinished(); return; }
     if (move != null) {
@@ -804,7 +880,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       simulateHumanDelay: false,
     );
     if (!mounted || move == null || _game.fen != hintFen || _game.isGameOver) return;
-    setState(() { _botHints++; _hintText = 'Practice Hint: ${move.san} (${move.uci})'; });
+    setState(() { _botHints++; _hintText = 'Hint: ${move.san} (${move.uci})'; });
   }
 
   void _undo() {
@@ -979,6 +1055,9 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     _clockTimer?.cancel();
     _clockElapsed.stop();
     final finishingMatchId = _matchId;
+    if (_isLocalBot) {
+      unawaited(ref.read(appStateProvider.notifier).clearLocalBotDraft(_matchOwner, matchId: _matchId));
+    }
     final localBot = localBotForId(widget.config.bot?.id);
     if (widget.config.isPractice && !widget.config.isOnlineAi && localBot != null &&
         widget.config.initialFen == null) {
@@ -1343,7 +1422,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       matchOwner: _matchOwner,
       playerSide: widget.config.isPassAndPlay ? null : _playerSide,
       newGameLabel: 'New ${widget.config.timeControl.label}',
-      onRematch: () => setState(_initMatch),
+      onRematch: () => _restartMatch(),
       rematchLabel: resultData.isCampaign && resultData.isVictory != true ? 'Retry' : 'Rematch',
       continueLabel: _lastHasNewJump ? 'Next Opponent' : 'Kingdom Map',
       onContinue: resultData.isCampaign ? () => Navigator.pushReplacement(context,
@@ -1354,7 +1433,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
         if (builder != null) {
           Navigator.pushReplacement(context, MaterialPageRoute(builder: builder));
         } else {
-          setState(_initMatch);
+          _restartMatch();
         }
       },
       onReturnHome: () => Navigator.of(context).popUntil((r) => r.isFirst),
@@ -1381,14 +1460,14 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       return GameReplayScreen(key: ValueKey('finished-${completed.id}'),
         entry: entry, owner: _matchOwner, startAtEnd: true, initialFlipped: _flipped,
         onReview: (_) => _openCompletedReview(), onResult: _openResultModal,
-        onRematch: () => setState(_initMatch),
+        onRematch: () => _restartMatch(),
         onUndo: widget.config.allowUndo ? _undo : null,
         onNewGame: () {
           final builder = widget.config.onlineNewGameBuilder;
           if (builder != null) {
             Navigator.pushReplacement(context, MaterialPageRoute(builder: builder));
           } else {
-            setState(_initMatch);
+            _restartMatch();
           }
         });
     }
@@ -1423,9 +1502,9 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
         widget.config.isPassAndPlay ? (side == Side.white ? 'White Player' : 'Black Player') :
         _matchPlayerName;
 
-    return Scaffold(
+    final scaffold = Scaffold(
       appBar: AppBar(
-        title: Text(
+        title: _isLocalBot ? null : Text(
           widget.config.isOnlineAi
               ? '${widget.config.timeControl.label} • Match'
               : widget.config.bot != null
@@ -1435,28 +1514,52 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
                   : 'Match',
         ),
         actions: [
-          if (_voiceEligible)
+          if (_voiceEligible || _isLocalBot)
             IconButton(
-              tooltip: _showVoicePanel ? 'Hide Voice Controls' : 'Show Voice Controls',
+              tooltip: !_voiceEligible ? 'Voice is available for untimed or longer games'
+                : _showVoicePanel ? 'Hide Voice Controls' : 'Show Voice Controls',
               icon: Icon(
                 _showVoicePanel ? Icons.mic : Icons.mic_off_outlined,
                 size: 20,
                 color: _showVoicePanel ? AscendraColors.success : null,
               ),
-              onPressed: _toggleVoicePanel,
+              onPressed: _voiceEligible ? _toggleVoicePanel : () {
+                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                  content: Text('Voice controls are unavailable for this time control.')));
+              },
             ),
-          if (!widget.config.isPassAndPlay && !widget.config.isOnlineAi && (widget.config.isPractice || (gate != null && gate.isPracticeOnly) ||
+          if (!_isLocalBot && !widget.config.isPassAndPlay && !widget.config.isOnlineAi && (widget.config.isPractice || (gate != null && gate.isPracticeOnly) ||
               (!app.isGuest && !_serverAuthoritativeActive && !_serverStarting)))
             _ModeBadge('PRACTICE ONLY', AscendraColors.warning)
           else if (widget.config.isRewardEligibleConquest)
             _ModeBadge('CONQUEST', AscendraColors.gold),
+          if (_isLocalBot)
+            PopupMenuButton<String>(
+              tooltip: 'Game options',
+              onSelected: (action) {
+                switch (action) {
+                  case 'flip': setState(() => _flipped = !_flipped); break;
+                  case 'undo': _undo(); break;
+                  case 'hint': _showHint(); break;
+                  case 'restart': _restartMatch(); break;
+                  case 'resign': _confirmResign(); break;
+                }
+              },
+              itemBuilder: (_) => [
+                const PopupMenuItem(value: 'flip', child: Text('Flip board')),
+                if (widget.config.allowUndo) const PopupMenuItem(value: 'undo', child: Text('Take back')),
+                if (widget.config.allowHints) const PopupMenuItem(value: 'hint', child: Text('Hint')),
+                const PopupMenuItem(value: 'restart', child: Text('Restart')),
+                const PopupMenuItem(value: 'resign', child: Text('Resign')),
+              ],
+            ),
         ],
       ),
       body: SafeArea(
         child: Column(
           children: [
             // Chess.com-style compact move strip at the TOP directly under AppBar
-            TopMoveStrip(
+            if (!_isLocalBot) TopMoveStrip(
               moves: _game.moves,
               labelAt: _game.moveLabelAt,
               activeIndex: _inspection == null ? _game.moves.length - 1 : _inspection!.moves.length - 1,
@@ -1516,7 +1619,30 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
               child: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  _PlayerBar(
+                  if (_isLocalBot) Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                      LocalBotPortrait(seed: localBotForId(widget.config.bot!.id)!.avatarSeed,
+                        assetPath: localBotForId(widget.config.bot!.id)!.avatarAsset, size: 46),
+                      const SizedBox(width: 9),
+                      Expanded(child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                        decoration: BoxDecoration(color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                          borderRadius: const BorderRadius.only(topLeft: Radius.circular(16),
+                            topRight: Radius.circular(16), bottomRight: Radius.circular(16), bottomLeft: Radius.circular(4))),
+                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                          Text('${widget.config.bot!.kingName} · $_opponentRatingLabel',
+                            maxLines: 1, overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700,
+                              color: Theme.of(context).colorScheme.onSurfaceVariant)),
+                          const SizedBox(height: 3),
+                          Text(_botDialogue(), maxLines: 3, overflow: TextOverflow.ellipsis,
+                            style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontWeight: FontWeight.w600)),
+                        ]),
+                      )),
+                    ]),
+                  ),
+                  if (!_isLocalBot || !topIsBot) _PlayerBar(
                     name: playerName(topSide, topIsBot),
                     avatarUrl: topIsBot ? null : myAvatarUrl,
                     subtitle: _aiThinking && topIsBot && _game.turn == topSide
@@ -1619,7 +1745,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
                         : ListenableBuilder(listenable: v, builder: (_, _) => buildBoard());
                   }(),
                   ),
-                  _PlayerBar(
+                  if (!_isLocalBot || !bottomIsBot) _PlayerBar(
                     name: playerName(bottomSide, bottomIsBot),
                     avatarUrl: bottomIsBot ? null : myAvatarUrl,
                     subtitle: _aiThinking && bottomIsBot && _game.turn == bottomSide
@@ -1652,6 +1778,13 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
                   ),
                 ],
               ),
+            ),
+            if (_isLocalBot) _LocalMoveNavigator(
+              moves: _game.moves, activePly: _inspection?.moves.length ?? _game.moves.length,
+              onSelect: (ply) {
+                _voice?.deactivateSession();
+                setState(() => _inspection = ply >= _game.moves.length ? null : _game.copyAtPly(ply));
+              },
             ),
             if (_game.pendingDrawOfferBy != null && widget.config.isPassAndPlay && !_game.isGameOver)
               Container(
@@ -1712,7 +1845,15 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
                       onReview: _lastCompletedSummary?.uciMoves.isNotEmpty == true ? _openCompletedReview : null,
                       onAnalysis: _lastCompletedSummary?.uciMoves.isNotEmpty == true ? _openCompletedAnalysis : null,
                     )
-                  : Row(
+                  : _isLocalBot ? Row(
+                mainAxisAlignment: MainAxisAlignment.spaceAround,
+                children: [
+                  _ActionIconButton(icon: Icons.more_horiz, label: 'Options', onTap: _showLocalOptions),
+                  _ActionIconButton(icon: Icons.flag_outlined, label: 'Resign', onTap: _confirmResign),
+                  if (widget.config.allowHints) _ActionIconButton(icon: Icons.lightbulb_outline, label: 'Hint', onTap: _showHint),
+                  if (widget.config.allowUndo) _ActionIconButton(icon: Icons.undo, label: 'Undo', onTap: _undo),
+                ],
+              ) : Row(
                 mainAxisAlignment: MainAxisAlignment.spaceAround,
                 children: [
                   _ActionIconButton(icon: Icons.flip, label: 'Flip', onTap: () => setState(() => _flipped = !_flipped)),
@@ -1768,7 +1909,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
                       onTap: _handleOfferDraw,
                     ),
                   if (!widget.config.isOnlineAi && (widget.config.isPractice || widget.config.isPassAndPlay))
-                    _ActionIconButton(icon: Icons.refresh, label: 'Restart', onTap: () => setState(_initMatch)),
+                    _ActionIconButton(icon: Icons.refresh, label: 'Restart', onTap: () => _restartMatch()),
                   _ActionIconButton(icon: Icons.flag_outlined, label: 'Resign', color: AscendraColors.danger, onTap: _confirmResign),
                 ],
               ),
@@ -1777,6 +1918,87 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
         ),
       ),
     );
+    return _canResumeLocal ? PopScope(
+      canPop: _allowLeave,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) unawaited(_leaveLocalGame());
+      },
+      child: scaffold,
+    ) : scaffold;
+  }
+
+  String _botDialogue() {
+    final bot = localBotForId(widget.config.bot?.id);
+    final ply = _game.moves.length;
+    if (ply == 0) return switch (bot?.style) {
+      'Tactical' || 'Aggressive' => 'Ready for a sharp game?',
+      'Defensive' => 'Let’s see how you break through.',
+      'Positional' => 'Small advantages matter. Your move.',
+      'Gambit-oriented' => 'Shall we try something bold?',
+      _ => 'Ready to play? Your move.',
+    };
+    if (_game.isGameOver) return 'Good game.';
+    final last = _game.lastMove;
+    if (last?.capturedRole != null) return 'That exchange changes the position.';
+    if (_game.isCheck) return 'The king is in check.';
+    if (last?.isCastle == true) return 'The king has found a safer home.';
+    if (ply == 1) return 'An interesting first move. Let’s see the reply.';
+    if (ply <= 4) return 'The opening is taking shape.';
+    if (ply <= 12) return 'Development and central control matter here.';
+    if (_materialScore(Side.white) + _materialScore(Side.black) <= 24) {
+      return 'The endgame rewards active kings and precise moves.';
+    }
+    return switch (bot?.style) {
+      'Tactical' || 'Aggressive' => 'Watch the tactical chances.',
+      'Defensive' => 'King safety is important here.',
+      'Positional' => 'Let’s improve the pieces.',
+      _ => 'There are a few ideas in this position.',
+    };
+  }
+
+  void _showLocalOptions() {
+    showModalBottomSheet<void>(context: context, builder: (ctx) => SafeArea(
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        ListTile(leading: const Icon(Icons.flip), title: const Text('Flip board'),
+          onTap: () { Navigator.pop(ctx); setState(() => _flipped = !_flipped); }),
+        if (widget.config.allowUndo) ListTile(leading: const Icon(Icons.undo), title: const Text('Take back'),
+          onTap: () { Navigator.pop(ctx); _undo(); }),
+        if (widget.config.allowHints) ListTile(leading: const Icon(Icons.lightbulb_outline), title: const Text('Hint'),
+          onTap: () { Navigator.pop(ctx); _showHint(); }),
+        ListTile(leading: const Icon(Icons.refresh), title: const Text('Restart'),
+          onTap: () { Navigator.pop(ctx); _restartMatch(); }),
+        ListTile(leading: const Icon(Icons.flag_outlined), title: const Text('Resign'),
+          onTap: () { Navigator.pop(ctx); _confirmResign(); }),
+      ]),
+    ));
+  }
+}
+
+/// Compact paired notation with explicit navigation. Inspecting never mutates
+/// the live board, clock, or the bot's pending reply.
+class _LocalMoveNavigator extends StatelessWidget {
+  final List<MoveRecord> moves;
+  final int activePly;
+  final ValueChanged<int> onSelect;
+  const _LocalMoveNavigator({required this.moves, required this.activePly, required this.onSelect});
+
+  @override
+  Widget build(BuildContext context) {
+    final pair = activePly == 0 ? 0 : (activePly - 1) ~/ 2;
+    final white = pair * 2, black = white + 1;
+    Widget move(int index) => TextButton(
+      onPressed: index < moves.length ? () => onSelect(index + 1) : null,
+      child: Text(index < moves.length ? moves[index].san : '—',
+        style: TextStyle(fontWeight: activePly == index + 1 ? FontWeight.w800 : FontWeight.w500)),
+    );
+    return Row(mainAxisAlignment: MainAxisAlignment.spaceAround, children: [
+      IconButton(tooltip: 'Previous move', onPressed: activePly > 0 ? () => onSelect(activePly - 1) : null,
+        icon: const Icon(Icons.chevron_left)),
+      Text('${pair + 1}.', style: Theme.of(context).textTheme.bodyMedium),
+      move(white), move(black),
+      IconButton(tooltip: 'Next move', onPressed: activePly < moves.length ? () => onSelect(activePly + 1) : null,
+        icon: const Icon(Icons.chevron_right)),
+    ]);
   }
 }
 

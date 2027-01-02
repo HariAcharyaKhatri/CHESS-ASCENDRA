@@ -1,3 +1,4 @@
+import { readLocalBotHistory } from '../utils/localBotGames';
 import { changedProfileFields } from '../utils/profileChanges';
 import '../styles/gameplay-phase12.css';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -699,11 +700,23 @@ export const GameHistoryPage: React.FC = () => {
     return () => { disposed = true; };
   }, [user?.id, opponentType, timeCategory, rated, result, page, retry]);
 
+  const localRows = readLocalBotHistory(user?.id ?? 'guest').filter(row => {
+    if (opponentType === 'human' || rated === 'true') return false;
+    if (timeCategory !== 'all' && row.timeCategory !== timeCategory) return false;
+    if (result !== 'all') {
+      const playerWhite = !row.participants?.white?.isAi;
+      const relative = row.outcome === 'draw' ? 'draw'
+        : (row.outcome === 'white_win') === playerWhite ? 'win' : 'loss';
+      if (relative !== result) return false;
+    }
+    return true;
+  });
   if (!user) {
     return (
       <div className="card" style={{ maxWidth: 460, margin: '24px auto', textAlign: 'center' }}>
         <h2 style={{ marginTop: 0 }}>Game History</h2>
         <p className="secondary small">Sign in to inspect your synchronized game history.</p>
+        {localRows.length > 0 && <GameHistoryTable matches={localRows} />}
         <Link to="/login" className="btn btn-primary">Sign In</Link>
       </div>
     );
@@ -744,6 +757,8 @@ export const GameHistoryPage: React.FC = () => {
       </div>
       {visibleError && <div className="notice notice-error" role="alert" style={{ marginBottom: 10 }}>{visibleError} <button className="btn btn-sm" onClick={() => setRetry(n=>n+1)}>Retry</button></div>}
       <div className="card card-tight">
+        {localRows.length > 0 && <section><h3>Offline bot games · this device</h3>
+          <GameHistoryTable matches={localRows} viewerUserId={user.id} /></section>}
         {loading ? <div className="small muted" role="status" style={{ padding: 20 }}>Loading games…</div> : visibleError ? null : <GameHistoryTable matches={matches} viewerUserId={user.id} emptyText="No games match those filters." />}
         <div className="chip-row" style={{ justifyContent: 'space-between', padding: 12 }}>
           <button className="btn btn-sm" disabled={loading || Boolean(visibleError) || page <= 1} onClick={() => setPage(p => p - 1)}>Previous</button>

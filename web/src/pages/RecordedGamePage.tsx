@@ -6,6 +6,8 @@ import { MoveList } from '../components/MoveList';
 import { apiRequest } from '../services/api';
 import { useAuth } from '../services/authContext';
 import { parsePgnGame } from '../chess/pgnBatch';
+import { localBotHistoryMatch } from '../utils/localBotGames';
+import { moveStartFromFen } from '../chess/moveStart';
 
 export function recordedTimeline(match: any): { fens: string[]; sans: string[] } {
   const initial = match.initialFen || new Chess().fen();
@@ -40,7 +42,11 @@ export function RecordedGamePage() {
   useEffect(() => {
     let active = true;
     setData(null); setError('');
-    apiRequest<any>(`/api/v1/matches/${encodeURIComponent(matchId)}`).then(match => {
+    const local = matchId.startsWith('local-game-') ? localBotHistoryMatch(user?.id ?? 'guest', matchId) : undefined;
+    const request = matchId.startsWith('local-game-')
+      ? local ? Promise.resolve(local) : Promise.reject(new Error('Local game not found on this device.'))
+      : apiRequest<any>(`/api/v1/matches/${encodeURIComponent(matchId)}`);
+    request.then(match => {
       if (!active) return;
       if (match.status !== 'completed') throw new Error('This game is not completed.');
       const timeline = recordedTimeline(match);
@@ -61,7 +67,7 @@ export function RecordedGamePage() {
       <div className="player-name">{flipped ? (match.participants?.white?.displayName ?? 'White') : (match.participants?.black?.displayName ?? 'Black')} · {flipped ? 'White' : 'Black'}</div>
     </div>
     <div className="side-panel">
-      <MoveList moves={moves} selectedPly={ply} onSelectPly={setPly} />
+      <MoveList moves={moves} {...moveStartFromFen(fens[0])} selectedPly={ply} onSelectPly={setPly} />
       <div className="chip-row">
         <button className="btn" disabled={!ply} onClick={() => setPly(0)}>Start</button>
         <button className="btn" disabled={!ply} onClick={() => setPly(p => p - 1)}>Previous</button>

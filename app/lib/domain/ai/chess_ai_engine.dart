@@ -6,6 +6,8 @@ import 'package:flutter/foundation.dart';
 import 'package:multistockfish/multistockfish.dart';
 import '../chess/chess_game_controller.dart';
 import '../models/bot_model.dart';
+import '../models/local_bot_roster.dart';
+import 'gm_repertoire.dart';
 
 class EngineMoveSuggestion {
   final String uci;
@@ -387,6 +389,53 @@ class SharedStockfishService {
 /// Real Stockfish Light UCI adapter powered by `SharedStockfishService` (GPL-3.0).
 /// Uses `UCI_LimitStrength` + `UCI_Elo` (no `Skill Level`) for bots >= 1320 Elo,
 /// and unlimited `go movetime 1000` for the top bot (Aetherion 3200).
+/// Style is a tie-breaker among near-best legal engine lines, never a substitute
+/// for tactical evaluation. Mate and uncertain/bounded lines retain engine best.
+String selectGmStyleMove(Position pos, StockfishSearchResult result, String style) {
+  final lines = result.lines.where((l) => !l.isBound && !l.isMate && l.pvUci.isNotEmpty).toList();
+  if (lines.isEmpty || result.lines.any((l) => l.isMate)) return result.bestMoveUci;
+  final best = lines.where((l) => l.multipv == 1 && l.pvUci.first == result.bestMoveUci).firstOrNull;
+  if (best == null) return result.bestMoveUci;
+  var choice = result.bestMoveUci;
+  double bestScore = best.scoreCp.toDouble();
+  final material = Square.values.where((sq) {
+    final p = pos.board.pieceAt(sq);
+    return p != null && p.role != Role.pawn && p.role != Role.king;
+  }).length;
+  for (final line in lines) {
+    if (line.depth != best.depth || best.scoreCp - line.scoreCp > 25) continue;
+    try {
+      final raw = NormalMove.fromUci(line.pvUci.first);
+      final move = pos.normalizeMove(raw);
+      if (move is! NormalMove || !pos.isLegal(move)) continue;
+      final (next, san) = pos.makeSan(move);
+      final piece = pos.board.pieceAt(move.from);
+      double bonus = 0;
+      if (style == 'Tactical' || style == 'Aggressive' || style == 'Gambit-oriented') {
+        if (san.contains('+') || san.contains('#')) bonus += 5;
+        if (san.contains('x')) bonus += 4;
+      }
+      if (style == 'Defensive' && san.startsWith('O-O')) bonus += 5;
+      if (style == 'Positional' && (piece?.role == Role.knight || piece?.role == Role.bishop) &&
+          const {'c3','d4','e4','f3','c6','d5','e5','f6'}.contains(move.to.name)) bonus += 3;
+      if (style == 'Endgame specialist' && material <= 4 && piece?.role == Role.pawn) {
+        final advance = (move.to.rank.value - move.from.rank.value) * (pos.turn == Side.white ? 1 : -1);
+        if (advance > 0) bonus += 4;
+      }
+      if (material <= 4 && piece?.role == Role.king) {
+        final king = next.board.kingOf(pos.turn);
+        if (king != null) {
+          final file = king.file.value, rank = king.rank.value;
+          bonus += (7 - ((file - 3.5).abs() + (rank - 3.5).abs())).toDouble() * 2;
+        }
+      }
+      final score = line.scoreCp + bonus;
+      if (score > bestScore) { bestScore = score; choice = line.pvUci.first; }
+    } catch (_) { /* Never return an invalid engine line. */ }
+  }
+  return choice;
+}
+
 class StockfishUciAdapter implements ChessAiEngine {
   static const int minStockfishElo = 1320;
   static const int topBotElo = 3200;
@@ -416,7 +465,7 @@ class StockfishUciAdapter implements ChessAiEngine {
       'uci',
       'setoption name Threads value 1',
       'setoption name Hash value 32',
-      'setoption name MultiPV value 1',
+      'setoption name MultiPV value ${localBotForId(bot.id)?.isGrandmaster == true ? 3 : 1}',
     ];
     if (isTopBot) {
       cmds.add('setoption name UCI_LimitStrength value false');
@@ -475,7 +524,11 @@ class StockfishUciAdapter implements ChessAiEngine {
     if (res == null) return null;
 
     final pos = Chess.fromSetup(Setup.parseFen(fen));
-    final raw = NormalMove.fromUci(res.bestMoveUci);
+    final local = localBotForId(bot.id);
+    final chosen = local?.isGrandmaster == true
+        ? selectGmStyleMove(pos, res, local!.style)
+        : res.bestMoveUci;
+    final raw = NormalMove.fromUci(chosen);
     final normalized = pos.normalizeMove(raw);
     if (normalized is! NormalMove || !pos.isLegal(normalized)) {
       debugPrint('[Stockfish] Returned illegal move "${res.bestMoveUci}" for $fen; falling back.');
@@ -583,13 +636,23 @@ class HybridChessAiOrchestrator {
     required BotEntry bot,
     String? initialFen,
     int? depthCapOverride,
+    List<String>? sanHistory,
     bool simulateHumanDelay = true,
     int? remainingClockMs,
   }) async {
     final thinking = Stopwatch()..start();
     EngineMoveSuggestion? suggestion;
+    final local = localBotForId(bot.id);
+    if (local?.isGrandmaster == true && sanHistory != null && initialFen != null) {
+      final book = await GmRepertoire.choose(profile: local!, fen: fen,
+          initialFen: initialFen, sanHistory: sanHistory);
+      if (book != null) {
+        suggestion = EngineMoveSuggestion(uci: book.uci, san: book.san,
+            evalCentipawns: 0, simulatedThinkMs: 600, source: 'gm_observed_book');
+      }
+    }
 
-    if (bot.targetElo >= StockfishUciAdapter.minStockfishElo) {
+    if (suggestion == null && bot.targetElo >= StockfishUciAdapter.minStockfishElo) {
       suggestion = await stockfishAdapter.chooseMove(
         fen: fen,
         uciHistory: uciHistory,
