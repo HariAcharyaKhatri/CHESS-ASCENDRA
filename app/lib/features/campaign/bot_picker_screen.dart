@@ -116,8 +116,10 @@ class _BotPickerScreenState extends ConsumerState<BotPickerScreen> {
         )),
       ));
     } catch (_) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Could not prepare the game. Please try again.')));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not prepare the game. Please try again.')));
+      }
     } finally {
       if (mounted) {
         setState(() => _launching = false);

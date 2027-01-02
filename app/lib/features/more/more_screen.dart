@@ -426,9 +426,7 @@ class AboutAscendraScreen extends StatelessWidget {
               subtitle: const Text('Lichess broadcast database · CC BY-SA 4.0'),
               onTap: () => showDialog<void>(context: context, builder: (ctx) => AlertDialog(
                 title: const Text('Opening repertoire credits'),
-                content: const Text('Opening frequencies are adapted from the Lichess broadcast database (database.lichess.org/broadcast/), licensed CC BY-SA 4.0. Games were filtered, deduplicated and aggregated by player and colour.
-
-creativecommons.org/licenses/by-sa/4.0/'),
+                content: const Text('Opening frequencies are adapted from the Lichess broadcast database (database.lichess.org/broadcast/), licensed CC BY-SA 4.0. Games were filtered, deduplicated and aggregated by player and colour.\n\ncreativecommons.org/licenses/by-sa/4.0/'),
                 actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close'))],
               )),
             ),

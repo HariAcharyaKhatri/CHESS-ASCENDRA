@@ -32,7 +32,9 @@ class LocalBotDraft {
       final side = j['side'] as String;
       final moves = List<String>.from(j['moves'] as List);
       if (!['white', 'black'].contains(side) || moves.length > 2000 ||
-          moves.any((m) => !RegExp(r'^[a-h][1-8][a-h][1-8][qrbn]?$').hasMatch(m))) return null;
+          moves.any((m) => !RegExp(r'^[a-h][1-8][a-h][1-8][qrbn]?$').hasMatch(m))) {
+        return null;
+      }
       final initial = t['initial'] as int, increment = t['increment'] as int;
       if (initial < 0 || initial > 86400 || increment < 0 || increment > 3600) return null;
       final category = TimeCategory.values.byName(t['category'] as String);

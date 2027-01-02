@@ -417,7 +417,9 @@ String selectGmStyleMove(Position pos, StockfishSearchResult result, String styl
       }
       if (style == 'Defensive' && san.startsWith('O-O')) bonus += 5;
       if (style == 'Positional' && (piece?.role == Role.knight || piece?.role == Role.bishop) &&
-          const {'c3','d4','e4','f3','c6','d5','e5','f6'}.contains(move.to.name)) bonus += 3;
+          const {'c3','d4','e4','f3','c6','d5','e5','f6'}.contains(move.to.name)) {
+        bonus += 3;
+      }
       if (style == 'Endgame specialist' && material <= 4 && piece?.role == Role.pawn) {
         final advance = (move.to.rank.value - move.from.rank.value) * (pos.turn == Side.white ? 1 : -1);
         if (advance > 0) bonus += 4;

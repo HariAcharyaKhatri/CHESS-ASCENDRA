@@ -521,8 +521,10 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       setState(() => _allowLeave = true);
       Navigator.of(context).pop();
     } catch (_) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Could not save this game. Please try again.')));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not save this game. Please try again.')));
+      }
     } finally {
       if (mounted) {
         setState(() => _savingDraft = false);
@@ -1930,13 +1932,15 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
   String _botDialogue() {
     final bot = localBotForId(widget.config.bot?.id);
     final ply = _game.moves.length;
-    if (ply == 0) return switch (bot?.style) {
+    if (ply == 0) {
+      return switch (bot?.style) {
       'Tactical' || 'Aggressive' => 'Ready for a sharp game?',
       'Defensive' => 'Let’s see how you break through.',
       'Positional' => 'Small advantages matter. Your move.',
       'Gambit-oriented' => 'Shall we try something bold?',
       _ => 'Ready to play? Your move.',
-    };
+      };
+    }
     if (_game.isGameOver) return 'Good game.';
     final last = _game.lastMove;
     if (last?.capturedRole != null) return 'That exchange changes the position.';
