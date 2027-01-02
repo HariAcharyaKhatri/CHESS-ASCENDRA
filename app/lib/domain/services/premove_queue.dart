@@ -130,3 +130,34 @@ class PremoveQueue {
     return board.removePieceAt(move.from).setPieceAt(move.to, placed);
   }
 }
+
+/// A full snapshot can arrive before match:moved (or as a duplicate). Only a
+/// verified, contiguous opponent ply may consume a queued move.
+enum PremoveSnapshotAction { keep, consume, confirmPending, clear }
+
+PremoveSnapshotAction classifyPremoveSnapshot({
+  required bool syncing,
+  required bool active,
+  required bool samePosition,
+  required bool extendsOnePly,
+  required Side previousTurn,
+  required Side currentTurn,
+  required Side mySide,
+  required int previousPly,
+  required int? pendingPly,
+  required bool pendingPositionMatches,
+}) {
+  if (syncing || !active) return PremoveSnapshotAction.clear;
+  if (pendingPly != null) {
+    if (samePosition && pendingPly == previousPly) return PremoveSnapshotAction.keep;
+    if (extendsOnePly && pendingPly == previousPly && pendingPositionMatches) {
+      return PremoveSnapshotAction.confirmPending;
+    }
+    return PremoveSnapshotAction.clear;
+  }
+  if (samePosition) return PremoveSnapshotAction.keep;
+  if (extendsOnePly && previousTurn != mySide && currentTurn == mySide) {
+    return PremoveSnapshotAction.consume;
+  }
+  return PremoveSnapshotAction.clear;
+}

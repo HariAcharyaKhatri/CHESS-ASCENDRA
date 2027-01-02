@@ -11,6 +11,8 @@ import '../../domain/ai/chess_ai_engine.dart';
 import '../../domain/ai/bot_think_policy.dart';
 import '../../domain/analysis/game_review_service.dart';
 import '../../domain/chess/chess_game_controller.dart';
+import '../../domain/services/premove_queue.dart';
+import '../profile/settings_theme_picker.dart';
 import '../../domain/models/bot_model.dart';
 import '../../domain/models/local_bot_roster.dart';
 import '../../domain/models/local_bot_draft.dart';
@@ -28,7 +30,7 @@ import '../../domain/voice/voice_session_controller.dart';
 import '../../shared/widgets/ascendra_logo.dart';
 import '../../shared/widgets/chess_board_widget.dart';
 import '../../shared/widgets/country_flag_widget.dart';
-import '../../shared/widgets/move_strip_widget.dart';
+import '../../shared/widgets/move_timeline_navigator.dart';
 import '../../shared/widgets/piece_asset_widget.dart';
 import '../../shared/widgets/post_game_result_modal.dart';
 import '../../shared/widgets/post_game_actions.dart';
@@ -120,6 +122,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
   bool _flipped = false;
   bool _aiThinking = false;
   bool _botEngineFailed = false;
+  final _premoves = PremoveQueue();
   int _lastHumanThinkMs = 0;
   Timer? _ponderTimer;
   int _ponderGeneration = 0;
@@ -178,6 +181,16 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _initMatch(resume: widget.config.resumeDraft);
+    if (_isLocalBot) {
+      unawaited(() async {
+        try {
+          final limit = await ref.read(bootstrapProvider).prefs.getPremoveLimit();
+          if (mounted) {
+            setState(() => _premoves.setLimit(limit));
+          }
+        } catch (_) { /* Keep the single-premove default. */ }
+      }());
+    }
     // Phase 3: NEVER auto-initialize or activate Voice Chess on game start!
     // Every new game starts with mic OFF, recognition OFF, and voice TTS silent.
   }
@@ -340,6 +353,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
   }
 
   void _initMatch({LocalBotDraft? resume}) {
+    _premoves.clear();
     _cancelGmPonder();
     AppUpdateService.setActiveGame(true, owner: this);
     _voice?.deactivateSession();
@@ -660,7 +674,35 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     );
   }
 
-  void _onPlayerMove(Square from, Square to, Role? promotion) {
+  void _queueLocalPremove(Square from, Square to, Role? promotion) {
+    if (!_isLocalBot || !_aiThinking || _game.isGameOver ||
+        _game.turn == _playerSide || _inspection != null || _savingDraft) {
+      return;
+    }
+    if (_premoves.enqueue(_game.board, _playerSide, QueuedPremove(from, to, promotion))) {
+      setState(() {});
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(_premoves.isFull
+          ? 'Clear premoves to change your plan.'
+          : 'That premove is not possible in the planned position.')));
+    }
+  }
+
+  Future<void> _setLocalPremoveLimit(int limit) async {
+    final previous = _premoves.limit;
+    setState(() => _premoves.setLimit(limit));
+    try {
+      await ref.read(bootstrapProvider).prefs.setPremoveLimit(limit);
+    } catch (_) {
+      if (mounted) {
+        setState(() => _premoves.setLimit(previous));
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not save premove preference.')));
+      }
+    }
+  }
+
+  void _onPlayerMove(Square from, Square to, Role? promotion, {bool fromPremove = false}) {
     if (_inspection != null) return;
     if (_aiThinking || _serverStarting || _checkingDrawOffer || _pendingRetryMove != null || _game.isGameOver) return;
     if (widget.config.bot != null && _game.turn != _playerSide) return;
@@ -678,6 +720,9 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     }
 
     _cancelGmPonder();
+    if (!fromPremove) {
+      _premoves.clear();
+    }
     _lastHumanThinkMs = humanThinkMs;
     _humanTurnElapsed.stop();
     if (widget.config.allowUndo) _clockBeforeMove.add(clockBefore);
@@ -878,12 +923,18 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
 
   Future<void> _triggerBotMove() async {
     final bot = widget.config.bot;
-    if (bot == null || _game.isGameOver) return;
+    if (bot == null || _game.isGameOver || _aiThinking) {
+      return;
+    }
     setState(() { _aiThinking = true; _botEngineFailed = false; });
     final generation = _matchId;
     final startingFen = _game.fen;
+    final previousPly = _game.moves.length;
+    final previousTurn = _game.turn;
     final depthCap = ref.read(appStateProvider).aiDepthCap;
-    final move = await _ai.pickMove(
+    EngineMoveSuggestion? move;
+    try {
+      move = await _ai.pickMove(
       fen: _game.fen,
       uciHistory: _game.uciMoves,
       sanHistory: _game.moves.map((m) => m.san).toList(),
@@ -895,56 +946,67 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       humanThinkMs: _lastHumanThinkMs,
       remainingClockMs: widget.config.timeControl.initialSeconds > 0
           ? (_game.turn == Side.white ? _whiteMs : _blackMs) : null,
-    );
+      );
+    } catch (_) {
+      move = null;
+    }
     if (!mounted || _matchId != generation || _game.isGameOver || _game.fen != startingFen) return;
     if (_savingDraft) { _aiThinking = false; return; }
     _settleClock();
     if (_game.isGameOver) { setState(() => _aiThinking = false); _handleGameFinished(); return; }
-    if (move == null && localBotForId(bot.id)?.isGrandmaster == true) {
+    final botSide = _game.turn;
+    final clockBefore = (white: _whiteMs, black: _blackMs);
+    if (move == null || !_game.playUci(move.uci)) {
+      _premoves.clear();
       setState(() {
         _aiThinking = false;
         _botEngineFailed = true;
-        _serverStatusNote = 'Stockfish could not start. Retry the GM move.';
+        _serverStatusNote = 'Bot could not make its move. Please retry.';
       });
       return;
     }
-    if (move != null) {
-      final botSide = _game.turn;
-      final clockBefore = (white: _whiteMs, black: _blackMs);
-      if (_game.playUci(move.uci)) {
-        if (widget.config.allowUndo) _clockBeforeMove.add(clockBefore);
-        if (widget.config.timeControl.incrementSeconds > 0) {
-          final incMs = widget.config.timeControl.incrementSeconds * 1000;
-          if (botSide == Side.white) _whiteMs += incMs;
-          if (botSide == Side.black) _blackMs += incMs;
-        }
-      }
-      _clockElapsed.reset();
-      _humanTurnElapsed..reset()..start();
-      _playMoveFeedback();
-      final botRec = _game.lastMove;
-      if (botRec != null) {
-        _voice?.announceMoveRecord(
-          botRec,
-          isMyMove: false,
-          isCheck: _game.isCheck,
-          isCheckmate: _game.termination == GameTermination.checkmate,
-        );
-      }
+    if (widget.config.allowUndo) {
+      _clockBeforeMove.add(clockBefore);
+    }
+    if (widget.config.timeControl.incrementSeconds > 0) {
+      final incMs = widget.config.timeControl.incrementSeconds * 1000;
+      if (botSide == Side.white) { _whiteMs += incMs; }
+      if (botSide == Side.black) { _blackMs += incMs; }
+    }
+    _clockElapsed.reset();
+    _humanTurnElapsed..reset()..start();
+    _playMoveFeedback();
+    final botRec = _game.lastMove;
+    if (botRec != null) {
+      _voice?.announceMoveRecord(botRec, isMyMove: false, isCheck: _game.isCheck,
+        isCheckmate: _game.termination == GameTermination.checkmate);
     }
     setState(() => _aiThinking = false);
     if (_game.isGameOver) {
+      _premoves.clear();
       _handleGameFinished();
-    } else {
-      _voice?.onTurnChanged();
-      _scheduleGmPonder();
+      return;
     }
+    final next = _isLocalBot ? _premoves.takeForTurn(
+      previousPly: previousPly, currentPly: _game.moves.length,
+      previousTurn: previousTurn, currentTurn: _game.turn, mySide: _playerSide,
+      active: !_savingDraft && _inspection == null,
+      legal: (m) => _game.legalDestinationsFrom(m.from).contains(m.to),
+    ) : null;
+    if (next != null) {
+      _onPlayerMove(next.from, next.to,
+        _game.isPromotionMove(next.from, next.to) ? next.promotion ?? Role.queen : null,
+        fromPremove: true);
+      return;
+    }
+    _voice?.onTurnChanged();
+    _scheduleGmPonder();
   }
 
   Future<void> _retryGmMove() async {
     if (!_botEngineFailed || _aiThinking) return;
     final id = _matchId;
-    setState(() { _botEngineFailed = false; _aiThinking = true; _serverStatusNote = null; });
+    setState(() { _botEngineFailed = false; _aiThinking = false; _serverStatusNote = null; });
     await SharedStockfishService.instance.dispose();
     if (!mounted || _matchId != id || _game.isGameOver) return;
     await _triggerBotMove();
@@ -973,6 +1035,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     final plies = widget.config.bot != null && _game.moves.length >= 2 ? 2 : 1;
     if (!_game.undoLastMove(plies: plies)) return;
     _cancelGmPonder();
+    _premoves.clear();
     _lastHumanThinkMs = 0;
     _humanTurnElapsed..reset()..start();
     if (widget.config.bot != null) _botTakebacks++;
@@ -1624,22 +1687,28 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
             _ModeBadge('CONQUEST', AscendraColors.gold),
           if (_isLocalBot)
             PopupMenuButton<String>(
-              tooltip: 'Game options',
-              onSelected: (action) {
+              tooltip: 'Game settings',
+              onSelected: (action) async {
                 switch (action) {
                   case 'flip': setState(() => _flipped = !_flipped); break;
-                  case 'undo': _undo(); break;
-                  case 'hint': _showHint(); break;
-                  case 'restart': _restartMatch(); break;
-                  case 'resign': _confirmResign(); break;
+                  case 'board':
+                    await Navigator.push(context, MaterialPageRoute(builder: (_) => const ThemePickerScreen()));
+                    break;
+                  case 'sound':
+                    final settings = ref.read(appStateProvider).audioSettings;
+                    ref.read(appStateProvider.notifier).updateAudioSettings(
+                      settings.copyWith(gameplaySoundsEnabled: !settings.gameplaySoundsEnabled));
+                    break;
+                  case 'single': await _setLocalPremoveLimit(1); break;
+                  case 'multiple': await _setLocalPremoveLimit(5); break;
                 }
               },
               itemBuilder: (_) => [
                 const PopupMenuItem(value: 'flip', child: Text('Flip board')),
-                if (widget.config.allowUndo) const PopupMenuItem(value: 'undo', child: Text('Take back')),
-                if (widget.config.allowHints) const PopupMenuItem(value: 'hint', child: Text('Hint')),
-                const PopupMenuItem(value: 'restart', child: Text('Restart')),
-                const PopupMenuItem(value: 'resign', child: Text('Resign')),
+                const PopupMenuItem(value: 'board', child: Text('Board & pieces')),
+                PopupMenuItem(value: 'sound', child: Text(app.audioSettings.gameplaySoundsEnabled ? 'Sound on' : 'Sound off')),
+                CheckedPopupMenuItem(value: 'single', checked: _premoves.limit == 1, child: const Text('Single premove')),
+                CheckedPopupMenuItem(value: 'multiple', checked: _premoves.limit == 5, child: const Text('Multiple premoves')),
               ],
             ),
         ],
@@ -1647,18 +1716,6 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       body: SafeArea(
         child: Column(
           children: [
-            // Chess.com-style compact move strip at the TOP directly under AppBar
-            if (!_isLocalBot) TopMoveStrip(
-              moves: _game.moves,
-              labelAt: _game.moveLabelAt,
-              activeIndex: _inspection == null ? _game.moves.length - 1 : _inspection!.moves.length - 1,
-              onTapMove: (i) {
-                _voice?.deactivateSession();
-                setState(() => _inspection = i + 1 == _game.moves.length ? null : _game.copyAtPly(i + 1));
-              },
-            ),
-            if (_inspection != null)
-              TextButton(onPressed: () => setState(() => _inspection = null), child: const Text('Return to live game')),
             if (_serverStatusNote != null)
               Container(
                 width: double.infinity,
@@ -1809,6 +1866,19 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
                             !_serverStarting &&
                             _pendingRetryMove == null &&
                             (widget.config.bot == null || _game.turn == _playerSide),
+                        allowPremove: _isLocalBot && _inspection == null &&
+                            _aiThinking && !_game.isGameOver && _game.turn != _playerSide &&
+                            !_savingDraft && !_serverStarting,
+                        premoveBoard: _premoves.isNotEmpty ? _premoves.projected(_game.board, _playerSide) : null,
+                        premoveSquares: {for (final m in _premoves.moves) ...[m.from, m.to]},
+                        premoveDepths: {
+                          for (int i = 0; i < _premoves.moves.length; i++) ...{
+                            _premoves.moves[i].from: i, _premoves.moves[i].to: i,
+                          },
+                        },
+                        latestPremoveTo: _premoves.isNotEmpty ? _premoves.moves.last.to : null,
+                        onPremove: _queueLocalPremove,
+                        onCancelPremove: () => setState(_premoves.clear),
                         lastFrom: visibleGame.lastMove?.from,
                         lastTo: visibleGame.lastMove?.to,
                         checkedKingSquare: visibleGame.checkedKingSquare,
@@ -1870,10 +1940,19 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
                 ],
               ),
             ),
-            if (_isLocalBot) _LocalMoveNavigator(
-              moves: _game.moves, activePly: _inspection?.moves.length ?? _game.moves.length,
-              onSelect: (ply) {
-                _voice?.deactivateSession();
+            if (_isLocalBot && _premoves.isNotEmpty)
+              Align(alignment: Alignment.centerRight, child: TextButton.icon(
+                onPressed: () => setState(_premoves.clear),
+                icon: const Icon(Icons.close, size: 16), label: const Text('Clear premoves'),
+              )),
+            MoveTimelineNavigator(
+              moves: _game.moves, labelAt: _game.moveLabelAt,
+              activePly: _inspection?.moves.length ?? _game.moves.length,
+              reducedMotion: app.reducedMotion,
+              onSelectPly: (ply) {
+                if (_inspection == null && ply < _game.moves.length) {
+                  _voice?.deactivateSession();
+                }
                 setState(() => _inspection = ply >= _game.moves.length ? null : _game.copyAtPly(ply));
               },
             ),
@@ -1939,7 +2018,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
                   : _isLocalBot ? Row(
                 mainAxisAlignment: MainAxisAlignment.spaceAround,
                 children: [
-                  _ActionIconButton(icon: Icons.more_horiz, label: 'Options', onTap: _showLocalOptions),
+                  _ActionIconButton(icon: Icons.refresh, label: 'Restart', onTap: _restartMatch),
                   _ActionIconButton(icon: Icons.flag_outlined, label: 'Resign', onTap: _confirmResign),
                   if (widget.config.allowHints) _ActionIconButton(icon: Icons.lightbulb_outline, label: 'Hint', onTap: _showHint),
                   if (widget.config.allowUndo) _ActionIconButton(icon: Icons.undo, label: 'Undo', onTap: _undo),
@@ -2049,50 +2128,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     };
   }
 
-  void _showLocalOptions() {
-    showModalBottomSheet<void>(context: context, builder: (ctx) => SafeArea(
-      child: Column(mainAxisSize: MainAxisSize.min, children: [
-        ListTile(leading: const Icon(Icons.flip), title: const Text('Flip board'),
-          onTap: () { Navigator.pop(ctx); setState(() => _flipped = !_flipped); }),
-        if (widget.config.allowUndo) ListTile(leading: const Icon(Icons.undo), title: const Text('Take back'),
-          onTap: () { Navigator.pop(ctx); _undo(); }),
-        if (widget.config.allowHints) ListTile(leading: const Icon(Icons.lightbulb_outline), title: const Text('Hint'),
-          onTap: () { Navigator.pop(ctx); _showHint(); }),
-        ListTile(leading: const Icon(Icons.refresh), title: const Text('Restart'),
-          onTap: () { Navigator.pop(ctx); _restartMatch(); }),
-        ListTile(leading: const Icon(Icons.flag_outlined), title: const Text('Resign'),
-          onTap: () { Navigator.pop(ctx); _confirmResign(); }),
-      ]),
-    ));
-  }
-}
 
-/// Compact paired notation with explicit navigation. Inspecting never mutates
-/// the live board, clock, or the bot's pending reply.
-class _LocalMoveNavigator extends StatelessWidget {
-  final List<MoveRecord> moves;
-  final int activePly;
-  final ValueChanged<int> onSelect;
-  const _LocalMoveNavigator({required this.moves, required this.activePly, required this.onSelect});
-
-  @override
-  Widget build(BuildContext context) {
-    final pair = activePly == 0 ? 0 : (activePly - 1) ~/ 2;
-    final white = pair * 2, black = white + 1;
-    Widget move(int index) => TextButton(
-      onPressed: index < moves.length ? () => onSelect(index + 1) : null,
-      child: Text(index < moves.length ? moves[index].san : '—',
-        style: TextStyle(fontWeight: activePly == index + 1 ? FontWeight.w800 : FontWeight.w500)),
-    );
-    return Row(mainAxisAlignment: MainAxisAlignment.spaceAround, children: [
-      IconButton(tooltip: 'Previous move', onPressed: activePly > 0 ? () => onSelect(activePly - 1) : null,
-        icon: const Icon(Icons.chevron_left)),
-      Text('${pair + 1}.', style: Theme.of(context).textTheme.bodyMedium),
-      move(white), move(black),
-      IconButton(tooltip: 'Next move', onPressed: activePly < moves.length ? () => onSelect(activePly + 1) : null,
-        icon: const Icon(Icons.chevron_right)),
-    ]);
-  }
 }
 
 class _ModeBadge extends StatelessWidget {

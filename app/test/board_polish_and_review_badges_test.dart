@@ -10,7 +10,7 @@ import 'package:chess_ascendra/features/gameplay/gameplay_screen.dart';
 import 'package:chess_ascendra/features/review/review_screen.dart';
 import 'package:chess_ascendra/shared/widgets/chess_board_widget.dart';
 import 'package:chess_ascendra/shared/widgets/country_flag_widget.dart';
-import 'package:chess_ascendra/shared/widgets/move_strip_widget.dart';
+import 'package:chess_ascendra/shared/widgets/move_timeline_navigator.dart';
 import 'package:chess_ascendra/state/app_state.dart';
 import 'package:dartchess/dartchess.dart';
 import 'package:drift/drift.dart' show driftRuntimeOptions;
@@ -162,7 +162,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('GameplayScreen places TopMoveStrip above the chessboard', (tester) async {
+  testWidgets('GameplayScreen places the shared timeline below the chessboard', (tester) async {
     tester.view.physicalSize = const Size(407, 904);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
@@ -179,9 +179,9 @@ void main() {
       ),
     );
     await tester.pump();
-    final stripY = tester.getRect(find.byType(TopMoveStrip)).top;
+    final stripY = tester.getRect(find.byType(MoveTimelineNavigator)).top;
     final boardY = tester.getRect(find.byType(ChessBoardWidget)).top;
-    expect(stripY < boardY, true);
+    expect(stripY > boardY, true);
   });
 
   testWidgets('Online AI game keeps identity in player row without extra banners', (tester) async {

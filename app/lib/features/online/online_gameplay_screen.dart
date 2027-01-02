@@ -28,7 +28,7 @@ import '../../shared/widgets/matchmaking_waiting_screen.dart';
 import '../../shared/widgets/online_match_geometry.dart';
 import '../../shared/widgets/country_flag_widget.dart';
 import '../../shared/widgets/friend_challenge_mode.dart';
-import '../../shared/widgets/move_strip_widget.dart';
+import '../../shared/widgets/move_timeline_navigator.dart';
 import '../../shared/widgets/piece_asset_widget.dart';
 import '../../shared/widgets/post_game_result_modal.dart';
 import '../../shared/widgets/post_game_actions.dart';
@@ -210,6 +210,7 @@ class OnlineGameplayScreen extends ConsumerStatefulWidget {
 
 class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> with WidgetsBindingObserver {
   final _chatMessages = foundation.ValueNotifier<List<String>>([]);
+  bool _chatOpen = false;
   io.Socket? _socket;
   ChessGameController _game = ChessGameController(allowUndo: false, allowHints: false);
   ChessGameController? _inspection;
@@ -630,9 +631,35 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
           rawMoves: serverMoves,
         );
         if (rebuilt.fen != fen) throw const FormatException('Invalid authoritative position');
+        final previousPly = _lastProcessedPly;
+        final previousTurn = _game.turn;
+        final oldMoves = _game.uciMoves;
+        final newMoves = rebuilt.uciMoves;
+        var extendsOnePly = oldMoves.length == previousPly &&
+            newMoves.length == previousPly + 1 && rebuilt.initialFen == _game.initialFen;
+        if (extendsOnePly) {
+          for (var i = 0; i < oldMoves.length; i++) {
+            if (oldMoves[i] != newMoves[i]) {
+              extendsOnePly = false;
+              break;
+            }
+          }
+        }
+        final action = classifyPremoveSnapshot(
+          syncing: _boardSyncing, active: !waiting && data['status'] == 'active',
+          samePosition: _game.fen == rebuilt.fen && newMoves.length == previousPly,
+          extendsOnePly: extendsOnePly, previousTurn: previousTurn,
+          currentTurn: rebuilt.turn, mySide: _mySide, previousPly: previousPly,
+          pendingPly: _pendingMovePly, pendingPositionMatches: _pendingVisualGame?.fen == rebuilt.fen,
+        );
         setState(() {
-          // A full state sync is not an opponent turn confirmation.
-          if (_boardSyncing || _pendingMovePly != null || _game.fen != rebuilt.fen) _clearMovePlan();
+          if (action == PremoveSnapshotAction.clear) {
+            _clearMovePlan();
+          } else if (action == PremoveSnapshotAction.confirmPending) {
+            _pendingMovePly = null;
+            _pendingVisualGame = null;
+            _moveConfirmTimer?.cancel();
+          }
           _game = rebuilt;
           _boardSyncing = false;
           _lastProcessedPly = (data['plyCount'] as num?)?.toInt() ??
@@ -661,6 +688,20 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
           _stopReadinessRecovery();
           _startClock();
           _voice?.onTurnChanged();
+          // Some transports deliver match:state before match:moved. Consume
+          // only a verified contiguous opponent ply; the later duplicate is
+          // ignored by the moved handler's ply guard.
+          if (action == PremoveSnapshotAction.consume) {
+            final next = _premoves.takeForTurn(previousPly: previousPly,
+              currentPly: _lastProcessedPly, previousTurn: previousTurn,
+              currentTurn: _game.turn, mySide: _mySide,
+              active: _canInteract && data['status'] == 'active',
+              legal: (m) => _game.legalDestinationsFrom(m.from).contains(m.to));
+            if (next != null) {
+              _onMove(next.from, next.to, _game.isPromotionMove(next.from, next.to)
+                  ? next.promotion ?? Role.queen : null);
+            }
+          }
         }
       }
     } catch (e) {
@@ -2099,8 +2140,68 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     return sum;
   }
 
-  void _openGameChat() {
-    showModalBottomSheet<void>(
+  Future<void> _openOnlineOptions() async {
+    if (_endedBanner != null || _settlingResult) {
+      return;
+    }
+    final action = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => Dialog(
+        child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ListTile(title: const Text('Game options', style: TextStyle(fontWeight: FontWeight.w700)),
+            trailing: IconButton(tooltip: 'Close', icon: const Icon(Icons.close),
+              onPressed: () => Navigator.pop(dialogContext))),
+          ListTile(leading: const Icon(Icons.flip), title: const Text('Flip board'),
+            onTap: () => Navigator.pop(dialogContext, 'flip')),
+          ListTile(leading: const Icon(Icons.palette_outlined), title: const Text('Board & pieces'),
+            onTap: () => Navigator.pop(dialogContext, 'board')),
+          ListTile(leading: Icon(ref.read(appStateProvider).audioSettings.gameplaySoundsEnabled
+              ? Icons.volume_up_outlined : Icons.volume_off_outlined),
+            title: Text(ref.read(appStateProvider).audioSettings.gameplaySoundsEnabled ? 'Sound on' : 'Sound off'),
+            onTap: () => Navigator.pop(dialogContext, 'sound')),
+          ListTile(leading: const Icon(Icons.mic_none), title: const Text('Voice Chess Settings'),
+            onTap: () => Navigator.pop(dialogContext, 'voice')),
+          ListTile(leading: Icon(_premoves.limit == 1 ? Icons.radio_button_checked : Icons.radio_button_unchecked),
+            title: const Text('Single premove'),
+            onTap: () => Navigator.pop(dialogContext, 'single')),
+          ListTile(leading: Icon(_premoves.limit == 5 ? Icons.radio_button_checked : Icons.radio_button_unchecked),
+            title: const Text('Multiple premoves'),
+            onTap: () => Navigator.pop(dialogContext, 'multiple')),
+        ])),
+      ),
+    );
+    if (!mounted || _endedBanner != null || _settlingResult) {
+      return;
+    }
+    switch (action) {
+      case 'flip':
+        setState(() => _flipped = !_flipped);
+        break;
+      case 'board':
+        await Navigator.push(context, MaterialPageRoute(builder: (_) => const ProfileCustomizationScreen()));
+        break;
+      case 'sound':
+        final settings = ref.read(appStateProvider).audioSettings;
+        ref.read(appStateProvider.notifier).updateAudioSettings(
+          settings.copyWith(gameplaySoundsEnabled: !settings.gameplaySoundsEnabled));
+        break;
+      case 'voice':
+        await _openVoiceSettings();
+        break;
+      case 'single':
+      case 'multiple':
+        await _setPremoveLimit(action == 'single' ? 1 : 5);
+        break;
+    }
+  }
+
+  Future<void> _openGameChat() async {
+    if (_chatOpen || !_connected || _matchId == null) {
+      return;
+    }
+    setState(() => _chatOpen = true);
+    try {
+      await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       builder: (_) => _MatchChatSheet(
@@ -2126,7 +2227,12 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
           });
         },
       ),
-    );
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _chatOpen = false);
+      }
+    }
   }
 
   @override
@@ -2390,43 +2496,13 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
               ),
               onPressed: _toggleVoicePanel,
             ),
-          if (_endedBanner == null && !_settlingResult) PopupMenuButton<String>(
-            tooltip: 'Appearance & Voice',
-            icon: const Icon(Icons.more_vert, size: 20),
-            onSelected: (v) {
-              if (v == 'pgn') {
-                final summary = _lastCompletedSummary;
-                final pgn = summary == null ? null : GameHistoryEntry(summary,
-                    metadata: summary.historyMetadata, playerSide: _mySide).exportPgn;
-                if (pgn != null && _historyOwner == ref.read(appStateProvider.notifier).localOwnerKey) {
-                  unawaited(Clipboard.setData(ClipboardData(text: pgn)));
-                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('PGN copied')));
-                }
-              } else if (v == 'flip') {
-                setState(() => _flipped = !_flipped);
-              } else if (v == 'cosmetics') {
-                Navigator.push(context, MaterialPageRoute(builder: (_) => const ProfileCustomizationScreen()));
-              } else if (v == 'voice') {
-                _openVoiceSettings();
-              } else if (v == 'premove-single' || v == 'premove-multiple') {
-                unawaited(_setPremoveLimit(v == 'premove-single' ? 1 : 5));
-              }
-            },
-            itemBuilder: (_) => [
-              if (_endedBanner != null) ...[
-                PopupMenuItem(value: 'pgn', enabled: _lastCompletedSummary != null, child: const Text('Copy PGN')),
-                const PopupMenuItem(value: 'flip', child: Text('Flip board')),
-                const PopupMenuDivider(),
-              ],
-              const PopupMenuItem(value: 'cosmetics', child: Text('Cosmetics Studio')),
-              const PopupMenuItem(value: 'voice', child: Text('Voice Chess Settings')),
-              if (_endedBanner == null) const PopupMenuDivider(),
-              if (_endedBanner == null) CheckedPopupMenuItem(value: 'premove-single',checked: _premoves.limit == 1,
-                child: const Text('Single premove')),
-              if (_endedBanner == null) CheckedPopupMenuItem(value: 'premove-multiple',checked: _premoves.limit == 5,
-                child: const Text('Multiple premoves')),
-            ],
-          ),
+          if (_endedBanner == null && !_settlingResult)
+            IconButton(
+              tooltip: _chatOpen ? 'Close game chat' : 'Open game chat',
+              icon: Icon(_chatOpen ? Icons.chat_bubble : Icons.chat_bubble_outline, size: 20),
+              onPressed: _connected && !_waitingForPlayers
+                  ? () => unawaited(_openGameChat()) : null,
+            ),
           if (_endedBanner == null)
             Padding(
               padding: const EdgeInsets.only(right: 12),
@@ -2436,6 +2512,9 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                 size: 20,
               ),
             ),
+          if (_endedBanner == null && !_settlingResult)
+            IconButton(tooltip: 'Game settings', icon: const Icon(Icons.more_vert, size: 20),
+              onPressed: () => unawaited(_openOnlineOptions())),
         ],
       ),
       body: SafeArea(
@@ -2589,22 +2668,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                         style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600))),
                     ],
                   ),
-                )
-              else
-                TopMoveStrip(
-                  moves: _game.moves,
-                  labelAt: _game.moveLabelAt,
-                  activeIndex: (_currentInspection ?? _game).moves.length - 1,
-                  onTapMove: (i) {
-                    _voice?.deactivateSession();
-                    setState(() {
-                      _inspectionMatchId = _matchId;
-                      _inspection = i + 1 == _game.moves.length ? null : _game.copyAtPly(i + 1);
-                    });
-                  },
                 ),
-              if (_currentInspection != null)
-                TextButton(onPressed: () => setState(() => _inspection = null), child: const Text('Return to live game')),
               _buildPlayerBar(
                 side: topSide,
                 isCurrentPlayer: topSide == _mySide,
@@ -2708,6 +2772,21 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                 myArmy: myArmy,
                 oppArmy: oppArmy,
               ),
+              if (!_waitingForPlayers && !_settlingResult && _endedBanner == null)
+                MoveTimelineNavigator(
+                  moves: _game.moves, labelAt: _game.moveLabelAt,
+                  activePly: (_currentInspection ?? _game).moves.length,
+                  reducedMotion: app.reducedMotion,
+                  onSelectPly: (ply) {
+                    if (_currentInspection == null && ply < _game.moves.length) {
+                      _voice?.deactivateSession();
+                    }
+                    setState(() {
+                      _inspectionMatchId = _matchId;
+                      _inspection = ply >= _game.moves.length ? null : _game.copyAtPly(ply);
+                    });
+                  },
+                ),
               if (_showVoicePanel)
                 VoiceControlPanel(
                   controller: _voice,
@@ -2769,16 +2848,6 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                   children: [
                     Row(
                       children: [
-                        IconButton(
-                          tooltip: 'Flip board',
-                          icon: const Icon(Icons.flip, size: 20),
-                          onPressed: () => setState(() => _flipped = !_flipped),
-                        ),
-                        IconButton(
-                          tooltip: 'Game chat',
-                          icon: const Icon(Icons.chat_bubble_outline, size: 20),
-                          onPressed: _openGameChat,
-                        ),
                         if (_premoves.isNotEmpty)
                           IconButton(tooltip: 'Clear premoves', icon: const Icon(Icons.close, size: 16),
                             onPressed: () => setState(_premoves.clear)),
@@ -2869,7 +2938,11 @@ class _MatchChatSheetState extends State<_MatchChatSheet> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('Game chat', style: Theme.of(context).textTheme.titleLarge),
+            Row(children: [
+              Expanded(child: Text('Game chat', style: Theme.of(context).textTheme.titleLarge)),
+              IconButton(tooltip: 'Close game chat', icon: const Icon(Icons.close),
+                onPressed: () => Navigator.pop(context)),
+            ]),
             const SizedBox(height: 10),
             SizedBox(
               height: 180,

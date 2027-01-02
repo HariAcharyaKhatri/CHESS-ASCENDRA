@@ -46,6 +46,34 @@ class ReviewOpeningGraph {
     return fields.take(4).join(' ');
   }
 
+  String? nameAt(Position position) {
+    final node = _nodes[positionKey(position)] as List<dynamic>?;
+    return node != null && node[1] is String ? node[1] as String : null;
+  }
+
+  /// Legal catalogue continuations, not engine evaluations or game statistics.
+  List<({String uci, String san})> continuations(Position position) {
+    final node = _nodes[positionKey(position)] as List<dynamic>?;
+    if (node == null || node.length < 3 || node[2] is! List) {
+      return const [];
+    }
+    final result = <({String uci, String san})>[];
+    for (final raw in node[2] as List) {
+      if (raw is! String) {
+        continue;
+      }
+      try {
+        final move = position.normalizeMove(NormalMove.fromUci(raw));
+        if (move is! NormalMove || !position.isLegal(move)) {
+          continue;
+        }
+        final (_, san) = position.makeSan(move);
+        result.add((uci: raw, san: san));
+      } catch (_) { /* Ignore invalid catalogue entries. */ }
+    }
+    return result;
+  }
+
   ReviewOpeningMatch match(String initialFen, List<String> moves) {
     final book = List<bool>.filled(moves.length, false);
     if (initialFen != Chess.initial.fen) return ReviewOpeningMatch(book, null);

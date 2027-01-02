@@ -261,7 +261,7 @@ void main() {
       expect(onlineMyArmy, 'standard');
     });
 
-    test('audio rules: role clips, capture/EP, castling K once, promotion P->Q, priority, dedupe, mute', () async {
+    test('audio rules: preview clips, consistent move/capture/castle, priority, dedupe, mute', () async {
       final pack = _loadPack();
       final resolver = PieceAssetResolver(availableAssets: _allPackDiskAssets(), kingdomsPack: pack);
       final played = <String>[];
@@ -300,7 +300,7 @@ void main() {
         isCheckmate: false,
       );
 
-      // Castling uses K once (verify ChessGameController records isCastle=true, capturedRole=null!)
+      // Castling uses the quiet move cue; it is not a capture.
       final castleCtrl = ChessGameController.fromFen('r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1');
       expect(castleCtrl.playUci('e1g1'), true);
       expect(castleCtrl.lastMove!.isCastle, true);
@@ -320,7 +320,7 @@ void main() {
         isCheckmate: false,
       );
 
-      // En passant uses moving Pawn role
+      // En passant uses the capture cue.
       final epCtrl = ChessGameController.fromFen('4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1');
       expect(epCtrl.playUci('e5d6'), true);
       expect(epCtrl.lastMove!.capturedRole, Role.pawn);
@@ -339,7 +339,7 @@ void main() {
         isCheckmate: false,
       );
 
-      // Promotion plays P on promotion ply, then Q on subsequent move!
+      // Quiet promotion and subsequent queen moves use the quiet cue.
       final promoCtrl = ChessGameController.fromFen('4k3/P7/8/8/8/8/8/4K3 w - - 0 1');
       expect(promoCtrl.playUci('a7a8q'), true);
       expect(promoCtrl.lastMove!.movedRole, Role.pawn);
@@ -406,11 +406,11 @@ void main() {
 
       expect(played, [
         'chess/armies/kingdoms_v1/sfx/desert_jackals_select.mp3@1.0',
-        'chess/armies/kingdoms_v1/sfx/desert_jackals_N.mp3@1.0',
-        'chess/armies/kingdoms_v1/sfx/starlight_K.mp3@1.0',
-        'chess/armies/kingdoms_v1/sfx/thunder_lions_P.mp3@1.0',
-        'chess/armies/kingdoms_v1/sfx/starlight_P.mp3@1.0',
-        'chess/armies/kingdoms_v1/sfx/starlight_Q.mp3@1.0',
+        'audio/standard/capture.wav@1.0',
+        'audio/standard/move.wav@1.0',
+        'audio/standard/capture.wav@1.0',
+        'audio/standard/move.wav@1.0',
+        'audio/standard/move.wav@1.0',
       ]);
     });
 

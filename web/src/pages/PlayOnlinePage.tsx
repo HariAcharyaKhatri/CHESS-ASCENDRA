@@ -18,6 +18,7 @@ import { PlayerAvatar } from '../components/PlayerAvatar';
 import { PostGameResultModal, formatTerminationReason } from '../components/PostGameResultModal';
 import { CATEGORY_LABEL, classifyTimeControl, validCategory, type RatedCategory } from '../chess/timeCategory';
 import { resolvePremove } from '../chess/premove';
+import { advanceOnlineFen, classifyOnlinePremoveSnapshot, onlinePositionKey, type PendingPosition } from '../chess/onlinePremoveSnapshot';
 import { usePremoveQueue } from '../utils/usePremoveQueue';
 import { useGameControls, vibrateMove } from '../utils/useGameControls';
 import { GameSettingsMenu, VoiceChessStatus } from '../components/GameSettingsMenu';
@@ -246,7 +247,7 @@ const PlayOnlineSession: React.FC = () => {
   };
   const premoves = usePremoveQueue();
   const [pendingMove, setPendingMove] = useState(false);
-  const pendingRef = useRef<{ key: string; timer: ReturnType<typeof setTimeout> | null } | null>(null);
+  const pendingRef = useRef<(PendingPosition & { timer: ReturnType<typeof setTimeout> | null }) | null>(null);
   const confirmedRef = useRef<{ id: string; fen: string; ply: number; active: boolean } | null>(null);
   const readyPremoveRef = useRef<string | null>(null);
   const confirmKey = (state: {id:string;fen:string;ply:number}) => `${state.id}:${state.ply}:${state.fen}`;
@@ -330,21 +331,22 @@ const PlayOnlineSession: React.FC = () => {
     const discDeadline = snapshotDisconnectDeadline(merged, assigned, performance.now());
     if (discDeadline !== undefined) setOpponentDisconnectDeadline(discDeadline);
     else if (!previous || previous.id !== mid) setOpponentDisconnectDeadline(null);
-    const positionChanged = !previous || previous.id !== mid || previous.fen !== nextFen || previous.ply !== incomingPly;
-    if (source === 'state' || previous?.id !== mid || !nextConfirmed.active || endedFlag) {
+    const lastMove = Array.isArray(m.moves) ? m.moves[incomingPly - 1] : null;
+    const lastUci = typeof lastMove === 'string' ? lastMove : lastMove?.uci;
+    const decision = classifyOnlinePremoveSnapshot({
+      previous, next: nextConfirmed, source, pending: pendingRef.current,
+      lastUci, myColor: assigned, ended: endedFlag,
+    });
+    if (decision === 'clear') {
       resetQueuedMoves(); clearPending();
-    } else if (positionChanged) {
+    } else if (decision === 'confirm') {
+      clearPending(); // Keep any remaining premoves for later opponent turns.
+    } else if (decision === 'ready') {
       clearPending();
-      // Only a confirmed move event, advancing the same position by one
-      // opponent ply, can unlock a queued intent. Snapshot/resync never can.
-      if (source === 'move' && previous && incomingPly === previous.ply + 1 &&
-          (nextFen.split(' ')[1] === 'w') === (assigned === 'white')) {
-        readyPremoveRef.current = confirmKey(nextConfirmed);
-      } else {
-        readyPremoveRef.current = null;
-        if (previous && incomingPly !== previous.ply + 1) resetQueuedMoves();
-      }
+      readyPremoveRef.current = confirmKey(nextConfirmed);
     }
+    // An unchanged state (e.g. a draw offer) is not a move or a resync.
+    // Keep both queued intents and any unconfirmed submission intact.
 
     if (incomingPly > prevPlyRef.current) {
       const lastSan = String(m.moves?.[incomingPly - 1]?.san ?? '');
@@ -728,13 +730,18 @@ const PlayOnlineSession: React.FC = () => {
         !match || state.id !== match.id || pendingRef.current) return false;
     const mv = resolvePremove(state.fen, {from,to,promotion}, myColor === 'white' ? 'w' : 'b');
     if (!mv) return false;
-    const key = confirmKey(state);
-    const pending = {key, timer: null as ReturnType<typeof setTimeout> | null};
+    const key = onlinePositionKey(state);
+    const expectedFen = advanceOnlineFen(state.fen, `${mv.from}${mv.to}${mv.promotion ?? ''}`);
+    if (!expectedFen) return false;
+    const pending: PendingPosition & { timer: ReturnType<typeof setTimeout> | null } = {
+      key, expectedFen, timer: null,
+    };
     pendingRef.current = pending;
     setPendingMove(true);
     pending.timer = setTimeout(() => {
       if (pendingRef.current !== pending) return;
       // Never resend an unacknowledged intent (it may already have executed).
+      pending.timedOut = true;
       resetQueuedMoves();
       setInfoMsg('Syncing the server position…');
       socket?.emit('match:join', {matchId: state.id});

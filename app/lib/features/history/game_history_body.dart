@@ -14,9 +14,11 @@ import '../../domain/chess/chess_game_controller.dart';
 import '../../domain/updates/app_update_service.dart';
 import '../../data/network/api_client.dart';
 import '../../domain/analysis/game_review_service.dart';
+import '../../domain/analysis/review_opening_graph.dart';
 import '../../state/app_state.dart';
 import '../profile/ai_profile_screen.dart';
 import '../profile/human_profile_screen.dart';
+import '../profile/settings_theme_picker.dart';
 import '../home/home_and_play_screens.dart';
 import '../settings/settings_screens.dart';
 import '../../domain/relics/relic_system.dart';
@@ -1049,10 +1051,99 @@ class _GameReplayScreenState extends ConsumerState<GameReplayScreen> {
     await shareCompletedGame(context, pgn, widget.entry.match, widget.owner);
   }
 
+  Future<void> _openExplorer() async {
+    if (!_canAnalyze || _timeline == null) {
+      return;
+    }
+    final fen = _fen;
+    final position = Chess.fromSetup(Setup.parseFen(fen));
+    final selected = await showDialog<String>(context: context, builder: (ctx) => Dialog(
+      child: Padding(padding: const EdgeInsets.all(16), child: FutureBuilder<ReviewOpeningGraph?>(
+        future: ReviewOpeningGraph.load(),
+        builder: (context, snapshot) {
+          if (snapshot.connectionState != ConnectionState.done) {
+            return const SizedBox(height: 100, child: Center(child: CircularProgressIndicator()));
+          }
+          final graph = snapshot.data;
+          if (graph == null) {
+            return const Text('Opening catalogue unavailable. Close and try again.');
+          }
+          final moves = graph.continuations(position);
+          return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('Opening Explorer', style: Theme.of(context).textTheme.titleLarge),
+            if (graph.nameAt(position) != null) Text(graph.nameAt(position)!),
+            const SizedBox(height: 8),
+            if (moves.isEmpty) const Text('No catalogue continuations for this position.'),
+            ConstrainedBox(constraints: const BoxConstraints(maxHeight: 300),
+              child: ListView(shrinkWrap: true, children: [
+                for (final move in moves) ListTile(title: Text(move.san),
+                  onTap: () => Navigator.pop(ctx, move.uci)),
+              ])),
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+          ]);
+        },
+      )),
+    ));
+    if (!mounted || selected == null || !_canAnalyze || _fen != fen) {
+      return;
+    }
+    final branch = _variationPrefix();
+    if (branch == null || !branch.playUci(selected)) {
+      return;
+    }
+    setState(() {
+      _analysis = true;
+      _branch = branch;
+      _branchPly = branch.moves.length;
+    });
+    _scheduleAnalysis();
+  }
+
+  Future<void> _exportPgn() async {
+    final pgn = widget.entry.exportPgn;
+    if (pgn == null || !_sameOwner) {
+      return;
+    }
+    try {
+      final saved = await const MethodChannel('com.haryx.chessascendra/media')
+          .invokeMethod<bool>('exportPgn', {'pgn': pgn});
+      if (mounted && saved == true) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('PGN exported')));
+      }
+    } on MissingPluginException {
+      // Older Android hosts can still copy the portable PGN.
+      await _copyPgn();
+    } catch (_) {
+      if (mounted && _sameOwner) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not export PGN. Try again.')));
+      }
+    }
+  }
+
   Future<void> _finishVsComputer() async {
     if (!_canAnalyze || _timeline == null) return;
-    final fen = _fen;
-    if (Chess.fromSetup(Setup.parseFen(fen)).isGameOver) return;
+    var fen = _fen;
+    if (Chess.fromSetup(Setup.parseFen(fen)).isGameOver) {
+      final ply = _branch == null ? _ply : _branchPly;
+      final line = _branch ?? _timeline!;
+      if (ply <= 0 || ply >= line.fenHistory.length) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Select an earlier playable position first.')));
+        return;
+      }
+      final usePrevious = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
+        title: const Text('This position has ended'),
+        content: const Text('Play from the previous position instead?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Use previous position')),
+        ],
+      ));
+      if (!mounted || usePrevious != true || !_canAnalyze) {
+        return;
+      }
+      fen = line.fenHistory[ply - 1];
+    }
     final bots = ref.read(bootstrapProvider).config.bots;
     final bot = await showDialog<BotEntry>(context: context, builder: (ctx) => Dialog(
       child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -1188,16 +1279,17 @@ class _GameReplayScreenState extends ConsumerState<GameReplayScreen> {
           padding: const EdgeInsets.symmetric(vertical: 8),
           child: Column(mainAxisSize: MainAxisSize.min, children: [
             for (final item in [
-              if (_canAnalyze) ('result', 'Result'),
               if (_canAnalyze) ('new', 'New Game'),
-              if (_canRematch || widget.onRematch != null) ('rematch', 'Rematch'),
-              if (widget.onUndo != null && _canAnalyze) ('undo', 'Undo'),
+              ('flip', 'Flip Board'),
               if (canExport) ('share', 'Share Game'),
               if (canExport) ('pgn', 'Export PGN'),
-              ('flip', 'Flip Board'),
-              if (_canAnalyze && _timeline != null && !Chess.fromSetup(Setup.parseFen(_fen)).isGameOver)
-                ('computer', 'Finish vs Computer'),
+              if (_canAnalyze && _timeline != null) ('explorer', 'Explorer'),
+              if (_canAnalyze && _timeline != null) ('computer', 'Finish vs Computer'),
               ('settings', 'Settings'),
+              ('theme', 'Theme'),
+              if (_canAnalyze) ('result', 'Result'),
+              if (_canRematch || widget.onRematch != null) ('rematch', 'Rematch'),
+              if (widget.onUndo != null && _canAnalyze) ('undo', 'Undo'),
               ('details', 'Game details'),
             ])
               ListTile(title: Text(item.$2, style: const TextStyle(fontWeight: FontWeight.w700)),
@@ -1220,7 +1312,11 @@ class _GameReplayScreenState extends ConsumerState<GameReplayScreen> {
       case 'share': await _shareGame(); break;
       case 'computer': await _finishVsComputer(); break;
       case 'details': _openDetails(); break;
-      case 'pgn': await _copyPgn(); break;
+      case 'pgn': await _exportPgn(); break;
+      case 'explorer': await _openExplorer(); break;
+      case 'theme':
+        await Navigator.push(context, MaterialPageRoute(builder: (_) => const ThemePickerScreen()));
+        break;
       case 'flip': setState(() => _flipped = !_flipped); break;
       case 'settings':
         await Navigator.push(context, MaterialPageRoute(builder: (_) => const SettingsHomeScreen()));

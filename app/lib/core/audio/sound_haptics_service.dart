@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:collection';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:dartchess/dartchess.dart';
@@ -102,7 +103,7 @@ class ResolvedMoveSoundPlan {
 }
 
 /// Centralized audio & haptic controller supporting:
-/// - Per-army individual MP3 sound clips from `kingdoms_v1/manifest.json` (`select`, `K`, `Q`, `R`, `B`, `N`, `P`)
+/// - Consistent move/capture/check WAVs; explicit army previews retain their clips
 /// - Standard WAV fallback & special events in `assets/audio/standard/`
 /// - Exact single-`assets/`-prefix stripping for `audioplayers`' `AssetSource`
 /// - `(matchId, ply, eventType)` deduplication so local/server/reconnect never replay clips
@@ -130,7 +131,7 @@ class SoundHapticsService {
         AscendraSoundEvent.pieceMove => 'move.wav',
         AscendraSoundEvent.pieceCapture => 'capture.wav',
         AscendraSoundEvent.check => 'check.wav',
-        AscendraSoundEvent.castle => 'castle.wav',
+        AscendraSoundEvent.castle => 'move.wav',
         AscendraSoundEvent.promotion => 'promote.wav',
         AscendraSoundEvent.illegalMove => 'illegal.wav',
         AscendraSoundEvent.matchFound || AscendraSoundEvent.challengeAccepted => 'match_found.wav',
@@ -197,42 +198,9 @@ class SoundHapticsService {
                     ? AscendraSoundEvent.pieceCapture
                     : AscendraSoundEvent.pieceMove;
 
-    // Special event cue: check takes priority over regular move clip (no stacking).
-    if (isCheck) {
-      return ResolvedMoveSoundPlan(
-        audioPlayerAssetKey: 'audio/standard/check.wav',
-        cue: null,
-        hapticEvent: haptic,
-        dedupeKey: dedupeKey,
-      );
-    }
-
-    // Castling -> K once; Promotion -> P (subsequent moves use promoted role); Capture/EP -> moving piece.
-    final effectiveRole = isCastle
-        ? Role.king
-        : isPromotion
-            ? Role.pawn
-            : movingRoleBeforeMove;
-    final cue = cueForRole(effectiveRole);
-
-    final packClip = armyId == 'standard' ? null : resolver.resolveSoundClip(armyId, cue);
-    if (packClip != null) {
-      return ResolvedMoveSoundPlan(
-        audioPlayerAssetKey: PieceAssetResolver.toAudioPlayersAssetKey(packClip),
-        cue: cue,
-        hapticEvent: haptic,
-        dedupeKey: dedupeKey,
-      );
-    }
-
-    // Fallback to standard WAV when army is 'standard' or clip is missing/corrupt.
-    final fallbackFile = isCastle
-        ? 'castle.wav'
-        : isPromotion
-            ? 'promote.wav'
-            : isCapture
-                ? 'capture.wav'
-                : 'move.wav';
+    // Consistent gameplay sounds regardless of piece or equipped army.
+    // Check outranks capture; castling and quiet promotions use the move cue.
+    final fallbackFile = isCheck ? 'check.wav' : isCapture ? 'capture.wav' : 'move.wav';
     return ResolvedMoveSoundPlan(
       audioPlayerAssetKey: 'audio/standard/$fallbackFile',
       cue: null,
@@ -287,7 +255,7 @@ class SoundHapticsService {
     } catch (_) {}
   }
 
-  /// Plays the moving piece's official army MP3 (or fallback WAV) once per `(matchId, ply, eventType)`.
+  /// Plays one consistent gameplay cue per `(matchId, ply, eventType)`.
   static Future<void> playMoveCue({
     required PieceAssetResolver resolver,
     required AudioSettings settings,
@@ -315,7 +283,7 @@ class SoundHapticsService {
     );
 
     if (!_markDedupe(plan.dedupeKey)) return;
-    await _fireHaptic(plan.hapticEvent, settings);
+    unawaited(_fireHaptic(plan.hapticEvent, settings));
 
     if (plan.suppressedForCheckmate || plan.audioPlayerAssetKey == null) return;
     final effectiveSfx = (settings.masterVolume * settings.sfxVolume).clamp(0.0, 1.0);

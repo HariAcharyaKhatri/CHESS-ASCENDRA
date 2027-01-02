@@ -43,6 +43,9 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
     private val mediaChannelName = "com.haryx.chessascendra/media"
     private val audioPermReqCode = 7401
     private val pickImageReqCode = 7402
+    private val exportPgnReqCode = 7403
+    private var pendingPgnResult: MethodChannel.Result? = null
+    private var pendingPgnText: String? = null
     private var pendingImageResult: MethodChannel.Result? = null
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -227,6 +230,29 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, mediaChannelName)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "exportPgn" -> {
+                        val pgn = call.argument<String>("pgn")
+                        if (pgn.isNullOrBlank() || pgn.length > 1_000_000) {
+                            result.error("INVALID_PGN", "PGN unavailable or too large", null)
+                        } else if (pendingPgnResult != null) {
+                            result.error("BUSY", "A document export is already open", null)
+                        } else {
+                            pendingPgnResult = result
+                            pendingPgnText = pgn
+                            try {
+                                val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                                    addCategory(Intent.CATEGORY_OPENABLE)
+                                    type = "application/x-chess-pgn"
+                                    putExtra(Intent.EXTRA_TITLE, "Chess-Ascendra.pgn")
+                                }
+                                startActivityForResult(intent, exportPgnReqCode)
+                            } catch (e: Exception) {
+                                pendingPgnResult = null
+                                pendingPgnText = null
+                                result.error("EXPORT_ERROR", e.message, null)
+                            }
+                        }
+                    }
                     "shareGame" -> {
                         val pgn = call.argument<String>("pgn")
                         if (pgn.isNullOrBlank()) {
@@ -271,6 +297,28 @@ class MainActivity : FlutterActivity(), TextToSpeech.OnInitListener {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == exportPgnReqCode) {
+            val cb = pendingPgnResult ?: return
+            val pgn = pendingPgnText
+            pendingPgnResult = null
+            pendingPgnText = null
+            val uri = data?.data
+            if (resultCode != RESULT_OK || uri == null || pgn == null) {
+                cb.success(false)
+                return
+            }
+            Thread {
+                try {
+                    val stream = contentResolver.openOutputStream(uri)
+                        ?: throw IllegalStateException("Could not open destination")
+                    stream.use { it.write(pgn.toByteArray(Charsets.UTF_8)) }
+                    mainHandler.post { cb.success(true) }
+                } catch (e: Exception) {
+                    mainHandler.post { cb.error("EXPORT_ERROR", e.message, null) }
+                }
+            }.start()
+            return
+        }
         if (requestCode == pickImageReqCode) {
             val cb = pendingImageResult ?: return
             pendingImageResult = null
