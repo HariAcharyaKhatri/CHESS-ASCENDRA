@@ -114,8 +114,8 @@ CREATE TABLE IF NOT EXISTS game_reviews (
 
 CREATE INDEX IF NOT EXISTS idx_game_reviews_lookup
   ON game_reviews (match_id, pgn_hash, analysis_level, completion_status, completed_at DESC);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_game_reviews_unique_verified
-  ON game_reviews (match_id, pgn_hash, analysis_level, engine_version, accuracy_formula_version, classification_formula_version, provenance);
+-- Startup replays every migration. Migration 012 retired the review uniqueness
+-- index so distinct submissions can coexist. Recreating it here blocks restarts.
 
 -- 6. Durable Background Analysis Job Queue
 CREATE TABLE IF NOT EXISTS analysis_jobs (
