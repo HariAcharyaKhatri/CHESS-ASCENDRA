@@ -32,6 +32,7 @@ import { LoginPage, RegisterPage } from './pages/AuthPages';
 import { PlayOnlinePage } from './pages/PlayOnlinePage';
 import { LocalPlayPage } from './pages/LocalPlayPage';
 import { AnalysisPage } from './pages/AnalysisPage';
+import { RecordedGamePage } from './pages/RecordedGamePage';
 import { GameReviewPage } from './pages/GameReviewPage';
 import { LeaderboardsPage } from './pages/LeaderboardsPage';
 import { FriendsPage, PrivateRoomsPage } from './pages/SocialAndRoomsPages';
@@ -243,6 +244,7 @@ const AppShellInner: React.FC = () => {
             <Route path="/bots" element={<LocalPlayPage initialMode="bots" />} />
             <Route path="/computer" element={<Navigate to="/bots" replace />} />
             <Route path="/analysis" element={<AnalysisPage />} />
+            <Route path="/replay/:matchId" element={<RecordedGamePage />} />
             <Route path="/review" element={<GameReviewPage />} />
             <Route path="/history" element={<GameHistoryPage />} />
             <Route path="/ranks" element={<LeaderboardsPage />} />

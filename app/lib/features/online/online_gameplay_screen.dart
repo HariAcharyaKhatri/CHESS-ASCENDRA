@@ -212,6 +212,9 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
   final _chatMessages = foundation.ValueNotifier<List<String>>([]);
   io.Socket? _socket;
   ChessGameController _game = ChessGameController(allowUndo: false, allowHints: false);
+  ChessGameController? _inspection;
+  String? _inspectionMatchId;
+  ChessGameController? get _currentInspection => _inspectionMatchId == _matchId ? _inspection : null;
   String? _matchId;
   Side _mySide = Side.white;
   String? _whiteUserId;
@@ -696,7 +699,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
           ),
           currentGame: () => _game,
           playerSide: () => _mySide,
-          isMyTurn: () => _canInteract && _game.turn == _mySide,
+          isMyTurn: () => _currentInspection == null && _canInteract && _game.turn == _mySide,
           myTimeMs: () => _mySide == Side.white ? _whiteMs : _blackMs,
           opponentTimeMs: () => _mySide == Side.white ? _blackMs : _whiteMs,
           canUndo: () => false,
@@ -1851,6 +1854,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
   }
 
   void _onMove(Square from, Square to, Role? promo) {
+    if (_currentInspection != null) return;
     if (!_canInteract || _game.turn != _mySide ||
         !_game.legalDestinationsFrom(from).contains(to)) { return; }
     final id = _matchId!;
@@ -2076,10 +2080,10 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     return '${(s ~/ 60).toString().padLeft(2, '0')}:${(s % 60).toString().padLeft(2, '0')}';
   }
 
-  int _materialScore(Side side) {
+  int _materialScore(Side side, [ChessGameController? position]) {
     int sum = 0;
     for (final sq in Square.values) {
-      final p = _game.board.pieceAt(sq);
+      final p = (position ?? _game).board.pieceAt(sq);
       if (p == null || p.color != side) continue;
       sum += switch (p.role) {
         Role.pawn => 1,
@@ -2162,8 +2166,8 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
     final rating = (_endedBanner != null && isCurrentPlayer ? currentRating : null) ?? participant?.rating ??
         (isCurrentPlayer ? currentRating : null);
     final isTurn = _game.turn == side && _endedBanner == null && !_settlingResult;
-    final matDiff = _materialScore(side) - _materialScore(side.opposite);
-    final captured = _game.capturedPiecesBy(side);
+    final matDiff = _materialScore(side, _currentInspection) - _materialScore(side.opposite, _currentInspection);
+    final captured = (_currentInspection ?? _game).capturedPiecesBy(side);
     final capturedArmyId = side == _mySide ? oppArmy : myArmy;
 
     final api = ref.read(appStateProvider.notifier).apiClient;
@@ -2605,8 +2609,17 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                 TopMoveStrip(
                   moves: _game.moves,
                   labelAt: _game.moveLabelAt,
-                  activeIndex: _game.moves.length - 1,
+                  activeIndex: (_currentInspection ?? _game).moves.length - 1,
+                  onTapMove: (i) {
+                    _voice?.deactivateSession();
+                    setState(() {
+                      _inspectionMatchId = _matchId;
+                      _inspection = i + 1 == _game.moves.length ? null : _game.copyAtPly(i + 1);
+                    });
+                  },
                 ),
+              if (_currentInspection != null)
+                TextButton(onPressed: () => setState(() => _inspection = null), child: const Text('Return to live game')),
               _buildPlayerBar(
                 side: topSide,
                 isCurrentPlayer: topSide == _mySide,
@@ -2637,7 +2650,7 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                         final arrows = confirmMove != null
                             ? [BoardArrow(from: confirmMove.from, to: confirmMove.to, color: const Color(0xCC1ECAD3))]
                             : const <BoardArrow>[];
-                        final visualGame = _pendingVisualGame ?? _game;
+                        final visualGame = _currentInspection ?? _pendingVisualGame ?? _game;
                         return ChessBoardWidget(
                           board: visualGame.board,
                           sideToMove: visualGame.turn,
@@ -2658,16 +2671,16 @@ class _OnlineGameplayScreenState extends ConsumerState<OnlineGameplayScreen> wit
                               app.voicePreferences.blindfoldHideMode == BlindfoldHideMode.hidePieces,
                           blindfoldHideBoard: app.voicePreferences.isBlindfold &&
                               app.voicePreferences.blindfoldHideMode == BlindfoldHideMode.hideBoard,
-                          interactive: _canInteract && _game.turn == _mySide,
-                          allowPremove: _canInteract && _game.turn != _mySide,
-                          premoveBoard: _premoves.isNotEmpty ? _premoves.projected(_game.board, _mySide) : null,
-                          premoveSquares: {for (final move in _premoves.moves) ...[move.from,move.to]},
+                          interactive: _currentInspection == null && _canInteract && _game.turn == _mySide,
+                          allowPremove: _currentInspection == null && _canInteract && _game.turn != _mySide,
+                          premoveBoard: _currentInspection == null && _premoves.isNotEmpty ? _premoves.projected(_game.board, _mySide) : null,
+                          premoveSquares: {if (_currentInspection == null) for (final move in _premoves.moves) ...[move.from,move.to]},
                           premoveDepths: {
-                            for (int i = 0; i < _premoves.moves.length; i++) ...{
+                            for (int i = 0; _currentInspection == null && i < _premoves.moves.length; i++) ...{
                               _premoves.moves[i].from: i, _premoves.moves[i].to: i,
                             },
                           },
-                          latestPremoveTo: _premoves.isNotEmpty ? _premoves.moves.last.to : null,
+                          latestPremoveTo: _currentInspection == null && _premoves.isNotEmpty ? _premoves.moves.last.to : null,
                           onPremove: _queuePremove,
                           onCancelPremove: () => setState(_premoves.clear),
                           lastFrom: visualGame.lastMove?.from,

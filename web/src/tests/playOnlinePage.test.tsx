@@ -387,6 +387,25 @@ describe('PlayOnlinePage regressions', () => {
     expect(mocks.analyze).not.toHaveBeenCalled();
   });
 
+  it('keeps the finished bot game identity while configuring the next game', () => {
+    const { container } = render(<MemoryRouter><LocalPlayPage initialMode="bots" /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: /Beginner/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Krishna Kunal V/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Resign' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Resign Match' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close Result' }));
+    fireEvent.click(screen.getByRole('button', { name: /Advanced/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Play Black' }));
+    fireEvent.click(screen.getByText('Options'));
+    fireEvent.click(screen.getByRole('button', { name: '10+0' }));
+    expect(container.querySelector('.player-bar .player-name')?.textContent).toContain('Krishna Kunal V');
+    expect(container.querySelectorAll('.player-clock')).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+    expect(container.querySelector('.player-bar .player-name')?.textContent).toContain('Hari Khatri');
+    expect(container.querySelectorAll('.player-clock')).toHaveLength(2);
+  });
+
   it.each(['', '(none)', 'a1a8', 'e7e5'])('keeps local bot moving when the engine returns %s', async (bestMove) => {
     vi.useFakeTimers();
     vi.spyOn(Math, 'random').mockReturnValue(0.99);
@@ -394,7 +413,7 @@ describe('PlayOnlinePage regressions', () => {
     mocks.analyze.mockResolvedValue({bestMove, lines:[]});
     render(<MemoryRouter><LocalPlayPage initialMode="bots" /></MemoryRouter>);
     await act(async () => {});
-    fireEvent.click(screen.getByRole('button', {name:'Play', exact: true}));
+    fireEvent.click(screen.getByRole('button', {name:'Play'}));
     fireEvent.click(screen.getByText('e2e4'));
     await act(async () => {vi.advanceTimersByTime(320);});
     const fen = screen.getByTestId('fen').textContent!;

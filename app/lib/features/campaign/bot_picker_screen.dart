@@ -32,6 +32,8 @@ class _BotPickerScreenState extends ConsumerState<BotPickerScreen> {
     }
   }
   bool _white = true;
+  bool _allowHints = true;
+  bool _allowTakebacks = true;
   TimeControlPreset _time = TimeControlPreset.untimed;
 
   static const _timeGroups = <String, List<TimeControlPreset>>{
@@ -83,6 +85,7 @@ class _BotPickerScreenState extends ConsumerState<BotPickerScreen> {
       builder: (_) => GameplayScreen(config: GameplayConfig(
         mode: GameModeType.botPractice, bot: bot, forcePracticeOnly: true,
         timeControl: _time, playerSide: _white ? Side.white : Side.black,
+        practiceHints: _allowHints, practiceTakebacks: _allowTakebacks,
       )),
     ));
     if (mounted) await _loadStars();
@@ -112,6 +115,10 @@ class _BotPickerScreenState extends ConsumerState<BotPickerScreen> {
               ChoiceChip(label: const Text('White'), selected: _white, onSelected: (_) { setState(() => _white = true); refresh(() {}); }),
               ChoiceChip(label: const Text('Black'), selected: !_white, onSelected: (_) { setState(() => _white = false); refresh(() {}); }),
             ]),
+            SwitchListTile(contentPadding: EdgeInsets.zero, title: const Text('Hints'),
+              value: _allowHints, onChanged: (v) { setState(() => _allowHints = v); refresh(() {}); }),
+            SwitchListTile(contentPadding: EdgeInsets.zero, title: const Text('Takebacks'),
+              value: _allowTakebacks, onChanged: (v) { setState(() => _allowTakebacks = v); refresh(() {}); }),
             const SizedBox(height: 12),
             Align(alignment: Alignment.centerRight, child: TextButton(onPressed: () => Navigator.pop(context), child: const Text('Done'))),
           ]),
@@ -170,9 +177,6 @@ class _BotPickerScreenState extends ConsumerState<BotPickerScreen> {
               ),
           ],
         )),
-        Padding(padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Text('Win without hints or takebacks for 3 stars.',
-            style: TextStyle(color: colors.onSurfaceVariant, fontSize: 13))),
         Expanded(child: entries.isEmpty ? const Center(child: Text('No bots match your search.')) :
           LayoutBuilder(builder: (context, box) {
             final columns = box.maxWidth >= 700 ? 8 : box.maxWidth >= 440 ? 6 : 4;
@@ -220,15 +224,6 @@ class _BotPickerScreenState extends ConsumerState<BotPickerScreen> {
                       },
                     )),
                 ],
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 18),
-                  child: Text(
-                    'All 250 portraits are AI illustrations. GM peak ratings reflect historical FIDE classical snapshots; no endorsement is implied.',
-                    style: TextStyle(fontSize: 11, color: colors.onSurfaceVariant),
-                  ),
-                ),
-              ),
             ]);
           })),
         Container(padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),

@@ -1,6 +1,6 @@
 import { CATEGORY_LABEL, validCategory } from '../chess/timeCategory';
 import React from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { BarChart3, Clock, Flame, Hourglass, Zap } from 'lucide-react';
 import { PlayerAvatar } from './PlayerAvatar';
 import { CountryFlag } from './CountryFlag';
@@ -69,6 +69,7 @@ export const GameHistoryTable: React.FC<GameHistoryTableProps> = ({
   emptyText = 'No completed games yet.',
   compact = false,
 }) => {
+  const navigate = useNavigate();
   if (matches.length === 0) {
     return <div className="small muted" style={{ padding: 20, textAlign: 'center' }}>{emptyText}</div>;
   }
@@ -110,7 +111,10 @@ export const GameHistoryTable: React.FC<GameHistoryTableProps> = ({
         const badgeSym = isDraw ? '=' : viewerWon ? '+' : viewerLost ? '−' : '·';
 
         return (
-          <div key={m.id} className="gh-row">
+          <div key={m.id} className="gh-row" onClick={e => {
+            if (m.status === 'completed' && !(e.target as HTMLElement).closest('a,button'))
+              navigate(`/replay/${encodeURIComponent(m.id)}`);
+          }}>
             <div className="gh-players">
               <div className="gh-tc" title={`${m.timeControlLabel??'Untimed'} · ${validCategory(m.timeCategory)?CATEGORY_LABEL[m.timeCategory]:'Match'}`}>
                 {tcIcon(m.timeCategory)}
@@ -138,6 +142,7 @@ export const GameHistoryTable: React.FC<GameHistoryTableProps> = ({
             </div>
 
             <div className="gh-result">
+              <Link to={m.status === 'completed' ? `/replay/${encodeURIComponent(m.id)}` : '#'} aria-label="Open game" className="gh-open-game" onClick={e => { if (m.status !== 'completed') e.preventDefault(); }}>
               <div className="gh-scores">
                 <span>{wScore}</span>
                 <span>{bScore}</span>
@@ -150,6 +155,7 @@ export const GameHistoryTable: React.FC<GameHistoryTableProps> = ({
                   {myDelta > 0 ? `+${Math.round(myDelta)}` : Math.round(myDelta)}
                 </span>
               )}
+              </Link>
             </div>
 
             <div className="gh-review">

@@ -48,7 +48,7 @@ class LocalBotProfile {
     final slug = name.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '-').replaceAll(RegExp(r'^-|-$'), '');
     final tactical = style == 'Tactical' || style == 'Aggressive';
     final description = isGrandmaster && peakLabel != null
-        ? 'GM practice opponent · peak classical $rating ($peakLabel). AI portrait illustration; no endorsement implied.'
+        ? 'GM practice opponent · peak classical $rating ($peakLabel). Grandmaster practice opponent.'
         : 'Offline $style practice opponent.';
     return BotEntry(
       order: 0,

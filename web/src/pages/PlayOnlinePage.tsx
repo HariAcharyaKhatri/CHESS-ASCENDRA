@@ -12,6 +12,7 @@ import { ChessBoard, computeCapturedMaterial, pieceUrl } from '../components/Che
 import { ChessWaitingSkeleton } from '../components/ChessWaitingSkeleton';
 import { CountryFlag } from '../components/CountryFlag';
 import { MoveList } from '../components/MoveList';
+import { useMoveInspection } from '../chess/useMoveInspection';
 import { PlayerAvatar } from '../components/PlayerAvatar';
 import { PostGameResultModal, formatTerminationReason } from '../components/PostGameResultModal';
 import { CATEGORY_LABEL, classifyTimeControl, validCategory, type RatedCategory } from '../chess/timeCategory';
@@ -862,6 +863,7 @@ const PlayOnlineSession: React.FC = () => {
 
 
   const handleMove = (from: string, to: string, promotion?: string) => {
+    if (inspection.position) return false;
     const accepted = submitMoveRef.current(from,to,promotion);
     if (accepted) resetQueuedMoves(); // manually moving replaces dependent premoves
     return accepted;
@@ -886,10 +888,12 @@ const PlayOnlineSession: React.FC = () => {
     const won = (outcomeVal === 'white_win' && myColor === 'white') || (outcomeVal === 'black_win' && myColor === 'black');
     return won ? 'Victory!' : 'Defeat';
   }, [status, outcomeVal, myColor]);
-  const moveItems = useMemo(() => {
+  const moveItems: Array<{ ply: number; san: string }> = useMemo(() => {
     return (match?.moves ?? []).map((m: any, idx: number) => ({ ply: m.ply ?? idx + 1, san: m.san }));
   }, [match]);
 
+  const inspectionSans = useMemo(() => moveItems.map(m => m.san), [moveItems]);
+  const inspection = useMoveInspection(match?.initialFen || START_FEN, inspectionSans, match?.id ?? 'none');
   // Explicit loading / error state when opening a specific match URL (NEVER flashes 15:00 idle screen!)
   if (status === 'fetching_match' || (requestedMatchId && waitingForAuth)) {
     return (
@@ -989,13 +993,13 @@ const PlayOnlineSession: React.FC = () => {
           </div>
 
           <ChessBoard
-            fen={fen}
+            fen={inspection.position?.fen ?? fen}
             flipped={flipped}
-            interactive={canMove}
-            allowPremove={gPrefs.enablePremoves && status === 'active' && connected && !myTurn && Boolean(myColor) && !resignPrompt && opponentDiscSeconds == null}
-            premoves={premoves.queue}
+            interactive={!inspection.position && canMove}
+            allowPremove={!inspection.position && gPrefs.enablePremoves && status === 'active' && connected && !myTurn && Boolean(myColor) && !resignPrompt && opponentDiscSeconds == null}
+            premoves={inspection.position ? [] : premoves.queue}
             projectQueuedMoves={gPrefs.premoveLimit > 1}
-            lastMove={lastMove}
+            lastMove={inspection.position ? inspection.position.last : lastMove}
             interactionMode={gPrefs.interactionMode}
             autoQueen={gPrefs.autoQueen}
             animateMoves={true}
@@ -1142,7 +1146,9 @@ const PlayOnlineSession: React.FC = () => {
                 <Handshake size={15} /> Claim draw ({match.drawClaimReason === 'threefold_repetition' ? 'repetition' : '50 moves'})
               </button>
             )}
-            <MoveList moves={moveItems} height={240} emptyText={status === 'waiting_opponent' ? 'Game starts momentarily…' : 'Make a move to begin'} />
+            <MoveList moves={moveItems} height={240} selectedPly={inspection.ply ?? moveItems.length}
+              onSelectPly={inspection.select} emptyText={status === 'waiting_opponent' ? 'Game starts momentarily…' : 'Make a move to begin'} />
+            {inspection.position && <button className="btn btn-sm" onClick={inspection.live}>Return to live game</button>}
 
             {(isPlaying || status === 'waiting_opponent') && (
               <div className="online-game-controls" style={{ display: 'grid', gridTemplateColumns: status === 'active' && !isAiMatch ? '1fr 1fr' : '1fr', gap: 8 }}>

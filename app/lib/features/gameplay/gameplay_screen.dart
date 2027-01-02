@@ -69,6 +69,8 @@ class GameplayConfig {
   final String? initialFen;
   final Side playerSide;
   final bool forcePracticeOnly;
+  final bool practiceHints;
+  final bool practiceTakebacks;
   final Map<String, dynamic>? onlineAiOpponent;
   final WidgetBuilder? onlineNewGameBuilder;
   bool get isOnlineAi => onlineAiOpponent != null;
@@ -80,6 +82,8 @@ class GameplayConfig {
     this.initialFen,
     this.playerSide = Side.white,
     this.forcePracticeOnly = false,
+    this.practiceHints = true,
+    this.practiceTakebacks = true,
     this.onlineAiOpponent,
     this.onlineNewGameBuilder,
   });
@@ -88,8 +92,8 @@ class GameplayConfig {
   bool get isPractice => mode == GameModeType.botPractice || forcePracticeOnly;
   bool get isRankedOnline => mode == GameModeType.rankedOnline;
   bool get isRewardEligibleConquest => mode == GameModeType.botCampaign && !forcePracticeOnly;
-  bool get allowHints => !isOnlineAi && isPractice && !isRankedOnline && !isRewardEligibleConquest;
-  bool get allowUndo => !isOnlineAi && (isPractice || isPassAndPlay) && !isRankedOnline && !isRewardEligibleConquest;
+  bool get allowHints => practiceHints && !isOnlineAi && isPractice && !isRankedOnline && !isRewardEligibleConquest;
+  bool get allowUndo => !isOnlineAi && (isPassAndPlay || (isPractice && practiceTakebacks)) && !isRankedOnline && !isRewardEligibleConquest;
 }
 
 class GameplayScreen extends ConsumerStatefulWidget {
@@ -102,6 +106,7 @@ class GameplayScreen extends ConsumerStatefulWidget {
 
 class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBindingObserver {
   late ChessGameController _game;
+  ChessGameController? _inspection;
   final _ai = const HybridChessAiOrchestrator();
   late String _matchId;
   late String _matchOwner;
@@ -196,7 +201,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
           currentGame: () => _game,
           playerSide: () => widget.config.isPassAndPlay ? _game.turn : _playerSide,
           isMyTurn: () =>
-              !_game.isGameOver &&
+              _inspection == null && !_game.isGameOver &&
               !_aiThinking &&
               !_serverStarting &&
               !_checkingDrawOffer &&
@@ -290,6 +295,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     _localMatchStartedAt = DateTime.now().toUtc();
     _onlineAiSummary = null;
     _resumedSide = null;
+    _inspection = null;
     _resultShown = false;
     _lastResultData = null;
     _lastCompletedSummary = null;
@@ -462,10 +468,10 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     super.dispose();
   }
 
-  int _materialScore(Side side) {
+  int _materialScore(Side side, [ChessGameController? position]) {
     int sum = 0;
     for (final sq in Square.values) {
-      final p = _game.board.pieceAt(sq);
+      final p = (position ?? _game).board.pieceAt(sq);
       if (p == null || p.color != side) continue;
       sum += switch (p.role) {
         Role.pawn => 1,
@@ -523,6 +529,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
   }
 
   void _onPlayerMove(Square from, Square to, Role? promotion) {
+    if (_inspection != null) return;
     if (_aiThinking || _serverStarting || _checkingDrawOffer || _pendingRetryMove != null || _game.isGameOver) return;
     if (widget.config.bot != null && _game.turn != _playerSide) return;
 
@@ -801,6 +808,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
   }
 
   void _undo() {
+    _inspection = null;
     if (!widget.config.allowUndo || _aiThinking) return;
     final plies = widget.config.bot != null && _game.moves.length >= 2 ? 2 : 1;
     if (!_game.undoLastMove(plies: plies)) return;
@@ -1404,7 +1412,8 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     final bottomSide = _flipped ? Side.black : Side.white;
     final topIsBot = widget.config.bot != null && topSide != _playerSide;
     final bottomIsBot = widget.config.bot != null && bottomSide != _playerSide;
-    final topDiff = _materialScore(topSide) - _materialScore(topSide.opposite);
+    final visibleGame = _inspection ?? _game;
+    final topDiff = _materialScore(topSide, visibleGame) - _materialScore(topSide.opposite, visibleGame);
     final bottomDiff = -topDiff;
     final playerRelic = RelicSystem.tierById(app.cosmetics.equippedRelicId, tiers: boot.config.relicTiers);
     final api = ref.read(appStateProvider.notifier).apiClient;
@@ -1450,8 +1459,14 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
             TopMoveStrip(
               moves: _game.moves,
               labelAt: _game.moveLabelAt,
-              activeIndex: _game.moves.length - 1,
+              activeIndex: _inspection == null ? _game.moves.length - 1 : _inspection!.moves.length - 1,
+              onTapMove: (i) {
+                _voice?.deactivateSession();
+                setState(() => _inspection = i + 1 == _game.moves.length ? null : _game.copyAtPly(i + 1));
+              },
             ),
+            if (_inspection != null)
+              TextButton(onPressed: () => setState(() => _inspection = null), child: const Text('Return to live game')),
             if (_serverStatusNote != null)
               Container(
                 width: double.infinity,
@@ -1529,7 +1544,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
                         : null,
                     isTurn: _game.turn == topSide && !_game.isGameOver,
                     materialAdv: topDiff,
-                    captured: _game.capturedPiecesBy(topSide),
+                    captured: visibleGame.capturedPiecesBy(topSide),
                     resolver: resolver,
                     capturedArmyId: topSide == Side.white ? blackArmyId : whiteArmyId,
                     capturedColor: topSide.opposite,
@@ -1552,8 +1567,8 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
                           ? [BoardArrow(from: confirmMove.from, to: confirmMove.to, color: const Color(0xCC1ECAD3))]
                           : const <BoardArrow>[];
                       return ChessBoardWidget(
-                        board: _game.board,
-                        sideToMove: _game.turn,
+                        board: visibleGame.board,
+                        sideToMove: visibleGame.turn,
                         resolver: resolver,
                         whiteArmyId: whiteArmyId,
                         blackArmyId: blackArmyId,
@@ -1571,15 +1586,15 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
                             app.voicePreferences.blindfoldHideMode == BlindfoldHideMode.hidePieces,
                         blindfoldHideBoard: app.voicePreferences.isBlindfold &&
                             app.voicePreferences.blindfoldHideMode == BlindfoldHideMode.hideBoard,
-                        interactive: !_game.isGameOver &&
+                        interactive: _inspection == null && !_game.isGameOver &&
                             !_checkingDrawOffer &&
                             !_aiThinking &&
                             !_serverStarting &&
                             _pendingRetryMove == null &&
                             (widget.config.bot == null || _game.turn == _playerSide),
-                        lastFrom: _game.lastMove?.from,
-                        lastTo: _game.lastMove?.to,
-                        checkedKingSquare: _game.checkedKingSquare,
+                        lastFrom: visibleGame.lastMove?.from,
+                        lastTo: visibleGame.lastMove?.to,
+                        checkedKingSquare: visibleGame.checkedKingSquare,
                         confirmFrom: confirmMove?.from,
                         confirmTo: confirmMove?.to,
                         numberedSquares: numbered,
@@ -1630,7 +1645,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
                         : null,
                     isTurn: _game.turn == bottomSide && !_game.isGameOver,
                     materialAdv: bottomDiff,
-                    captured: _game.capturedPiecesBy(bottomSide),
+                    captured: visibleGame.capturedPiecesBy(bottomSide),
                     resolver: resolver,
                     capturedArmyId: bottomSide == Side.white ? blackArmyId : whiteArmyId,
                     capturedColor: bottomSide.opposite,

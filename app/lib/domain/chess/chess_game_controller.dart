@@ -86,6 +86,17 @@ class ChessGameController {
   List<MoveRecord> get moves => List.unmodifiable(_moves);
   List<String> get fenHistory => List.unmodifiable(_fenHistory);
   List<String> get uciMoves => _moves.map((m) => m.uci).toList(growable: false);
+  /// Read-only copy of the recorded mainline through a ply. The live controller
+  /// and its repetition/clock state are never changed by inspection.
+  ChessGameController? copyAtPly(int ply) {
+    if (ply < 0 || ply > _moves.length) return null;
+    final copy = ChessGameController(initialFen: initialFen);
+    for (final move in _moves.take(ply)) {
+      if (!copy.playUci(move.uci)) return null;
+    }
+    return copy;
+  }
+
   bool get isCheck => _position.isCheck;
   bool get isGameOver => termination != GameTermination.none;
   bool get isWhiteToMove => _position.turn == Side.white;
