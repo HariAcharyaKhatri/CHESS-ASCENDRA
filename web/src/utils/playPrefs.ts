@@ -76,3 +76,40 @@ export function formatPlayButtonLabel(pref: Pick<PlayPreference, 'label' | 'cate
   const cat = pref.category[0].toUpperCase() + pref.category.slice(1);
   return `Play ${pref.label} ${cat}`;
 }
+
+
+/** Device-local recent online controls, most recently started first. */
+export type RecentTimeControl = Pick<PlayPreference, 'label' | 'category' | 'initialSeconds' | 'incrementSeconds'>;
+const recentKey = (owner: string) => 'ascendra_recent_time_controls_v1:' + owner;
+const defaults: RecentTimeControl[] = [
+  { label: '2+1', category: 'bullet', initialSeconds: 120, incrementSeconds: 1 },
+  { label: '10+0', category: 'rapid', initialSeconds: 600, incrementSeconds: 0 },
+  { label: '5+0', category: 'blitz', initialSeconds: 300, incrementSeconds: 0 },
+];
+function validRecent(value: unknown): RecentTimeControl | null {
+  if (!value || typeof value !== 'object') return null;
+  const p = value as Partial<RecentTimeControl>;
+  const seconds = p.initialSeconds, inc = p.incrementSeconds;
+  if (!Number.isInteger(seconds) || !Number.isInteger(inc) ||
+      seconds! < 60 || seconds! > 7200 || inc! < 0 || inc! > 120 || seconds! % 60 !== 0) return null;
+  const minutes = seconds! / 60;
+  return { label: `${minutes}+${inc}`, initialSeconds: seconds!, incrementSeconds: inc!,
+    category: classifyTimeControl(seconds!, inc!) };
+}
+export function loadRecentTimeControls(owner: string): RecentTimeControl[] {
+  let stored: unknown = [];
+  try { stored = JSON.parse(localStorage.getItem(recentKey(owner)) || '[]'); } catch { /* unavailable */ }
+  const result: RecentTimeControl[] = [];
+  for (const entry of [...(Array.isArray(stored) ? stored : []), ...defaults]) {
+    const p = validRecent(entry);
+    if (p && !result.some(x => x.initialSeconds === p.initialSeconds && x.incrementSeconds === p.incrementSeconds)) result.push(p);
+    if (result.length === 3) break;
+  }
+  return result;
+}
+export function rememberRecentTimeControl(owner: string, value: RecentTimeControl): void {
+  const p = validRecent(value);
+  if (!p) return;
+  const old = loadRecentTimeControls(owner).filter(x => x.initialSeconds !== p.initialSeconds || x.incrementSeconds !== p.incrementSeconds);
+  try { localStorage.setItem(recentKey(owner), JSON.stringify([p, ...old].slice(0, 3))); } catch { /* unavailable */ }
+}

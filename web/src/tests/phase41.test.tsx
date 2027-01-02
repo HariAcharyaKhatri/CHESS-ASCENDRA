@@ -155,7 +155,7 @@ describe('Home play entry', () => {
     mocks.apiRequest.mockResolvedValue({ bots: [], matches: [], friends: [] });
     Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
     render(<MemoryRouter><HomePage /></MemoryRouter>);
-    expect(screen.getByRole('link', { name: 'Play' }).getAttribute('href')).toBe('/play');
+    expect(screen.getByRole('link', { name: 'Start Game' }).getAttribute('href')).toContain('/play?tc=');
     expect(screen.queryByRole('button', { name: 'Ranked' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Casual' })).toBeNull();
   });
@@ -171,6 +171,6 @@ describe('Home play entry', () => {
     });
     render(<MemoryRouter><HomePage /></MemoryRouter>);
     await screen.findByRole('link', { name: /Enter Game/i });
-    expect(screen.getByRole('link', { name: 'Play' }).getAttribute('href')).toBe('/play');
+    expect(screen.getByRole('link', { name: 'Start Game' }).getAttribute('href')).toContain('/play?tc=');
   });
 });

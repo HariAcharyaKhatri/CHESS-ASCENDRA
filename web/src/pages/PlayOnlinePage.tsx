@@ -22,7 +22,7 @@ import { GameSettingsMenu, VoiceChessStatus } from '../components/GameSettingsMe
 import { disconnectDeadline, disconnectSeconds, snapshotDisconnectDeadline } from '../chess/disconnectCountdown';
 import { readClock, serverClockSnapshot, type RunningClock } from '../chess/onlineAiGame';
 import { rematchMode, validateRematchResponse } from '../chess/onlineRematch';
-import { loadPlayPref, savePlayPref } from '../utils/playPrefs';
+import { loadPlayPref, savePlayPref, rememberRecentTimeControl } from '../utils/playPrefs';
 
 type TimeCat = RatedCategory;
 type PageState =
@@ -809,9 +809,11 @@ const PlayOnlineSession: React.FC = () => {
 
   const joinQueue = () => {
     if (!user) {
-      nav(`/login?next=/play&tc=${encodeURIComponent(selectedPreset.label)}&mode=${mode}`);
+      const next = `/play?tc=${encodeURIComponent(selectedPreset.label)}&start=1`;
+      nav(`/login?next=${encodeURIComponent(next)}`);
       return;
     }
+    rememberRecentTimeControl(user.id, selectedPreset);
     setErrorMsg(null);
     setInfoMsg(null);
     setOpponentDisconnectDeadline(null);
@@ -833,6 +835,16 @@ const PlayOnlineSession: React.FC = () => {
     setServerWaking(!socket?.connected);
     if (socket?.connected) socket.emit('matchmaking:join', queueRef.current);
   };
+
+  const quickStartHandled = useRef(false);
+  useEffect(() => {
+    if (params.get('start') !== '1' || requestedMatchId || quickStartHandled.current ||
+        authLoading || status !== 'idle') return;
+    quickStartHandled.current = true;
+    // Consume the explicit one-time start intent before joining; refresh/back must not queue again.
+    nav(`/play?tc=${encodeURIComponent(selectedPreset.label)}`, { replace: true });
+    joinQueue();
+  }, [params, requestedMatchId, authLoading, status, selectedPreset, user?.id]);
 
   const leaveQueue = () => { clearQueue(); if (socket?.connected) socket.emit('matchmaking:leave'); setStatus('idle'); };
   useEffect(() => () => {

@@ -23,6 +23,7 @@ import { PlayerAvatar } from '../components/PlayerAvatar';
 import { GameHistoryTable, type HistoryMatchRow } from '../components/GameHistoryTable';
 import { kingdomAvatar } from '../utils/kingdomArt';
 import { loadReviewBookmark } from '../chess/reviewInsights';
+import { loadRecentTimeControls } from '../utils/playPrefs';
 
 const START_FEN = new Chess().fen();
 
@@ -43,6 +44,15 @@ function relicInfo(wins: number) {
 export const HomePage: React.FC = () => {
   const { user, loading: authLoading, sessionError, refreshUser } = useAuth();
   const { connected, incomingChallenges } = useRealtime();
+  const recentOwner = user?.id ?? 'guest';
+  const [recentControls, setRecentControls] = useState(() => loadRecentTimeControls(recentOwner));
+  const [selectedControl, setSelectedControl] = useState(() => loadRecentTimeControls(recentOwner)[0].label);
+  useEffect(() => {
+    const controls = loadRecentTimeControls(recentOwner);
+    setRecentControls(controls);
+    setSelectedControl(controls[0].label);
+  }, [recentOwner]);
+
   const [matchesStore, setRecentMatches] = useState<HistoryMatchRow[]>([]);
   const [matchesPending, setMatchesLoading] = useState(true);
   const [matchesLoadError, setMatchesError] = useState<string | null>(null);
@@ -218,9 +228,22 @@ export const HomePage: React.FC = () => {
           <div className="dash-top-panel">
             {/* Quick Online Matchmaking Launcher */}
             <div className="dash-launcher">
-              <Link to="/play" className="btn btn-primary btn-lg btn-block">
-                <Swords size={18} /> Play
+              <strong>Play Online</strong>
+              <div className="dash-tc-row recent-tc-row" role="group" aria-label="Recent time controls">
+                {recentControls.map(tc => <button type="button" key={tc.label}
+                  className={`dash-tc-btn ${selectedControl === tc.label ? 'active' : ''}`}
+                  aria-pressed={selectedControl === tc.label}
+                  onClick={() => setSelectedControl(tc.label)}>{tc.label}</button>)}
+              </div>
+              <Link to={`/play?tc=${encodeURIComponent(selectedControl)}&start=1`} className="btn btn-primary btn-lg btn-block">
+                <Swords size={18} /> Start Game
               </Link>
+              <div className="dash-quick-links">
+                <Link to="/play" className="btn btn-block dash-mode-btn">Time Controls</Link>
+                <Link to="/bots" className="btn btn-block dash-mode-btn">Play Bots</Link>
+                <Link to="/friends" className="btn btn-block dash-mode-btn"><Users size={16} /> Play a Friend</Link>
+                <Link to="/local" className="btn btn-block dash-mode-btn">Pass &amp; Play</Link>
+              </div>
             </div>
 
             {/* Featured Card 1: Kingdom Conquest Progress */}

@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import '../lib/domain/models/bot_stars.dart';
+import 'package:chess_ascendra/domain/models/bot_stars.dart';
 void main() {
   test('bot stars require a win and reflect assistance', () {
     expect(earnedBotStars(won: false, hints: 0, takebacks: 0), 0);
