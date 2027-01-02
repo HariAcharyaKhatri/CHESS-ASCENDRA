@@ -856,6 +856,12 @@ const CampaignContent: React.FC<Pick<ReturnType<typeof useAuth>, 'user' | 'refre
       : !b.progress.defeatedOnce)
     : b.targetElo > highestDefeated);
   const openBot = openMatch ? bots.find((b) => b.id === openMatch.botId) : null;
+  const currentJourneyCard = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!openMatch && bots.length) {
+      currentJourneyCard.current?.scrollIntoView?.({ block: 'center', behavior: 'auto' });
+    }
+  }, [currentIdx, bots.length, Boolean(openMatch)]);
 
   return (
     <div className="kingdom-stage">
@@ -873,7 +879,7 @@ const CampaignContent: React.FC<Pick<ReturnType<typeof useAuth>, 'user' | 'refre
               <Crown size={20} style={{ color: 'var(--gold)' }} />
             </div>
             <div>
-              <h1 style={{ margin: 0, fontSize: '1.45rem' }}>Kingdoms Campaign</h1>
+              <h1 style={{ margin: 0, fontSize: '1.45rem' }}>Kingdoms</h1>
               <div className="page-sub">27 Kingdoms · Conquer kings and unlock their armies.</div>
             </div>
           </div>
@@ -941,7 +947,7 @@ const CampaignContent: React.FC<Pick<ReturnType<typeof useAuth>, 'user' | 'refre
         </div>
       )}
 
-      <div className="grid grid-3" style={{ gap: 14 }}>
+      <div className="kingdom-web-journey" aria-label="Kingdom journey">
         {bots.map((b, idx) => {
           const owned = Boolean(b.progress?.armyOwned ?? user?.ownedArmyIds.includes(b.armyId));
           const unlocked = Boolean(b.progress?.unlocked ?? idx === 0);
@@ -951,6 +957,7 @@ const CampaignContent: React.FC<Pick<ReturnType<typeof useAuth>, 'user' | 'refre
           return (
             <div
               key={b.id}
+              ref={isCurrent || (currentIdx < 0 && idx === bots.length - 1) ? currentJourneyCard : undefined}
               className={`kingdom-card ${owned ? 'unlocked relic-shine' : ''} ${isCurrent ? 'current' : ''}`}
               style={{ animationDelay: `${Math.min(idx * 25, 420)}ms` }}
             >

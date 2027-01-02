@@ -155,55 +155,29 @@ void main() {
       tester.view.resetDevicePixelRatio();
     });
 
-    testWidgets('BotPickerScreen shows exact 9-9-9 Elo chapters, search hides tabs, sheet preserves state',
-        (tester) async {
+    testWidgets('Bot picker shows local opponents and search without campaign controls', (tester) async {
       final pack = _loadPack();
-      final cfg = _loadConfig(pack);
-      final boot = _makeBoot(cfg, pack);
-
-      final chapters = deriveEloChapters(cfg.bots);
-      expect(chapters.length, 3);
-      expect(chapters[0].label, '100 – 1400');
-      expect(chapters[1].label, '1500 – 2300');
-      expect(chapters[2].label, '2400 – 3200');
-      expect(chapters[0].end - chapters[0].start, 9);
-      expect(chapters[1].end - chapters[1].start, 9);
-      expect(chapters[2].end - chapters[2].start, 9);
-
+      final boot = _makeBoot(_loadConfig(pack), pack);
       tester.view.physicalSize = const Size(412, 915) * 2;
-      tester.view.devicePixelRatio = 2.0;
-      addTearDown(() {
-        tester.view.resetPhysicalSize();
-        tester.view.resetDevicePixelRatio();
-      });
-
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [bootstrapProvider.overrideWithValue(boot)],
-          child: MaterialApp(
-            theme: AscendraTheme.dark(),
-            home: const BotPickerScreen(),
-          ),
-        ),
-      );
+      tester.view.devicePixelRatio = 2;
+      addTearDown(() { tester.view.resetPhysicalSize(); tester.view.resetDevicePixelRatio(); });
+      await tester.pumpWidget(ProviderScope(
+        overrides: [bootstrapProvider.overrideWithValue(boot)],
+        child: MaterialApp(theme: AscendraTheme.dark(), home: const BotPickerScreen()),
+      ));
       await tester.pumpAndSettle();
-
-      expect(find.text('Beginner (100–900)'), findsOneWidget);
-      expect(find.text('Mochi'), findsWidgets);
-      expect(find.text('Brannik'), findsWidgets);
-
-      // Tap Ignis updates selected bot header cleanly
-      await tester.ensureVisible(find.text('Ignis').first);
-      await tester.tap(find.text('Ignis').first);
-      await tester.pumpAndSettle();
-      expect(find.text('Details'), findsOneWidget);
-
-      // Search filters bot list cleanly
+      expect(find.text('Play'), findsOneWidget);
+      expect(find.text('Hari Khatri'), findsOneWidget);
+      expect(find.text('1600 Elo'), findsOneWidget);
+      expect(find.text('Campaign'), findsNothing);
+      expect(find.text('Practice'), findsNothing);
       await tester.tap(find.byTooltip('Search bots'));
       await tester.pumpAndSettle();
-      await tester.enterText(find.byType(TextField), 'Aetherion');
+      await tester.enterText(find.byType(TextField), 'Aftab');
       await tester.pumpAndSettle();
-      expect(find.text('Aetherion'), findsWidgets);
+      await tester.tap(find.bySemanticsLabel(RegExp('Aftab, 400 Elo')));
+      await tester.pumpAndSettle();
+      expect(find.text('Aftab'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
@@ -250,7 +224,7 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('Kingdoms hub separates Collection (0/27 + Starlight) from Journey map', (tester) async {
+    testWidgets('Kingdoms opens the journey and exposes collection through its toolbar', (tester) async {
       final pack = _loadPack();
       final cfg = _loadConfig(pack);
       final boot = _makeBoot(cfg, pack);
@@ -273,15 +247,15 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      expect(find.text('0 / 27 cleared'), findsOneWidget);
+      expect(find.text('Mochi'), findsWidgets);
+      await tester.tap(find.byTooltip('View collection'));
+      await tester.pumpAndSettle();
       expect(find.text('0 / 27 owned'), findsOneWidget);
       expect(find.text('Starlight'), findsOneWidget);
-      expect(find.text('Starter set'), findsOneWidget);
-
-      await tester.tap(find.text('Journey'));
+      await tester.tap(find.byTooltip('Return to journey'));
       await tester.pumpAndSettle();
       expect(find.text('0 / 27 cleared'), findsOneWidget);
-      expect(find.text('1 · Mochi'), findsOneWidget);
-      expect(find.text('9 · Brannik'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 

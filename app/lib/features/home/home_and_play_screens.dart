@@ -261,11 +261,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           ],
         ),
         actions: [
-          IconButton(
-            tooltip: 'Friends',
-            onPressed: widget.onOpenSocial,
-            icon: const Icon(Icons.groups_outlined, size: 22),
-          ),
+          if (_friendsError == null && !_loadingFriends)
+            IconButton(
+              tooltip: 'Friends',
+              onPressed: widget.onOpenSocial,
+              icon: const Icon(Icons.groups_outlined, size: 22),
+            ),
           IconButton(
             tooltip: 'Notifications',
             onPressed: widget.onOpenSocial,

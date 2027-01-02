@@ -4,23 +4,35 @@ export type ReviewOpeningGraph = Record<string, [string | null, string | null, s
 export const REVIEW_CLASSIFICATION_VERSION = 'ascendra-web-v5';
 let loading: Promise<ReviewOpeningGraph | null> | undefined;
 
+// Bound both the response headers and body. Some browsers or proxies can
+// leave a fetch pending indefinitely even when the engine is already ready.
 export function loadReviewOpeningGraph(): Promise<ReviewOpeningGraph | null> {
-  return loading ??= (async () => {
+  if (loading) return loading;
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout>;
+  const timeout = new Promise<null>(resolve => {
+    timer = setTimeout(() => { controller.abort(); resolve(null); }, 4000);
+  });
+  const request = (async (): Promise<ReviewOpeningGraph | null> => {
     try {
-      const res = await fetch('./openings/openingGraph.v1.json.gz');
-      if (!res.ok) throw new Error('Opening catalogue unavailable');
+      const res = await fetch('./openings/openingGraph.v1.json.gz', { signal: controller.signal });
+      if (!res.ok) return null;
       const bytes = new Uint8Array(await res.arrayBuffer());
-      // Some hosts transparently decode gzip. Never decompress twice.
       const response = new Response(bytes);
       const text = bytes[0] === 0x1f && bytes[1] === 0x8b
         ? await new Response(response.body!.pipeThrough(new DecompressionStream('gzip'))).text()
         : await response.text();
-      return JSON.parse(text) as ReviewOpeningGraph;
+      const parsed: unknown = JSON.parse(text);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? parsed as ReviewOpeningGraph : null;
     } catch {
-      loading = undefined; // Allow a later review to retry.
       return null;
     }
   })();
+  const pending = Promise.race([request, timeout]).finally(() => clearTimeout(timer));
+  loading = pending;
+  void pending.then(graph => { if (!graph && loading === pending) loading = undefined; });
+  return pending;
 }
 
 export function matchReviewOpenings(

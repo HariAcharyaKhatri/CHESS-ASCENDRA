@@ -1,0 +1,452 @@
+[
+  {
+    "id": "local-hari-khatri",
+    "kingName": "Hari Khatri",
+    "countryCode": "IN",
+    "personality": "Balanced",
+    "avatarSeed": 0,
+    "targetElo": 1600,
+    "armyName": "Local opponent"
+  },
+  {
+    "id": "local-krishna-kunal-v",
+    "kingName": "Krishna Kunal V",
+    "countryCode": "IN",
+    "personality": "Tactical",
+    "avatarSeed": 1,
+    "targetElo": 400,
+    "armyName": "Local opponent"
+  },
+  {
+    "id": "local-kajal-khatri",
+    "kingName": "Kajal Khatri",
+    "countryCode": "IN",
+    "personality": "Positional",
+    "avatarSeed": 2,
+    "targetElo": 400,
+    "armyName": "Local opponent"
+  },
+  {
+    "id": "local-manish-rana",
+    "kingName": "Manish Rana",
+    "countryCode": "IN",
+    "personality": "Aggressive",
+    "avatarSeed": 3,
+    "targetElo": 400,
+    "armyName": "Local opponent"
+  },
+  {
+    "id": "local-devprakash",
+    "kingName": "Devprakash",
+    "countryCode": "IN",
+    "personality": "Defensive",
+    "avatarSeed": 4,
+    "targetElo": 400,
+    "armyName": "Local opponent"
+  },
+  {
+    "id": "local-aftab",
+    "kingName": "Aftab",
+    "countryCode": "IN",
+    "personality": "Balanced",
+    "avatarSeed": 5,
+    "targetElo": 400,
+    "armyName": "Local opponent"
+  },
+  {
+    "id": "local-alfez",
+    "kingName": "Alfez",
+    "countryCode": "IN",
+    "personality": "Gambit-oriented",
+    "avatarSeed": 6,
+    "targetElo": 400,
+    "armyName": "Local opponent"
+  },
+  {
+    "id": "local-ayesha",
+    "kingName": "Ayesha",
+    "countryCode": "IN",
+    "personality": "Positional",
+    "avatarSeed": 7,
+    "targetElo": 400,
+    "armyName": "Local opponent"
+  },
+  {
+    "id": "local-kuldeep",
+    "kingName": "Kuldeep",
+    "countryCode": "IN",
+    "personality": "Tactical",
+    "avatarSeed": 8,
+    "targetElo": 400,
+    "armyName": "Local opponent"
+  },
+  {
+    "id": "local-elon-musk",
+    "kingName": "Elon Musk",
+    "countryCode": "US",
+    "personality": "Aggressive",
+    "avatarSeed": 10,
+    "targetElo": 800,
+    "armyName": "Local opponent"
+  },
+  {
+    "id": "local-bill-gates",
+    "kingName": "Bill Gates",
+    "countryCode": "US",
+    "personality": "Positional",
+    "avatarSeed": 11,
+    "targetElo": 1200,
+    "armyName": "Local opponent"
+  },
+  {
+    "id": "local-mark-zuckerberg",
+    "kingName": "Mark Zuckerberg",
+    "countryCode": "US",
+    "personality": "Balanced",
+    "avatarSeed": 12,
+    "targetElo": 1600,
+    "armyName": "Local opponent"
+  },
+  {
+    "id": "local-oliver-bennett",
+    "kingName": "Oliver Bennett",
+    "countryCode": "GB",
+    "personality": "Tactical",
+    "avatarSeed": 13,
+    "targetElo": 600,
+    "armyName": "Local opponent"
+  },
+  {
+    "id": "local-amelia-laurent",
+    "kingName": "Amelia Laurent",
+    "countryCode": "FR",
+    "personality": "Defensive",
+    "avatarSeed": 14,
+    "targetElo": 800,
+    "armyName": "Local opponent"
+  },
+  {
+    "id": "local-ethan-walker",
+    "kingName": "Ethan Walker",
+    "countryCode": "US",
+    "personality": "Balanced",
+    "avatarSeed": 15,
+    "targetElo": 1000,
+    "armyName": "Local opponent"
+  },
+  {
+    "id": "local-sofia-weber",
+    "kingName": "Sofia Weber",
+    "countryCode": "DE",
+    "personality": "Positional",
+    "avatarSeed": 16,
+    "targetElo": 1200,
+    "armyName": "Local opponent"
+  },
+  {
+    "id": "local-luca-moretti",
+    "kingName": "Luca Moretti",
+    "countryCode": "IT",
+    "personality": "Aggressive",
+    "avatarSeed": 17,
+    "targetElo": 1400,
+    "armyName": "Local opponent"
+  },
+  {
+    "id": "local-clara-martin",
+    "kingName": "Clara Martin",
+    "countryCode": "FR",
+    "personality": "Tactical",
+    "avatarSeed": 18,
+    "targetElo": 1600,
+    "armyName": "Local opponent"
+  },
+  {
+    "id": "local-leo-dubois",
+    "kingName": "Leo Dubois",
+    "countryCode": "FR",
+    "personality": "Defensive",
+    "avatarSeed": 19,
+    "targetElo": 1800,
+    "armyName": "Local opponent"
+  },
+  {
+    "id": "local-hana-mori",
+    "kingName": "Hana Mori",
+    "countryCode": "JP",
+    "personality": "Gambit-oriented",
+    "avatarSeed": 20,
+    "targetElo": 2000,
+    "armyName": "Local opponent"
+  },
+  {
+    "id": "local-erik-lind",
+    "kingName": "Erik Lind",
+    "countryCode": "SE",
+    "personality": "Balanced",
+    "avatarSeed": 21,
+    "targetElo": 2200,
+    "armyName": "Local opponent"
+  },
+  {
+    "id": "local-ines-torres",
+    "kingName": "Ines Torres",
+    "countryCode": "ES",
+    "personality": "Positional",
+    "avatarSeed": 22,
+    "targetElo": 2400,
+    "armyName": "Local opponent"
+  },
+  {
+    "id": "local-omar-haddad",
+    "kingName": "Omar Haddad",
+    "countryCode": "LB",
+    "personality": "Tactical",
+    "avatarSeed": 23,
+    "targetElo": 2600,
+    "armyName": "Local opponent"
+  },
+  {
+    "id": "local-lina-berg",
+    "kingName": "Lina Berg",
+    "countryCode": "NO",
+    "personality": "Defensive",
+    "avatarSeed": 24,
+    "targetElo": 2800,
+    "armyName": "Local opponent"
+  },
+  {
+    "id": "local-mateo-cruz",
+    "kingName": "Mateo Cruz",
+    "countryCode": "MX",
+    "personality": "Balanced",
+    "avatarSeed": 25,
+    "targetElo": 600,
+    "armyName": "Local opponent"
+  },
+  {
+    "id": "local-nora-fischer",
+    "kingName": "Nora Fischer",
+    "countryCode": "DE",
+    "personality": "Aggressive",
+    "avatarSeed": 26,
+    "targetElo": 800,
+    "armyName": "Local opponent"
+  },
+  {
+    "id": "local-theo-martin",
+    "kingName": "Theo Martin",
+    "countryCode": "CA",
+    "personality": "Positional",
+    "avatarSeed": 27,
+    "targetElo": 1000,
+    "armyName": "Local opponent"
+  },
+  {
+    "id": "local-eva-novak",
+    "kingName": "Eva Novak",
+    "countryCode": "CZ",
+    "personality": "Tactical",
+    "avatarSeed": 28,
+    "targetElo": 1200,
+    "armyName": "Local opponent"
+  },
+  {
+    "id": "local-alex-silva",
+    "kingName": "Alex Silva",
+    "countryCode": "BR",
+    "personality": "Defensive",
+    "avatarSeed": 29,
+    "targetElo": 1400,
+    "armyName": "Local opponent"
+  },
+  {
+    "id": "local-oliver-reed",
+    "kingName": "Oliver Reed",
+    "countryCode": "GB",
+    "personality": "Balanced",
+    "avatarSeed": 30,
+    "targetElo": 1600,
+    "armyName": "Local opponent"
+  },
+  {
+    "id": "local-amelia-brooks",
+    "kingName": "Amelia Brooks",
+    "countryCode": "GB",
+    "personality": "Tactical",
+    "avatarSeed": 31,
+    "targetElo": 1800,
+    "armyName": "Local opponent"
+  },
+  {
+    "id": "local-noah-carter",
+    "kingName": "Noah Carter",
+    "countryCode": "US",
+    "personality": "Positional",
+    "avatarSeed": 32,
+    "targetElo": 2000,
+    "armyName": "Local opponent"
+  },
+  {
+    "id": "local-mia-rivera",
+    "kingName": "Mia Rivera",
+    "countryCode": "US",
+    "personality": "Aggressive",
+    "avatarSeed": 33,
+    "targetElo": 2200,
+    "armyName": "Local opponent"
+  },
+  {
+    "id": "local-lucas-silva",
+    "kingName": "Lucas Silva",
+    "countryCode": "BR",
+    "personality": "Gambit-oriented",
+    "avatarSeed": 34,
+    "targetElo": 2400,
+    "armyName": "Local opponent"
+  },
+  {
+    "id": "local-sofia-costa",
+    "kingName": "Sofia Costa",
+    "countryCode": "BR",
+    "personality": "Defensive",
+    "avatarSeed": 35,
+    "targetElo": 2600,
+    "armyName": "Local opponent"
+  },
+  {
+    "id": "local-liam-martin",
+    "kingName": "Liam Martin",
+    "countryCode": "CA",
+    "personality": "Balanced",
+    "avatarSeed": 36,
+    "targetElo": 2800,
+    "armyName": "Local opponent"
+  },
+  {
+    "id": "local-emma-laurent",
+    "kingName": "Emma Laurent",
+    "countryCode": "FR",
+    "personality": "Positional",
+    "avatarSeed": 37,
+    "targetElo": 3000,
+    "armyName": "Local opponent"
+  },
+  {
+    "id": "local-leo-fischer",
+    "kingName": "Leo Fischer",
+    "countryCode": "DE",
+    "personality": "Tactical",
+    "avatarSeed": 38,
+    "targetElo": 600,
+    "armyName": "Local opponent"
+  },
+  {
+    "id": "local-isabella-rossi",
+    "kingName": "Isabella Rossi",
+    "countryCode": "IT",
+    "personality": "Defensive",
+    "avatarSeed": 39,
+    "targetElo": 800,
+    "armyName": "Local opponent"
+  },
+  {
+    "id": "local-haru-sato",
+    "kingName": "Haru Sato",
+    "countryCode": "JP",
+    "personality": "Balanced",
+    "avatarSeed": 40,
+    "targetElo": 1000,
+    "armyName": "Local opponent"
+  },
+  {
+    "id": "local-yuna-mori",
+    "kingName": "Yuna Mori",
+    "countryCode": "JP",
+    "personality": "Positional",
+    "avatarSeed": 41,
+    "targetElo": 1200,
+    "armyName": "Local opponent"
+  },
+  {
+    "id": "local-min-park",
+    "kingName": "Min Park",
+    "countryCode": "KR",
+    "personality": "Tactical",
+    "avatarSeed": 42,
+    "targetElo": 1400,
+    "armyName": "Local opponent"
+  },
+  {
+    "id": "local-amir-rahman",
+    "kingName": "Amir Rahman",
+    "countryCode": "BD",
+    "personality": "Aggressive",
+    "avatarSeed": 43,
+    "targetElo": 1600,
+    "armyName": "Local opponent"
+  },
+  {
+    "id": "local-nisha-thapa",
+    "kingName": "Nisha Thapa",
+    "countryCode": "NP",
+    "personality": "Defensive",
+    "avatarSeed": 44,
+    "targetElo": 1800,
+    "armyName": "Local opponent"
+  },
+  {
+    "id": "local-danyal-mir",
+    "kingName": "Danyal Mir",
+    "countryCode": "PK",
+    "personality": "Balanced",
+    "avatarSeed": 45,
+    "targetElo": 2000,
+    "armyName": "Local opponent"
+  },
+  {
+    "id": "local-diego-vega",
+    "kingName": "Diego Vega",
+    "countryCode": "MX",
+    "personality": "Gambit-oriented",
+    "avatarSeed": 46,
+    "targetElo": 2200,
+    "armyName": "Local opponent"
+  },
+  {
+    "id": "local-lucia-santos",
+    "kingName": "Lucia Santos",
+    "countryCode": "ES",
+    "personality": "Positional",
+    "avatarSeed": 47,
+    "targetElo": 2400,
+    "armyName": "Local opponent"
+  },
+  {
+    "id": "local-theo-brooks",
+    "kingName": "Theo Brooks",
+    "countryCode": "AU",
+    "personality": "Tactical",
+    "avatarSeed": 48,
+    "targetElo": 2600,
+    "armyName": "Local opponent"
+  },
+  {
+    "id": "local-aisha-okafor",
+    "kingName": "Aisha Okafor",
+    "countryCode": "NG",
+    "personality": "Defensive",
+    "avatarSeed": 49,
+    "targetElo": 2800,
+    "armyName": "Local opponent"
+  },
+  {
+    "id": "local-narendra-modi",
+    "kingName": "Narendra Modi",
+    "countryCode": "IN",
+    "personality": "Defensive",
+    "avatarSeed": 9,
+    "targetElo": 3200,
+    "armyName": "Local opponent"
+  }
+]

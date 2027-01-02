@@ -154,6 +154,8 @@ class _MainShellState extends MainShellControllerMixin<MainShell> with WidgetsBi
   int _index = 0;
   bool _updateCheckStarted = false;
   RealtimeCoordinator? _realtime;
+  Timer? _offlineRecovery;
+  bool _recoveryPending = false;
   ProviderSubscription<AppState>? _challengePreferenceSubscription;
   BackgroundReviewWorker? _backgroundReview;
   ModalRoute<dynamic>? _observedRoute;
@@ -163,6 +165,20 @@ class _MainShellState extends MainShellControllerMixin<MainShell> with WidgetsBi
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    // A failed startup probe must recover without requiring an app restart.
+    // Keep retries bounded and avoid interrupting active games or background work.
+    _offlineRecovery = Timer.periodic(const Duration(seconds: 20), (_) async {
+      if (!mounted || _recoveryPending || AppUpdateService.isInActiveGame ||
+          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) return;
+      final container = ProviderScope.containerOf(context, listen: false);
+      if (container.read(appStateProvider).backendOnline) return;
+      _recoveryPending = true;
+      try {
+        await container.read(appStateProvider.notifier).pingBackend();
+      } finally {
+        _recoveryPending = false;
+      }
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _checkForAppUpdate();
       _initRealtime();
@@ -256,6 +272,7 @@ class _MainShellState extends MainShellControllerMixin<MainShell> with WidgetsBi
 
   @override
   void dispose() {
+    _offlineRecovery?.cancel();
     _backgroundReview?.dispose();
     _idleReviewRoutes.unsubscribe(this);
     if (identical(_appRealtime.value, _realtime)) {

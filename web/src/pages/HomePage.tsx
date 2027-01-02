@@ -1,3 +1,4 @@
+import { createHomeConnectionMonitor } from '../services/homeConnectionMonitor';
 import '../styles/gameplay-phase12.css';
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
@@ -54,24 +55,20 @@ export const HomePage: React.FC = () => {
   const [onlineAvailable, setOnlineAvailable] = useState(false);
   const [notice, setNotice] = useState('');
   useEffect(() => {
-    let live = true;
-    let busy = false;
-    const check = async () => {
-      if (!navigator.onLine) { if (live) setOnlineAvailable(false); return; }
-      if (busy) return;
-      busy = true;
-      try {
-        const result = await apiRequest<{ status: string }>('/api/v1/health', { auth: false, timeoutMs: 6000 });
-        if (live) setOnlineAvailable(result.status === 'ok');
-      } catch { if (live) setOnlineAvailable(false); }
-      finally { busy = false; }
+    const monitor = createHomeConnectionMonitor(
+      () => apiRequest<{ status: string }>('/api/v1/health', { auth: false, timeoutMs: 6000 }),
+      () => navigator.onLine,
+      setOnlineAvailable,
+    );
+    const online = () => { void monitor.check(); };
+    void monitor.check();
+    window.addEventListener('online', online);
+    window.addEventListener('offline', monitor.offline);
+    const timer = window.setInterval(online, 30000);
+    return () => {
+      monitor.dispose(); clearInterval(timer);
+      window.removeEventListener('online', online); window.removeEventListener('offline', monitor.offline);
     };
-    const offline = () => setOnlineAvailable(false);
-    void check();
-    window.addEventListener('online', check);
-    window.addEventListener('offline', offline);
-    const timer = window.setInterval(check, 30000);
-    return () => { live = false; clearInterval(timer); window.removeEventListener('online', check); window.removeEventListener('offline', offline); };
   }, []);
   useEffect(() => {
     if (!notice) return;

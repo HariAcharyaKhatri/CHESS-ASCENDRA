@@ -11,6 +11,8 @@ import '../../domain/ai/chess_ai_engine.dart';
 import '../../domain/analysis/game_review_service.dart';
 import '../../domain/chess/chess_game_controller.dart';
 import '../../domain/models/bot_model.dart';
+import '../../domain/models/local_bot_roster.dart';
+import '../../shared/widgets/local_bot_portrait.dart';
 import '../../domain/models/game_history_entry.dart';
 import '../history/game_history_body.dart';
 import '../../domain/models/country_catalog.dart';
@@ -134,6 +136,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
   Side? _resumedSide;
   Side get _playerSide => _resumedSide ?? widget.config.playerSide;
 
+  String get _opponentRatingLabel => localBotForId(widget.config.bot?.id)?.isInfinityBoss == true ? '∞' : '$_opponentDisplayRating';
   int get _opponentDisplayRating => (widget.config.onlineAiOpponent?['rating'] as num?)?.round() ?? widget.config.bot?.targetElo ?? 1200;
 
   bool get _voiceEligible => isVoiceEligibleTimeControl(widget.config.timeControl);
@@ -738,7 +741,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       bot: bot,
       initialFen: _game.initialFen,
       depthCapOverride: bot.targetElo >= 2200 ? depthCap.clamp(2, 3) : null,
-      simulateHumanDelay: true,
+      simulateHumanDelay: localBotForId(bot.id) == null,
       remainingClockMs: widget.config.timeControl.initialSeconds > 0
           ? (_game.turn == Side.white ? _whiteMs : _blackMs) : null,
     );
@@ -1157,7 +1160,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
 
     final myFlag = CountryInfo.byCode(app.countryCode).flag;
     final aiFlag = widget.config.onlineAiOpponent?['countryFlag']?.toString() ?? '🤖';
-    final aiCountry = widget.config.onlineAiOpponent?['countryCode']?.toString() ?? 'UN';
+    final aiCountry = widget.config.onlineAiOpponent?['countryCode']?.toString() ?? localBotForId(widget.config.bot?.id)?.countryCode ?? 'UN';
     final whiteFlag = widget.config.bot != null
         ? (_playerSide == Side.white ? myFlag : aiFlag)
         : '🏳️';
@@ -1220,10 +1223,10 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       whiteAvatarUrl: _playerSide == Side.white ? myAvatarUrl : null,
       blackAvatarUrl: _playerSide == Side.black ? myAvatarUrl : null,
       whiteRatingText: widget.config.bot != null
-          ? (_playerSide == Side.white ? null : '$_opponentDisplayRating Elo')
+          ? (_playerSide == Side.white ? null : '$_opponentRatingLabel Elo')
           : null,
       blackRatingText: widget.config.bot != null
-          ? (_playerSide == Side.black ? null : '$_opponentDisplayRating Elo')
+          ? (_playerSide == Side.black ? null : '$_opponentRatingLabel Elo')
           : null,
       whiteIsAi: widget.config.bot != null && _playerSide == Side.black,
       blackIsAi: widget.config.bot != null && _playerSide == Side.white,
@@ -1400,7 +1403,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
           widget.config.isOnlineAi
               ? '${widget.config.timeControl.label} • Match'
               : widget.config.bot != null
-              ? '${widget.config.bot!.kingName} • $_opponentDisplayRating'
+              ? '${widget.config.bot!.kingName} • $_opponentRatingLabel'
               : widget.config.isPassAndPlay
                   ? 'Pass & Play'
                   : 'Match',
@@ -1490,9 +1493,12 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
                             ? (widget.config.isOnlineAi ? 'Rating $_opponentDisplayRating' : widget.config.bot!.armyName)
                             : (topSide == Side.white ? 'White' : 'Black')),
                     isAiOpponent: topIsBot && widget.config.isOnlineAi,
-                    countryCode: widget.config.isOnlineAi
-                        ? (topIsBot ? CountryInfo.byCode(widget.config.onlineAiOpponent?['countryCode']?.toString()).code : app.countryCode)
-                        : null,
+                    countryCode: topIsBot && localBotForId(widget.config.bot?.id) != null
+                        ? localBotForId(widget.config.bot?.id)!.countryCode
+                        : widget.config.isOnlineAi
+                            ? (topIsBot ? CountryInfo.byCode(widget.config.onlineAiOpponent?['countryCode']?.toString()).code : app.countryCode)
+                            : null,
+                    localPortrait: topIsBot ? localBotForId(widget.config.bot?.id) : null,
                     useKingAvatar: topIsBot && !widget.config.isOnlineAi,
                     avatarArmyId: topIsBot
                         ? widget.config.bot!.armyId
@@ -1590,9 +1596,12 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
                             ? (widget.config.isOnlineAi ? 'Rating $_opponentDisplayRating' : widget.config.bot!.armyName)
                             : (bottomSide == Side.white ? 'White' : 'Black')),
                     isAiOpponent: bottomIsBot && widget.config.isOnlineAi,
-                    countryCode: widget.config.isOnlineAi
-                        ? (bottomIsBot ? CountryInfo.byCode(widget.config.onlineAiOpponent?['countryCode']?.toString()).code : app.countryCode)
-                        : null,
+                    countryCode: bottomIsBot && localBotForId(widget.config.bot?.id) != null
+                        ? localBotForId(widget.config.bot?.id)!.countryCode
+                        : widget.config.isOnlineAi
+                            ? (bottomIsBot ? CountryInfo.byCode(widget.config.onlineAiOpponent?['countryCode']?.toString()).code : app.countryCode)
+                            : null,
+                    localPortrait: bottomIsBot ? localBotForId(widget.config.bot?.id) : null,
                     useKingAvatar: bottomIsBot && !widget.config.isOnlineAi,
                     avatarArmyId: bottomIsBot ? widget.config.bot!.armyId : app.cosmetics.avatarArmyId,
                     avatarColor: bottomIsBot ? bottomSide : app.cosmetics.avatarPieceColor,
@@ -1765,6 +1774,7 @@ class _PlayerBar extends StatelessWidget {
   final bool useKingAvatar;
   final bool isAiOpponent;
   final String? countryCode;
+  final LocalBotProfile? localPortrait;
   final String? avatarUrl;
   final String avatarArmyId;
   final Side avatarColor;
@@ -1785,6 +1795,7 @@ class _PlayerBar extends StatelessWidget {
     this.useKingAvatar = false,
     this.isAiOpponent = false,
     this.countryCode,
+    this.localPortrait,
     this.avatarUrl,
     required this.avatarArmyId,
     required this.avatarColor,
@@ -1806,7 +1817,9 @@ class _PlayerBar extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
       child: Row(
         children: [
-          if (useKingAvatar)
+          if (localPortrait != null)
+            LocalBotPortrait(seed: localPortrait!.avatarSeed, size: 40)
+          else if (useKingAvatar)
             KingAvatarWidget(
               resolver: resolver,
               armyId: avatarArmyId,

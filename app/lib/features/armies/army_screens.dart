@@ -6,7 +6,7 @@ import '../../domain/models/bot_model.dart';
 import '../../domain/progression/progression_engine.dart';
 import '../../domain/services/kingdoms_pack_manifest.dart';
 import '../../shared/widgets/ascendra_logo.dart';
-import '../../shared/widgets/journey_map_widget.dart';
+import '../../shared/widgets/vertical_kingdom_journey.dart';
 import '../../shared/widgets/king_picker_widgets.dart';
 import '../../shared/widgets/piece_asset_widget.dart';
 import '../../state/app_state.dart';
@@ -24,7 +24,7 @@ class ArmiesScreen extends StatelessWidget {
 ///  1. Journey — 3 original vector-scenery serpentine maps with single-shot jump animation
 class KingdomsScreen extends ConsumerStatefulWidget {
   final int initialView; // 0 = Collection, 1 = Journey
-  const KingdomsScreen({super.key, this.initialView = 0});
+  const KingdomsScreen({super.key, this.initialView = 1});
 
   @override
   ConsumerState<KingdomsScreen> createState() => _KingdomsScreenState();
@@ -114,12 +114,19 @@ class _KingdomsScreenState extends ConsumerState<KingdomsScreen> {
     }
 
     final starter = boot.config.kingdomsPack?.playerStarter;
-    final currentBot = bots[currentIdx.clamp(0, bots.length - 1)];
 
     return Scaffold(
       appBar: AppBar(
         title: Text('Kingdoms', style: AscendraTheme.serifStyle(context, fontSize: 28)),
         actions: [
+          IconButton(
+            tooltip: isJourney ? 'View collection' : 'Return to journey',
+            icon: Icon(isJourney ? Icons.grid_view_rounded : Icons.map_outlined),
+            onPressed: () => setState(() {
+              _view = isJourney ? 0 : 1;
+              _showSearch = false;
+            }),
+          ),
           if (!isJourney)
             IconButton(
               tooltip: _showSearch ? 'Hide filters' : 'Search & filter collection',
@@ -146,24 +153,6 @@ class _KingdomsScreenState extends ConsumerState<KingdomsScreen> {
           padding: const EdgeInsets.symmetric(horizontal: AscendraSpace.sideMargin),
           child: Column(
             children: [
-              // 2-way Collection | Journey switch
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: SegmentedButton<int>(
-                  segments: const [
-                    ButtonSegment(value: 0, icon: Icon(Icons.grid_view_rounded, size: 17), label: Text('Collection')),
-                    ButtonSegment(value: 1, icon: Icon(Icons.map_outlined, size: 17), label: Text('Journey')),
-                  ],
-                  selected: {_view},
-                  onSelectionChanged: (s) {
-                    setState(() {
-                      _view = s.first;
-                      if (_view == 1) _showSearch = false;
-                    });
-                  },
-                ),
-              ),
-
               if (!isJourney && _showSearch) ...[
                 TextField(
                   decoration: const InputDecoration(
@@ -205,7 +194,7 @@ class _KingdomsScreenState extends ConsumerState<KingdomsScreen> {
               ],
 
               // Hide Elo chapter tabs when collection filter/list narrows results
-              if (isJourney || (!isFiltering && !_listMode))
+              if (!isJourney && !isFiltering && !_listMode)
                 EloRangeTabs(
                   chapters: chapters,
                   activeIndex: _page.clamp(0, chapters.length - 1),
@@ -216,20 +205,9 @@ class _KingdomsScreenState extends ConsumerState<KingdomsScreen> {
                 child: isJourney
                     ? Padding(
                         padding: const EdgeInsets.only(top: 10, bottom: 6),
-                        child: PageView.builder(
-                          controller: _pageCtrl,
-                          itemCount: chapters.length,
-                          onPageChanged: (i) => setState(() => _page = i),
-                          itemBuilder: (_, i) {
-                            final range = chapters[i];
-                            return JourneyChapterMap(
-                              chapterIndex: i,
-                              chapterBots: bots.sublist(range.start, range.end),
-                              currentGlobalIndex: currentIdx,
-                              onRequestChapterChange: _setPage,
-                              onTapNode: (b) => showKingDetailSheet(context, ref, bot: b),
-                            );
-                          },
+                        child: VerticalKingdomJourney(
+                          bots: bots, currentIndex: currentIdx,
+                          onTapBot: (b) => showKingDetailSheet(context, ref, bot: b),
                         ),
                       )
                     : (_listMode || isFiltering
@@ -300,30 +278,7 @@ class _KingdomsScreenState extends ConsumerState<KingdomsScreen> {
               Padding(
                 padding: const EdgeInsets.only(top: 6, bottom: 10),
                 child: isJourney
-                    ? SizedBox(
-                        width: double.infinity,
-                        child: ElevatedButton.icon(
-                          icon: const Icon(Icons.my_location_rounded, size: 18),
-                          label: Text(
-                            currentIdx >= bots.length
-                                ? 'All 27 Kings conquered'
-                                : _page == currentChapter
-                                    ? 'Challenge ${currentBot.kingName}'
-                                    : 'Go to ${currentBot.kingName} (${currentBot.targetElo} Elo)',
-                          ),
-                          onPressed: () {
-                            if (currentIdx >= bots.length) {
-                              _setPage(2);
-                              return;
-                            }
-                            if (_page != currentChapter) {
-                              _setPage(currentChapter);
-                            } else {
-                              showKingDetailSheet(context, ref, bot: currentBot);
-                            }
-                          },
-                        ),
-                      )
+                    ? const SizedBox.shrink()
                     : (starter == null
                         ? const SizedBox.shrink()
                         : SizedBox(

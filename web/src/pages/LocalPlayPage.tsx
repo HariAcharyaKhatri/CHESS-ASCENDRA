@@ -7,7 +7,8 @@ import { MoveList } from '../components/MoveList';
 import { PostGameResultModal } from '../components/PostGameResultModal';
 import { PlayerAvatar } from '../components/PlayerAvatar';
 import { CountryFlag } from '../components/CountryFlag';
-import { apiRequest } from '../services/api';
+import localBotRoster from '../data/localBotRoster.json';
+import { LocalBotPortrait } from '../components/LocalBotPortrait';
 import { useAuth } from '../services/authContext';
 import { soundService } from '../services/soundService';
 import { StockfishWorkerClient } from '../engine/stockfishWorker';
@@ -18,12 +19,29 @@ import { usePremoveQueue } from '../utils/usePremoveQueue';
 import { resolvePremove } from '../chess/premove';
 import { clockAfterMove, readClock, boardTermination, localTimeoutResult, type RunningClock } from '../chess/onlineAiGame';
 
+const botRatingLabel = (b: { id: string; targetElo: number }) => b.id === 'local-narendra-modi' ? '∞' : String(b.targetElo);
+
+const botTiers = ['Beginner', 'Intermediate', 'Advanced', 'Master', 'Final Boss'];
+const botTier = (b: { id: string; targetElo: number }) => b.id === 'local-narendra-modi' ? 4 :
+  b.targetElo < 1000 ? 0 : b.targetElo < 1600 ? 1 : b.targetElo < 2200 ? 2 : 3;
+const botGreeting = (b: { id: string; personality: string }) => {
+  if (b.id === 'local-narendra-modi') return 'The final challenge. Ready to play?';
+  const greetings: Record<string, string> = {
+    Tactical: 'Watch out for tactics. Your move!', Aggressive: 'Ready for a sharp game?',
+    Defensive: 'Let’s see if you can break through.', Positional: 'A little strategy goes a long way.',
+    'Gambit-oriented': 'How about a bold opening?',
+  };
+  return greetings[b.personality] ?? 'Hi! Ready for a game?';
+};
+
 interface BotEntry {
   id: string;
   kingName: string;
   armyName: string;
   targetElo: number;
   personality: string;
+  countryCode?: string;
+  avatarSeed?: number;
 }
 
 const TIME_OPTIONS = [
@@ -45,10 +63,8 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
   const isBotMode = initialMode === 'bots' || modeParam === 'bots';
   const { user } = useAuth();
 
-  const [botLoadError,setBotLoadError]=useState<string|null>(null);
-  const [botRetry,setBotRetry]=useState(0);
-  const [bots, setBots] = useState<BotEntry[]>([]);
-  const [selectedBotId, setSelectedBotId] = useState<string>('');
+  const bots: BotEntry[] = localBotRoster;
+  const [selectedBotId, setSelectedBotId] = useState<string>(localBotRoster[0].id);
   const [tcIdx, setTcIdx] = useState(0);
   const [playerColor, setPlayerColor] = useState<'w' | 'b'>('w');
   const [game, setGame] = useState(() => new Chess());
@@ -77,21 +93,6 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
   const premoves=usePremoveQueue();
   const botReplyRef=useRef<string|null>(null);
   const moveHandlerRef=useRef<(f:string,t:string,p?:string,queued?:boolean)=>boolean>(()=>false);
-
-  useEffect(() => {
-    if (!isBotMode) return;
-    let cancelled=false;setBotLoadError(null);
-    apiRequest<{ bots?: BotEntry[] }>('/api/v1/config/registry', { auth: false })
-      .then((d) => {
-        if(cancelled)return;
-        const list = d.bots ?? [];
-        if(!list.length)setBotLoadError("No bots available");
-        setBots(list);
-        if(list.length)setSelectedBotId(id=>list.some(b=>b.id===id)?id:list[0].id);
-      })
-      .catch(e=>{if(!cancelled)setBotLoadError(e?.message||"Could not load bots");});
-    return()=>{cancelled=true};
-  }, [isBotMode, botRetry]);
 
   useEffect(() => {
     return () => {
@@ -218,14 +219,22 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
 
         // Low-rated bots make realistic mistakes; stronger bots query local Stockfish 18 Lite.
         const blunderChance = elo <= 400 ? 0.65 : elo <= 800 ? 0.40 : elo <= 1200 ? 0.18 : 0.04;
-        if (Math.random() < blunderChance) {
-          const pick = legal[Math.floor(Math.random() * legal.length)];
+        if (elo <= 400 || Math.random() < blunderChance) {
+          // The beginner roster is entirely local: no engine download or API
+          // is needed. Favor captures/checks occasionally, with deliberate errors.
+          const style = selectedBot?.personality;
+          const forcing = legal.filter(m => m.captured || m.san.includes('+') || m.san.includes('#'));
+          const developing = legal.filter(m => /^[NBRQ]/.test(m.san) && !m.captured);
+          const preferred = style === 'Aggressive' || style === 'Tactical' || style === 'Gambit-oriented'
+            ? forcing : style === 'Positional' ? developing : legal;
+          const pool = preferred.length && Math.random() > blunderChance ? preferred : legal;
+          const pick = pool[Math.floor(Math.random() * pool.length)];
           chosenUci = `${pick.from}${pick.to}${pick.promotion ?? ''}`;
         } else {
           if (!engineRef.current) {
             engineRef.current = new StockfishWorkerClient('lite', { hashMb: 16 });
           }
-          const depth = elo <= 800 ? 3 : elo <= 1200 ? 5 : elo <= 1600 ? 8 : elo <= 2000 ? 11 : 13;
+          const depth = elo <= 800 ? 3 : elo <= 1200 ? 5 : elo <= 1600 ? 8 : elo <= 2000 ? 11 : 16;
           const res = await engineRef.current.analyze({ fen: game.fen(), depth, multipv: 2 });
           if (res.lines.length >= 2 && elo < 1800 && Math.random() < 0.32) {
             chosenUci = res.lines[1].pv[0] ?? res.bestMove;
@@ -253,7 +262,7 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
 
     const t = window.setTimeout(() => { void runBot(); }, 320);
     return () => { cancelled = true; window.clearTimeout(t); };
-  }, [isBotMode, started, fen, game, playerColor, isGameOver, selectedBot?.targetElo]);
+  }, [isBotMode, started, fen, game, playerColor, isGameOver, selectedBot?.targetElo, selectedBot?.personality]);
 
   const handleMove = (from: string, to: string, promotion?: string, queued=false) => {
     if (isGameOver || (isBotMode && (thinking || game.turn() !== playerColor))) return false;
@@ -319,7 +328,7 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
   const topIsMe = isBotMode && !topIsBot;
   const bottomIsMe = isBotMode && !bottomIsBot;
   const myName = user?.profile.displayName ?? 'You';
-  const botLabel = selectedBot ? `${selectedBot.kingName} (${selectedBot.targetElo})` : 'Bot';
+  const botLabel = selectedBot ? `${selectedBot.kingName} (${botRatingLabel(selectedBot)})` : 'Bot';
   const whiteName = isBotMode ? (playerColor === 'w' ? myName : botLabel) : 'White';
   const blackName = isBotMode ? (playerColor === 'b' ? myName : botLabel) : 'Black';
 
@@ -413,14 +422,35 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
 
         {isBotMode && (
           <>
-            <div>
-              <label className="label">Opponent King</label>
-              {botLoadError&&<div role="alert">{botLoadError} <button className="btn btn-sm" onClick={()=>setBotRetry(n=>n+1)}>Retry</button></div>}
-              <select className="select" value={selectedBotId} onChange={(e) => setSelectedBotId(e.target.value)} disabled={started && !isGameOver}>
-                {bots.map((b) => (
-                  <option key={b.id} value={b.id}>{b.kingName} ({b.targetElo} Elo) — {b.armyName}</option>
-                ))}
-              </select>
+            <div className="bot-picker">
+              {selectedBot && <>
+                <div className="bot-picker-intro">
+                  <LocalBotPortrait seed={selectedBot.avatarSeed ?? 0} size={76}/>
+                  <div className="bot-speech">{botGreeting(selectedBot)}</div>
+                </div>
+                <div className="bot-picker-heading">
+                  <strong>{selectedBot.kingName}</strong><span>{botRatingLabel(selectedBot)} Elo</span>
+                  <img src={`./flags/${selectedBot.countryCode?.toLowerCase()}.svg`} alt={selectedBot.countryCode} width={22} height={15}/>
+                </div>
+              </>}
+              <div className="bot-tier-scroll" aria-label="Choose an opponent">
+                {botTiers.map((tier, index) => {
+                  const members = bots.filter(b => botTier(b) === index);
+                  if (!members.length) return null;
+                  return <section className="bot-tier" key={tier}>
+                    <h3>{tier} <small>{members.length}</small></h3>
+                    <div className="local-bot-grid">
+                      {members.map(b => <button key={b.id} type="button"
+                        className={`local-bot-card ${selectedBotId === b.id ? 'selected' : ''}`}
+                        aria-label={`${b.kingName}, ${botRatingLabel(b)} Elo`}
+                        aria-pressed={selectedBotId === b.id} disabled={started && !isGameOver}
+                        onClick={() => setSelectedBotId(b.id)}>
+                        <LocalBotPortrait seed={b.avatarSeed ?? 0} size={54}/>
+                      </button>)}
+                    </div>
+                  </section>;
+                })}
+              </div>
             </div>
             <div className="chip-row">
               {(['w', 'b'] as const).map((c) => (
@@ -482,8 +512,8 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
         scoreLabel={outcome === 'draw' ? '½ – ½' : outcome === 'white_win' ? '1 – 0' : '0 – 1'}
         whiteName={whiteName}
         blackName={blackName}
-        whiteRating={isBotMode && playerColor === 'b' ? `${selectedBot?.targetElo ?? 400}` : undefined}
-        blackRating={isBotMode && playerColor === 'w' ? `${selectedBot?.targetElo ?? 400}` : undefined}
+        whiteRating={isBotMode && playerColor === 'b' ? selectedBot ? botRatingLabel(selectedBot) : '400' : undefined}
+        blackRating={isBotMode && playerColor === 'w' ? selectedBot ? botRatingLabel(selectedBot) : '400' : undefined}
         whiteMeta={{
           displayName: whiteName,
           id: isBotMode && playerColor === 'w' ? user?.id : undefined,

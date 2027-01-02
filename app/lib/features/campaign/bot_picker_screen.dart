@@ -1,347 +1,168 @@
+import 'package:dartchess/dartchess.dart' show Side;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
-import '../../core/theme/app_theme.dart';
+import '../../domain/models/local_bot_roster.dart';
 import '../../domain/models/bot_model.dart';
-import '../../domain/progression/progression_engine.dart';
-import '../../shared/widgets/king_picker_widgets.dart';
-import '../../state/app_state.dart';
-import '../armies/army_screens.dart';
+import '../../shared/widgets/country_flag_widget.dart';
+import '../../shared/widgets/local_bot_portrait.dart';
 import '../gameplay/gameplay_screen.dart';
 
-/// Play Bots screen inspired by the Chess.com mobile Bots reference:
-/// - Selected bot header (large portrait, name, rating, difficulty, personality — zero auto speech!)
-/// - Compact 4-column responsive avatar grid grouped by difficulty/rating
-/// - Bottom sticky `New Game` button (keeps Campaign progression & Practice cleanly separated!)
+/// Local practice opponents; Kingdom progression remains a separate journey.
 class BotPickerScreen extends ConsumerStatefulWidget {
   final bool practiceMode;
   const BotPickerScreen({super.key, this.practiceMode = false});
-
   @override
   ConsumerState<BotPickerScreen> createState() => _BotPickerScreenState();
 }
 
 class _BotPickerScreenState extends ConsumerState<BotPickerScreen> {
-  String? _selectedBotId;
-  bool _practiceToggle = false;
-  bool _showSearch = false;
+  int _selected = 0;
   String _query = '';
+  bool _search = false;
+  bool _white = true;
+  TimeControlPreset _time = TimeControlPreset.untimed;
 
-  @override
-  void initState() {
-    super.initState();
-    _practiceToggle = widget.practiceMode;
+  static const _times = [
+    TimeControlPreset.untimed,
+    TimeControlPreset(label: '3+0', category: TimeCategory.blitz, initialSeconds: 180, incrementSeconds: 0),
+    TimeControlPreset(label: '5+0', category: TimeCategory.blitz, initialSeconds: 300, incrementSeconds: 0),
+    TimeControlPreset(label: '10+0', category: TimeCategory.rapid, initialSeconds: 600, incrementSeconds: 0),
+    TimeControlPreset(label: '15+10', category: TimeCategory.rapid, initialSeconds: 900, incrementSeconds: 10),
+  ];
+  static const _tiers = ['Beginner', 'Intermediate', 'Advanced', 'Master', 'Final Boss'];
+  int _tier(LocalBotProfile bot) => bot.isInfinityBoss ? 4 : bot.rating < 1000 ? 0
+    : bot.rating < 1600 ? 1 : bot.rating < 2200 ? 2 : 3;
+  String _greeting(LocalBotProfile bot) {
+    if (bot.isInfinityBoss) return 'The final challenge. Ready to play?';
+    return switch (bot.style) {
+      'Tactical' => 'Watch out for tactics. Your move!',
+      'Aggressive' => 'Ready for a sharp game?',
+      'Defensive' => 'Let’s see if you can break through.',
+      'Positional' => 'A little strategy goes a long way.',
+      'Gambit-oriented' => 'How about a bold opening?',
+      _ => 'Hi! Ready for a game?',
+    };
   }
 
-  String _tierLabel(int elo) {
-    if (elo <= 900) return 'Beginner (100–900)';
-    if (elo <= 1700) return 'Intermediate (1000–1700)';
-    if (elo <= 2500) return 'Advanced (1800–2500)';
-    return 'Master (2600–3200)';
+  void _play() {
+    final bot = localBotRoster[_selected].toBot();
+    Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => GameplayScreen(config: GameplayConfig(
+        mode: GameModeType.botPractice, bot: bot, forcePracticeOnly: true,
+        timeControl: _time, playerSide: _white ? Side.white : Side.black,
+      )),
+    ));
+  }
+
+  void _options() {
+    showModalBottomSheet<void>(context: context, showDragHandle: true, builder: (context) =>
+      StatefulBuilder(builder: (context, refresh) => SafeArea(
+        child: Padding(padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Text('Game options', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
+            const SizedBox(height: 12),
+            const Text('Time control'),
+            Wrap(spacing: 8, children: _times.map((t) => ChoiceChip(label: Text(t.label),
+              selected: _time == t, onSelected: (_) { setState(() => _time = t); refresh(() {}); })).toList()),
+            const SizedBox(height: 12),
+            Wrap(spacing: 8, children: [
+              ChoiceChip(label: const Text('White'), selected: _white, onSelected: (_) { setState(() => _white = true); refresh(() {}); }),
+              ChoiceChip(label: const Text('Black'), selected: !_white, onSelected: (_) { setState(() => _white = false); refresh(() {}); }),
+            ]),
+            const SizedBox(height: 12),
+            Align(alignment: Alignment.centerRight, child: TextButton(onPressed: () => Navigator.pop(context), child: const Text('Done'))),
+          ]),
+        ),
+      )),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final boot = ref.watch(bootstrapProvider);
-    final app = ref.watch(appStateProvider);
-    final bots = boot.config.bots;
-    final defaultIdx = app.currentCampaignIndex(bots).clamp(0, bots.length - 1);
-    final selectedBot = _selectedBotId == null
-        ? bots[defaultIdx]
-        : (bots.where((b) => b.id == _selectedBotId).firstOrNull ?? bots[defaultIdx]);
-    final bp = app.botProgress[selectedBot.id] ?? BotProgressState(botId: selectedBot.id, unlocked: selectedBot.order == 1);
-    final gate = ProgressionEngine.evaluateGate(
-      bot: selectedBot,
-      config: boot.config,
-      verifiedRankedGames: app.counters.verifiedRankedGames,
-    );
-    final effectivePractice = _practiceToggle || !gate.isGateSatisfied;
-    final scheme = Theme.of(context).colorScheme;
-
-    final filtered = _query.isEmpty
-        ? bots
-        : bots
-            .where((b) =>
-                b.kingName.toLowerCase().contains(_query.toLowerCase()) ||
-                b.armyName.toLowerCase().contains(_query.toLowerCase()) ||
-                b.targetElo.toString().contains(_query))
-            .toList();
-
-    final groups = <String, List<BotEntry>>{};
-    for (final b in filtered) {
-      groups.putIfAbsent(_tierLabel(b.targetElo), () => []).add(b);
-    }
-
+    final colors = Theme.of(context).colorScheme;
+    final selected = localBotRoster[_selected];
+    final query = _query.toLowerCase();
+    final entries = localBotRoster.where((b) => b.name.toLowerCase().contains(query) ||
+      b.style.toLowerCase().contains(query) || b.countryCode.toLowerCase().contains(query)).toList();
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Play Bots'),
-        actions: [
-          IconButton(
-            tooltip: _showSearch ? 'Close search' : 'Search bots',
-            icon: Icon(_showSearch ? Icons.close : Icons.search),
-            onPressed: () => setState(() {
-              _showSearch = !_showSearch;
-              if (!_showSearch) _query = '';
-            }),
-          ),
-          IconButton(
-            tooltip: 'Kingdom Journey Map',
-            icon: const Icon(Icons.map_outlined),
-            onPressed: () => Navigator.push(
-              context,
-              MaterialPageRoute(builder: (_) => const KingdomsScreen(initialView: 1)),
-            ),
-          ),
-        ],
-      ),
-      body: SafeArea(
-        child: Column(
-          children: [
-            // Selected Bot Header
-            Container(
-              margin: const EdgeInsets.fromLTRB(14, 10, 14, 8),
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: Theme.of(context).cardTheme.color,
-                borderRadius: BorderRadius.circular(AscendraRadii.xl),
-                border: Border.all(color: scheme.outline),
-              ),
-              child: Row(
-                children: [
-                  KingMedallionAvatar(
-                    resolver: boot.resolver,
-                    armyId: selectedBot.armyId,
-                    size: 72,
-                    state: !bp.unlocked
-                        ? MedallionState.locked
-                        : (bp.defeatedOnce ? MedallionState.defeated : MedallionState.current),
-                  ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Flexible(
-                              child: Text(
-                                selectedBot.kingName,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w800),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                              decoration: BoxDecoration(
-                                color: AscendraColors.gold.withValues(alpha: 0.16),
-                                borderRadius: BorderRadius.circular(6),
-                              ),
-                              child: Text(
-                                '${selectedBot.targetElo}',
-                                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: AscendraColors.gold),
-                              ),
-                            ),
-                          ],
-                        ),
-                        Text(
-                          '${selectedBot.armyName} • ${selectedBot.difficultyTier}',
-                          style: TextStyle(fontSize: 12, color: scheme.primary, fontWeight: FontWeight.w600),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          selectedBot.personality,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-
-            if (_showSearch)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
-                child: TextField(
-                  autofocus: true,
-                  decoration: const InputDecoration(
-                    prefixIcon: Icon(Icons.search),
-                    hintText: 'Search King, army, or Elo',
-                    isDense: true,
-                  ),
-                  onChanged: (v) => setState(() => _query = v.trim()),
-                ),
-              ),
-
-            // Mode separator: Campaign Conquest vs Practice
-            Padding(
-              padding: const EdgeInsets.fromLTRB(14, 0, 14, 6),
-              child: Row(
-                children: [
-                  ChoiceChip(
-                    label: const Text('Campaign'),
-                    selected: !_practiceToggle,
-                    onSelected: (_) => setState(() => _practiceToggle = false),
-                  ),
-                  const SizedBox(width: 8),
-                  ChoiceChip(
-                    label: const Text('Practice'),
-                    selected: _practiceToggle,
-                    onSelected: (_) => setState(() => _practiceToggle = true),
-                  ),
-                  const Spacer(),
-                  if (!gate.isGateSatisfied)
-                    Text(
-                      'Practice only',
-                      style: TextStyle(fontSize: 11, color: AscendraColors.gold, fontWeight: FontWeight.w700),
-                    ),
-                ],
-              ),
-            ),
-
-            // Grouped 4-column avatar grid
-            Expanded(
-              child: ListView(
-                padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
-                children: groups.entries.map((entry) {
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.only(top: 10, bottom: 8),
-                        child: Text(
-                          entry.key,
-                          style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: scheme.onSurfaceVariant, letterSpacing: 0.4),
-                        ),
-                      ),
-                      LayoutBuilder(
-                        builder: (context, c) {
-                          final cols = c.maxWidth >= 380 ? 5 : 4;
-                          return GridView.builder(
-                            shrinkWrap: true,
-                            physics: const NeverScrollableScrollPhysics(),
-                            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                              crossAxisCount: cols,
-                              crossAxisSpacing: 8,
-                              mainAxisSpacing: 10,
-                              childAspectRatio: 0.66,
-                            ),
-                            itemCount: entry.value.length,
-                            itemBuilder: (_, idx) {
-                              final b = entry.value[idx];
-                              final bProg = app.botProgress[b.id] ?? BotProgressState(botId: b.id, unlocked: b.order == 1);
-                              final isSelected = b.id == selectedBot.id;
-                              return InkWell(
-                                borderRadius: BorderRadius.circular(10),
-                                onTap: () => setState(() => _selectedBotId = b.id),
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
-                                  decoration: BoxDecoration(
-                                    color: isSelected ? scheme.primary.withValues(alpha: 0.16) : Colors.transparent,
-                                    borderRadius: BorderRadius.circular(10),
-                                    border: Border.all(
-                                      color: isSelected ? scheme.primary : Colors.transparent,
-                                      width: 1.8,
-                                    ),
-                                  ),
-                                  child: Column(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    children: [
-                                      KingMedallionAvatar(
-                                        resolver: boot.resolver,
-                                        armyId: b.armyId,
-                                        size: 44,
-                                        state: !bProg.unlocked
-                                            ? MedallionState.locked
-                                            : (bProg.defeatedOnce ? MedallionState.defeated : MedallionState.current),
-                                      ),
-                                      const SizedBox(height: 3),
-                                      Text(
-                                        b.kingName,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700),
-                                      ),
-                                      Text(
-                                        '${b.targetElo}',
-                                        style: TextStyle(fontSize: 9.5, color: scheme.onSurfaceVariant),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              );
-                            },
-                          );
-                        },
-                      ),
-                    ],
-                  );
-                }).toList(),
-              ),
-            ),
-
-            // Bottom sticky action bar
-            Container(
-              padding: const EdgeInsets.fromLTRB(14, 8, 14, 12),
-              decoration: BoxDecoration(
-                color: Theme.of(context).navigationBarTheme.backgroundColor,
-                border: Border(top: BorderSide(color: scheme.outline)),
-              ),
-              child: Row(
-                children: [
-                  OutlinedButton(
-                    style: OutlinedButton.styleFrom(minimumSize: const Size(82, 48)),
-                    onPressed: () => showKingDetailSheet(
-                      context,
-                      ref,
-                      bot: selectedBot,
-                      practiceOnlyMode: effectivePractice,
-                    ),
-                    child: const Text('Details'),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: SizedBox(
-                      height: 48,
-                      child: ElevatedButton(
-                        onPressed: () {
-                          final lockedCampaign = !effectivePractice && !bp.unlocked;
-                          final mode = lockedCampaign || effectivePractice
-                              ? GameModeType.botPractice
-                              : GameModeType.botCampaign;
-                          Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (_) => GameplayScreen(
-                                config: GameplayConfig(
-                                  mode: mode,
-                                  bot: selectedBot,
-                                  forcePracticeOnly: lockedCampaign || effectivePractice,
-                                ),
-                              ),
-                            ),
-                          );
-                        },
-                        child: Text(
-                          effectivePractice || !bp.unlocked
-                              ? 'Practice ${selectedBot.kingName}'
-                              : 'New Game vs ${selectedBot.kingName}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontWeight: FontWeight.w800),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
+      appBar: AppBar(centerTitle: true, title: const Text('Bots'),
+        actions: [IconButton(tooltip: _search ? 'Close search' : 'Search bots',
+          onPressed: () => setState(() { _search = !_search; if (!_search) _query = ''; }),
+          icon: Icon(_search ? Icons.close : Icons.search))]),
+      body: SafeArea(child: Column(children: [
+        if (_search) Padding(padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+          child: TextField(autofocus: true, decoration: const InputDecoration(hintText: 'Search bots', prefixIcon: Icon(Icons.search)),
+            onChanged: (v) => setState(() => _query = v.trim()))),
+        Padding(padding: const EdgeInsets.fromLTRB(16, 8, 16, 12), child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Row(children: [
+              LocalBotPortrait(seed: selected.avatarSeed, size: 76),
+              const SizedBox(width: 12),
+              Expanded(child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                decoration: BoxDecoration(color: colors.surfaceContainerHighest, borderRadius: BorderRadius.circular(16)),
+                child: Text(_greeting(selected), style: TextStyle(color: colors.onSurface, fontWeight: FontWeight.w600)),
+              )),
+            ]),
+            const SizedBox(height: 10),
+            Wrap(spacing: 9, crossAxisAlignment: WrapCrossAlignment.center, children: [
+              Text(selected.name, style: const TextStyle(fontSize: 23, fontWeight: FontWeight.w800)),
+              Text('${selected.ratingLabel} Elo', style: TextStyle(fontSize: 17, color: colors.onSurfaceVariant)),
+              CountryFlagWidget(countryCode: selected.countryCode, width: 24, height: 16),
+            ]),
           ],
+        )),
+        Expanded(child: entries.isEmpty ? const Center(child: Text('No bots match your search.')) :
+          LayoutBuilder(builder: (context, box) {
+            final columns = box.maxWidth >= 700 ? 8 : box.maxWidth >= 440 ? 6 : 5;
+            return CustomScrollView(slivers: [
+              for (int tier = 0; tier < _tiers.length; tier++)
+                if (entries.any((b) => _tier(b) == tier)) ...[
+                  SliverToBoxAdapter(child: Padding(padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                    child: Text('${_tiers[tier]}  ${entries.where((b) => _tier(b) == tier).length}',
+                      style: TextStyle(fontWeight: FontWeight.w700, color: colors.onSurfaceVariant)))),
+                  SliverPadding(padding: const EdgeInsets.symmetric(horizontal: 16),
+                    sliver: SliverGrid.builder(
+                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: columns, crossAxisSpacing: 8, mainAxisSpacing: 8),
+                      itemCount: entries.where((b) => _tier(b) == tier).length,
+                      itemBuilder: (context, i) {
+                        final bot = entries.where((b) => _tier(b) == tier).elementAt(i);
+                        final index = localBotRoster.indexOf(bot);
+                        final active = index == _selected;
+                        return Semantics(button: true, selected: active, label: '${bot.name}, ${bot.ratingLabel} Elo',
+                          child: InkWell(onTap: () => setState(() => _selected = index),
+                            borderRadius: BorderRadius.circular(10),
+                            child: Container(padding: const EdgeInsets.all(3), decoration: BoxDecoration(
+                              color: colors.surfaceContainerHighest, borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: active ? colors.primary : colors.outlineVariant, width: active ? 2.5 : 1)),
+                              child: LayoutBuilder(builder: (_, tile) => Center(child: LocalBotPortrait(
+                                seed: bot.avatarSeed, size: tile.maxWidth < tile.maxHeight ? tile.maxWidth : tile.maxHeight))),
+                            ),
+                          ),
+                        );
+                      },
+                    )),
+                ],
+              const SliverToBoxAdapter(child: SizedBox(height: 16)),
+            ]);
+          })),
+        Container(padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+          decoration: BoxDecoration(color: colors.surface, border: Border(top: BorderSide(color: colors.outlineVariant))),
+          child: Column(children: [
+            Row(children: [
+              Expanded(child: OutlinedButton.icon(onPressed: _options, icon: const Icon(Icons.tune), label: const Text('Options'))),
+              const SizedBox(width: 8),
+              ChoiceChip(label: const Text('White'), selected: _white, onSelected: (_) => setState(() => _white = true)),
+              const SizedBox(width: 4),
+              ChoiceChip(label: const Text('Black'), selected: !_white, onSelected: (_) => setState(() => _white = false)),
+            ]),
+            const SizedBox(height: 8),
+            SizedBox(width: double.infinity, height: 48,
+              child: FilledButton(onPressed: _play, child: const Text('Play', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)))),
+          ]),
         ),
-      ),
+      ])),
     );
   }
 }

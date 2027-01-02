@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Chess } from 'chess.js';
-import { matchReviewOpenings, type ReviewOpeningGraph } from './openingGraph';
+import { loadReviewOpeningGraph, matchReviewOpenings, type ReviewOpeningGraph } from './openingGraph';
 import { ascendraMoveAccuracy, ascendraAggregate } from './ascendraAccuracy';
 
 describe('review opening graph', () => {
@@ -22,5 +22,27 @@ describe('review opening graph', () => {
     const bad=ascendraMoveAccuracy({best:{type:'cp',value:30},played:{type:'cp',value:-250},depth:12});
     expect(good).toBe(100); expect(bad).toBeLessThan(90);
     expect(ascendraAggregate([good,bad])).toBeLessThan(100);
+  });
+});
+
+describe('opening catalogue availability', () => {
+  it('times out a stalled body and permits a later retry', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: true, arrayBuffer: () => new Promise(() => {}) })
+      .mockResolvedValueOnce({ ok: true, arrayBuffer: async () => new TextEncoder().encode('{}').buffer });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const first = loadReviewOpeningGraph();
+      expect(loadReviewOpeningGraph()).toBe(first);
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(await first).toBeNull();
+      expect(fetchMock).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ signal: expect.any(AbortSignal) }));
+      expect(await loadReviewOpeningGraph()).toEqual({});
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
   });
 });

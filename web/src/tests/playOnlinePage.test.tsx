@@ -374,6 +374,18 @@ describe('PlayOnlinePage regressions', () => {
     expect(mocks.apiRequest).toHaveBeenCalledTimes(1);
   });
 
+  it('starts a bundled beginner bot without a registry request or engine download', async () => {
+    vi.useFakeTimers();
+    render(<MemoryRouter><LocalPlayPage initialMode="bots" /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: /Krishna Kunal V/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Start Game' }));
+    fireEvent.click(screen.getByText('e2e4'));
+    await act(async () => { vi.advanceTimersByTime(320); });
+    expect(screen.getByTestId('fen').textContent?.split(' ')[1]).toBe('w');
+    expect(mocks.apiRequest).not.toHaveBeenCalled();
+    expect(mocks.analyze).not.toHaveBeenCalled();
+  });
+
   it.each(['', '(none)', 'a1a8', 'e7e5'])('keeps local bot moving when the engine returns %s', async (bestMove) => {
     vi.useFakeTimers();
     vi.spyOn(Math, 'random').mockReturnValue(0.99);

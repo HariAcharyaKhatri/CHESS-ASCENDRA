@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../state/app_state.dart';
+import 'placement_move.dart';
 
 /// Registration only. Scores are checked by the server, never by the client.
 class SkillPlacement extends ConsumerStatefulWidget {
@@ -16,6 +17,7 @@ class _SkillPlacementState extends ConsumerState<SkillPlacement> {
   List<Map<String, dynamic>>? puzzles;
   bool loading = false, failed = false;
   String? from;
+  String? moveError;
   Future<void> load() async {
     if (loading) return;
     setState(() { loading = true; failed = false; });
@@ -44,7 +46,7 @@ class _SkillPlacementState extends ConsumerState<SkillPlacement> {
         label: Text('${entry.key[0].toUpperCase()}${entry.key.substring(1)} · ${entry.value}'),
         selected: level == entry.key,
         onSelected: (_) {
-          setState(() => from = null);
+          setState(() { from = null; moveError = null; });
           widget.onChanged({'level': entry.key});
           if ((entry.key == 'advanced' || entry.key == 'master') && puzzles == null) load();
         },
@@ -59,6 +61,7 @@ class _SkillPlacementState extends ConsumerState<SkillPlacement> {
           TextButton(onPressed: () => widget.onChanged({'level': level, 'answers': <String>[]}), child: const Text('Reset puzzles')),
         ] else ...[
           Text('Position ${answers.length + 1} of 3 · White to move. Find checkmate in one.'),
+          if (moveError != null) Text(moveError!, style: const TextStyle(color: Colors.red)),
           const SizedBox(height: 8),
           LayoutBuilder(builder: (context, constraints) {
             final fen = puzzles![answers.length]['fen'] as String;
@@ -82,8 +85,13 @@ class _SkillPlacementState extends ConsumerState<SkillPlacement> {
                       if (piece.isNotEmpty && piece == piece.toUpperCase()) setState(() => from = square);
                       return;
                     }
-                    widget.onChanged({'level': level, 'answers': [...answers, '$from$square']});
-                    setState(() => from = null);
+                    final move = '$from$square';
+                    if (!isLegalPlacementMove(fen, move)) {
+                      setState(() { from = null; moveError = 'That move is not legal. Try again.'; });
+                      return;
+                    }
+                    widget.onChanged({'level': level, 'answers': [...answers, move]});
+                    setState(() { from = null; moveError = null; });
                   }, child: Container(width: size, height: size, alignment: Alignment.center,
                     color: from == square ? scheme.primaryContainer : (r+c).isEven ? const Color(0xffd9e6c2) : const Color(0xff769656),
                     child: Text(glyphs[piece] ?? '', style: TextStyle(fontSize: size*0.68, color: const Color(0xff172219))),
