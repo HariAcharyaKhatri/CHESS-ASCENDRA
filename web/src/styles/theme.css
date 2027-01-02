@@ -1,3 +1,5 @@
+.bot-stars { display: block; color: #e6b54c; font-size: 11px; line-height: 1.2; letter-spacing: 1px; text-align: center; }
+
 /* CHESS ASCENDRA — Obsidian & Emerald Design System (Phase 10) */
 :root {
   --sidebar: #051015;

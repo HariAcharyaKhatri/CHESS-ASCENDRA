@@ -487,6 +487,26 @@ class AppStateNotifier extends Notifier<AppState> {
   final Map<String, Map<String,dynamic>> _pendingPreferences = {};
   Future<void> _preferenceTail = Future.value();
   String get localOwnerKey => _ownerKey;
+  Future<Map<String, int>> loadLocalBotStars() async {
+    final owner = _ownerKey;
+    try {
+      final data = await _boot.database.getJson('local_bot_stars_v1:$owner');
+      if (owner != _ownerKey || data == null) return {};
+      return {for (final e in data.entries) if (e.value is int && e.value >= 1 && e.value <= 3) e.key: e.value as int};
+    } catch (_) { return {}; }
+  }
+  Future<void> saveLocalBotStars(String owner, String botId, int stars) async {
+    if (owner != _ownerKey || stars < 1 || stars > 3) return;
+    try {
+      final key = 'local_bot_stars_v1:$owner';
+      final data = await _boot.database.getJson(key) ?? <String, dynamic>{};
+      if (owner != _ownerKey) return;
+      final previous = data[botId];
+      if (previous is int && previous >= stars) return;
+      data[botId] = stars;
+      await _boot.database.putJson(key, data);
+    } catch (_) {}
+  }
   Future<({String owner, int revision})?>? _initialLocalHydration;
   /// Resolves after local preferences are restored, independently of network ping.
   Future<({String owner, int revision})?> get initialLocalHydration =>

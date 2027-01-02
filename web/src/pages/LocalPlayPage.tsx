@@ -17,6 +17,7 @@ import { GameSettingsMenu, VoiceChessStatus } from '../components/GameSettingsMe
 import { ConfirmResign } from '../components/ConfirmResign';
 import { usePremoveQueue } from '../utils/usePremoveQueue';
 import { resolvePremove } from '../chess/premove';
+import { earnedBotStars, readBotStars, saveBotStars } from '../utils/botStars';
 import { clockAfterMove, readClock, boardTermination, localTimeoutResult, type RunningClock } from '../chess/onlineAiGame';
 
 const botRatingLabel = (b: { id: string; targetElo: number; displayElo?: string }) =>
@@ -84,8 +85,10 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
 
   const bots: BotEntry[] = localBotRoster;
   const [selectedBotId, setSelectedBotId] = useState<string>(localBotRoster[0].id);
-  const [botCategory, setBotCategory] = useState<string>('All');
-  const [botQuery, setBotQuery] = useState('');
+  const owner = user?.id ?? 'guest';
+  const [stars, setStars] = useState<Record<string, number>>(() => readBotStars(owner));
+  const assistance = useRef({ hints: 0, takebacks: 0 });
+  useEffect(() => { setStars(readBotStars(owner)); }, [owner]);
   const [tcIdx, setTcIdx] = useState(0);
   const [playerColor, setPlayerColor] = useState<'w' | 'b'>('w');
   const [game, setGame] = useState(() => new Chess());
@@ -111,6 +114,8 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
   const gameStartedAtRef = useRef(new Date().toISOString());
   const [gameSerial,setGameSerial]=useState(0);
   const [resignPrompt,setResignPrompt]=useState(false);
+  const [hintText, setHintText] = useState('');
+  const [hintBusy, setHintBusy] = useState(false);
   const premoves=usePremoveQueue();
   const botReplyRef=useRef<string|null>(null);
   const moveHandlerRef=useRef<(f:string,t:string,p?:string,queued?:boolean)=>boolean>(()=>false);
@@ -129,7 +134,7 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
   const controls=useGameControls({
     sessionKey:`${gameSerial}:${isBotMode}:${playerColor}`,active:started&&!isGameOver,
     voiceEligible:tc.seconds>=600,
-    canMove:started&&!isGameOver&&(!isBotMode||(!thinking&&game.turn()===playerColor)),
+    canMove:started&&!isGameOver&&(!isBotMode||(!thinking&&!hintBusy&&game.turn()===playerColor)),
     fen,move:(f,t,p)=>moveHandlerRef.current(f,t,p),
   });
   const gPrefs=controls.prefs;
@@ -188,12 +193,18 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
     clockHistoryRef.current.push(before ? { ...before } : null);
     clockRef.current = advanced;
     if (advanced) setVisibleClocks(advanced);
+    setHintText('');
     setFen(target.fen()); vibrateMove(gPrefs.vibration); setLastMove({ from: mv.from, to: mv.to });
     if (target.isCheck()) soundService.playCheck();
     else if (mv.captured) soundService.playCapture();
     else if (mv.flags.includes('k') || mv.flags.includes('q')) soundService.playCastle();
     else soundService.playMove();
     if (target.isGameOver()) {
+      if (isBotMode) {
+        const won = (target.isCheckmate() && target.turn() !== playerColor);
+        const n = earnedBotStars(won, assistance.current.hints, assistance.current.takebacks);
+        if (n) { saveBotStars(owner, gameBotRef.current, n); setStars(readBotStars(owner)); }
+      }
       finishedRef.current = true; botReplyRef.current=null;premoves.clear(); clockRef.current = null;
       setThinking(false); setResultOpen(true); soundService.playGameEnd();
     }
@@ -202,6 +213,8 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
 
   const startFreshGame = () => {
     if(isBotMode&&!selectedBot)return;
+    assistance.current = { hints: 0, takebacks: 0 };
+    setHintText(''); setHintBusy(false);
     setGameSerial(s=>s+1);botReplyRef.current=null;premoves.clear();lowTimeWarningRef.current.clear();
     const next = new Chess();
     gameRef.current = next;
@@ -300,7 +313,7 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
   }, [isBotMode, started, fen, game, playerColor, isGameOver, selectedBot?.targetElo, selectedBot?.personality]);
 
   const handleMove = (from: string, to: string, promotion?: string, queued=false) => {
-    if (isGameOver || (isBotMode && (thinking || game.turn() !== playerColor))) return false;
+    if (isGameOver || (isBotMode && (thinking || hintBusy || game.turn() !== playerColor))) return false;
     const accepted=playLocalMove(game, { from: from as Square, to: to as Square, promotion });
     if(accepted&&!queued)premoves.clear();
     return accepted;
@@ -319,8 +332,24 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
   useEffect(()=>{if(!gPrefs.enablePremoves||isGameOver||!isBotMode||!started){premoves.clear();botReplyRef.current=null}},[gPrefs.enablePremoves,isGameOver,isBotMode,started,premoves.clear]);
   useEffect(()=>{premoves.clear();botReplyRef.current=null},[playerColor,isBotMode,gameSerial,premoves.clear]);
 
+  const requestHint = async () => {
+    if (!isBotMode || thinking || isGameOver || hintBusy || game.turn() !== playerColor) return;
+    const target = game, position = game.fen();
+    setHintBusy(true);
+    try {
+      if (!engineRef.current) engineRef.current = new StockfishWorkerClient('lite', { hashMb: 16 });
+      const result = await engineRef.current.analyze({ fen: position, depth: 4, multipv: 1 });
+      if (gameRef.current !== target || target.fen() !== position || finishedRef.current) return;
+      const legal = target.moves({ verbose: true }).find(m => `${m.from}${m.to}${m.promotion ?? ''}` === result.bestMove);
+      if (legal) { assistance.current.hints++; setHintText(legal.san); }
+    } catch { /* Engine unavailable; no assistance was shown. */ }
+    finally { setHintBusy(false); }
+  };
+
   const handleUndo = () => {
     if (thinking || game.history().length === 0) return;
+    if (isBotMode) assistance.current.takebacks++;
+    setHintText('');
     if(isBotMode){setSelectedBotId(gameBotRef.current);setPlayerColor(gameColorRef.current);setFlipped(gameColorRef.current==='b');}
     premoves.clear();botReplyRef.current=null;
     game.undo();
@@ -406,7 +435,7 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
         <ChessBoard
           fen={fen}
           flipped={flipped}
-          interactive={started && !isGameOver && (!isBotMode || (!thinking && game.turn() === playerColor))}
+          interactive={started && !isGameOver && (!isBotMode || (!thinking && !hintBusy && game.turn() === playerColor))}
           lastMove={lastMove}
           interactionMode={gPrefs.interactionMode}
           autoQueen={gPrefs.autoQueen}
@@ -486,57 +515,22 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
                   </p>
                 )}
               </>}
-              <div className="bot-category-chips" role="tablist" aria-label="Filter bot category">
-                {['All', ...botTiers].map((cat) => (
-                  <button
-                    key={cat}
-                    type="button"
-                    role="tab"
-                    aria-selected={botCategory === cat}
-                    className={`chip ${botCategory === cat ? 'active' : ''}`}
-                    onClick={() => {
-                      setBotCategory(cat);
-                      if (cat !== 'All') {
-                        const first = bots.find((b) => botTiers[botTier(b)] === cat);
-                        if (first && botTiers[botTier(selectedBot ?? first)] !== cat) setSelectedBotId(first.id);
-                      }
-                    }}
-                  >
-                    {cat === 'All' ? `All (${bots.length})` : cat}
-                  </button>
-                ))}
-              </div>
-              <input
-                type="search"
-                className="input bot-picker-search"
-                placeholder="Search 250 bots (name, GM, country)…"
-                aria-label="Search offline bots"
-                value={botQuery}
-                onChange={(e) => setBotQuery(e.target.value)}
-              />
+              <p className="tiny muted">Win without hints or takebacks for 3 stars. Your best result is saved.</p>
               <div className="bot-tier-scroll" aria-label="Choose an opponent">
                 {botTiers.map((tier, index) => {
-                  if (botCategory !== 'All' && botCategory !== tier) return null;
-                  const q = botQuery.trim().toLowerCase();
-                  const members = bots.filter(b => botTier(b) === index && (
-                    !q ||
-                    b.kingName.toLowerCase().includes(q) ||
-                    b.personality.toLowerCase().includes(q) ||
-                    (b.category?.toLowerCase().includes(q) ?? false) ||
-                    (b.countryCode?.toLowerCase().includes(q) ?? false) ||
-                    (b.title?.toLowerCase().includes(q) ?? false)
-                  ));
+                  const members = bots.filter(b => botTier(b) === index);
                   if (!members.length) return null;
                   return <section className="bot-tier" key={tier}>
                     <h3>{tier} <small>{members.length}</small></h3>
                     <div className="local-bot-grid">
                       {members.map(b => <button key={b.id} type="button"
                         className={`local-bot-card ${selectedBotId === b.id ? 'selected' : ''}`}
-                        aria-label={`${b.kingName}, ${botRatingLabel(b)} Elo`}
+                        aria-label={`${b.kingName}, ${botRatingLabel(b)} Elo, ${stars[b.id] || 0} stars`}
                         title={`${b.kingName} (${botRatingLabel(b)} Elo)`}
                         aria-pressed={selectedBotId === b.id} disabled={started && !isGameOver}
                         onClick={() => setSelectedBotId(b.id)}>
                         <LocalBotPortrait seed={b.avatarSeed ?? 0} src={b.avatar} size={54}/>
+                        <span className="bot-stars" aria-hidden="true">{'★'.repeat(stars[b.id] || 0)}{'☆'.repeat(3 - (stars[b.id] || 0))}</span>
                       </button>)}
                     </div>
                   </section>;
@@ -573,6 +567,12 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
 
         <VoiceChessStatus controls={controls}/>
         {premoves.queue.length>0&&<div className="notice tiny">Premoves queued <button className="btn btn-sm" onClick={premoves.clear}>Cancel All</button></div>}
+        {isBotMode && started && !isGameOver && <div className="chip-row">
+          <button className="btn btn-sm" disabled={thinking || hintBusy || game.turn() !== playerColor} onClick={() => void requestHint()}>
+            {hintBusy ? 'Finding hint…' : 'Hint'}
+          </button>
+          {hintText && <span role="status">Hint: {hintText}</span>}
+        </div>}
         <MoveList moves={moveItems} height={240} emptyText="Make a move on the board" />
 
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6 }}>

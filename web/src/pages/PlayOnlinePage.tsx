@@ -1068,6 +1068,10 @@ const PlayOnlineSession: React.FC = () => {
             </button>
             <p className="tiny muted">Ranked games update your selected time category Elo. Casual games are unrated.</p>
             <Link to="/rooms" className="btn btn-block"><Users size={16} /> Play a Friend</Link>
+            <Link to="/bots" className="btn btn-block">Play Bots</Link>
+            <Link to="/local" className="btn btn-block">Pass &amp; Play</Link>
+            <Link to="/bots" className="btn btn-block">Play Bots</Link>
+            <Link to="/local" className="btn btn-block">Pass &amp; Play</Link>
             <button className="btn btn-block"  onClick={() => setShowCustom(!showCustom)}>
               <SlidersHorizontal size={16} /> Custom Game
             </button>

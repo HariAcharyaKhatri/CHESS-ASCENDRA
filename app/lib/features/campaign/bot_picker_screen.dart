@@ -2,6 +2,7 @@ import 'package:dartchess/dartchess.dart' show Side;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import '../../domain/models/local_bot_roster.dart';
+import '../../state/app_state.dart';
 import '../../domain/models/bot_model.dart';
 import '../../shared/widgets/country_flag_widget.dart';
 import '../../shared/widgets/local_bot_portrait.dart';
@@ -17,9 +18,19 @@ class BotPickerScreen extends ConsumerStatefulWidget {
 
 class _BotPickerScreenState extends ConsumerState<BotPickerScreen> {
   int _selected = 0;
-  String _query = '';
-  String _category = 'All';
-  bool _search = false;
+  Map<String, int> _stars = {};
+  int _loadGeneration = 0;
+  @override
+  void initState() { super.initState(); _loadStars(); }
+  Future<void> _loadStars() async {
+    final generation = ++_loadGeneration;
+    final notifier = ref.read(appStateProvider.notifier);
+    final owner = notifier.localOwnerKey;
+    final stars = await notifier.loadLocalBotStars();
+    if (mounted && generation == _loadGeneration && owner == notifier.localOwnerKey) {
+      setState(() => _stars = stars);
+    }
+  }
   bool _white = true;
   TimeControlPreset _time = TimeControlPreset.untimed;
 
@@ -50,14 +61,15 @@ class _BotPickerScreenState extends ConsumerState<BotPickerScreen> {
     };
   }
 
-  void _play() {
+  Future<void> _play() async {
     final bot = localBotRoster[_selected].toBot();
-    Navigator.of(context).push(MaterialPageRoute(
+    await Navigator.of(context).push(MaterialPageRoute(
       builder: (_) => GameplayScreen(config: GameplayConfig(
         mode: GameModeType.botPractice, bot: bot, forcePracticeOnly: true,
         timeControl: _time, playerSide: _white ? Side.white : Side.black,
       )),
     ));
+    if (mounted) await _loadStars();
   }
 
   void _options() {
@@ -87,25 +99,10 @@ class _BotPickerScreenState extends ConsumerState<BotPickerScreen> {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final selected = localBotRoster[_selected];
-    final query = _query.toLowerCase();
-    final entries = localBotRoster.where((b) {
-      if (_category != 'All' && b.category != _category) return false;
-      if (query.isEmpty) return true;
-      return b.name.toLowerCase().contains(query) ||
-          b.style.toLowerCase().contains(query) ||
-          b.category.toLowerCase().contains(query) ||
-          b.countryCode.toLowerCase().contains(query) ||
-          (b.title?.toLowerCase().contains(query) ?? false);
-    }).toList();
+    final entries = localBotRoster;
     return Scaffold(
-      appBar: AppBar(centerTitle: true, title: const Text('Bots'),
-        actions: [IconButton(tooltip: _search ? 'Close search' : 'Search bots',
-          onPressed: () => setState(() { _search = !_search; if (!_search) _query = ''; }),
-          icon: Icon(_search ? Icons.close : Icons.search))]),
+      appBar: AppBar(centerTitle: true, title: const Text('Play Bots')),
       body: SafeArea(child: Column(children: [
-        if (_search) Padding(padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-          child: TextField(autofocus: true, decoration: const InputDecoration(hintText: 'Search 250 bots', prefixIcon: Icon(Icons.search)),
-            onChanged: (v) => setState(() => _query = v.trim()))),
         Padding(padding: const EdgeInsets.fromLTRB(16, 8, 16, 12), child: Column(
           crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(children: [
@@ -144,31 +141,9 @@ class _BotPickerScreenState extends ConsumerState<BotPickerScreen> {
               ),
           ],
         )),
-        SizedBox(
-          height: 44,
-          child: ListView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            children: [
-              for (final cat in ['All', ..._tiers])
-                Padding(
-                  padding: const EdgeInsets.only(right: 6),
-                  child: ChoiceChip(
-                    label: Text(cat == 'All' ? 'All (${localBotRoster.length})' : cat),
-                    selected: _category == cat,
-                    onSelected: (_) => setState(() {
-                      _category = cat;
-                      if (cat != 'All' && localBotRoster[_selected].category != cat) {
-                        final firstIdx = localBotRoster.indexWhere((b) => b.category == cat);
-                        if (firstIdx >= 0) _selected = firstIdx;
-                      }
-                    }),
-                  ),
-                ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 4),
+        Padding(padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Text('Win without hints or takebacks for 3 stars.',
+            style: TextStyle(color: colors.onSurfaceVariant, fontSize: 13))),
         Expanded(child: entries.isEmpty ? const Center(child: Text('No bots match your search.')) :
           LayoutBuilder(builder: (context, box) {
             final columns = box.maxWidth >= 700 ? 8 : box.maxWidth >= 440 ? 6 : 5;
@@ -193,10 +168,13 @@ class _BotPickerScreenState extends ConsumerState<BotPickerScreen> {
                             child: Container(padding: const EdgeInsets.all(3), decoration: BoxDecoration(
                               color: colors.surfaceContainerHighest, borderRadius: BorderRadius.circular(10),
                               border: Border.all(color: active ? colors.primary : colors.outlineVariant, width: active ? 2.5 : 1)),
-                              child: LayoutBuilder(builder: (_, tile) => Center(child: LocalBotPortrait(
-                                seed: bot.avatarSeed,
-                                assetPath: bot.avatarAsset,
-                                size: tile.maxWidth < tile.maxHeight ? tile.maxWidth : tile.maxHeight))),
+                              child: Column(children: [
+                                Expanded(child: LayoutBuilder(builder: (_, tile) => Center(child: LocalBotPortrait(
+                                  seed: bot.avatarSeed, assetPath: bot.avatarAsset,
+                                  size: tile.maxWidth < tile.maxHeight ? tile.maxWidth : tile.maxHeight)))),
+                                Text('${'★' * (_stars[bot.toBot().id] ?? 0)}${'☆' * (3 - (_stars[bot.toBot().id] ?? 0))}',
+                                  style: const TextStyle(color: Color(0xFFE6B54C), fontSize: 10, height: 1.1)),
+                              ]),
                             ),
                           ),
                         );

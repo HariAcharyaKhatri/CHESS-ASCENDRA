@@ -12,6 +12,7 @@ import '../../domain/analysis/game_review_service.dart';
 import '../../domain/chess/chess_game_controller.dart';
 import '../../domain/models/bot_model.dart';
 import '../../domain/models/local_bot_roster.dart';
+import '../../domain/models/bot_stars.dart';
 import '../../shared/widgets/local_bot_portrait.dart';
 import '../../domain/models/game_history_entry.dart';
 import '../history/game_history_body.dart';
@@ -115,6 +116,8 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
   bool _lastHasNewJump = false;
   bool _resultAnimationPlayed = false;
   String? _hintText;
+  int _botHints = 0;
+  int _botTakebacks = 0;
   Timer? _clockTimer;
   final Stopwatch _clockElapsed = Stopwatch();
   final List<({int white, int black})> _clockBeforeMove = [];
@@ -293,6 +296,8 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     _lastHasNewJump = false;
     _resultAnimationPlayed = false;
     _hintText = null;
+    _botHints = 0;
+    _botTakebacks = 0;
     _aiThinking = false;
     _game = ChessGameController(
       initialFen: widget.config.initialFen,
@@ -781,6 +786,7 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
 
   Future<void> _showHint() async {
     if (!widget.config.allowHints || _game.isGameOver) return;
+    final hintFen = _game.fen;
     final helperBot = widget.config.bot ?? ref.read(bootstrapProvider).config.bots[10];
     final move = await _ai.pickMove(
       fen: _game.fen,
@@ -790,14 +796,15 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
       depthCapOverride: 2,
       simulateHumanDelay: false,
     );
-    if (!mounted || move == null) return;
-    setState(() => _hintText = 'Practice Hint: ${move.san} (${move.uci})');
+    if (!mounted || move == null || _game.fen != hintFen || _game.isGameOver) return;
+    setState(() { _botHints++; _hintText = 'Practice Hint: ${move.san} (${move.uci})'; });
   }
 
   void _undo() {
     if (!widget.config.allowUndo || _aiThinking) return;
     final plies = widget.config.bot != null && _game.moves.length >= 2 ? 2 : 1;
     if (!_game.undoLastMove(plies: plies)) return;
+    if (widget.config.bot != null) _botTakebacks++;
     AppUpdateService.setActiveGame(true, owner: this);
     setState(() {
       final restoredPly = _game.moves.length;
@@ -964,6 +971,16 @@ class _GameplayScreenState extends ConsumerState<GameplayScreen> with WidgetsBin
     _clockTimer?.cancel();
     _clockElapsed.stop();
     final finishingMatchId = _matchId;
+    final localBot = localBotForId(widget.config.bot?.id);
+    if (widget.config.isPractice && !widget.config.isOnlineAi && localBot != null &&
+        widget.config.initialFen == null) {
+      final stars = earnedBotStars(won: _game.winner == _playerSide,
+          hints: _botHints, takebacks: _botTakebacks);
+      if (stars > 0) {
+        final notifier = ref.read(appStateProvider.notifier);
+        unawaited(notifier.saveLocalBotStars(notifier.localOwnerKey, widget.config.bot!.id, stars));
+      }
+    }
     if (mounted) setState(() => _serverStatusNote = '${_game.terminationLabel()} — preparing result…');
     // Paint the terminal board and status before history/progression work.
     await WidgetsBinding.instance.endOfFrame;
