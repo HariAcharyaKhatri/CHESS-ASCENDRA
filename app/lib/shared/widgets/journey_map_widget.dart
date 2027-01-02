@@ -275,13 +275,14 @@ class _JourneyChapterMapState extends ConsumerState<JourneyChapterMap>
                       height: tokenSize,
                       child: DecoratedBox(
                         decoration: BoxDecoration(
-                          shape: BoxShape.circle,
+                          borderRadius: BorderRadius.circular(6),
                           border: Border.all(color: AscendraColors.amber, width: 2),
                           boxShadow: const [
                             BoxShadow(color: Color(0x9908141E), blurRadius: 6, offset: Offset(0, 3)),
                           ],
                         ),
-                        child: ClipOval(
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(4),
                           child: Image.asset(
                             boot.resolver.resolveAvatar(app.cosmetics.avatarArmyId) ??
                                 'assets/chess/armies/kingdoms_v1/avatars/starlight.png',

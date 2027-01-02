@@ -1,6 +1,7 @@
 import '../../shared/widgets/overall_rating_card.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import '../../shared/widgets/square_avatar.dart';
 import '../../core/theme/app_theme.dart';
 import '../../domain/models/country_catalog.dart';
 import '../../shared/widgets/country_flag_widget.dart';
@@ -106,7 +107,7 @@ class _AiProfileScreenState extends ConsumerState<AiProfileScreen> {
                       padding: const EdgeInsets.all(16),
                       child: Row(
                         children: [
-                          CircleAvatar(
+                          SquareAvatar(
                             radius: 30,
                             backgroundColor: AscendraColors.mint.withValues(alpha: 0.16),
                             child: CountryFlagWidget(countryCode: country.code, countryName: country.name, width: 32, height: 24),

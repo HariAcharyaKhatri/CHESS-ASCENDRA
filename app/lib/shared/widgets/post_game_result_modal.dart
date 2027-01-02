@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'country_flag_widget.dart';
 import 'victory_review_preview.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'square_avatar.dart';
 import '../../domain/models/bot_model.dart';
 import '../../domain/analysis/prepared_game_review.dart';
 import '../../state/app_state.dart';
@@ -2014,11 +2015,11 @@ class _ResultPlayerCell extends StatelessWidget {
     final content = Column(
       children: [
         avatar ??
-            CircleAvatar(
+            SquareAvatar(
               radius: 23,
               backgroundColor: s.surfaceContainerHighest,
               child: avatarUrl != null && avatarUrl!.isNotEmpty
-                  ? ClipOval(
+                  ? ClipRRect(borderRadius: BorderRadius.circular(4),
                       child: Image.network(
                         avatarUrl!,
                         width: 46,

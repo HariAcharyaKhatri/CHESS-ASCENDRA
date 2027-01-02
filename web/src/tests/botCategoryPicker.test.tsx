@@ -20,11 +20,11 @@ describe('website bot category stack', () => {
     const first = screen.getByRole('button', { name: /Krishna Kunal V/ });
     expect(first.getAttribute('aria-pressed')).toBe('true');
     expect(first.getAttribute('aria-label')).toMatch(/2 stars/);
-    fireEvent.click(screen.getByRole('button', { name: /Kajal Khatri/ }));
-    expect(screen.getByRole('button', { name: /Kajal Khatri/ }).getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: /Kajal/ }));
+    expect(screen.getByRole('button', { name: /Kajal/ }).getAttribute('aria-pressed')).toBe('true');
     fireEvent.click(screen.getByRole('button', { name: /Advanced/ }));
     expect(beginner.getAttribute('aria-expanded')).toBe('false');
-    expect(screen.queryByRole('button', { name: /Kajal Khatri/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Kajal/ })).toBeNull();
   });
   it('does not change the opponent while a game is active', () => {
     render(<Picker disabled/>);

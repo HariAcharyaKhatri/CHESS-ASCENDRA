@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import '../../shared/widgets/square_avatar.dart';
 import '../../shared/widgets/form_field_caption.dart';
 import '../../core/theme/app_theme.dart';
 import '../../data/network/realtime_coordinator.dart';
@@ -375,11 +376,11 @@ class _PlayFriendScreenState extends ConsumerState<PlayFriendScreen> {
         leading: Stack(
           clipBehavior: Clip.none,
           children: [
-            CircleAvatar(
+            SquareAvatar(
               radius: 21,
               backgroundColor: Theme.of(context).colorScheme.surfaceContainerHighest,
               child: avUrl != null
-                  ? ClipOval(
+                  ? ClipRRect(borderRadius: BorderRadius.circular(4),
                       child: Image.network(
                         avUrl,
                         width: 42,

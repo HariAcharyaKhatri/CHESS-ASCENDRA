@@ -1,3 +1,4 @@
+import { starterOpeningMove, useStarterOpening } from '../chess/starterOpening';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Chess, type Square } from 'chess.js';
@@ -321,7 +322,7 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
       const client = engineRef.current ??= new StockfishWorkerClient('lite', { hashMb: 16 });
       ponderRef.current = token;
       void client.analyze({ fen: game.fen(), movetimeMs: 1800, multipv: 3, skillLevel: 20,
-        limitElo: Math.max(1320, Math.min(2650, Math.floor((boardBot?.targetElo ?? 2500) / 50) * 50 + 50))
+        limitElo: Math.max(1320, Math.min(3190, Math.floor((boardBot?.targetElo ?? 2500) / 50) * 50 + 50))
       }).catch(() => {}).finally(() => { if (ponderRef.current === token) ponderRef.current = null; });
     }, 1200);
     const visibility = () => { if (document.visibilityState !== 'visible') stop(); };
@@ -356,7 +357,9 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
         const bookMove = bookSan ? legal.find(m => m.san === bookSan) : undefined;
         const preferredUci = bookMove ? bookMove.from + bookMove.to + (bookMove.promotion ?? '') : undefined;
         if (cancelled || gameRef.current !== game || finishedRef.current) return;
-        if (preferredUci) {
+        if (useStarterOpening(elo, isGm, game.history().length)) {
+          chosenUci = starterOpeningMove(game.fen(), boardBot?.id);
+        } else if (preferredUci) {
           // Preserve the observed repertoire exactly while in book. Search
           // strength and multi-PV pacing apply once the book has no move.
           chosenUci = preferredUci;
@@ -384,7 +387,7 @@ export const LocalPlayPage: React.FC<{ initialMode?: 'local' | 'bots' }> = ({ in
             : 16;
           const res = await engineRef.current.analyze(isGm
             ? { fen: game.fen(), movetimeMs: plan.searchMs, multipv: plan.multiPv, skillLevel: 20,
-                limitElo: Math.max(1320, Math.min(2650, plan.ratingBand + 50)) }
+                limitElo: Math.max(1320, Math.min(3190, plan.ratingBand + 50)) }
             : { fen: game.fen(), depth, movetimeMs: plan.searchMs, multipv: 2,
                 ...(elo >= 1320 && !isBoss ? { limitElo: Math.max(1320, plan.ratingBand) }
                   : !isBoss ? { skillLevel: Math.max(0, Math.min(19, Math.floor((plan.ratingBand - 400) / 75))) } : {}) });

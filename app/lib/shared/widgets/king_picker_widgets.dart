@@ -145,11 +145,11 @@ class KingMedallionAvatar extends StatelessWidget {
             width: size,
             height: size,
             decoration: BoxDecoration(
-              shape: BoxShape.circle,
+              borderRadius: BorderRadius.circular(size * .08),
               border: showRing ? Border.all(color: ringColor, width: 2.2) : null,
             ),
             padding: showRing ? const EdgeInsets.all(2) : EdgeInsets.zero,
-            child: ClipOval(child: image),
+            child: ClipRRect(borderRadius: BorderRadius.circular(size * .06), child: image),
           ),
           if (showStatusBadge)
             Positioned(

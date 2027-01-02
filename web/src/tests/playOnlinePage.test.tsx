@@ -436,7 +436,7 @@ describe('PlayOnlinePage regressions', () => {
     expect(mocks.analyze).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText('e7e5'));
     await waitFor(() => expect(mocks.analyze).toHaveBeenCalledWith(expect.objectContaining({
-      movetimeMs: expect.any(Number), skillLevel: 20, multipv: 2, limitElo: 2650,
+      movetimeMs: expect.any(Number), skillLevel: 20, multipv: 2, limitElo: 2800,
     })), { timeout: 6000 });
   }, 18000);
 

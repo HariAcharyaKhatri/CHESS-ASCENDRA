@@ -29,7 +29,7 @@ class LocalBotPortrait extends StatelessWidget {
     final decodePx = (size * 2).round().clamp(64, 320);
     return ExcludeSemantics(
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(size * .19),
+        borderRadius: BorderRadius.circular(size * .08),
         child: SizedBox.square(
           dimension: size,
           child: path == null || path.isEmpty
@@ -42,6 +42,7 @@ class LocalBotPortrait extends StatelessWidget {
                   cacheWidth: decodePx,
                   cacheHeight: decodePx,
                   filterQuality: FilterQuality.medium,
+                  frameBuilder: (_, child, frame, sync) => sync || frame != null ? child : _fallback(),
                   errorBuilder: (_, _, _) => _fallback(),
                 ),
         ),

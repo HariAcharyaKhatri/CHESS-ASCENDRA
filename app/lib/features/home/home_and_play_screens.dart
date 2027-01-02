@@ -2,6 +2,7 @@ import 'dart:async';
 import '../../shared/widgets/connection_notice.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import '../../shared/widgets/square_avatar.dart';
 import '../../core/theme/app_theme.dart';
 import '../../data/network/realtime_coordinator.dart';
 import '../../domain/models/bot_model.dart';
@@ -529,11 +530,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 Stack(
                   clipBehavior: Clip.none,
                   children: [
-                    CircleAvatar(
+                    SquareAvatar(
                       radius: 22,
                       backgroundColor: scheme.surfaceContainerHighest,
                       child: avUrl != null
-                          ? ClipOval(
+                          ? ClipRRect(borderRadius: BorderRadius.circular(4),
                               child: Image.network(
                                 avUrl,
                                 width: 44,

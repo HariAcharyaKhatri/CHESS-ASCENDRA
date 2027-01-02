@@ -9,6 +9,7 @@ import '../models/bot_model.dart';
 import '../models/local_bot_roster.dart';
 import 'gm_repertoire.dart';
 import 'bot_think_policy.dart';
+import 'starter_opening.dart';
 
 class EngineMoveSuggestion {
   final String uci;
@@ -652,6 +653,11 @@ class HybridLocalChessEngine implements ChessAiEngine {
   }
 }
 
+Future<String?> _starterSafetyMove(String fen) => Isolate.run(() {
+  final result = runBudgetedRootSearch(fen: fen, searchDepth: 2, useQuiescence: false);
+  return result == null || result.candidates.isEmpty ? null : result.candidates.first.uci;
+});
+
 /// Orchestrates Stockfish Light (>= 1320 Elo) -> Maia -> Hybrid Local Isolate fallback cleanly.
 class HybridChessAiOrchestrator {
   final MaiaHumanPolicyAdapter maiaAdapter;
@@ -688,6 +694,28 @@ class HybridChessAiOrchestrator {
             remainingMs: remainingClockMs, humanThinkMs: humanThinkMs, grandmaster: isGm,
             roll: math.Random(fen.hashCode ^ uciHistory.length ^ bot.targetElo).nextDouble())
         : null;
+    // Do not apply the weak-bot mistake sampler until five full moves.
+    // If a player leaves the curated lines, use a deterministic two-ply
+    // tactical search rather than forcing an unrelated book continuation.
+    if (StarterOpening.applies(bot.targetElo, isGm, uciHistory.length) &&
+        (initialFen == null || initialFen == Chess.initial.fen)) {
+      final bookUci = await StarterOpening.choose(fen, bot.id);
+      final position = Chess.fromSetup(Setup.parseFen(fen));
+      String? uci = bookUci;
+      if (uci == null) {
+        uci = await _starterSafetyMove(fen);
+      }
+      if (uci != null) {
+        try {
+          final move = position.normalizeMove(NormalMove.fromUci(uci));
+          if (move is NormalMove && position.isLegal(move)) {
+            final (_, san) = position.makeSan(move);
+            suggestion = EngineMoveSuggestion(uci: uci, san: san, evalCentipawns: 0,
+              simulatedThinkMs: 650, source: bookUci == null ? 'starter_safety_search' : 'opening_book');
+          }
+        } catch (_) {}
+      }
+    }
     if (isGm && sanHistory != null && initialFen != null) {
       final book = await GmRepertoire.choose(profile: local!, fen: fen,
           initialFen: initialFen, sanHistory: sanHistory);

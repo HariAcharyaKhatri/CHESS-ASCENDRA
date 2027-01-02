@@ -1060,9 +1060,9 @@ table.data-table tbody tr.me-row td { background: var(--primary-soft); }
   pointer-events: none;
 }
 
-/* Circular Avatar (supports custom photo WebP or pawn fallback) */
+/* Square player photo (supports custom WebP or pawn fallback) */
 .avatar-circle {
-  border-radius: 50%;
+  border-radius: 8%;
   overflow: hidden;
   display: grid;
   place-items: center;

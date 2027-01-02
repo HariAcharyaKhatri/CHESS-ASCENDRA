@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:socket_io_client/socket_io_client.dart' as io;
+import '../../shared/widgets/square_avatar.dart';
 import '../../core/theme/app_theme.dart';
 import '../../domain/models/bot_model.dart';
 import '../../domain/updates/app_update_service.dart';
@@ -1015,13 +1016,13 @@ class ChallengePopupOverlay extends StatelessWidget {
                     Row(
                       children: [
                         if (coordinator.apiClient.resolveAbsoluteUrl(ch.avatarUrl) != null) ...[
-                          ClipOval(
+                          ClipRRect(borderRadius: BorderRadius.circular(4),
                             child: Image.network(
                               coordinator.apiClient.resolveAbsoluteUrl(ch.avatarUrl)!,
                               width: 34,
                               height: 34,
                               fit: BoxFit.cover,
-                              errorBuilder: (_, _, _) => const CircleAvatar(
+                              errorBuilder: (_, _, _) => const SquareAvatar(
                                 radius: 17,
                                 backgroundColor: Color(0xFF191E25),
                                 child: Icon(Icons.person, size: 18, color: AscendraColors.gold),

@@ -1,3 +1,4 @@
+import { starterOpeningMove, useStarterOpening } from './starterOpening.js';
 import { Chess, type Move, type PieceSymbol } from 'chess.js';
 
 export interface BotMoveOptions {
@@ -408,6 +409,16 @@ export function selectBotMoveDetailed(
   const chess = new Chess(fen);
   const moves = chess.moves({ verbose: true });
   if (moves.length === 0) return null;
+
+  // Protect the first five full moves from deliberate beginner mistakes.
+  // Beyond this boundary the normal rating-specific policy resumes unchanged.
+  const ply = Math.max(0, (Number(fen.split(' ')[5]) - 1) * 2 + (chess.turn() === 'b' ? 1 : 0));
+  if (useStarterOpening(targetElo, false, ply)) {
+    const chosen = starterOpeningMove(chess.fen(), String(targetElo));
+    const move = moves.find(m => m.from + m.to + (m.promotion ?? '') === chosen);
+    if (move) return { uci: chosen!, san: move.san, depth: 0, nodes: 1,
+      elapsedMs: Date.now() - started, source: 'opening_book', scoreCp: 0, ttEntries: 0 };
+  }
 
   const tier = getTierConfig(targetElo);
   const maxDepth = Math.max(1, Math.min(4, options.maxDepth ?? tier.maxDepth));

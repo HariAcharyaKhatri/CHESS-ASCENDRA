@@ -14,7 +14,7 @@ void main() {
     final three = StockfishUciAdapter.buildUciCommands(
       fen: Chess.initial.fen, uciHistory: const [], bot: gm, gmMultiPv: 3);
     expect(three, contains('setoption name MultiPV value 3'));
-    expect(commands, contains('setoption name UCI_Elo value 2650'));
+    expect(commands, contains('setoption name UCI_Elo value 2800'));
     final short = StockfishUciAdapter.buildUciCommands(
       fen: Chess.initial.fen, uciHistory: const [], bot: gm, gmMoveTimeMs: 400);
     expect(short, contains('go movetime 400'));

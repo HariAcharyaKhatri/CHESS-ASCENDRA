@@ -3,6 +3,7 @@ import '../../data/network/realtime_coordinator.dart';
 import '../../shared/widgets/overall_rating_card.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import '../../shared/widgets/square_avatar.dart';
 import '../../core/theme/app_theme.dart';
 import '../../domain/models/bot_model.dart';
 import '../../domain/models/game_history_entry.dart';
@@ -176,11 +177,11 @@ class _HumanProfileScreenState extends ConsumerState<HumanProfileScreen> {
                     padding: const EdgeInsets.all(16),
                     child: Row(
                       children: [
-                        CircleAvatar(
+                        SquareAvatar(
                           radius: 28,
                           backgroundColor: AscendraColors.gold.withValues(alpha: 0.16),
                           child: avUrl != null
-                              ? ClipOval(
+                              ? ClipRRect(borderRadius: BorderRadius.circular(4),
                                   child: Image.network(
                                     avUrl,
                                     width: 56,

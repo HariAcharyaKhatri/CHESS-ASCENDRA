@@ -38,9 +38,13 @@ void main() {
       initialFen: 'custom', sanHistory: const []), isNull);
   });
 
-  test('local displayed targets capped except the existing final boss', () {
-    expect(localBotRoster.where((p) => !p.isInfinityBoss).every((p) => p.rating <= 2600), isTrue);
-    expect(localBotForId('local-viswanathan-anand')!.peakElo, greaterThan(2600));
+  test('GM peaks and named exception are not capped with ordinary bots', () {
+    expect(localBotRoster.where((p) => !p.isInfinityBoss && !p.isGrandmaster && p.name != 'Ishani Rajput')
+      .every((p) => p.rating < 2600), isTrue);
+    expect(localBotForId('local-viswanathan-anand')!.rating, 2817);
+    expect(localBotForId('local-ishani-rajput')!.rating, 3000);
+    expect(localBotForId('local-kajal-khatri')!.name, 'Kajal');
+    expect(localBotForId('local-manish-rana')!.name, 'Manish');
     expect(localBotRoster.firstWhere((p) => p.isInfinityBoss).rating, 3200);
   });
 }

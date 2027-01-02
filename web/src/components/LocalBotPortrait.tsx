@@ -6,27 +6,32 @@ const shirts = ['#538db0','#bd7154','#6d8b68','#bba15f','#8677ac'];
 
 /** Offline bot portrait: renders bundled 320×320 WebP illustration with SVG fallback. */
 export const LocalBotPortrait: React.FC<{ seed: number; size?: number; src?: string }> = ({ seed, size = 44, src }) => {
-  const [failed, setFailed] = useState(false);
-  useEffect(() => { setFailed(false); }, [src]);
-  if (src && !failed) {
+  const [failure, setFailure] = useState<{ src: string; attempts: number } | null>(null);
+  const attempts = failure && failure.src === src ? failure.attempts : 0;
+  useEffect(() => {
+    const retry = () => setFailure(null);
+    window.addEventListener('online', retry);
+    return () => window.removeEventListener('online', retry);
+  }, []);
+  if (src && attempts < 2) {
     return (
       <img
         aria-hidden="true"
         className="bot-portrait-img"
-        src={src}
+        src={attempts ? src + (src.includes('?') ? '&' : '?') + 'retry=1' : src}
         alt=""
         width={size}
         height={size}
-        loading="lazy"
+        loading="eager"
         decoding="async"
-        onError={() => setFailed(true)}
+        onError={() => setFailure({ src, attempts: attempts + 1 })}
         style={{ width: size, height: size }}
       />
     );
   }
   const skin = skins[seed % skins.length];
   const hair = seed % 4 === 0 ? '#51372d' : '#29252b';
-  return <svg aria-hidden="true" width={size} height={size} viewBox="0 0 100 100" style={{borderRadius:'19%', flexShrink:0}}>
+  return <svg aria-hidden="true" width={size} height={size} viewBox="0 0 100 100" style={{borderRadius:'8%', flexShrink:0}}>
     <rect width="100" height="100" fill={backgrounds[seed % backgrounds.length]}/>
     {seed % 3 === 0 && <ellipse cx="50" cy="48" rx="29" ry="38" fill={hair}/>}
     <ellipse cx="50" cy="101" rx="43" ry="28" fill={shirts[seed % shirts.length]}/>

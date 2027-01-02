@@ -362,7 +362,7 @@ class PlayerAvatarWidget extends StatelessWidget {
         width: size,
         height: size,
         decoration: BoxDecoration(
-          shape: BoxShape.circle,
+          borderRadius: BorderRadius.circular(size * .08),
           gradient: LinearGradient(
             begin: Alignment.topLeft,
             end: Alignment.bottomRight,
@@ -373,7 +373,8 @@ class PlayerAvatarWidget extends StatelessWidget {
           ),
           border: Border.all(color: frameColor, width: borderW),
         ),
-        child: ClipOval(
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(size * .08),
           child: Image.network(
             url,
             width: size,
@@ -403,7 +404,7 @@ class PlayerAvatarWidget extends StatelessWidget {
             Color.lerp(backdropColor, Colors.black, 0.45)!,
           ],
         ),
-        borderRadius: BorderRadius.circular(size * 0.24),
+        borderRadius: BorderRadius.circular(size * 0.08),
         border: Border.all(color: frameColor, width: borderW),
       ),
       child: fallback,

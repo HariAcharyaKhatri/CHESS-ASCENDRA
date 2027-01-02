@@ -163,7 +163,7 @@ export const AvatarUploadModal: React.FC<Props> = ({ open, hasCustomAvatar, onCl
                 style={{
                   width: CROP_SIZE,
                   height: CROP_SIZE,
-                  borderRadius: '50%',
+                  borderRadius: '8%',
                   overflow: 'hidden',
                   border: '2px solid var(--accent)',
                   cursor: 'grab',

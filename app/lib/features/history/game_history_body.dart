@@ -4,6 +4,7 @@ import 'package:dartchess/dartchess.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import '../../shared/widgets/square_avatar.dart';
 
 import '../../domain/models/game_history_entry.dart';
 import '../../domain/models/bot_model.dart';
@@ -668,11 +669,11 @@ class HistoryPlayerLabel extends StatelessWidget {
       color: scheme.onSurfaceVariant,
     );
     final text = Row(children: [
-      CircleAvatar(
+      SquareAvatar(
         key: ValueKey('history-avatar-${white ? 'white' : 'black'}'),
         radius: compact ? 12 : 14,
         backgroundColor: scheme.surfaceContainerHighest,
-        child: url == null ? fallback : ClipOval(
+        child: url == null ? fallback : ClipRRect(borderRadius: BorderRadius.circular(4),
           child: Image.network(
             url, key: ValueKey(url), width: compact ? 24 : 28, height: compact ? 24 : 28,
             fit: BoxFit.cover,
