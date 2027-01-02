@@ -1,5 +1,6 @@
 import React from 'react';
 import { Chess } from 'chess.js';
+import * as gmRepertoire from '../chess/gmRepertoire';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -421,19 +422,23 @@ describe('PlayOnlinePage regressions', () => {
     expect(screen.getByText('Hint: e4')).toBeTruthy();
   });
 
-  it('uses a modest GM strength boost and timed Stockfish even when a book move exists', async () => {
-    mocks.analyze.mockResolvedValueOnce({ bestMove: 'e2e4', lines: [
-      { depth: 18, multipv: 1, score: { type: 'cp', value: 20 }, pv: ['e2e4'] },
+  it('preserves the GM book, then uses a modest timed Stockfish search outside it', async () => {
+    vi.spyOn(gmRepertoire, 'chooseGmBookMove').mockResolvedValueOnce('e4').mockResolvedValue(null);
+    mocks.analyze.mockResolvedValueOnce({ bestMove: 'g1f3', lines: [
+      { depth: 18, multipv: 1, score: { type: 'cp', value: 20 }, pv: ['g1f3'] },
     ] });
     render(<MemoryRouter><LocalPlayPage initialMode="bots" /></MemoryRouter>);
     fireEvent.click(screen.getByRole('button', { name: /Indian GMs/ }));
     fireEvent.click(screen.getByRole('button', { name: /Pentala Harikrishna/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Play Black' }));
     fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+    await waitFor(() => expect(screen.getByTestId('fen').textContent).toContain(' b '), { timeout: 8000 });
+    expect(mocks.analyze).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('e7e5'));
     await waitFor(() => expect(mocks.analyze).toHaveBeenCalledWith(expect.objectContaining({
       movetimeMs: expect.any(Number), skillLevel: 20, multipv: 2, limitElo: 2650,
     })), { timeout: 6000 });
-  });
+  }, 18000);
 
   it('keeps the finished bot game identity while configuring the next game', () => {
     const { container } = render(<MemoryRouter><LocalPlayPage initialMode="bots" /></MemoryRouter>);
