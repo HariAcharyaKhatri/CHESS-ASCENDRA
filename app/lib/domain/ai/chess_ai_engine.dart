@@ -702,9 +702,7 @@ class HybridChessAiOrchestrator {
       final bookUci = await StarterOpening.choose(fen, bot.id);
       final position = Chess.fromSetup(Setup.parseFen(fen));
       String? uci = bookUci;
-      if (uci == null) {
-        uci = await _starterSafetyMove(fen);
-      }
+      uci ??= await _starterSafetyMove(fen);
       if (uci != null) {
         try {
           final move = position.normalizeMove(NormalMove.fromUci(uci));
